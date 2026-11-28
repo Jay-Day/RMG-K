@@ -4036,7 +4036,7 @@ void RollbackLobbyDialog::onRoomListChanged()
     // Rows are matched to players by name, the only key playerNames offers.
     QHash<QString, QString> countries;
     QHash<QString, QString> connections;
-    QSet<quint64> roomsWithWifi;
+    QSet<quint64> wirelessPresenceRooms;
     if (connected)
     {
         for (const auto& user : m_client->users())
@@ -4046,7 +4046,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             if (!user.connection.isEmpty())
                 connections.insert(user.username, user.connection);
             if (user.currentRoomId != 0 && isWireless(user.connection))
-                roomsWithWifi.insert(user.currentRoomId);
+                wirelessPresenceRooms.insert(user.currentRoomId);
         }
     }
     // Everyone on this PC shares its connection.
@@ -4116,7 +4116,13 @@ void RollbackLobbyDialog::onRoomListChanged()
         room.hasRom = hasRom;
         room.sameGame = sameGame;
         room.hostCountry = countries.value(r.hostName);
-        room.anyWifi = roomsWithWifi.contains(r.id);
+        // ROOM_LIST can arrive before presence reflects a join or leave.
+        // Use its seated roster for membership whenever the server supplies it.
+        if (r.playerNames.isEmpty())
+            room.anyWifi = isWireless(connections.value(r.hostName)) || wirelessPresenceRooms.contains(r.id);
+        else
+            room.anyWifi = std::any_of(r.playerNames.cbegin(), r.playerNames.cend(),
+                [&connections](const QString& name) { return isWireless(connections.value(name)); });
         room.maxPing = r.maxPing;
         room.wiredOnly = r.wiredOnly;
         room.gameOptions = gameOptionsTag(r.romMd5, r.gameOptions, r.gameOptionsPreset);
