@@ -596,10 +596,6 @@
             <translation>オーディオプラグイン</translation>
         </message>
         <message>
-            <source>Input Plugin</source>
-            <translation>入力プラグイン</translation>
-        </message>
-        <message>
             <source>Reality Signal Processor Plugin</source>
             <translation>RSP（Reality Signal Processor）プラグイン</translation>
         </message>
@@ -1233,6 +1229,10 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>コントローラー設定</translation>
         </message>
         <message>
+            <source>Graphics Config</source>
+            <translation>グラフィックス設定</translation>
+        </message>
+        <message>
             <source>Detailed logging can affect performance.</source>
             <translation>詳細ログを有効にすると、動作が遅くなることがあります。</translation>
         </message>
@@ -1439,18 +1439,6 @@ Try connecting the adapter to a different USB port, preferably directly on your 
         <message>
             <source>Open PAL PIF ROM</source>
             <translation>PAL PIF ROMを開く</translation>
-        </message>
-        <message>
-            <source>GameCube Adapter</source>
-            <translation>GameCubeアダプター</translation>
-        </message>
-        <message>
-            <source>Generic USB Input</source>
-            <translation>汎用USB入力</translation>
-        </message>
-        <message>
-            <source>Raphnetraw N64 Adapter</source>
-            <translation>Raphnetraw N64アダプター</translation>
         </message>
         <message>
             <source>Logging</source>
@@ -1952,10 +1940,6 @@ Choose N64 Controller (Raphnet) for better support.</source>
             <translation>アダプターポート</translation>
         </message>
         <message>
-            <source>None</source>
-            <translation>なし</translation>
-        </message>
-        <message>
             <source>Keyboard</source>
             <translation>キーボード</translation>
         </message>
@@ -1990,6 +1974,14 @@ USB %2
         <message>
             <source>%1%</source>
             <translation>%1%</translation>
+        </message>
+        <message>
+            <source>%1 %2</source>
+            <translation>%1 %2</translation>
+        </message>
+        <message>
+            <source>(%1%)</source>
+            <translation>(%1%)</translation>
         </message>
         <message>
             <source>Player %1 settings</source>

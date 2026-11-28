@@ -48,6 +48,8 @@
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
 
+#include <iterator>
+
 #ifdef _WIN32
 #include <windows.h>
 #include <set>
@@ -292,10 +294,6 @@ enum class SettingsDialogTab
 SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 {
     this->setupUi(this);
-    connect(this->inputPluginsComboBox, &QComboBox::activated, this, [this](int)
-    {
-        this->manualInputChoice = true;
-    });
 
     this->languageComboBox->setItemData(0, "system");
     this->languageComboBox->setItemData(1, "en");
@@ -449,31 +447,16 @@ SettingsDialog::~SettingsDialog(void)
 {
 }
 
-void SettingsDialog::SetControllerConfigAction(QAction* action)
+void SettingsDialog::SetConfigActions(QAction* controllerAction, QAction* graphicsAction)
 {
-    controllerConfigButton->setEnabled(action->isEnabled());
-    connect(action, &QAction::enabledChanged, controllerConfigButton, &QWidget::setEnabled);
-    connect(controllerConfigButton, &QPushButton::clicked, action, [this, action]()
+    const auto connectButton = [](QPushButton* button, QAction* action)
     {
-        const auto previousPlugin = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-        action->trigger();
-        const auto currentPlugin = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-        if (currentPlugin == previousPlugin)
-        {
-            return;
-        }
-
-        // The input dialog applies its plugin selection before Settings is saved.
-        const auto fileName = QFileInfo(QString::fromStdString(currentPlugin)).fileName();
-        int index = inputPluginsComboBox->findData(fileName);
-        if (index < 0)
-        {
-            inputPluginsComboBox->addItem(getInputPluginDisplayName(fileName, fileName), fileName);
-            index = inputPluginsComboBox->count() - 1;
-        }
-        inputPluginsComboBox->setCurrentIndex(index);
-        manualInputChoice = false;
-    });
+        button->setEnabled(action->isEnabled());
+        connect(action, &QAction::enabledChanged, button, &QWidget::setEnabled);
+        connect(button, &QPushButton::clicked, action, &QAction::trigger);
+    };
+    connectButton(controllerConfigButton, controllerAction);
+    connectButton(graphicsConfigButton, graphicsAction);
 }
 
 void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnosticsPage)
@@ -506,12 +489,22 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     settingsNavigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     settingsNavigation->setAccessibleName(tr("Settings categories"));
     sidebarLayout->addWidget(settingsNavigation, 1);
-    controllerConfigButton = new QPushButton(QIcon::fromTheme("gamepad-line"), tr("Controller Config"), sidebar);
-    controllerConfigButton->setObjectName("SettingsControllerConfig");
-    controllerConfigButton->setIconSize(QSize(16, 16));
-    controllerConfigButton->setAutoDefault(false);
-    controllerConfigButton->setEnabled(false);
-    sidebarLayout->addWidget(controllerConfigButton);
+    const auto addConfigButton = [sidebar, sidebarLayout](const QString& iconName, const QString& label, const QString& name)
+    {
+        auto* button = new QPushButton(QIcon::fromTheme(iconName), QStringLiteral("\u2009") + label, sidebar);
+        button->setObjectName(name);
+        button->setAccessibleName(label);
+        button->setProperty("settingsConfigButton", true);
+        button->setIconSize(QSize(16, 16));
+        button->setAutoDefault(false);
+        button->setEnabled(false);
+        sidebarLayout->addWidget(button);
+        return button;
+    };
+    controllerConfigButton = addConfigButton(QStringLiteral("gamepad-line"), tr("Controller Config"),
+        QStringLiteral("SettingsControllerConfig"));
+    graphicsConfigButton = addConfigButton(QStringLiteral("computer-line"), tr("Graphics Config"),
+        QStringLiteral("SettingsGraphicsConfig"));
     shellLayout->addWidget(sidebar);
     settingsPages = new QStackedWidget(shell);
     settingsPages->setObjectName("SettingsPages");
@@ -855,9 +848,9 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         QPushButton:hover, QPushButton:focus { border-color: @accent; }
         QPushButton:pressed { background: @tint; }
         QPushButton:disabled { color: @muted; }
-        QPushButton#SettingsControllerConfig { background: @panel; }
-        QPushButton#SettingsControllerConfig:hover:enabled,
-        QPushButton#SettingsControllerConfig:pressed { background: @tint; }
+        QPushButton[settingsConfigButton="true"] { background: @panel; }
+        QPushButton[settingsConfigButton="true"]:hover:enabled,
+        QPushButton[settingsConfigButton="true"]:pressed { background: @tint; }
         QPushButton#SaveSettings { background: @accent; color: white; border-color: @accent; font-weight: 600; padding: 7px 22px; }
         QPushButton#SaveSettings:focus, QPushButton#SaveSettings:hover { border-color: @ink; }
         QTabWidget#keybindingsMenuTabWidget::pane {
@@ -948,7 +941,6 @@ void SettingsDialog::setupSettingsFonts(QWidget* sidebar)
     sidebar->setFont(navigation);
     settingsNavigation->setFont(navigation);
     settingsSearch->setFont(navigation);
-    controllerConfigButton->setFont(body);
     const auto sectionFont = settingsHeaderFont(navigation.pixelSize() + 3);
     const QFontMetrics rowMetrics(navigation), sectionMetrics(sectionFont);
     int sidebarWidth = 240;
@@ -962,7 +954,12 @@ void SettingsDialog::setupSettingsFonts(QWidget* sidebar)
         sidebarWidth = qMax(sidebarWidth, metrics.horizontalAdvance(item->text(0)) + 76);
     }
     const auto margins = sidebar->layout()->contentsMargins();
-    sidebar->setFixedWidth(qMax(sidebarWidth, controllerConfigButton->sizeHint().width() + margins.left() + margins.right()));
+    for (auto* button : {controllerConfigButton, graphicsConfigButton})
+    {
+        button->setFont(body);
+        sidebarWidth = qMax(sidebarWidth, button->sizeHint().width() + margins.left() + margins.right());
+    }
+    sidebar->setFixedWidth(sidebarWidth);
 
     // The native style can give the chat combo box and spin boxes different heights.
     const QList<QWidget*> chatFields{osdLocationComboBox, osdDurationSpinBox, osdHorizontalPaddingSpinBox,
@@ -1395,18 +1392,19 @@ void SettingsDialog::loadGameCoreSettings(void)
 void SettingsDialog::loadGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameRspPluginsComboBox, this->gameVideoPluginsComboBox,
-                                   this->gameAudioPluginsComboBox, this->gameInputPluginsComboBox};
-    SettingsID settingsId[] = {SettingsID::Game_RSP_Plugin, SettingsID::Game_GFX_Plugin, 
-                                    SettingsID::Game_AUDIO_Plugin, SettingsID::Game_INPUT_Plugin};
-    bool pluginFound[] = {false, false, false, false};
-    QString pluginFileNames[4];
+                                   this->gameAudioPluginsComboBox};
+    const SettingsID settingsId[] = {SettingsID::Game_RSP_Plugin, SettingsID::Game_GFX_Plugin,
+                                    SettingsID::Game_AUDIO_Plugin};
+    constexpr int pluginCount = static_cast<int>(std::size(comboBoxArray));
+    bool pluginFound[pluginCount]{};
+    QString pluginFileNames[pluginCount];
     QString pluginFileName;
     QString pluginName;
 
     QComboBox *comboBox;
     int index = 0;
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         pluginFileName = QString::fromStdString(CoreSettingsGetStringValue(settingsId[i], this->gameSection));
 
@@ -1427,15 +1425,10 @@ void SettingsDialog::loadGamePluginSettings(void)
     for (const auto &p : this->pluginList)
     {
         index = (static_cast<int>(p.Type) - 1);
+        if (index < 0 || index >= pluginCount) continue;
 
         comboBox = comboBoxArray[index];
         pluginName = QString::fromStdString(p.Name);
-
-        // Use friendly display names for input plugins (index 3)
-        if (index == 3)
-        {
-            pluginName = getInputPluginDisplayName(QString::fromStdString(p.File), pluginName);
-        }
 
         comboBox->addItem(pluginName, QString::fromStdString(p.File));
 
@@ -1446,7 +1439,7 @@ void SettingsDialog::loadGamePluginSettings(void)
         }
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         comboBox = comboBoxArray[i];
 
@@ -1727,7 +1720,7 @@ void SettingsDialog::loadDefaultGameCoreSettings(void)
 void SettingsDialog::loadDefaultGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameVideoPluginsComboBox, this->gameAudioPluginsComboBox,
-                                   this->gameInputPluginsComboBox, this->gameRspPluginsComboBox};
+                                   this->gameRspPluginsComboBox};
 
     for (QComboBox *comboBox : comboBoxArray)
     {
@@ -1908,11 +1901,14 @@ void SettingsDialog::saveSettings(void)
     this->saveCoreSettings();
     if (this->showGameSettings)
     {
-        // clean 'game settings'
+        // Preserve existing input overrides when rebuilding the game section.
+        const auto inputPlugin = CoreSettingsGetStringValue(SettingsID::Game_INPUT_Plugin, this->gameSection);
         CoreSettingsDeleteSection(this->gameSection);
         this->saveGameSettings();
         this->saveGameCoreSettings();
         this->saveGamePluginSettings();
+        if (!inputPlugin.empty())
+            CoreSettingsSetValue(SettingsID::Game_INPUT_Plugin, this->gameSection, inputPlugin);
     }
     this->savePluginSettings();
     this->saveDirectorySettings();
@@ -2025,13 +2021,13 @@ void SettingsDialog::saveGameCoreSettings(void)
 void SettingsDialog::saveGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameVideoPluginsComboBox, this->gameAudioPluginsComboBox,
-                                   this->gameInputPluginsComboBox, this->gameRspPluginsComboBox};
-    SettingsID settingsIdArray[] = {SettingsID::Game_GFX_Plugin, SettingsID::Game_AUDIO_Plugin,
-                                     SettingsID::Game_INPUT_Plugin, SettingsID::Game_RSP_Plugin};
+                                   this->gameRspPluginsComboBox};
+    const SettingsID settingsIdArray[] = {SettingsID::Game_GFX_Plugin, SettingsID::Game_AUDIO_Plugin,
+                                         SettingsID::Game_RSP_Plugin};
     QComboBox *comboBox;
     SettingsID id;
 
-    for (int i = 0; i < 4; i++)
+    for (std::size_t i = 0; i < std::size(comboBoxArray); i++)
     {
         comboBox = comboBoxArray[i];
         id = settingsIdArray[i];
@@ -2045,14 +2041,14 @@ void SettingsDialog::saveGamePluginSettings(void)
 
 void SettingsDialog::savePluginSettings(void)
 {
-    QComboBox *comboBoxArray[] = {this->videoPluginsComboBox, this->audioPluginsComboBox, this->inputPluginsComboBox,
+    QComboBox *comboBoxArray[] = {this->videoPluginsComboBox, this->audioPluginsComboBox,
                                    this->rspPluginsComboBox};
-    SettingsID settings[] = {SettingsID::Core_GFX_Plugin, SettingsID::Core_AUDIO_Plugin, 
-                                SettingsID::Core_INPUT_Plugin, SettingsID::Core_RSP_Plugin};
+    const SettingsID settings[] = {SettingsID::Core_GFX_Plugin, SettingsID::Core_AUDIO_Plugin,
+                                   SettingsID::Core_RSP_Plugin};
     QComboBox *comboBox;
     SettingsID settingId;
 
-    for (int i = 0; i < 4; i++)
+    for (std::size_t i = 0; i < std::size(comboBoxArray); i++)
     {
         comboBox = comboBoxArray[i];
         settingId = settings[i];
@@ -2315,33 +2311,15 @@ void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
     }
 }
 
-QString SettingsDialog::getInputPluginDisplayName(const QString& fileName, const QString& originalName)
-{
-    // Map input plugin filenames to friendly display names
-    if (fileName.contains("RMG-Input-GCA", Qt::CaseInsensitive))
-    {
-        return tr("GameCube Adapter");
-    }
-    else if (fileName.contains("RMG-Input", Qt::CaseInsensitive))
-    {
-        return tr("Generic USB Input");
-    }
-    else if (fileName.contains("raphnetraw", Qt::CaseInsensitive))
-    {
-        return tr("Raphnetraw N64 Adapter");
-    }
-    // Return original name for unknown plugins
-    return originalName;
-}
-
 void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
 {
     QComboBox *comboBoxArray[] = {this->rspPluginsComboBox, this->videoPluginsComboBox,
-                                    this->audioPluginsComboBox, this->inputPluginsComboBox};
-    SettingsID settingsIdArray[] = {SettingsID::Core_RSP_Plugin, SettingsID::Core_GFX_Plugin, 
-                                    SettingsID::Core_AUDIO_Plugin, SettingsID::Core_INPUT_Plugin};
-    bool pluginFound[] = {false, false, false, false};
-    QString pluginFileNames[4];
+                                    this->audioPluginsComboBox};
+    const SettingsID settingsIdArray[] = {SettingsID::Core_RSP_Plugin, SettingsID::Core_GFX_Plugin,
+                                         SettingsID::Core_AUDIO_Plugin};
+    constexpr int pluginCount = static_cast<int>(std::size(comboBoxArray));
+    bool pluginFound[pluginCount]{};
+    QString pluginFileNames[pluginCount];
 
     QComboBox *comboBox;
     QString pluginName;
@@ -2354,7 +2332,7 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
         c->clear();
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         pluginFileName = action == SettingsDialogAction::LoadSettings ? 
                             QString::fromStdString(CoreSettingsGetStringValue(settingsIdArray[i])) :
@@ -2369,15 +2347,10 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
     for (const auto &p : this->pluginList)
     {
         index = (static_cast<int>(p.Type) - 1);
+        if (index < 0 || index >= pluginCount) continue;
         comboBox = comboBoxArray[index];
         pluginFileName = pluginFileNames[index];
         pluginName = QString::fromStdString(p.Name);
-
-        // Use friendly display names for input plugins (index 3)
-        if (index == 3)
-        {
-            pluginName = getInputPluginDisplayName(QString::fromStdString(p.File), pluginName);
-        }
 
         comboBox->addItem(pluginName, QString::fromStdString(p.File));
 
@@ -2388,7 +2361,7 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
         }
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         comboBox = comboBoxArray[i];
         if (!pluginFound[i])

@@ -2799,39 +2799,6 @@
                 </layout>
                </item>
                <item>
-                <layout class="QVBoxLayout" name="gameInputPluginLayout">
-                 <property name="spacing">
-                  <number>10</number>
-                 </property>
-                 <item>
-                  <widget class="QLabel" name="gameInputPluginHeadingLabel">
-                   <property name="text">
-                    <string>Input Plugin</string>
-                   </property>
-                   <property name="wordWrap">
-                    <bool>true</bool>
-                   </property>
-                   <property name="settingsHeadingOffset" stdset="0">
-                    <number>0</number>
-                   </property>
-                   <property name="buddy">
-                    <cstring>gameInputPluginsComboBox</cstring>
-                   </property>
-                  </widget>
-                 </item>
-                 <item>
-                  <widget class="QComboBox" name="gameInputPluginsComboBox">
-                   <property name="sizePolicy">
-                    <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-                     <horstretch>0</horstretch>
-                     <verstretch>0</verstretch>
-                    </sizepolicy>
-                   </property>
-                  </widget>
-                 </item>
-                </layout>
-               </item>
-               <item>
                 <layout class="QVBoxLayout" name="gameRspPluginLayout">
                  <property name="spacing">
                   <number>10</number>
@@ -3045,39 +3012,6 @@
              </item>
              <item>
               <widget class="QComboBox" name="audioPluginsComboBox">
-               <property name="sizePolicy">
-                <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-                 <horstretch>0</horstretch>
-                 <verstretch>0</verstretch>
-                </sizepolicy>
-               </property>
-              </widget>
-             </item>
-            </layout>
-           </item>
-           <item>
-            <layout class="QVBoxLayout" name="inputPluginLayout">
-             <property name="spacing">
-              <number>10</number>
-             </property>
-             <item>
-              <widget class="QLabel" name="inputPluginHeadingLabel">
-               <property name="text">
-                <string>Input Plugin</string>
-               </property>
-               <property name="wordWrap">
-                <bool>true</bool>
-               </property>
-               <property name="settingsHeadingOffset" stdset="0">
-                <number>0</number>
-               </property>
-               <property name="buddy">
-                <cstring>inputPluginsComboBox</cstring>
-               </property>
-              </widget>
-             </item>
-             <item>
-              <widget class="QComboBox" name="inputPluginsComboBox">
                <property name="sizePolicy">
                 <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
                  <horstretch>0</horstretch>

@@ -883,7 +883,7 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {"", "DeviceGUID"};
         break;
     case SettingsID::Input_Deadzone:
-        setting = {"", "Deadzone"};
+        setting = {"", "Deadzone", 5};
         break;
     case SettingsID::Input_Range:
         setting = {"", "Range"};

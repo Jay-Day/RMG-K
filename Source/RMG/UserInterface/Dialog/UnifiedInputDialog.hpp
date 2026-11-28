@@ -4,6 +4,7 @@
 #include "RaphnetPollingHealth.hpp"
 
 #include <common.hpp>
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Input/UserInterface/OptionsDialog.hpp>
 #include <RMG-Input/UserInterface/HotkeysDialog.hpp>
 
@@ -71,7 +72,8 @@ class UnifiedInputDialog : public QDialog
         QStringList lines;
     };
 
-    UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame = false);
+    UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame = false,
+        ReadGameCubeControllerState readGameCubeState = nullptr);
     ~UnifiedInputDialog(void) override;
 
     InputPluginType GetSelectedPlugin(void) const;
@@ -101,6 +103,7 @@ class UnifiedInputDialog : public QDialog
     void updateAllPages(void);
     void updateBackendChoices(void);
     void updatePageMode(int pageIndex);
+    void updatePagePortControls(int pageIndex);
     void updatePageDeviceChoices(int pageIndex);
     void updatePageBindingButtons(int pageIndex);
     void updateSliderLabels(int pageIndex);
@@ -151,10 +154,10 @@ class UnifiedInputDialog : public QDialog
 
     struct UsbDeviceChoice
     {
-        InputDeviceType type = InputDeviceType::None;
+        InputDeviceType type = InputDeviceType::Keyboard;
         SDL_JoystickID id = 0;
         bool isGamepad = false;
-        QString name;
+        QString name = QStringLiteral("Keyboard");
         QString path;
         QString serial;
         uint16_t vendorId = 0;
@@ -264,6 +267,7 @@ class UnifiedInputDialog : public QDialog
 
     InputPluginType selectedPlugin = InputPluginType::USB;
     bool inGame = false;
+    ReadGameCubeControllerState readGameCubeState = nullptr;
     InputDetectionReport detectionReport;
     PreviewBackend previewBackend = PreviewBackend::None;
 
