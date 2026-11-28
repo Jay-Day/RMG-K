@@ -153,7 +153,6 @@ private:
     bool m_offline = false;
     bool m_minimal = false;
 
-    QLabel* m_countLabel = nullptr;
     QPushButton* m_allChip = nullptr;
     QPushButton* m_thisGameChip = nullptr;
     QComboBox* m_sortCombo = nullptr;

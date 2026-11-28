@@ -7193,13 +7193,12 @@ void RollbackLobbyDialog::refreshDelaySuggestions()
         if (s.userId != 0 && s.peerId != selfId && m_client->measuredPingMs(s.peerId) < 0)
             complete = false;
     }
-    const QString nobody = tr("Auto suggests a delay once someone on another PC joins.");
     const QString ownLine = own < 0 ? tr("Auto suggests a delay once a ping is measured.")
-        : ping < 0 ? nobody
+        : ping < 0 ? QString()
         : complete ? tr("Auto suggests %1 f · %2 ms to %3").arg(own).arg(ping).arg(name)
                    : tr("Auto suggests %1 f so far · %2 ms to %3").arg(own).arg(ping).arg(name);
     m_delaySuggestion->setText(ownLine);
-    m_delaySuggestion->setVisible(m_currentRoomId != 0);
+    m_delaySuggestion->setVisible(m_currentRoomId != 0 && !ownLine.isEmpty());
 
     // Each seat's Delay, on hover: how it was picked, and what Auto would pick.
     // Other players' worst pings are only all known to the host.
@@ -7215,9 +7214,7 @@ void RollbackLobbyDialog::refreshDelaySuggestions()
         const int suggested = suggestedDelayFor(s.userId, &ping, &name, self);
         if (suggested >= 0 && ping >= 0)
             lines << tr("Auto would pick %1 f: %2 ms to %3.").arg(suggested).arg(ping).arg(name);
-        else if (suggested == 0)
-            lines << nobody;
-        else if (self || iAmHost)
+        else if (suggested < 0 && (self || iAmHost))
             lines << tr("Auto's pick shows once the pings it needs are measured.");
         s.row->setDelayTip(lines.join(QLatin1Char('\n')));
     }

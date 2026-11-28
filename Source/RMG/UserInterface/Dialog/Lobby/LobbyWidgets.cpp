@@ -1875,6 +1875,8 @@ PortCard::PortCard(int slot, QWidget* parent)
     playerLay->setContentsMargins(10, 10, 10, 10);
     playerLay->setSpacing(3);
     playerLay->addStretch(1);
+    m_youTag = new StatusTag(StatusTag::Kind::Neutral, m_playerPage);
+    playerLay->addWidget(m_youTag, 0, Qt::AlignHCenter);
     m_portrait = new Portrait(slot, m_playerPage);
     playerLay->addWidget(m_portrait, 0, Qt::AlignHCenter);
     playerLay->addSpacing(5);
@@ -1886,9 +1888,6 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_name->setObjectName("SeatName");
     m_name->setFont(LobbyTheme::uiFont(14, QFont::Bold));
     m_nameRow->addWidget(m_name);
-    m_youTag = new StatusTag(StatusTag::Kind::Neutral, m_playerPage);
-    m_youTag->setTag(StatusTag::Kind::Neutral, tr("You"));
-    m_nameRow->addWidget(m_youTag);
     m_flag = new CountryFlag(m_playerPage);
     m_nameRow->addWidget(m_flag);
     // How they're connected, named in its tooltip: no line of its own.
@@ -2024,19 +2023,18 @@ void PortCard::refreshNameLayout()
     const QMargins margins = m_playerPage->layout()->contentsMargins();
     const int width = std::max(1, this->width() - margins.left() - margins.right());
     int badges = 0;
-    for (QWidget* badge : {static_cast<QWidget*>(m_youTag), static_cast<QWidget*>(m_flag),
-                           static_cast<QWidget*>(m_connectionIcon)})
+    QWidget* const nameBadges[] = {m_flag, m_connectionIcon};
+    for (QWidget* badge : nameBadges)
     {
         if (!badge->isHidden())
             badges += badge->sizeHint().width() + m_nameRow->spacing();
     }
     const bool besideName = m_name->naturalWidth() + badges <= width;
     QHBoxLayout* row = besideName ? m_nameRow : m_badgeRow;
-    if (row->indexOf(m_youTag) < 0)
+    if (row->indexOf(m_flag) < 0)
     {
         int at = besideName ? m_nameRow->indexOf(m_name) + 1 : 1;
-        for (QWidget* badge : {static_cast<QWidget*>(m_youTag), static_cast<QWidget*>(m_flag),
-                               static_cast<QWidget*>(m_connectionIcon)})
+        for (QWidget* badge : nameBadges)
         {
             (besideName ? m_badgeRow : m_nameRow)->removeWidget(badge);
             row->insertWidget(at++, badge);
