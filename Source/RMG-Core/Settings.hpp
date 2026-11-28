@@ -576,6 +576,7 @@ enum class SettingsID
 
     // Appended so the IDs above stay the same
     Kaillera_ExportShowChat,
+    GCAInput_TriggerModePromptShown,
 
     Invalid
 };

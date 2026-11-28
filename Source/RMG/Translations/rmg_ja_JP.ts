@@ -1852,6 +1852,30 @@ When disabled, each new room starts on Auto. Applies the next time you enter a r
             <translation>トリガー設定</translation>
         </message>
         <message>
+            <source>GameCube trigger input</source>
+            <translation>GameCubeのトリガー入力</translation>
+        </message>
+        <message>
+            <source>Both triggers are reporting a continuous analog press. Switch them to Digital so only the clicks count?</source>
+            <translation>両方のトリガーでアナログ入力が続いています。デジタルに切り替えて、クリックだけを入力として扱いますか？</translation>
+        </message>
+        <message>
+            <source>The L trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?</source>
+            <translation>Lトリガーでアナログ入力が続いています。デジタルに切り替えて、クリックだけを入力として扱いますか？</translation>
+        </message>
+        <message>
+            <source>The R trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?</source>
+            <translation>Rトリガーでアナログ入力が続いています。デジタルに切り替えて、クリックだけを入力として扱いますか？</translation>
+        </message>
+        <message>
+            <source>Switch to Digital</source>
+            <translation>デジタルに切り替える</translation>
+        </message>
+        <message>
+            <source>Keep Analog</source>
+            <translation>アナログのままにする</translation>
+        </message>
+        <message>
             <source>Digital</source>
             <translation>デジタル</translation>
         </message>

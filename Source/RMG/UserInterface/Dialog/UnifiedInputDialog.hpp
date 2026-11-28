@@ -13,6 +13,7 @@
 #include <QDialog>
 #include <QStringList>
 #include <QSet>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -139,6 +140,7 @@ class UnifiedInputDialog : public QDialog
 
     bool openGamecubePreview(void);
     bool pollGamecubePreview(void);
+    void offerGamecubeTriggerMode(int pageIndex, int port);
 
     bool openUsbPreview(void);
     bool pollUsbPreview(void);
@@ -309,6 +311,22 @@ class UnifiedInputDialog : public QDialog
     libusb_device_handle* gamecubeHandle = nullptr;
     bool gamecubeInterfaceClaimed = false;
     bool gamecubeSelectedPortMissingController = false;
+    bool gamecubeTriggerPromptShown = false;
+    struct GamecubeTriggerObservation
+    {
+        struct Trigger
+        {
+            int minimum = UINT8_MAX;
+            int maximum = 0;
+
+            bool wasHeld(int threshold) const { return minimum > threshold && maximum - minimum <= 4; }
+        };
+        QElapsedTimer connectedSince;
+        Trigger left;
+        Trigger right;
+        void observe(const GameCubeAdapterControllerState& state);
+    };
+    std::array<GamecubeTriggerObservation, 4> gamecubeTriggerObservations;
 
     SDL_Gamepad* sdlGamepad = nullptr;
     SDL_Joystick* sdlJoystick = nullptr;

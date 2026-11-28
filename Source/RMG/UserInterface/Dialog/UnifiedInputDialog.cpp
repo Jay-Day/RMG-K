@@ -850,6 +850,7 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
     this->raphnetPlayer1Port = std::clamp(CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort), 1, 4) - 1;
     this->raphnetPollingMode = raphnet_polling_mode_from_int(CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode));
     this->initialRaphnetPollingMode = this->raphnetPollingMode;
+    this->gamecubeTriggerPromptShown = CoreSettingsGetBoolValue(SettingsID::GCAInput_TriggerModePromptShown);
     this->usbControllerMode = CoreSettingsGetIntValue(SettingsID::Input_ControllerMode);
     for (const auto& name : CoreSettingsGetStringListValue(SettingsID::Input_Profiles)) this->usbProfileNames.append(QString::fromStdString(name));
     for (const auto& name : CoreSettingsGetStringListValue(SettingsID::GCAInput_Profiles)) this->gamecubeProfileNames.append(QString::fromStdString(name));
@@ -2630,8 +2631,9 @@ void UnifiedInputDialog::openPreviewSource(void)
     this->updateRaphnetDiagnostics();
     this->updateWarningLabel();
     ControllerPage* page = this->controllerPages[this->currentPageIndex()];
+    const bool disabledGamecubePort = this->selectedPlugin == InputPluginType::Gamecube && !page->gamecubeEnabled;
     if ((this->selectedPlugin == InputPluginType::USB && !page->usbEnabled) ||
-        (this->selectedPlugin == InputPluginType::Gamecube && !page->gamecubeEnabled))
+        (disabledGamecubePort && this->gamecubeTriggerPromptShown))
     {
         clear_status(page->statusLabel);
         return;
@@ -2652,6 +2654,7 @@ void UnifiedInputDialog::openPreviewSource(void)
         break;
     }
 
+    if (disabledGamecubePort) clear_status(page->statusLabel);
     this->updateWarningLabel();
     this->updateRaphnetDiagnostics();
     if (opened)
@@ -3068,10 +3071,14 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
     const int pageIndex = this->currentPageIndex();
     ControllerPage* page = this->controllerPages[pageIndex];
     const int port = std::clamp(page->deviceComboBox->currentData().toInt(), 0, 3);
-    GameCubeAdapterControllerState state{};
+    std::array<GameCubeAdapterControllerState, 4> states{};
     if (this->inGame)
     {
-        this->readGameCubeState(port, state);
+        if (this->gamecubeTriggerPromptShown)
+            this->readGameCubeState(port, states[port]);
+        else
+            for (int i = 0; i < static_cast<int>(states.size()); ++i)
+                this->readGameCubeState(i, states[i]);
     }
     else
     {
@@ -3080,20 +3087,35 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
         int transferred = 0;
         const int result = libusb_interrupt_transfer(
             this->gamecubeHandle, this->gamecubeEndpointIn, readBuffer, sizeof(readBuffer), &transferred, 16);
+        if (result == LIBUSB_ERROR_NO_DEVICE) this->gamecubeTriggerObservations = {};
         if (result != LIBUSB_SUCCESS || transferred != static_cast<int>(sizeof(readBuffer))) return false;
 
-        const int offset = port * 9;
-        state.Status       = readBuffer[offset + 1];
-        state.Buttons1     = readBuffer[offset + 2];
-        state.Buttons2     = readBuffer[offset + 3];
-        state.LeftStickX  = readBuffer[offset + 4];
-        state.LeftStickY  = readBuffer[offset + 5];
-        state.RightStickX = readBuffer[offset + 6];
-        state.RightStickY = readBuffer[offset + 7];
-        state.LeftTrigger = readBuffer[offset + 8];
-        state.RightTrigger = readBuffer[offset + 9];
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            auto& state = states[i];
+            const size_t offset = i * 9;
+            state.Status       = readBuffer[offset + 1];
+            state.Buttons1     = readBuffer[offset + 2];
+            state.Buttons2     = readBuffer[offset + 3];
+            state.LeftStickX  = readBuffer[offset + 4];
+            state.LeftStickY  = readBuffer[offset + 5];
+            state.RightStickX = readBuffer[offset + 6];
+            state.RightStickY = readBuffer[offset + 7];
+            state.LeftTrigger = readBuffer[offset + 8];
+            state.RightTrigger = readBuffer[offset + 9];
+        }
     }
 
+    if (!this->gamecubeTriggerPromptShown)
+    {
+        // Observe all ports so changing tabs can't turn a new press into the first sample.
+        for (size_t i = 0; i < states.size(); ++i)
+            this->gamecubeTriggerObservations[i].observe(states[i]);
+        this->offerGamecubeTriggerMode(pageIndex, port);
+    }
+
+    if (!page->gamecubeEnabled) return false;
+    const auto& state = states[port];
     if (!state.Status)
     {
         clear_status(page->statusLabel);
@@ -3162,6 +3184,59 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
     page->axisYLabel->setText(QString::number(yValue));
     clear_status(page->statusLabel);
     return true;
+}
+
+void UnifiedInputDialog::GamecubeTriggerObservation::observe(const GameCubeAdapterControllerState& state)
+{
+    if (!state.Status)
+    {
+        *this = {};
+        return;
+    }
+    if (!this->connectedSince.isValid()) this->connectedSince.start();
+
+    // A release, click, or large value change disqualifies this trigger until disconnect.
+    const auto observeTrigger = [](Trigger& trigger, int value, bool clicked)
+    {
+        trigger.minimum = std::min(trigger.minimum, clicked ? 0 : value);
+        trigger.maximum = std::max(trigger.maximum, value);
+    };
+    observeTrigger(this->left, state.LeftTrigger, state.L);
+    observeTrigger(this->right, state.RightTrigger, state.R);
+}
+
+void UnifiedInputDialog::offerGamecubeTriggerMode(int pageIndex, int port)
+{
+    auto* page = this->controllerPages[pageIndex];
+    const auto& observation = this->gamecubeTriggerObservations[port];
+    if (!page->gamecubeEnabled || !this->isActiveWindow() ||
+        !observation.connectedSince.isValid() || !observation.connectedSince.hasExpired(500)) return;
+
+    const int threshold = INT8_MAX * page->gamecubeTriggerThresholdSlider->value() / 100;
+    const bool left = page->gamecubeLeftTriggerAnalogRadioButton->isChecked() && observation.left.wasHeld(threshold);
+    const bool right = page->gamecubeRightTriggerAnalogRadioButton->isChecked() && observation.right.wasHeld(threshold);
+    if (!left && !right) return;
+
+    const QString message = left && right
+        ? tr("Both triggers are reporting a continuous analog press. Switch them to Digital so only the clicks count?")
+        : (left ? tr("The L trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?")
+                : tr("The R trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?"));
+    auto* prompt = new QMessageBox(QMessageBox::Question, tr("GameCube trigger input"), message, QMessageBox::NoButton, this);
+    auto* switchButton = prompt->addButton(tr("Switch to Digital"), QMessageBox::AcceptRole);
+    auto* keepButton = prompt->addButton(tr("Keep Analog"), QMessageBox::RejectRole);
+    prompt->setDefaultButton(switchButton);
+    prompt->setEscapeButton(keepButton);
+    prompt->setAttribute(Qt::WA_DeleteOnClose);
+    connect(prompt, &QMessageBox::buttonClicked, this, [page, switchButton, left, right](QAbstractButton* button)
+    {
+        if (button != switchButton) return;
+        if (left) page->gamecubeLeftTriggerDigitalRadioButton->setChecked(true);
+        if (right) page->gamecubeRightTriggerDigitalRadioButton->setChecked(true);
+    });
+    this->gamecubeTriggerPromptShown = true;
+    CoreSettingsSetValue(SettingsID::GCAInput_TriggerModePromptShown, true);
+    CoreSettingsSave();
+    prompt->open();
 }
 
 bool UnifiedInputDialog::openUsbPreview(void)
