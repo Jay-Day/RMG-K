@@ -110,6 +110,9 @@ extern unsigned int stop_after_jal;
 extern unsigned int using_tlb;
 
 void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t address, size_t size);
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+void new_dynarec_rollback_invalidate_changed_code(void);
+#endif
 void new_dynarec_rollback_stats_reset(void);
 void new_dynarec_rollback_stats_get(struct new_dynarec_rollback_stats* stats);
 void new_dynarec_init(void);

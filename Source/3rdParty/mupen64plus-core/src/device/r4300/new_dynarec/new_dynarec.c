@@ -2880,6 +2880,60 @@ static void invalidate_page(u_int page)
   }
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+static int rollback_code_matches(u_int page, const struct ll_entry *block)
+{
+  struct ll_entry *entry = jump_dirty[page];
+  while (entry != NULL && (entry->vaddr != block->vaddr || entry->clean_addr != block->addr))
+    entry = entry->next;
+
+  // The dirty entry owns the guest byte copy. Cache expiration can remove it
+  // before removing every reference to the corresponding host code.
+  if (entry == NULL)
+    return 0;
+  const u_int rdram_offset = (entry->start & ~UINT32_C(0x20000000)) - UINT32_C(0x80000000);
+  const u_int sp_offset = entry->start - UINT32_C(0xa4000000);
+  if ((rdram_offset < RDRAM_MAX_SIZE && entry->length <= RDRAM_MAX_SIZE - rdram_offset) ||
+      (sp_offset < 0x1000 && entry->length <= 0x1000 - sp_offset))
+    return verify_dirty(entry) == 0;
+  return 0;
+}
+
+static int rollback_page_matches(u_int page)
+{
+  for (const struct ll_entry *block = jump_in[page]; block != NULL; block = block->next)
+    if (!rollback_code_matches(page, block))
+      return 0;
+
+  // Check the actual patched destination. Cache expiration removes lookup
+  // entries and unpatches links in separate passes, and another version of the
+  // same guest address may already have a lookup entry.
+  for (const struct ll_entry *link = jump_out[page]; link != NULL; link = link->next) {
+    const void *target = (const void *)get_pointer(link->addr);
+    if (target == link->addr)
+      continue;
+    const struct ll_entry *block = jump_in[page];
+    while (block != NULL && (block->vaddr != link->vaddr || block->addr != target))
+      block = block->next;
+    if (block == NULL)
+      return 0;
+  }
+  return 1;
+}
+
+void new_dynarec_rollback_invalidate_changed_code(void)
+{
+  // The state loader has restored RAM and established that the TLB is unused
+  // on both sides of the load. Keep the map and its existing write protection.
+  for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page)
+    if (!rollback_page_matches(page))
+      invalidate_page(page);
+
+  // Return-address cache entries can bypass the checked block/link lists.
+  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht, -1, sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+}
+#endif
+
 void invalidate_block(u_int block)
 {
   u_int page;

@@ -935,7 +935,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     /* RAM was replaced directly, so compiled instructions can still reflect the
      * discarded timeline, including for this machine's own rollback buffers.
      * Invalidation also rebuilds dynarec address mappings from the restored TLB. */
-    savestates_load_set_pc(&dev->r4300, GETDATA(curr, uint32_t), 1);
+    int invalidate_cached_code = 1;
+#if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
+    if (rollback_buffer_load && rollback_tlb_lut_skipped && main_rollback_execute_active() &&
+        dev->r4300.emumode == EMUMODE_DYNAREC && version == savestate_latest_version && using_tlb == 0)
+    {
+        uint32_t restored_using_tlb;
+        memcpy(&restored_using_tlb, using_tlb_data, sizeof(restored_using_tlb));
+        if (restored_using_tlb == 0)
+        {
+            new_dynarec_rollback_invalidate_changed_code();
+            invalidate_cached_code = 0;
+        }
+    }
+#endif
+    savestates_load_set_pc(&dev->r4300, GETDATA(curr, uint32_t), invalidate_cached_code);
 
     *r4300_cp0_next_interrupt(&dev->r4300.cp0) = GETDATA(curr, uint32_t);
     curr += 4; /* here there used to be next_vi */
@@ -1486,9 +1500,10 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         uint64_t rollback_free_us = rollback_perf_us(rollback_finalize_end, rollback_load_end);
 
         DebugMessage(M64MSG_INFO,
-            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
+            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
             rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_sp_pif_us,
-            rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us, rollback_extra_us, rollback_finalize_us, rollback_free_us);
+            rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us,
+            !invalidate_cached_code, rollback_extra_us, rollback_finalize_us, rollback_free_us);
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT,
             "Rollback load %" PRIu64 " us (RDRAM %" PRIu64 ", TLB %" PRIu64 "%s, extra %" PRIu64 ")",
             rollback_total_us, rollback_rdram_us, rollback_tlb_us, rollback_tlb_lut_skipped ? " skip" : "", rollback_extra_us);
