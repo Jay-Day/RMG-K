@@ -43,6 +43,7 @@
 #include "main/cheat.h"
 #include "main/eventloop.h"
 #include "main/main.h"
+#include "main/rollback_delta.h"
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "main/util.h"
@@ -424,6 +425,12 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                     &((m64p_rollback_state*)ParamPtr)->len,
                     &((m64p_rollback_state*)ParamPtr)->checksum,
                     ((m64p_rollback_state*)ParamPtr)->frame) ? M64ERR_SUCCESS : M64ERR_INTERNAL;
+            if (((m64p_rollback_state*)ParamPtr)->checksum == ROLLBACK_SAVE_DELTA_SENTINEL)
+                return savestates_save_delta_buffer(
+                    &((m64p_rollback_state*)ParamPtr)->buffer,
+                    &((m64p_rollback_state*)ParamPtr)->len,
+                    &((m64p_rollback_state*)ParamPtr)->checksum,
+                    ((m64p_rollback_state*)ParamPtr)->frame) ? M64ERR_SUCCESS : M64ERR_INTERNAL;
             return savestates_save_rollback_buffer(
                 &((m64p_rollback_state*)ParamPtr)->buffer,
                 &((m64p_rollback_state*)ParamPtr)->len,
@@ -458,6 +465,18 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                 return M64ERR_INPUT_ASSERT;
             savestates_free_rollback_buffer(ParamPtr);
             return M64ERR_SUCCESS;
+        case M64CMD_ROLLBACK_DELTA_SAVES:
+            /* ParamInt > 0 starts delta saves over for a session whose loads go back at most
+             * that many frames (M64ERR_UNSUPPORTED when this machine can't make them);
+             * 0 ends them. */
+            if (ParamInt < 0)
+                return M64ERR_INPUT_INVALID;
+            if (ParamInt == 0)
+            {
+                rollback_delta_stop();
+                return M64ERR_SUCCESS;
+            }
+            return rollback_delta_start(ParamInt) ? M64ERR_SUCCESS : M64ERR_UNSUPPORTED;
         case M64CMD_ROLLBACK_SET_INPUT_CALLBACK:
             pif_set_rollback_input_callback((m64p_rollback_input_callback)ParamPtr);
             interrupt_set_rollback_input_active(ParamPtr != NULL);

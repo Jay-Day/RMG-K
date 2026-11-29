@@ -746,6 +746,17 @@ CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
     return true;
 }
 
+CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
+{
+    // GLideN64 writes RDRAM (frame buffer copies) with the CPU inside its plugin
+    // calls, and so does angrylion-rdp-plus, whose worker threads finish before
+    // its call returns. ParaLLEl-RDP hands RDRAM to Vulkan and the GPU writes it.
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    return gfxFile.find("GLideN64") != std::string::npos ||
+           gfxFile.find("angrylion") != std::string::npos;
+}
+
 CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
 {
     auto& gfxPlugin = get_plugin(CorePluginType::Gfx);

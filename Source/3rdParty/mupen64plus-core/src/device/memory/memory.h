@@ -95,6 +95,14 @@ void* init_mem_rom(uint32_t size);
 void release_mem_rom(void);
 uint32_t* mem_base_u32(void* mem_base, uint32_t address);
 
+/* RDRAM write tracking (Windows, full mem base only), for rollback delta saves.
+ * mem_base_rdram_written_pages fills pages[] with the indexes of the 4 KB RDRAM
+ * pages written since the last reset and returns how many there are, or -1 when
+ * tracking is unavailable or failed; reset != 0 also starts a new period. */
+int mem_base_rdram_tracked(void* mem_base);
+int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset);
+int mem_base_rdram_reset_written(void* mem_base);
+
 void read_with_bp_checks(void* opaque, uint32_t address, uint32_t* value);
 void write_with_bp_checks(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 

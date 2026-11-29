@@ -101,6 +101,11 @@ bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks);
 // plugin use the shared interrupt timing.
 bool CorePluginsApplyNetplayMode(bool synced);
 
+// Whether the loaded graphics plugin writes RDRAM only with the CPU, inside its
+// plugin calls, so the core's RDRAM write tracking (rollback delta saves) sees
+// every write. False for plugins it doesn't know.
+bool CorePluginsGfxRdramWritesTracked(void);
+
 bool CoreRaphnetAutoUsesCache(void);
 bool CoreHasRaphnetLatencyWarning(void);
 using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);

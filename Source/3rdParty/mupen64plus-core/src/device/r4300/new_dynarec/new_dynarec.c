@@ -2921,16 +2921,20 @@ static int rollback_page_matches(u_int page)
   return 1;
 }
 
-void new_dynarec_rollback_invalidate_changed_code(void)
+u_int new_dynarec_rollback_invalidate_changed_code(void)
 {
   // The state loader has restored RAM and established that the TLB is unused
   // on both sides of the load. Keep the map and its existing write protection.
+  u_int invalidated = 0;
   for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page)
-    if (!rollback_page_matches(page))
+    if (!rollback_page_matches(page)) {
       invalidate_page(page);
+      ++invalidated;
+    }
 
   // Return-address cache entries can bypass the checked block/link lists.
   memset(g_dev.r4300.new_dynarec_hot_state.mini_ht, -1, sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  return invalidated;
 }
 #endif
 
