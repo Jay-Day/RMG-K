@@ -129,6 +129,9 @@ typedef struct GekkoGameEvent {
         } adv;
         struct GekkoSave {
             int frame;
+            // This frame cannot be loaded by a later rollback. A consumer may omit the
+            // snapshot bytes, set state_len to zero, and still provide its health checksum.
+            bool state_optional;
             unsigned int* checksum;
             unsigned int* state_len;
             unsigned char* state;

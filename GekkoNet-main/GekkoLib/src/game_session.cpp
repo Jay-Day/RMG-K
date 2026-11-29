@@ -524,6 +524,7 @@ void Gekko::GameSession::HandleRollback()
 
 	const Frame sync_frame = _config.limited_saving ? _last_saved_frame : min - 1;
 	const Frame frame_to_save = std::min(current - 1, min);
+    const Frame confirmed = _sync.GetMinReceivedFrame();
 
 	// load the sync frame
  	_sync.SetCurrentFrame(sync_frame);
@@ -533,7 +534,9 @@ void Gekko::GameSession::HandleRollback()
 	for (Frame frame = sync_frame + 1; frame < current; frame++) {
         _game_events.AddAdvanceEvent(_sync, true);
 		if (!_config.limited_saving || frame == frame_to_save) {
-            _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame);
+            // A new mismatch can only occur after confirmed and loads its predecessor.
+            const bool state_optional = !_config.limited_saving && frame < confirmed;
+            _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame, state_optional);
 		}
 		_sync.IncrementFrame();
 	}

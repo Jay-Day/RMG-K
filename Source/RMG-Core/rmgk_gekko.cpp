@@ -162,6 +162,7 @@ enum class GekkoPacingMode
 struct PendingGekkoSave
 {
     int frame = 0;
+    bool stateOptional = false;
     unsigned int* checksum = nullptr;
     unsigned int* stateLen = nullptr;
     unsigned char* state = nullptr;
@@ -1873,39 +1874,40 @@ bool save_gekko_state(const PendingGekkoSave& save)
         return false;
     }
 
-    if (!CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(kGekkoStateCapacity), save.frame))
+    if (!save.stateOptional || kSpectateProbeEnabled)
     {
-        g_GekkoLastSaveStateUs = timingEnabled
-            ? std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - beginTime).count()
-            : 0;
-        std::ostringstream stream;
-        stream << "save_state result=fail elapsed_us=" << g_GekkoLastSaveStateUs;
-        write_gekko_log(stream.str());
-        return false;
+        if (!CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(kGekkoStateCapacity), save.frame))
+        {
+            g_GekkoLastSaveStateUs = timingEnabled
+                ? std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - beginTime).count()
+                : 0;
+            std::ostringstream stream;
+            stream << "save_state result=fail elapsed_us=" << g_GekkoLastSaveStateUs;
+            write_gekko_log(stream.str());
+            return false;
+        }
+
+        if (state.len < 1 || static_cast<unsigned int>(state.len) > kGekkoStateCapacity)
+        {
+            std::ostringstream stream;
+            stream << "save_state result=fail reason=state_too_large len=" << state.len
+                   << " capacity=" << kGekkoStateCapacity;
+            write_gekko_log(stream.str());
+            CoreSetError("GekkoNet rollback state exceeded configured state buffer");
+            return false;
+        }
+
+        if (state.buffer != save.state)
+        {
+            write_gekko_log("save_state result=fail reason=state_not_written_in_place");
+            CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
+            return false;
+        }
     }
 
-    if (state.len < 1 || static_cast<unsigned int>(state.len) > kGekkoStateCapacity)
-    {
-        std::ostringstream stream;
-        stream << "save_state result=fail reason=state_too_large len=" << state.len
-               << " capacity=" << kGekkoStateCapacity;
-        write_gekko_log(stream.str());
-        CoreSetError("GekkoNet rollback state exceeded configured state buffer");
-        return false;
-    }
-
-    if (state.buffer != save.state)
-    {
-        write_gekko_log("save_state result=fail reason=state_not_written_in_place");
-        CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
-        return false;
-    }
-
-    if (save.stateLen != nullptr)
-    {
-        *save.stateLen = static_cast<unsigned int>(state.len);
-    }
+    // Mark omitted snapshots as empty. The core also reports checksum zero when it writes rollback bytes.
+    *save.stateLen = static_cast<unsigned int>(state.len);
     if (save.checksum != nullptr)
     {
         *save.checksum = static_cast<unsigned int>(state.checksum);
@@ -1920,7 +1922,8 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (g_GekkoLogEnabled && (g_GekkoLogFrames < kGekkoMaxLoggedFrames || g_GekkoLastSaveStateUs >= 2000))
     {
         std::ostringstream stream;
-        stream << "save_state result=ok frame=" << save.frame
+        stream << "save_state result=" << (state.len == 0 ? "metadata_only" : "ok")
+               << " frame=" << save.frame
                << " len=" << state.len
                << " checksum=" << static_cast<unsigned int>(state.checksum)
                << " elapsed_us=" << g_GekkoLastSaveStateUs;
@@ -1946,7 +1949,7 @@ bool save_gekko_state(const PendingGekkoSave& save)
     {
         captureKeyframe = false;
     }
-    if (captureKeyframe && save.frame >= 0 && state.len > 0 && save.state != nullptr)
+    if (captureKeyframe && save.frame >= 0)
     {
         CoreRollbackState fullState{};
         if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
@@ -2877,6 +2880,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
         {
             PendingGekkoSave save;
             save.frame = event->data.save.frame;
+            save.stateOptional = event->data.save.state_optional;
             save.checksum = event->data.save.checksum;
             save.stateLen = event->data.save.state_len;
             save.state = event->data.save.state;
@@ -3432,6 +3436,7 @@ int rollback_execute_begin_frame(void* userData)
                 summarySaveCount++;
                 PendingGekkoSave save;
                 save.frame = event->data.save.frame;
+                save.stateOptional = event->data.save.state_optional;
                 save.checksum = event->data.save.checksum;
                 save.stateLen = event->data.save.state_len;
                 save.state = event->data.save.state;
