@@ -29,6 +29,9 @@ public:
 
 	void FocusSearchText(void);
 	void ClearSearchTerm(void);
+	// Shows text typed elsewhere (the header's search field) without
+	// sending SearchTextChanged.
+	void SetSearchText(const QString& text);
 	
 signals:
 	void SearchTextChanged(const QString& text);

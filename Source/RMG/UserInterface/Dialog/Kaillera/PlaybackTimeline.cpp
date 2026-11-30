@@ -2,9 +2,12 @@
 
 #ifdef NETPLAY
 
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+
 #include <QAccessibleWidget>
 #include <QHelpEvent>
 #include <QKeyEvent>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -17,6 +20,8 @@ static constexpr int kHandleRadius = 6;
 static constexpr int kTrackHeight = 6;
 static constexpr int kMarkSnapPixels = 5;
 static constexpr int kKeyStepRecords = 300; // 5 s
+
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 
 // a slider to screen readers and UI Automation: its value is the record
 // played, and setting it jumps there
@@ -191,28 +196,36 @@ void PlaybackTimeline::paintEvent(QPaintEvent*)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
-    const QPalette pal = palette();
+    // the main window's design language (the lobby's tokens), in the
+    // application's light or dark, as the rest of the Replays window
+    const LobbyTheme::Tokens& t = LobbyTheme::appTokens();
     const bool enabled = isEnabled() && m_total > 0;
-    const QColor accent = enabled ? pal.color(QPalette::Highlight) : pal.color(QPalette::Mid);
-    QColor groove = pal.color(QPalette::Mid);
-    groove.setAlpha(110);
+    const QColor accent = enabled ? t.accent : t.faint;
 
+    // the groove: a well with a hairline round it, as the lobby's fields
     const QRectF track = trackRect();
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(groove);
-    painter.drawRoundedRect(track, kTrackHeight / 2.0, kTrackHeight / 2.0);
+    painter.setPen(QPen(t.line2, 1.0));
+    painter.setBrush(t.well);
+    painter.drawRoundedRect(track.adjusted(-0.5, -0.5, 0.5, 0.5), kTrackHeight / 2.0 + 0.5, kTrackHeight / 2.0 + 0.5);
 
     const int shown = m_dragging ? m_dragRecord : m_position;
     const double x = xForRecord(shown);
     QRectF played = track;
     played.setRight(x);
-    painter.setBrush(accent);
-    painter.drawRoundedRect(played, kTrackHeight / 2.0, kTrackHeight / 2.0);
+    if (played.width() > 0)
+    {
+        QLinearGradient fill(played.topLeft(), played.bottomLeft());
+        fill.setColorAt(0, enabled ? t.accentHi : t.faint);
+        fill.setColorAt(1, accent);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(played, kTrackHeight / 2.0, kTrackHeight / 2.0);
+    }
 
-    // bookmarks: small downward ticks above the track
-    QColor tick = pal.color(QPalette::WindowText);
-    tick.setAlpha(enabled ? 200 : 90);
-    painter.setBrush(tick);
+    // bookmarks: small downward ticks above the track, in the yellow the
+    // ROM list's favorites use
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(enabled ? t.port3 : t.faint);
     for (const Mark& mark : m_marks)
     {
         const double mx = xForRecord(mark.record);
@@ -228,20 +241,21 @@ void PlaybackTimeline::paintEvent(QPaintEvent*)
     if (m_seekTarget >= 0 && !m_dragging)
     {
         QColor ghost = accent;
-        ghost.setAlpha(120);
+        ghost.setAlpha(150);
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(ghost, 2));
         painter.drawEllipse(QPointF(xForRecord(m_seekTarget), track.center().y()), kHandleRadius - 1, kHandleRadius - 1);
     }
 
+    // the knob: a light cap ringed in the accent
     if (enabled)
     {
-        painter.setPen(QPen(pal.color(QPalette::Base), 1.5));
-        painter.setBrush(accent);
-        painter.drawEllipse(QPointF(x, track.center().y()), kHandleRadius, kHandleRadius);
+        painter.setPen(QPen(accent, 2.0));
+        painter.setBrush(t.dark ? t.ink : t.secondaryA);
+        painter.drawEllipse(QPointF(x, track.center().y()), kHandleRadius - 0.5, kHandleRadius - 0.5);
         if (hasFocus())
         {
-            painter.setPen(QPen(accent, 1));
+            painter.setPen(QPen(t.accentInk, 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawEllipse(QPointF(x, track.center().y()), kHandleRadius + 2.5, kHandleRadius + 2.5);
         }
@@ -250,9 +264,7 @@ void PlaybackTimeline::paintEvent(QPaintEvent*)
     // hover guide
     if (enabled && m_hoverX >= 0 && !m_dragging)
     {
-        QColor guide = pal.color(QPalette::WindowText);
-        guide.setAlpha(80);
-        painter.setPen(QPen(guide, 1));
+        painter.setPen(QPen(t.muted, 1));
         const double hx = std::clamp<double>(m_hoverX, track.left(), track.right());
         painter.drawLine(QPointF(hx, track.top() - 2), QPointF(hx, track.bottom() + 2));
     }

@@ -505,6 +505,26 @@ CORE_EXPORT bool CoreArePluginsReady(void)
     return true;
 }
 
+CORE_EXPORT bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin)
+{
+    if (static_cast<int>(type) < 1 ||
+        static_cast<int>(type) > 4)
+    {
+        return false;
+    }
+
+    m64p::PluginApi& api = get_plugin(type);
+    const std::string& file = l_PluginFiles[static_cast<int>(type) - 1];
+    if (!api.IsHooked() || file.empty())
+    {
+        return false;
+    }
+
+    const std::string fileName = std::filesystem::path(file).filename().string();
+    plugin = {fileName, get_plugin_name(api, fileName), type};
+    return true;
+}
+
 CORE_EXPORT bool CorePluginsHasConfig(CorePluginType type)
 {
     std::string error;

@@ -8141,4 +8141,108 @@ The save you picked comes back when it's off.</source>
             <translation>満員</translation>
         </message>
     </context>
+    <context>
+        <name>UserInterface::Widget::RomBrowserWidget</name>
+        <message>
+            <source>Favorite</source>
+            <translation>お気に入り</translation>
+        </message>
+        <message>
+            <source>Last Played</source>
+            <translation>最終プレイ</translation>
+        </message>
+        <message>
+            <source>Sort By</source>
+            <translation>並べ替え</translation>
+        </message>
+        <message>
+            <source>Favorites First</source>
+            <translation>お気に入りを先頭に</translation>
+        </message>
+        <message>
+            <source>Add to Favorites</source>
+            <translation>お気に入りに追加</translation>
+        </message>
+        <message>
+            <source>Remove from Favorites</source>
+            <translation>お気に入りから削除</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Widget::RomLibrary</name>
+        <message>
+            <source>Never</source>
+            <translation>未プレイ</translation>
+        </message>
+        <message>
+            <source>Today</source>
+            <translation>今日</translation>
+        </message>
+        <message>
+            <source>Yesterday</source>
+            <translation>昨日</translation>
+        </message>
+        <message>
+            <source>Never played</source>
+            <translation>まだプレイしていません</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::MainHeader</name>
+        <message>
+            <source>Resume</source>
+            <translation>再開</translation>
+        </message>
+        <message>
+            <source>Save state slot</source>
+            <translation>セーブステートのスロット</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>Load</source>
+            <translation>読み込み</translation>
+        </message>
+        <message>
+            <source>Search games</source>
+            <translation>ゲームを検索</translation>
+        </message>
+        <message>
+            <source>Slot %1</source>
+            <translation>スロット%1</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::MainWindow</name>
+        <message>
+            <source>%1 of %2 games</source>
+            <translation>%2本中%1本</translation>
+        </message>
+        <message>
+            <source>1 game</source>
+            <translation>1本</translation>
+        </message>
+        <message>
+            <source>%1 games</source>
+            <translation>%1本</translation>
+        </message>
+        <message>
+            <source>Graphics plugin: %1</source>
+            <translation>グラフィックスプラグイン: %1</translation>
+        </message>
+        <message>
+            <source>Input plugin: %1</source>
+            <translation>入力プラグイン: %1</translation>
+        </message>
+        <message>
+            <source>Audio plugin: %1</source>
+            <translation>オーディオプラグイン: %1</translation>
+        </message>
+        <message>
+            <source>RSP plugin: %1</source>
+            <translation>RSPプラグイン: %1</translation>
+        </message>
+    </context>
 </TS>

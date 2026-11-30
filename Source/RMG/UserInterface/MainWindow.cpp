@@ -34,6 +34,8 @@
 #endif // NETPLAY
 #include <RMG-Core/Volume.hpp>
 #include "UserInterface/EventFilter.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 #include "Utilities/QtKeyToSdl3Key.hpp"
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
@@ -71,6 +73,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QUrl>
+#include <QLayout>
 #include <QRegularExpression>
 #include <QScreen>
 
@@ -2133,12 +2136,186 @@ void MainWindow::configureUI(QApplication* app, bool showUI)
     this->ui_Widgets->addWidget(this->ui_Widget_Dummy);
     this->ui_Widgets->setCurrentWidget(this->ui_Widget_RomBrowser);
 
+    // a viewer window keeps its own plain toolbar (MainWindowStreamViewer)
+    if (!this->isStreamViewer())
+    {
+        this->configureChrome();
+    }
+
     this->setFocusPolicy(Qt::FocusPolicy::StrongFocus);
     this->installEventFilter(this->ui_EventFilter);
     this->ui_Widget_Dummy->installEventFilter(this->ui_EventFilter);
 
     this->ui_WindowTitle = this->getWindowTitle();
     this->setWindowTitle(this->ui_WindowTitle);
+}
+
+void MainWindow::configureChrome(void)
+{
+    // The header band takes the toolbar's place. It stays a QToolBar, so
+    // View > Toolbar and the game window's size sums keep working; it can
+    // sit at the top or the bottom, not down a side.
+    this->toolBar->clear();
+    this->toolBar->setMovable(false);
+    this->toolBar->setFloatable(false);
+    this->toolBar->setAllowedAreas(Qt::TopToolBarArea | Qt::BottomToolBarArea);
+    this->toolBar->setStyleSheet(MainToolBarStyleSheet());
+    this->toolBar->layout()->setContentsMargins(0, 0, 0, 0);
+    this->toolBar->layout()->setSpacing(0);
+    const Qt::ToolBarArea area = this->toolBarArea(this->toolBar);
+    if (area != Qt::TopToolBarArea && area != Qt::BottomToolBarArea)
+    {
+        this->removeToolBar(this->toolBar);
+        this->addToolBar(Qt::TopToolBarArea, this->toolBar);
+        this->toolBar->setVisible(this->ui_ShowToolbar);
+    }
+
+    // System > Reset's title, without its mnemonic
+    QString resetLabel = this->menuReset->title();
+    resetLabel.remove(QRegularExpression(QStringLiteral("\\(&.\\)")));
+    resetLabel.remove(QLatin1Char('&'));
+
+    MainHeader::Actions actions;
+    actions.startRom = this->action_System_StartRom;
+    actions.shutdown = this->action_System_Shutdown;
+    actions.netplay = this->action_Netplay_Start;
+    actions.replays = this->action_Netplay_Replays;
+    actions.pause = this->action_System_Pause;
+    actions.reset = this->action_System_SoftReset;
+    actions.screenshot = this->action_System_Screenshot;
+    actions.saveState = this->action_System_SaveState;
+    actions.loadState = this->action_System_LoadState;
+    actions.fullscreen = this->action_View_Fullscreen;
+    actions.input = this->action_Toolbar_Input;
+    actions.plugins = this->action_Settings_Plugins;
+    actions.settings = this->action_Settings_Settings;
+    actions.saveSlotMenu = this->menuCurrent_Save_State;
+    actions.resetLabel = resetLabel.trimmed();
+#ifdef NETPLAY
+    actions.showNetplay = true;
+#endif // NETPLAY
+
+    this->ui_MainHeader = new MainHeader(actions, this->toolBar);
+    this->toolBar->addWidget(this->ui_MainHeader);
+
+    // the header's search and the bar under the list filter the same way
+    connect(this->ui_MainHeader, &MainHeader::SearchTextChanged,
+            this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SetSearchText);
+    connect(this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SearchTextChanged,
+            this->ui_MainHeader, &MainHeader::SetSearchText);
+    // collapsed to its icon, the search opens the bar under the list
+    connect(this->ui_MainHeader, &MainHeader::SearchRequested, this, [this]()
+    {
+        if (!this->ui_Widget_RomBrowser->IsSearchBarVisible())
+        {
+            this->ui_Widget_RomBrowser->SetToggleSearch();
+        }
+    });
+
+    // the status bar: how many games, the messages, then the plugins
+    this->ui_StatusBar_GameCount = new QLabel(this);
+    this->ui_StatusBar_GameCount->setObjectName("GameCount");
+    this->ui_StatusBar_GameCount->hide();
+    this->statusBar()->insertWidget(0, this->ui_StatusBar_GameCount);
+    connect(this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::GameCountChanged, this,
+            [this](int shown, int total)
+    {
+        QString text;
+        if (total <= 0)
+        {
+            text.clear();
+        }
+        else if (shown != total)
+        {
+            text = tr("%1 of %2 games").arg(shown).arg(total);
+        }
+        else
+        {
+            text = total == 1 ? tr("1 game") : tr("%1 games").arg(total);
+        }
+        this->ui_StatusBar_GameCount->setText(text);
+        this->ui_StatusBar_GameCount->setVisible(!text.isEmpty() &&
+            this->ui_Widgets->currentWidget() == this->ui_Widget_RomBrowser);
+    });
+
+    this->ui_PluginLinks = new PluginLinks(this->action_Settings_Graphics, this->action_Settings_Input,
+                                           this->action_Settings_Audio, this->action_Settings_Rsp, this);
+    this->statusBar()->addPermanentWidget(this->ui_PluginLinks);
+
+    // View > Sort By, after the list and grid choices
+    const QList<QAction*> viewActions = this->menuView->actions();
+    const qsizetype gridIndex = viewActions.indexOf(this->action_View_GameGrid);
+    QAction* before = gridIndex >= 0 && gridIndex + 1 < viewActions.size() ? viewActions.at(gridIndex + 1) : nullptr;
+    this->menuView->insertMenu(before, this->ui_Widget_RomBrowser->GetSortMenu());
+
+    this->applyChromeStyle();
+}
+
+void MainWindow::applyChromeStyle(void)
+{
+    if (this->ui_MainHeader == nullptr)
+    {
+        return;
+    }
+
+    // the window hears of a palette change for sure; its children may not
+    const int dark = Dialog::LobbyTheme::appIsDark() ? 1 : 0;
+    if (dark != this->ui_ChromeStyledDark)
+    {
+        this->ui_ChromeStyledDark = dark;
+        this->statusBar()->setStyleSheet(MainStatusBarStyleSheet());
+    }
+    this->ui_MainHeader->RefreshTheme();
+    this->ui_PluginLinks->update();
+    this->ui_Widget_RomBrowser->RefreshTheme();
+}
+
+void MainWindow::updatePluginLinks(bool inEmulation)
+{
+    // a running game can load other plugins for itself (per game settings,
+    // netplay); the links name what's configured
+    if (this->ui_PluginLinks == nullptr || inEmulation)
+    {
+        return;
+    }
+
+    const struct
+    {
+        PluginLinks::Plugin link;
+        CorePluginType type;
+        QString toolTip;
+    } plugins[] =
+    {
+        { PluginLinks::Graphics, CorePluginType::Gfx,   tr("Graphics plugin: %1") },
+        { PluginLinks::Input,    CorePluginType::Input, tr("Input plugin: %1") },
+        { PluginLinks::Audio,    CorePluginType::Audio, tr("Audio plugin: %1") },
+        { PluginLinks::Rsp,      CorePluginType::Rsp,   tr("RSP plugin: %1") },
+    };
+
+    for (const auto& plugin : plugins)
+    {
+        CorePlugin current;
+        if (!CorePluginsGetCurrent(plugin.type, current))
+        {
+            this->ui_PluginLinks->SetPlugin(plugin.link, QString(), QString());
+            continue;
+        }
+
+        const QString name = PluginShortName(QString::fromStdString(current.File), static_cast<int>(plugin.type));
+        this->ui_PluginLinks->SetPlugin(plugin.link, name, plugin.toolTip.arg(QString::fromStdString(current.Name)));
+    }
+}
+
+void MainWindow::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+
+    // the application's light or dark can change while it runs
+    if (event->type() == QEvent::PaletteChange ||
+        event->type() == QEvent::ApplicationPaletteChange)
+    {
+        this->applyChromeStyle();
+    }
 }
 
 void MainWindow::configureTheme(QApplication* app)
@@ -2290,6 +2467,8 @@ void MainWindow::reapplyTheme(void)
         widget->style()->polish(widget);
         widget->update();
     }
+
+    this->applyChromeStyle();
 }
 
 QString MainWindow::getWindowTitle(void)
@@ -2437,6 +2616,12 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
     if (!this->ui_NoSwitchToRomBrowser)
     {
         this->updateActions(inEmulation, isPaused);
+    }
+
+    if (this->ui_MainHeader != nullptr)
+    {
+        this->ui_MainHeader->SetPlaying(inEmulation);
+        this->ui_StatusBar_GameCount->setVisible(!inEmulation && !this->ui_StatusBar_GameCount->text().isEmpty());
     }
 
     if (inEmulation)
@@ -2775,6 +2960,18 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         this->ui_ShowStatusbar = CoreSettingsGetBoolValue(SettingsID::GUI_StatusBar);
     }
 
+    // Last played counts this PC's own games, offline or online (lobby
+    // matches, peer to peer, Kaillera); watching a replay or a live replay
+    // isn't playing it. (Set here, after any previous game has ended.)
+    this->ui_PlayHistoryMd5.clear();
+    this->ui_PlayHistoryPending = !this->isStreamViewer();
+#ifdef NETPLAY
+    if (this->ui_SpectateActive || CoreIsKailleraPlaybackMode())
+    {
+        this->ui_PlayHistoryPending = false;
+    }
+#endif // NETPLAY
+
     this->emulationThread->SetRomFile(cartRom);
     this->emulationThread->SetDiskFile(diskRom);
     this->emulationThread->start();
@@ -2968,6 +3165,14 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_ToggleMuteVolume));
     this->action_Audio_ToggleVolumeMute->setShortcut(QKeySequence(keyBinding));
     this->action_Audio_ToggleVolumeMute->setEnabled(inEmulation);
+
+    // like the list and grid choices, sorting is for the ROM browser
+    this->ui_Widget_RomBrowser->GetSortMenu()->menuAction()->setEnabled(!inEmulation);
+    if (this->ui_MainHeader != nullptr)
+    {
+        this->ui_MainHeader->SetSaveSlot(currentSlot);
+    }
+    this->updatePluginLinks(inEmulation);
 }
 
 void MainWindow::updateSaveStateSlotActions(bool inEmulation, bool isPaused)
@@ -4947,6 +5152,13 @@ void MainWindow::on_Action_View_Log(void)
 
 void MainWindow::on_Action_View_Search(void)
 {
+    // the header's search field when it shows, else the bar under the list
+    if (this->ui_MainHeader != nullptr && this->toolBar->isVisible() &&
+        this->ui_MainHeader->FocusSearch())
+    {
+        return;
+    }
+
     this->ui_Widget_RomBrowser->SetToggleSearch();
 }
 
@@ -6128,6 +6340,14 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
     this->updateControllerConnectionNotice();
     this->ui_FocusPausedEmulation = false;
 
+    // a game that ran was last played when it ended (the next launch sets
+    // ui_PlayHistoryPending afresh, so a late signal can't undo it)
+    if (!this->ui_PlayHistoryMd5.isEmpty())
+    {
+        Widget::RomLibrary::Instance()->MarkPlayed(this->ui_PlayHistoryMd5);
+        this->ui_PlayHistoryMd5.clear();
+    }
+
 #ifdef _WIN32
     this->restoreDisplayMode();
 #endif
@@ -6792,6 +7012,19 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             else if (value == (int)CoreEmulationState::Running)
             {
                 OnScreenDisplayResume();
+
+                // the game is running: it was played now (the ROM it
+                // opened, identified before any netplay game options patch it)
+                if (this->ui_PlayHistoryPending)
+                {
+                    this->ui_PlayHistoryPending = false;
+                    CoreRomSettings romSettings;
+                    if (CoreGetCurrentRomSettings(romSettings) && !romSettings.MD5.empty())
+                    {
+                        this->ui_PlayHistoryMd5 = QString::fromStdString(romSettings.MD5);
+                        Widget::RomLibrary::Instance()->MarkPlayed(this->ui_PlayHistoryMd5);
+                    }
+                }
 #ifdef NETPLAY
                 // The audio plugin is up now: a viewer window that opened
                 // muted mutes it, and the lobby hears how a stream sounds.
@@ -6835,6 +7068,10 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
 
             // update UI
             this->ui_SlotActions[value]->setChecked(true);
+            if (this->ui_MainHeader != nullptr)
+            {
+                this->ui_MainHeader->SetSaveSlot(value);
+            }
         } break;
         case CoreStateCallbackType::SpeedFactor:
         {

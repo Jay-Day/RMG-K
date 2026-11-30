@@ -27,6 +27,9 @@
 
 #include "n02_client.h"
 
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
+
 #include <QApplication>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -60,6 +63,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QScrollBar>
+#include <QStyledItemDelegate>
 
 #include <algorithm>
 #include <climits>
@@ -75,6 +79,9 @@ static constexpr int kPlaybackSpeeds[] = {25, 50, 75, 100, 150, 200, 300, 400};
 static constexpr int kPlaybackJumpRecords = 600;
 static constexpr int kBookmarkLabelMaxLength = 60;
 
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
+using UserInterface::Dialog::LobbyButton;
+
 static constexpr const char* kManagedFfmpegPackageName = "ffmpeg-8.1-essentials_build";
 static constexpr const char* kManagedFfmpegArchiveName = "ffmpeg-8.1-essentials_build.7z";
 static constexpr const char* kManagedFfmpegUrl =
@@ -87,182 +94,203 @@ static QString getKailleraRecordsDirectory()
     return QString::fromStdString(CoreGetKailleraRecordsDirectory());
 }
 
-static QString currentThemeName()
+// The Replays window is drawn in the main window's design language: the
+// lobby's tokens, fonts and buttons, in the application's light or dark
+// (not the lobby's own theme choice, which is the lobby's alone).
+static const LobbyTheme::Tokens& playbackTokens()
 {
-    return QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
+    return LobbyTheme::appTokens();
 }
 
-static bool useModernPlaybackUi()
-{
-    return currentThemeName() == "Modern";
-}
+static constexpr int kPlaybackRowHeight = 36;
+static constexpr int kPlaybackHeaderHeight = 30;
+// a medium lobby button's face: its 34 px less the 3 px lip under it
+static constexpr int kPlaybackFaceHeight = 31;
 
-static QColor blendColors(const QColor& from, const QColor& to, qreal amount)
-{
-    const qreal clampedAmount = std::clamp(amount, 0.0, 1.0);
-    const qreal inverseAmount = 1.0 - clampedAmount;
-
-    return QColor::fromRgbF(from.redF() * inverseAmount + to.redF() * clampedAmount,
-                            from.greenF() * inverseAmount + to.greenF() * clampedAmount,
-                            from.blueF() * inverseAmount + to.blueF() * clampedAmount,
-                            from.alphaF() * inverseAmount + to.alphaF() * clampedAmount);
-}
-
-static QString cssColor(const QColor& color)
-{
-    return color.name(QColor::HexArgb);
-}
-
-static QIcon themedPlaybackIcon(const QString& iconName)
-{
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    return QIcon(QString(":/icons/%1/svg/%2.svg")
-        .arg(darkTheme ? "white" : "black", iconName));
-}
-
+// Everything that isn't painted by hand: the window, the recordings card and
+// its header, the speed box, scroll bars, menus, and the plain push buttons of
+// the export windows, which get the lobby's raised look from a bottom border.
 static QString buildPlaybackStyleSheet()
 {
-    if (!useModernPlaybackUi())
+    const LobbyTheme::Tokens& t = playbackTokens();
+    const QString icons = t.dark ? QStringLiteral(":/icons/white/svg/") : QStringLiteral(":/icons/black/svg/");
+
+    // QString::arg tops out at 9 arguments per call, so the sheet is
+    // assembled from named replacements, as the lobby's is.
+    QString qss = QStringLiteral(R"(
+        QDialog { background-color: @bg; }
+        QWidget { color: @ink; }
+        QToolTip { background-color: @panel2; color: @ink; border: 1px solid @line2; padding: 3px 6px; }
+        QMenu { background-color: @panel2; border: 1px solid @line2; padding: 4px 0; }
+        QMenu::item { padding: 6px 22px; color: @ink2; background: transparent; }
+        QMenu::item:selected { background-color: @raise; color: @ink; }
+
+        QLabel#KailleraPaneMeta { color: @muted; }
+        QLabel#PlaybackCaption { color: @heading; }
+
+        QFrame#KailleraPaneGameList { background-color: @panel; border: 1px solid @line; border-radius: 10px; }
+        QTableWidget#KailleraSurface {
+            background: transparent; border: none; outline: 0; gridline-color: transparent; color: @ink;
+            selection-background-color: transparent; selection-color: @ink;
+        }
+        QTableWidget#KailleraSurface QHeaderView { background: transparent; border: none; }
+        /* 2px of the height on top: the display font's capitals sit high in their line. */
+        QTableWidget#KailleraSurface QHeaderView::section {
+            background-color: @panel2; color: @muted; border: none; border-bottom: 1px solid @line;
+            padding: 2px 16px 0 8px;
+        }
+        QTableWidget#KailleraSurface QHeaderView::section:first { border-top-left-radius: 9px; }
+        QTableWidget#KailleraSurface QHeaderView::section:last { border-top-right-radius: 9px; }
+        QTableWidget#KailleraSurface QHeaderView::section:hover { color: @ink2; }
+        QTableWidget#KailleraSurface QHeaderView::down-arrow {
+            image: url(@iconsarrow-down-s-line.svg); width: 12px; height: 12px;
+            subcontrol-origin: padding; subcontrol-position: center right; right: 2px;
+        }
+        QTableWidget#KailleraSurface QHeaderView::up-arrow {
+            image: url(@iconsarrow-up-s-line.svg); width: 12px; height: 12px;
+            subcontrol-origin: padding; subcontrol-position: center right; right: 2px;
+        }
+
+        QScrollArea { background: transparent; border: none; }
+        QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 1px; }
+        QScrollBar:horizontal { background: transparent; height: 10px; margin: 1px 2px; }
+        QScrollBar::handle:vertical { background: @line2; border-radius: 4px; min-height: 24px; }
+        QScrollBar::handle:horizontal { background: @line2; border-radius: 4px; min-width: 24px; }
+        QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+        QComboBox {
+            background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 7px;
+            padding: 2px 6px 2px 9px;
+        }
+        QComboBox:hover { border-color: @muted; }
+        QComboBox:focus { border-color: @accent; }
+        QComboBox:disabled { color: @faint; }
+        QComboBox::drop-down { border: none; width: 18px; }
+        QComboBox::down-arrow { image: url(@iconsarrow-down-s-line.svg); width: 12px; height: 12px; }
+        QComboBox QAbstractItemView {
+            background-color: @panel2; color: @ink; border: 1px solid @line2; outline: 0; padding: 2px 0;
+            selection-background-color: @accentTint; selection-color: @ink;
+        }
+        QComboBox QAbstractItemView::item { padding: 3px 9px; min-height: 18px; }
+        QComboBox QAbstractItemView::item:selected { background-color: @accentTint; color: @ink; }
+
+        QLineEdit {
+            background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 7px;
+            padding: 4px 8px; selection-background-color: @accent; selection-color: #ffffff;
+        }
+        QLineEdit:focus { border-color: @accent; }
+
+        QPushButton#KailleraPrimaryButton, QPushButton#KailleraSecondaryButton {
+            border-radius: 8px; min-height: 22px; padding: 3px 14px 2px 14px; font-weight: 700;
+        }
+        QPushButton#KailleraPrimaryButton {
+            color: #ffffff; border: 1px solid @accentLo; border-bottom: 3px solid @accentLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @accentHi, stop:1 @accent);
+        }
+        QPushButton#KailleraPrimaryButton:hover { background: @accentHi; }
+        QPushButton#KailleraSecondaryButton {
+            color: @ink; border: 1px solid @line2; border-bottom: 3px solid @secondaryLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @secondaryA, stop:1 @secondaryB);
+        }
+        QPushButton#KailleraSecondaryButton:hover { background: @secondaryA; }
+        /* pressed: the face sinks into its lip */
+        QPushButton#KailleraPrimaryButton:pressed, QPushButton#KailleraSecondaryButton:pressed {
+            border-bottom-width: 1px; padding-top: 5px; padding-bottom: 2px;
+        }
+        QPushButton#KailleraPrimaryButton:disabled, QPushButton#KailleraSecondaryButton:disabled {
+            color: @faint; background: @panel2; border: 1px solid @line; border-bottom: 3px solid @line;
+        }
+        QMessageBox QPushButton, QInputDialog QPushButton {
+            min-height: 24px; min-width: 64px; padding: 2px 12px; border-radius: 7px;
+            border: 1px solid @line2; background-color: @secondaryB; color: @ink;
+        }
+        QMessageBox QPushButton:hover, QInputDialog QPushButton:hover { background-color: @raise; }
+        QMessageBox QPushButton:default, QInputDialog QPushButton:default { border-color: @accent; }
+
+        QProgressBar#KailleraPlaybackExportBar {
+            border: 1px solid @line2; border-radius: 7px; min-height: 18px; background-color: @well;
+            color: @ink; text-align: center;
+        }
+        QProgressBar#KailleraPlaybackExportBar::chunk { border-radius: 6px; background-color: @accent; }
+    )");
+
+    const std::pair<const char*, QColor> colors[] = {
+        // Longest names first, so @panel2 isn't half-replaced by @panel.
+        {"@secondaryLip", t.secondaryLip}, {"@secondaryA", t.secondaryA}, {"@secondaryB", t.secondaryB},
+        {"@accentTint", t.accentTint}, {"@accentLip", t.accentLip}, {"@accentHi", t.accentHi},
+        {"@accentLo", t.accentLo}, {"@accent", t.accent},
+        // small display-font captions, as the lobby's: light uses full ink
+        {"@heading", t.dark ? t.ink2 : t.ink},
+        {"@panel2", t.panel2}, {"@panel", t.panel}, {"@raise", t.raise},
+        {"@line2", t.line2}, {"@line", t.line}, {"@well", t.well},
+        {"@ink2", t.ink2}, {"@ink", t.ink}, {"@muted", t.muted}, {"@faint", t.faint}, {"@bg", t.bg},
+    };
+    qss.replace(QStringLiteral("@icons"), icons);
+    for (const auto& [name, color] : colors)
     {
-        return {};
+        qss.replace(QLatin1String(name), LobbyTheme::css(color));
     }
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor shellColor = blendColors(windowColor, appPalette.base().color(), 0.74);
-    const bool darkTheme = windowColor.value() < 128;
-    const QString borderColor = darkTheme
-        ? cssColor(blendColors(windowColor, QColor(Qt::white), 0.20))
-        : "palette(mid)";
-
-    QString style = QString(
-        "QDialog#KailleraPlaybackDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QWidget#KailleraPaneGameList {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 10px;"
-        "  background-color: %1;"
-        "}"
-        "QTableWidget#KailleraSurface {"
-        "  border: none;"
-        "  background: transparent;"
-        "  gridline-color: transparent;"
-        "  alternate-background-color: palette(alternate-base);"
-        "  selection-background-color: transparent;"
-        "  selection-color: palette(text);"
-        "}"
-        "QTableWidget#KailleraSurface::item:selected {"
-        "  background: transparent;"
-        "  color: palette(text);"
-        "}"
-        "QHeaderView::section {"
-        "  background-color: palette(window);"
-        "  border: none;"
-        "  border-bottom: 1px solid palette(mid);"
-        "  border-left: 1px solid palette(mid);"
-        "  padding: 6px 8px;"
-        "  font-weight: 600;"
-        "}"
-        "QHeaderView::section:first {"
-        "  border-left: none;"
-        "}"
-        "QTableWidget#KailleraSurface[playbackList=\"true\"] QHeaderView::section:first {"
-        "  border-top-left-radius: 9px;"
-        "}"
-        "QTableWidget#KailleraSurface[playbackList=\"true\"] QHeaderView::section:last {"
-        "  border-top-right-radius: 9px;"
-        "}"
-        "QLabel#KailleraPaneMeta {"
-        "  color: palette(mid);"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraPrimaryButton {"
-        "  border: 1px solid #0066b4;"
-        "  border-radius: 7px;"
-        "  min-height: 26px;"
-        "  padding: 4px 12px;"
-        "  font-weight: 700;"
-        "  color: white;"
-        "  background-color: #0078D7;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:hover {"
-        "  background-color: #1c88dc;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:pressed {"
-        "  border-color: #004f8b;"
-        "  background-color: #005a9e;"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:disabled {"
-        "  border: 1px solid palette(mid);"
-        "  color: palette(mid);"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraSecondaryButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 26px;"
-        "  padding: 4px 12px;"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraSecondaryButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraSecondaryButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QPushButton#KailleraSecondaryButton:disabled {"
-        "  color: palette(mid);"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-width: 28px;"
-        "  max-width: 28px;"
-        "  min-height: 28px;"
-        "  max-height: 28px;"
-        "  padding: 0px;"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 1px;"
-        "}"
-        "QProgressDialog#KailleraPlaybackExportDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QLabel#KailleraPlaybackProgressLabel {"
-        "  color: palette(text);"
-        "}"
-        "QProgressBar#KailleraPlaybackExportBar {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 20px;"
-        "  background-color: palette(base);"
-        "  text-align: center;"
-        "}"
-        "QProgressBar#KailleraPlaybackExportBar::chunk {"
-        "  border-radius: 6px;"
-        "  background-color: #0078D7;"
-        "}").arg(cssColor(shellColor));
-
-    if (darkTheme)
-    {
-        style.replace("palette(mid)", borderColor);
-    }
-
-    return style;
+    return qss;
 }
+
+// The recordings list, drawn as the main window's ROM list is: rules between
+// rows, the accent's tint on the selection, the players and the game in ink
+// and the rest quieter.
+class PlaybackListDelegate final : public QStyledItemDelegate
+{
+  public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const LobbyTheme::Tokens& t = playbackTokens();
+        const QRect rect = option.rect;
+        painter->save();
+        if (option.state & QStyle::State_Selected)
+        {
+            painter->fillRect(rect, t.accentTint);
+        }
+        else if (option.state & QStyle::State_MouseOver)
+        {
+            painter->fillRect(rect, t.tint);
+        }
+        painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), t.line);
+
+        QFont font = option.font;
+        font.setPixelSize(13);
+        QColor color = t.ink2;
+        switch (index.column())
+        {
+            case 1: // players
+                font.setWeight(QFont::DemiBold);
+                color = t.ink;
+                break;
+            case 2: // game
+                color = t.ink;
+                break;
+            case 5: // file name
+                font.setPixelSize(12);
+                color = t.muted;
+                break;
+            default:
+                break;
+        }
+        const QRect area = rect.adjusted(8, 0, -8, -1);
+        painter->setFont(font);
+        painter->setPen(color);
+        painter->drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetrics(font).elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, area.width()));
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(kPlaybackRowHeight);
+        return size;
+    }
+};
 
 // running or paused (CoreIsEmulationRunning() is false while paused)
 static bool emulationAlive()
@@ -282,6 +310,8 @@ static int selectedPlaybackRow(const QTableWidget* table)
     return ranges.isEmpty() ? table->currentRow() : ranges.first().topRow();
 }
 
+// A plain push button of the export windows, styled by the sheet's
+// KailleraPrimaryButton and KailleraSecondaryButton rules.
 static void configurePlaybackButton(QPushButton* button, const QString& objectName)
 {
     if (button == nullptr)
@@ -291,17 +321,45 @@ static void configurePlaybackButton(QPushButton* button, const QString& objectNa
 
     button->setAutoDefault(false);
     button->setDefault(false);
-
-    if (useModernPlaybackUi())
-    {
-        button->setObjectName(objectName);
-        button->setCursor(Qt::PointingHandCursor);
-    }
+    button->setObjectName(objectName);
+    button->setCursor(Qt::PointingHandCursor);
 }
 
+// A button of the Replays window itself: the lobby's raised button, in the
+// application's light or dark, its label centered on its icon.
+static LobbyButton* makePlaybackButton(const QString& text, LobbyButton::Kind kind, const QString& iconName,
+                                       QWidget* parent, LobbyButton::Size size = LobbyButton::Size::Medium)
+{
+    auto* button = new LobbyButton(text, kind, parent);
+    button->setAppChrome(true);
+    button->setButtonSize(size);
+    if (!iconName.isEmpty())
+    {
+        button->setIconName(iconName);
+    }
+    return button;
+}
+
+// A small display-font caption ("SPEED", "JUMP TO"), as the lobby labels its
+// fields: as tall as the buttons beside it, its capitals on their faces'
+// middle (above the lip).
+static QLabel* makePlaybackCaption(const QString& text, int buttonHeight, int lip, QWidget* parent)
+{
+    auto* label = new QLabel(text.toUpper(), parent);
+    label->setObjectName("PlaybackCaption");
+    const QFont font = LobbyTheme::pixelFont(11, 0.8);
+    label->setFont(font);
+    label->setFixedHeight(buttonHeight);
+    // the display font's capitals sit high in its line box: room on top moves
+    // the centered line down by half of it
+    label->setContentsMargins(0, static_cast<int>(std::lround(2 * LobbyTheme::pixelTextDrop(font))), 0, lip);
+    return label;
+}
+
+// The combo box's list as a plain list view, so the sheet's item rules apply.
 static void configurePlaybackComboPopup(QComboBox* combo)
 {
-    if (combo == nullptr || !useModernPlaybackUi())
+    if (combo == nullptr)
     {
         return;
     }
@@ -310,35 +368,6 @@ static void configurePlaybackComboPopup(QComboBox* combo)
     popupView->setUniformItemSizes(true);
     popupView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     popupView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor baseColor = appPalette.base().color();
-    const bool darkTheme = windowColor.value() < 128;
-    const QColor popupColor = darkTheme
-        ? baseColor.darker(106)
-        : baseColor.darker(108);
-    const QColor borderColor = darkTheme
-        ? windowColor.lighter(142)
-        : windowColor.darker(132);
-
-    popupView->setStyleSheet(QString(
-        "QListView {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  outline: none;"
-        "  padding: 2px 0px;"
-        "}"
-        "QListView::item {"
-        "  padding: 2px 8px;"
-        "  min-height: 18px;"
-        "  margin: 0px;"
-        "}"
-        "QListView::item:selected {"
-        "  background-color: palette(highlight);"
-        "  color: palette(highlighted-text);"
-        "}").arg(popupColor.name(QColor::HexRgb), borderColor.name(QColor::HexRgb)));
-
     combo->setView(popupView);
 }
 
@@ -512,72 +541,61 @@ void KailleraPlaybackDialog::setupUI()
     setMinimumSize(520, 400);
     resize(780, 520);
     setObjectName("KailleraPlaybackDialog");
-
-    const bool modern = useModernPlaybackUi();
-    if (modern)
-    {
-        setStyleSheet(buildPlaybackStyleSheet());
-    }
-    else
-    {
-        setStyleSheet("QTableWidget::item:selected { background-color: rgba(0, 120, 215, 0.45); color: white; }");
-    }
+    applyPlaybackTheme();
 
     auto* mainLayout = new QVBoxLayout(this);
-    if (modern)
-    {
-        mainLayout->setContentsMargins(12, 12, 12, 12);
-        mainLayout->setSpacing(10);
-    }
+    mainLayout->setContentsMargins(14, 14, 14, 14);
+    mainLayout->setSpacing(10);
 
-    QWidget* tablePane = nullptr;
-    QVBoxLayout* tablePaneLayout = nullptr;
-    QWidget* tableParent = this;
-    if (modern)
-    {
-        tablePane = new QWidget(this);
-        tablePane->setObjectName("KailleraPaneGameList");
-        tablePaneLayout = new QVBoxLayout(tablePane);
-        tablePaneLayout->setContentsMargins(1, 1, 1, 1);
-        tablePaneLayout->setSpacing(0);
-        tableParent = tablePane;
-    }
+    // The recordings, on a card as the lobby's lists are
+    auto* tablePane = new QFrame(this);
+    tablePane->setObjectName("KailleraPaneGameList");
+    auto* tablePaneLayout = new QVBoxLayout(tablePane);
+    tablePaneLayout->setContentsMargins(1, 1, 1, 1);
+    tablePaneLayout->setSpacing(0);
 
     // Recordings table
-    m_playbackTable = new QTableWidget(0, 6, tableParent);
-    if (modern)
+    m_playbackTable = new QTableWidget(0, 6, tablePane);
+    m_playbackTable->setObjectName("KailleraSurface");
+    m_playbackTable->setProperty("playbackList", true);
+    // the column names in the display font's capitals, as the ROM list has them
+    QStringList headerLabels;
+    for (const QString& label : {tr("Date"), tr("Players"), tr("Game"), tr("Duration"), tr("Size"), tr("Filename")})
     {
-        m_playbackTable->setObjectName("KailleraSurface");
-        m_playbackTable->setProperty("playbackList", true);
-        m_playbackTable->setAlternatingRowColors(true);
+        headerLabels << label.toUpper();
     }
-    m_playbackTable->setHorizontalHeaderLabels({tr("Date"), tr("Players"), tr("Game"), tr("Duration"), tr("Size"), tr("Filename")});
+    m_playbackTable->setHorizontalHeaderLabels(headerLabels);
     m_playbackTable->horizontalHeader()->setStretchLastSection(true);
+    m_playbackTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_playbackTable->horizontalHeader()->setFixedHeight(kPlaybackHeaderHeight);
+    m_playbackTable->horizontalHeader()->setFont(LobbyTheme::pixelFont(11, 1.0));
+    m_playbackTable->horizontalHeader()->setHighlightSections(false);
     m_playbackTable->verticalHeader()->setVisible(false);
+    m_playbackTable->verticalHeader()->setDefaultSectionSize(kPlaybackRowHeight);
     m_playbackTable->setShowGrid(false);
+    m_playbackTable->setWordWrap(false);
     m_playbackTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_playbackTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_playbackTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_playbackTable->setSortingEnabled(true);
     m_playbackTable->horizontalHeader()->setMinimumSectionSize(16);
-    m_playbackTable->setColumnWidth(0, 100);
+    // wide enough for the capitals of the column names
+    m_playbackTable->setColumnWidth(0, 112);
     m_playbackTable->setColumnWidth(1, 160);
-    m_playbackTable->setColumnWidth(2, 140);
-    m_playbackTable->setColumnWidth(3, 72);
-    m_playbackTable->setColumnWidth(4, 60);
+    m_playbackTable->setColumnWidth(2, 150);
+    m_playbackTable->setColumnWidth(3, 92);
+    m_playbackTable->setColumnWidth(4, 72);
     applyNoAccentStyle(m_playbackTable);
+    // the rows drawn by hand, in place of the plain no-accent delegate
+    QAbstractItemDelegate* plainDelegate = m_playbackTable->itemDelegate();
+    m_playbackTable->setItemDelegate(new PlaybackListDelegate(m_playbackTable));
+    delete plainDelegate;
+    m_playbackTable->setMouseTracking(true);
     installHeaderDoubleClickSortToggle(m_playbackTable);
     connect(m_playbackTable, &QTableWidget::cellDoubleClicked, this, &KailleraPlaybackDialog::onPlaybackDoubleClicked);
     connect(m_playbackTable, &QTableWidget::itemSelectionChanged, this, &KailleraPlaybackDialog::onPlaybackSelectionChanged);
-    if (tablePaneLayout != nullptr)
-    {
-        tablePaneLayout->addWidget(m_playbackTable);
-        mainLayout->addWidget(tablePane, 1);
-    }
-    else
-    {
-        mainLayout->addWidget(m_playbackTable, 1);
-    }
+    tablePaneLayout->addWidget(m_playbackTable);
+    mainLayout->addWidget(tablePane, 1);
 
     // The selected or playing recording's timeline: click or drag to jump
     m_timeline = new PlaybackTimeline(this);
@@ -589,30 +607,32 @@ void KailleraPlaybackDialog::setupUI()
     });
     mainLayout->addWidget(m_timeline);
 
-    // Playback controls
+    // Playback controls: the lobby's buttons, each with its icon
     auto* btnLayout = new QHBoxLayout();
-    if (modern)
-    {
-        btnLayout->setSpacing(8);
-    }
-    m_btnPlay = new QPushButton(tr("Play"), this);
-    m_btnPause = new QPushButton(tr("Pause"), this);
-    m_btnBack = new QPushButton(tr("« 10s"), this);
-    m_btnForward = new QPushButton(tr("10s »"), this);
-    m_btnStepForward = new QPushButton(tr("Step"), this);
-    m_btnStop = new QPushButton(tr("Stop"), this);
-    m_btnAddBookmark = new QPushButton(tr("Add Bookmark"), this);
-    m_btnPBDelete = new QPushButton(tr("Delete"), this);
-    m_btnPBRefresh = new QPushButton(tr("Refresh"), this);
-    m_btnExport = new QPushButton(tr("Export MP4"), this);
-    m_btnOpenFolder = new QPushButton(tr("Open Folder"), this);
+    btnLayout->setSpacing(8);
+    m_btnPlay = makePlaybackButton(tr("Play"), LobbyButton::Kind::Primary, QStringLiteral("header-play"), this);
+    m_btnPause = makePlaybackButton(tr("Pause"), LobbyButton::Kind::Secondary, QStringLiteral("header-pause"), this);
+    m_btnBack = makePlaybackButton(tr("« 10s"), LobbyButton::Kind::Secondary, QString(), this);
+    m_btnForward = makePlaybackButton(tr("10s »"), LobbyButton::Kind::Secondary, QString(), this);
+    m_btnStepForward = makePlaybackButton(tr("Step"), LobbyButton::Kind::Secondary,
+                                          QStringLiteral(":/icons/white/svg/arrow-bar-right-line.svg"), this);
+    m_btnStop = makePlaybackButton(tr("Stop"), LobbyButton::Kind::Secondary, QStringLiteral("stop-circle-line"), this);
+    m_btnAddBookmark = makePlaybackButton(tr("Add Bookmark"), LobbyButton::Kind::Secondary, QStringLiteral("add-line"), this);
+    m_btnPBDelete = makePlaybackButton(tr("Delete"), LobbyButton::Kind::Secondary,
+                                       QStringLiteral(":/icons/white/svg/delete-bin-line.svg"), this);
+    m_btnPBRefresh = makePlaybackButton(QString(), LobbyButton::Kind::Secondary,
+                                        QStringLiteral(":/icons/white/svg/refresh-line.svg"), this);
+    m_btnExport = makePlaybackButton(tr("Export MP4"), LobbyButton::Kind::Secondary,
+                                     QStringLiteral(":/icons/white/svg/movie-2-line.svg"), this);
+    m_btnOpenFolder = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
+                                         QStringLiteral(":/icons/white/svg/folder-open-line.svg"), this);
 
     m_btnBack->setToolTip(tr("Jump back 10 seconds"));
     m_btnForward->setToolTip(tr("Jump forward 10 seconds"));
     m_btnStepForward->setToolTip(tr("Pause, then advance one frame"));
     m_btnAddBookmark->setToolTip(tr("Bookmark this moment of the recording"));
 
-    m_speedLabel = new QLabel(tr("Speed"), this);
+    m_speedLabel = makePlaybackCaption(tr("Speed"), kPlaybackFaceHeight + 3, 3, this);
     m_speedCombo = new QComboBox(this);
     for (int speed : kPlaybackSpeeds)
     {
@@ -621,16 +641,16 @@ void KailleraPlaybackDialog::setupUI()
     m_speedCombo->setCurrentIndex(m_speedCombo->findData(m_speed));
     m_speedCombo->setToolTip(tr("Playback speed"));
     m_speedCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_speedCombo->setCursor(Qt::PointingHandCursor);
     m_speedLabel->setBuddy(m_speedCombo);
     configurePlaybackComboPopup(m_speedCombo);
     connect(m_speedCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
             &KailleraPlaybackDialog::onPlaybackSpeedChanged);
+    // as tall as the buttons' faces and level with them (their lip hangs below)
+    m_speedCombo->setFixedHeight(kPlaybackFaceHeight);
 
-    m_btnPBRefresh->setText(QString());
     m_btnPBRefresh->setToolTip(tr("Refresh"));
     m_btnPBRefresh->setAccessibleName(tr("Refresh"));
-    m_btnPBRefresh->setIcon(themedPlaybackIcon("refresh-line"));
-    m_btnPBRefresh->setIconSize(QSize(18, 18));
 
     connect(m_btnPlay, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackPlay);
     connect(m_btnPause, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackPause);
@@ -644,21 +664,6 @@ void KailleraPlaybackDialog::setupUI()
     connect(m_btnExport, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackExport);
     connect(m_btnOpenFolder, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackOpenFolder);
 
-    if (modern)
-    {
-        configurePlaybackButton(m_btnPlay, "KailleraPrimaryButton");
-        configurePlaybackButton(m_btnPause, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnStepForward, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnBack, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnForward, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnAddBookmark, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnStop, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnPBDelete, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnPBRefresh, "KailleraHeaderIconButton");
-        configurePlaybackButton(m_btnExport, "KailleraPrimaryButton");
-        configurePlaybackButton(m_btnOpenFolder, "KailleraSecondaryButton");
-    }
-
     btnLayout->addWidget(m_btnPlay);
     btnLayout->addWidget(m_btnPause);
     btnLayout->addWidget(m_btnBack);
@@ -667,16 +672,13 @@ void KailleraPlaybackDialog::setupUI()
     btnLayout->addWidget(m_btnStop);
     btnLayout->addStretch();
     btnLayout->addWidget(m_speedLabel);
-    btnLayout->addWidget(m_speedCombo);
+    btnLayout->addWidget(m_speedCombo, 0, Qt::AlignTop);
     btnLayout->addWidget(m_btnAddBookmark);
     mainLayout->addLayout(btnLayout);
 
     // Frame counter
     m_frameLabel = new QLabel("", this);
-    if (modern)
-    {
-        m_frameLabel->setObjectName("KailleraPaneMeta");
-    }
+    m_frameLabel->setObjectName("KailleraPaneMeta");
     mainLayout->addWidget(m_frameLabel);
 
     // The recording's bookmarks (ranked replays mark each game): one button
@@ -699,20 +701,13 @@ void KailleraPlaybackDialog::setupUI()
 
     // Bottom actions
     auto* bottomLayout = new QHBoxLayout();
-    if (modern)
-    {
-        bottomLayout->setSpacing(8);
-    }
+    bottomLayout->setSpacing(8);
     bottomLayout->addWidget(m_btnPBDelete);
     bottomLayout->addWidget(m_btnExport);
     bottomLayout->addStretch();
     bottomLayout->addWidget(m_btnPBRefresh);
     bottomLayout->addWidget(m_btnOpenFolder);
-    auto* btnClose = new QPushButton(tr("Close"), this);
-    if (modern)
-    {
-        configurePlaybackButton(btnClose, "KailleraSecondaryButton");
-    }
+    auto* btnClose = makePlaybackButton(tr("Close"), LobbyButton::Kind::Secondary, QString(), this);
     connect(btnClose, &QPushButton::clicked, this, &QDialog::reject);
     bottomLayout->addWidget(btnClose);
     mainLayout->addLayout(bottomLayout);
@@ -721,6 +716,29 @@ void KailleraPlaybackDialog::setupUI()
     populatePlaybackList();
     updatePlaybackControls();
     refreshBookmarks();
+}
+
+void KailleraPlaybackDialog::applyPlaybackTheme()
+{
+    // the painted parts (buttons, rows, timeline) read the tokens as they
+    // paint; the sheet is rebuilt when the application turns light or dark
+    const int dark = LobbyTheme::appIsDark() ? 1 : 0;
+    if (dark == m_styledDark)
+    {
+        return;
+    }
+    m_styledDark = dark;
+    setStyleSheet(buildPlaybackStyleSheet());
+    update();
+}
+
+void KailleraPlaybackDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+    {
+        applyPlaybackTheme();
+    }
 }
 
 void KailleraPlaybackDialog::onPlaybackTimer()
@@ -856,6 +874,10 @@ void KailleraPlaybackDialog::updatePlaybackControls()
     {
         m_btnPause->setVisible(playbackSessionOpen);
         m_btnPause->setText(m_isPaused ? tr("Play") : tr("Pause"));
+        if (auto* lobbyButton = qobject_cast<LobbyButton*>(m_btnPause))
+        {
+            lobbyButton->setIconName(m_isPaused ? QStringLiteral("header-play") : QStringLiteral("header-pause"));
+        }
     }
 
     for (QPushButton* button : {m_btnStepForward, m_btnBack, m_btnForward, m_btnStop, m_btnAddBookmark})
@@ -1199,11 +1221,8 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
     dialog.setWindowTitle("Export MP4");
     dialog.setModal(true);
     dialog.setMinimumWidth(560);
-    if (useModernPlaybackUi())
-    {
-        dialog.setObjectName("KailleraPlaybackDialog");
-        dialog.setStyleSheet(buildPlaybackStyleSheet());
-    }
+    dialog.setObjectName("KailleraPlaybackDialog");
+    dialog.setStyleSheet(buildPlaybackStyleSheet());
 
     auto* mainLayout = new QVBoxLayout(&dialog);
     mainLayout->setContentsMargins(16, 16, 16, 16);
@@ -1541,11 +1560,8 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     dialog.setWindowTitle("Export MP4");
     dialog.setModal(true);
     dialog.setMinimumWidth(520);
-    if (useModernPlaybackUi())
-    {
-        dialog.setObjectName("KailleraPlaybackDialog");
-        dialog.setStyleSheet(buildPlaybackStyleSheet());
-    }
+    dialog.setObjectName("KailleraPlaybackDialog");
+    dialog.setStyleSheet(buildPlaybackStyleSheet());
 
     auto* mainLayout = new QVBoxLayout(&dialog);
     mainLayout->setContentsMargins(16, 16, 16, 16);
@@ -1693,7 +1709,6 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
     m_exportProgressDialog->setAutoReset(false);
     m_exportProgressDialog->setMinimumWidth(520);
     m_exportProgressDialog->setMaximumWidth(700);
-    if (useModernPlaybackUi())
     {
         m_exportProgressDialog->setObjectName("KailleraPlaybackExportDialog");
 
@@ -2207,9 +2222,9 @@ void KailleraPlaybackDialog::refreshBookmarks()
         delete item;
     }
     auto addButton = [this](const QString& text, const QString& tip, int record) {
-        auto* button = new QPushButton(text, m_bookmarkRow);
+        QPushButton* button = makePlaybackButton(text, LobbyButton::Kind::Secondary, QString(), m_bookmarkRow,
+                                                 LobbyButton::Size::Small);
         button->setToolTip(tip);
-        configurePlaybackButton(button, "KailleraSecondaryButton");
         connect(button, &QPushButton::clicked, this, [this, record]() { seekTo(record); });
         m_bookmarkLayout->addWidget(button);
         return button;
@@ -2218,7 +2233,8 @@ void KailleraPlaybackDialog::refreshBookmarks()
     QVector<PlaybackTimeline::Mark> marks;
     if (!m_bookmarks.isEmpty())
     {
-        m_bookmarkLayout->addWidget(new QLabel(tr("Jump to:"), m_bookmarkRow));
+        // level with the small buttons (28 px, a 2 px lip)
+        m_bookmarkLayout->addWidget(makePlaybackCaption(tr("Jump to:"), 28, 2, m_bookmarkRow));
         addButton(tr("Start"), tr("Watch from the beginning"), 0);
         for (const Bookmark& bookmark : m_bookmarks)
         {

@@ -223,6 +223,12 @@ void LobbyButton::setDashed(bool dashed)
     update();
 }
 
+void LobbyButton::setAppChrome(bool appChrome)
+{
+    m_appChrome = appChrome;
+    update();
+}
+
 QFont LobbyButton::labelFont() const
 {
     if (m_pixelLabel)
@@ -237,7 +243,9 @@ QString LobbyButton::labelText() const
 
 int LobbyButton::lipHeight() const
 {
-    if (!isEnabled() || m_kind == Kind::Ghost || m_kind == Kind::Danger)
+    // In app chrome a disabled button keeps its lip, so it stays the size of
+    // the buttons beside it (as in the main window's header).
+    if ((!isEnabled() && !m_appChrome) || m_kind == Kind::Ghost || m_kind == Kind::Danger)
         return 0;
     return m_size <= Size::Small ? 2 : 3;
 }
@@ -266,7 +274,7 @@ void LobbyButton::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    const Tokens& t = LobbyTheme::tokens();
+    const Tokens& t = m_appChrome ? LobbyTheme::appTokens() : LobbyTheme::tokens();
     const bool enabled = isEnabled();
     const bool hover = enabled && underMouse();
     const bool down = isDown() || isChecked();
@@ -274,79 +282,13 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const qreal radius = m_size == Size::Compact ? 4.0 : m_size == Size::Small ? 7.0 : m_size == Size::Medium ? 8.0 : 10.0;
 
     const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    QRectF face = outer;
-    face.setBottom(outer.bottom() - lip);
-    if (down && lip > 0)
-        face.translate(0, lip - 1);
-
-    QColor top, bottom, border, lipColor, ink;
-    bool highlight = false;
-    if (!enabled && m_dashed)
-    {
-        top = bottom = QColor(Qt::transparent);
-        border = t.line2;
-        ink = t.muted;
-    }
-    else if (!enabled)
-    {
-        top = bottom = t.panel2;
-        border = t.line;
-        ink = t.faint;
-    }
-    else
-    {
-        switch (m_kind)
-        {
-            case Kind::Primary:
-                top = hover ? t.accentHi.lighter(108) : t.accentHi;
-                bottom = hover ? t.accent.lighter(108) : t.accent;
-                border = t.accentLo;
-                lipColor = t.accentLip;
-                ink = Qt::white;
-                highlight = true;
-                break;
-            case Kind::Secondary:
-                top = hover ? t.secondaryA.lighter(t.dark ? 118 : 102) : t.secondaryA;
-                bottom = hover ? t.secondaryB.lighter(t.dark ? 118 : 102) : t.secondaryB;
-                border = t.line2;
-                lipColor = t.secondaryLip;
-                ink = t.ink;
-                highlight = true;
-                break;
-            case Kind::Ghost:
-                top = bottom = hover ? t.tint : QColor(Qt::transparent);
-                border = t.line2;
-                ink = t.ink2;
-                break;
-            case Kind::Danger:
-                top = bottom = hover ? LobbyTheme::mix(t.bad, QColor(Qt::transparent), 0.12) : QColor(Qt::transparent);
-                border = LobbyTheme::mix(t.bad, QColor(Qt::transparent), 0.55);
-                ink = t.bad;
-                break;
-        }
-    }
-
-    if (lip > 0)
-    {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(lipColor);
-        painter.drawRoundedRect(outer, radius, radius);
-    }
-
-    QLinearGradient fill(face.topLeft(), face.bottomLeft());
-    fill.setColorAt(0, top);
-    fill.setColorAt(1, bottom);
-    painter.setBrush(fill);
-    painter.setPen(QPen(border, 1.0, !enabled && m_dashed ? Qt::DashLine : Qt::SolidLine));
-    painter.drawRoundedRect(face, radius, radius);
-
-    if (highlight)
-    {
-        QColor shine(255, 255, 255, m_kind == Kind::Primary ? 66 : 14);
-        painter.setPen(QPen(shine, 1.0));
-        painter.drawLine(QPointF(face.left() + radius, face.top() + 1.0),
-                         QPointF(face.right() - radius, face.top() + 1.0));
-    }
+    const LobbyTheme::ButtonKind kind = m_kind == Kind::Primary  ? LobbyTheme::ButtonKind::Primary
+                                      : m_kind == Kind::Ghost    ? LobbyTheme::ButtonKind::Ghost
+                                      : m_kind == Kind::Danger   ? LobbyTheme::ButtonKind::Danger
+                                                                 : LobbyTheme::ButtonKind::Secondary;
+    QColor ink;
+    const QRectF face = LobbyTheme::paintButton(painter, outer, t, kind, enabled, hover, down,
+                                                radius, lip, m_dashed, &ink);
 
     if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
     {
@@ -369,6 +311,23 @@ void LobbyButton::paintEvent(QPaintEvent*)
     textWidth = std::min(textWidth, std::max(0, static_cast<int>(face.width()) - padding * 2 - iconWidth));
 
     const qreal x = face.left() + (face.width() - iconWidth - textWidth) / 2.0;
+    if (m_appChrome && m_subText.isEmpty())
+    {
+        // the middle line on the pixel grid first, then the icon and the
+        // capitals from it, so they can't round a pixel apart
+        const qreal center = LobbyTheme::snapToDevice(painter, QPointF(0, face.center().y())).y();
+        if (!m_iconName.isEmpty())
+        {
+            const QPixmap pixmap = LobbyTheme::icon(m_iconName, ink, iconSide, devicePixelRatioF());
+            painter.drawPixmap(LobbyTheme::snapToDevice(painter,
+                QPointF(x, center - pixmap.deviceIndependentSize().height() / 2.0)), pixmap);
+        }
+        painter.setPen(ink);
+        painter.setFont(font);
+        const QString label = QFontMetrics(font).elidedText(labelText(), Qt::ElideRight, textWidth + 1);
+        painter.drawText(LobbyTheme::snapToDevice(painter, QPointF(x + iconWidth, LobbyTheme::capBaseline(font, center))), label);
+        return;
+    }
     if (!m_iconName.isEmpty())
     {
         const QPixmap pixmap = LobbyTheme::icon(m_iconName, ink, iconSide, devicePixelRatioF());

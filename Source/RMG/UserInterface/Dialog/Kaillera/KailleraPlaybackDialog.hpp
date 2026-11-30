@@ -43,6 +43,9 @@ public:
     // when stopped)
     void seekTo(int record);
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private slots:
     void onPlaybackPlay();
     void onPlaybackStop();
@@ -82,6 +85,9 @@ private:
     };
 
     void setupUI();
+    // the window's sheet for the application's light or dark (the main
+    // window's design language); does nothing when that hasn't changed
+    void applyPlaybackTheme();
     // replay metadata appended to the .krec (bookmarks; ranked replays add
     // their module and write journal). False when the recording has none.
     static bool loadReplayMetadata(const QString& krecPath, QJsonObject& metadata);
@@ -129,6 +135,7 @@ private:
     bool isExportFinalizing() const;
     double exportProgressFraction() const;
 
+    int m_styledDark = -1;
     QTableWidget* m_playbackTable = nullptr;
     QPushButton* m_btnPlay = nullptr;
     QPushButton* m_btnPause = nullptr;
