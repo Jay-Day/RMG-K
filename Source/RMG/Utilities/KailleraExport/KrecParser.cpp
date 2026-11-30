@@ -308,7 +308,7 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += std::min(line.message.size() + 1, static_cast<size_t>(end - scan));
             outData.chat.push_back(std::move(line));
         }
-        else if (type == 0x16 || type == 0x17)
+        else if (type == 0x16 || type == 0x17 || type == 0x18)
         {
             uint32_t length = 0;
             if (scan + 4 > end)
@@ -321,7 +321,8 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             {
                 break;
             }
-            (type == 0x16 ? outData.saveData : outData.gameOptions).assign(reinterpret_cast<const char*>(scan), length);
+            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions : outData.romSettings)
+                .assign(reinterpret_cast<const char*>(scan), length);
             scan += length;
         }
         else

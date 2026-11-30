@@ -11,6 +11,8 @@
 #define CORE_ROMSETTINGS_HPP
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 
 struct CoreRomSettings
@@ -59,5 +61,49 @@ bool CoreApplyRomSettings(CoreRomSettings settings);
 
 // applies the ROM settings settings if they exist
 bool CoreApplyRomSettingsOverlay(void);
+
+// The per-game settings every client of a lobby match has to run alike: the
+// host's go to everyone, in the pre-match manifest and the replay file, and
+// nobody else's own per-game settings count.
+struct CoreNetplayRomSettings
+{
+    uint16_t SaveType = 0;
+    bool DisableExtraMem = false;
+    bool TransferPak = false;
+    int32_t CountPerOp = 0;
+    int32_t SiDMADuration = 0;
+
+    bool operator==(const CoreNetplayRomSettings& other) const = default;
+};
+
+// What the host of a match on this ROM file sends: its own per-game settings
+// when they differ from the ROM database's, or nothing when they don't. Fails,
+// with CoreGetError() saying why, when the ROM can't be read or its settings
+// are out of range.
+bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings);
+
+// Stages what the next lobby match, late join, live replay or replay runs
+// its ROM with: the host's settings, or the ROM database's when there are
+// none. Offline, Kaillera server and direct games never use them.
+void CoreSetNetplayRomSettings(const std::optional<CoreNetplayRomSettings>& settings);
+
+// Drops what's staged, so the next session runs with this PC's own settings.
+void CoreClearNetplayRomSettings(void);
+
+// The staged host settings. False when nothing is staged or the match runs
+// on the ROM database's.
+bool CoreGetNetplayRomSettings(CoreNetplayRomSettings& settings);
+
+// The ROM settings section of the pre-match manifest and of a .krec's ROM
+// settings record ("RMGKROM1"). Deserializing refuses values out of range.
+std::string CoreSerializeNetplayRomSettings(const CoreNetplayRomSettings& settings);
+bool CoreDeserializeNetplayRomSettings(const std::string& in, CoreNetplayRomSettings& settings);
+
+#ifdef CORE_INTERNAL
+// CoreStartEmulation, with the ROM open and before it runs: when enabled and
+// something is staged, replaces the ROM's settings (this PC's per-game ones
+// included) with the staged ones.
+bool CoreApplyNetplayRomSettings(bool enabled);
+#endif // CORE_INTERNAL
 
 #endif // CORE_ROMSETTINGS_HPP

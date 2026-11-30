@@ -17,6 +17,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 
 #include <cstdio>
@@ -390,6 +391,23 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             if (errorMessage != nullptr)
             {
                 *errorMessage = "Failed to set the replay's save data";
+            }
+            return false;
+        }
+    }
+
+    // On the host's per-game ROM settings, when the match ran on those.
+    if (!krecData.romSettings.empty())
+    {
+        CoreNetplayRomSettings romSettings;
+        if (!CoreDeserializeNetplayRomSettings(krecData.romSettings, romSettings) ||
+            !emulator.setRomSettings(romSettings.SaveType, romSettings.DisableExtraMem, romSettings.TransferPak,
+                                     romSettings.CountPerOp, romSettings.SiDMADuration))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's ROM settings";
             }
             return false;
         }

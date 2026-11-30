@@ -6766,8 +6766,10 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_matchWatchTimer->stop();
     endLiveRollbackSettings();
     finishMatchSave();
-    // Nothing after this match may boot with its game options by accident.
+    // Nothing after this match may boot with its game options by accident,
+    // or on its host's ROM settings.
     CoreClearNetplayGameOptions();
+    CoreClearNetplayRomSettings();
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();

@@ -28,6 +28,7 @@
 #include <RMG-Core/LobbyIce.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Version.hpp>
 
@@ -57,6 +58,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -414,12 +416,17 @@ namespace
     constexpr uint32_t PREMATCH_SECTION_CHEATS       = 1u << 0;
     constexpr uint32_t PREMATCH_SECTION_SAVE_DATA    = 1u << 1;
     constexpr uint32_t PREMATCH_SECTION_GAME_OPTIONS = 1u << 2;
+    constexpr uint32_t PREMATCH_SECTION_ROM_SETTINGS = 1u << 3;
 
     // saveData is the host's starting save, or null to start blank. It rides
     // compressed in its own section, which clients before save data refuse;
     // the lobby keeps them out of matches that use it. gameOptions, when there
     // are any, ride the same way (uncompressed: they're small), and a match
     // without them gets no section, so its manifest stays as it always was.
+    // The host's per-game ROM settings (counter factor and the rest) ride the
+    // same way when they differ from the ROM database's; without the section
+    // every client runs on the database's, whatever its own are. Clients
+    // before the section refuse a manifest that has it.
     bool buildPrematchManifest(const QString& romFile, const CoreNetplaySaveData* saveData,
                                const CoreNetplayGameOptions& gameOptions,
                                std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
@@ -442,13 +449,19 @@ namespace
         const bool hasGameOptions = !gameOptions.IsEmpty();
         if (hasGameOptions && !CoreSerializeNetplayGameOptions(gameOptions, gameOptionsSection))
             return false;
+        std::optional<CoreNetplayRomSettings> romSettings;
+        if (!CoreGetHostNetplayRomSettings(romFile.toStdU32String(), romSettings))
+            return false;
+        const std::string romSettingsSection =
+            romSettings ? CoreSerializeNetplayRomSettings(*romSettings) : std::string();
 
         manifest.clear();
         manifest.append("RMGKPMAN", 8);
         appendPrematchU32(manifest, 1);
         appendPrematchU32(manifest, PREMATCH_SECTION_CHEATS |
             (saveData != nullptr ? PREMATCH_SECTION_SAVE_DATA : 0u) |
-            (hasGameOptions ? PREMATCH_SECTION_GAME_OPTIONS : 0u));
+            (hasGameOptions ? PREMATCH_SECTION_GAME_OPTIONS : 0u) |
+            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u));
         appendPrematchU32(manifest, static_cast<uint32_t>(cheatManifest.size()));
         manifest.append(cheatManifest);
         if (saveData != nullptr)
@@ -460,6 +473,11 @@ namespace
         {
             appendPrematchU32(manifest, static_cast<uint32_t>(gameOptionsSection.size()));
             manifest.append(gameOptionsSection);
+        }
+        if (romSettings)
+        {
+            appendPrematchU32(manifest, static_cast<uint32_t>(romSettingsSection.size()));
+            manifest.append(romSettingsSection);
         }
         manifestHash = prematchHashBytes(manifest);
         cheatCount = cheats.size();
@@ -481,7 +499,8 @@ namespace
             !readPrematchU32(manifest, offset, version) ||
             !readPrematchU32(manifest, offset, sectionMask) ||
             version != 1 ||
-            (sectionMask & ~(PREMATCH_SECTION_CHEATS | PREMATCH_SECTION_SAVE_DATA | PREMATCH_SECTION_GAME_OPTIONS)) != 0 ||
+            (sectionMask & ~(PREMATCH_SECTION_CHEATS | PREMATCH_SECTION_SAVE_DATA | PREMATCH_SECTION_GAME_OPTIONS |
+                             PREMATCH_SECTION_ROM_SETTINGS)) != 0 ||
             !readPrematchU32(manifest, offset, cheatManifestLen) ||
             offset + cheatManifestLen > manifest.size())
         {
@@ -521,6 +540,20 @@ namespace
             if (!CoreDeserializeNetplayGameOptions(section, gameOptions) || gameOptions.IsEmpty())
                 return false;
         }
+        // And the host's ROM settings: the ROM database's without the section.
+        std::optional<CoreNetplayRomSettings> romSettings;
+        if ((sectionMask & PREMATCH_SECTION_ROM_SETTINGS) != 0)
+        {
+            uint32_t romSettingsLen = 0;
+            if (!readPrematchU32(manifest, offset, romSettingsLen) || romSettingsLen > manifest.size() - offset)
+                return false;
+            const std::string section(manifest.data() + offset, romSettingsLen);
+            offset += romSettingsLen;
+            CoreNetplayRomSettings parsed;
+            if (!CoreDeserializeNetplayRomSettings(section, parsed))
+                return false;
+            romSettings = parsed;
+        }
         if (offset != manifest.size())
             return false;
 
@@ -529,6 +562,7 @@ namespace
             return false;
         CoreSetNetplaySaveData(saveData);
         CoreSetNetplayGameOptions(gameOptions);
+        CoreSetNetplayRomSettings(romSettings);
         return true;
     }
 
