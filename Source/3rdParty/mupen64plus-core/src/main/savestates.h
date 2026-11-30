@@ -56,6 +56,11 @@ int  savestates_run_pending_rollback_load(void);
  * (checksum is an output of the save, so it's free to overload as an input flag). */
 #define ROLLBACK_SAVE_FULL_SENTINEL 0x46554c4c /* 'FULL' */
 int  savestates_save_full_buffer(unsigned char **buffer, int *len, int *checksum, int frame);
+/* GekkoNet's per-frame save: a delta state (rollback_delta.h) while delta saves are on
+ * (M64CMD_ROLLBACK_DELTA_SAVES), otherwise the usual stripped state. Requested by passing
+ * ROLLBACK_SAVE_DELTA_SENTINEL in m64p_rollback_state.checksum. */
+#define ROLLBACK_SAVE_DELTA_SENTINEL 0x444c5441 /* 'DLTA' */
+int  savestates_save_delta_buffer(unsigned char **buffer, int *len, int *checksum, int frame);
 void savestates_set_job(savestates_job j, savestates_type t, const char *fn);
 void savestates_request_rollback_save(void);
 void savestates_init(void);

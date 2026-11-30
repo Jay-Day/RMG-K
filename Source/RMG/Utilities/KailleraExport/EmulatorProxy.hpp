@@ -124,7 +124,8 @@ typedef enum
     M64CMD_FRAME_OUTPUT_SET,
     M64CMD_ROLLBACK_SET_SAVE_DATA,
     M64CMD_ROLLBACK_GET_SAVE_DATA,
-    M64CMD_ROM_PATCH
+    M64CMD_ROM_PATCH,
+    M64CMD_ROLLBACK_DELTA_SAVES
 } m64p_command;
 
 // As in m64p_types.h: the save a replay's match started from.

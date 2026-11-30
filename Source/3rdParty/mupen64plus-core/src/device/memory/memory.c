@@ -44,6 +44,17 @@
 
 #ifdef _WIN32
 #include <malloc.h>
+#include <string.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+/* Set when the full mem base was allocated with MEM_WRITE_WATCH: the OS then
+ * notes every page of it that any code in this process writes (CPU stores,
+ * DMA copies, plugins, state loads). Rollback delta saves rely on that. A GPU
+ * writing an imported RDRAM is not seen (see CorePluginsGfxRdramWritesTracked). */
+static int l_mem_base_write_watch = 0;
 #endif
 
 #ifdef DBG
@@ -245,7 +256,13 @@ void* init_mem_base(void)
 
     /* First try the full mem base alloc */
 #ifdef _WIN32
-    mem_base = _aligned_malloc(MB_MAX_SIZE_FULL, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT);
+    /* With write tracking, for delta rollback saves. VirtualAlloc memory is
+     * 64 KB aligned. Untracked pages cost nothing extra: only a write after a
+     * tracking reset (rollback sessions) takes a fault. */
+    mem_base = VirtualAlloc(NULL, MB_MAX_SIZE_FULL, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    l_mem_base_write_watch = mem_base != NULL;
+    if (mem_base == NULL)
+        mem_base = _aligned_malloc(MB_MAX_SIZE_FULL, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT);
 #else
     if (posix_memalign(&mem_base, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT, MB_MAX_SIZE_FULL) != 0)
         mem_base = NULL;
@@ -272,11 +289,64 @@ void* init_mem_base(void)
 void release_mem_base(void* mem_base)
 {
 #ifdef _WIN32
-    if (MEM_BASE_MODE(mem_base) == 0)
+    if (MEM_BASE_MODE(mem_base) == 0 && l_mem_base_write_watch)
+    {
+        VirtualFree(MEM_BASE_PTR(mem_base), 0, MEM_RELEASE);
+        l_mem_base_write_watch = 0;
+    }
+    else if (MEM_BASE_MODE(mem_base) == 0)
         _aligned_free(MEM_BASE_PTR(mem_base));
     else
 #endif
         free(MEM_BASE_PTR(mem_base));
+}
+
+int mem_base_rdram_tracked(void* mem_base)
+{
+#ifdef _WIN32
+    return l_mem_base_write_watch && MEM_BASE_MODE(mem_base) == 0;
+#else
+    (void)mem_base;
+    return 0;
+#endif
+}
+
+int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset)
+{
+#ifdef _WIN32
+    enum { PAGES = RDRAM_MAX_SIZE / 4096 };
+    static void* addresses[PAGES];
+    ULONG_PTR count = PAGES;
+    DWORD granularity = 0;
+    const uint8_t* rdram;
+    ULONG_PTR i;
+    if (!mem_base_rdram_tracked(mem_base))
+        return -1;
+    rdram = (const uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
+    if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (PVOID)rdram, RDRAM_MAX_SIZE,
+                      addresses, &count, &granularity) != 0 || granularity != 4096 || count > PAGES)
+        return -1;
+    for (i = 0; i < count; ++i)
+        pages[i] = (uint16_t)(((const uint8_t*)addresses[i] - rdram) / 4096);
+    return (int)count;
+#else
+    (void)mem_base;
+    (void)pages;
+    (void)reset;
+    return -1;
+#endif
+}
+
+int mem_base_rdram_reset_written(void* mem_base)
+{
+#ifdef _WIN32
+    if (!mem_base_rdram_tracked(mem_base))
+        return 0;
+    return ResetWriteWatch((uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM, RDRAM_MAX_SIZE) == 0;
+#else
+    (void)mem_base;
+    return 0;
+#endif
 }
 
 void* init_mem_rom(uint32_t size)

@@ -72,7 +72,16 @@
 
 namespace
 {
-constexpr unsigned int kGekkoStateCapacity = 24u * 1024u * 1024u;
+// GekkoNet's state buffers, one per state it keeps (prediction window + 2, and
+// one for run-ahead). A state at most: RDRAM (8 MiB), the rest of the machine
+// (~16 KiB), SRAM (32 KiB), EEPROM (2 KiB) and FlashRAM (128 KiB), about
+// 8.2 MiB; a delta state (see CoreRollbackStartDeltaSaves) is that without
+// RDRAM. A state that doesn't fit fails its save, which ends the session.
+constexpr unsigned int kGekkoFullStateCapacity = 9u * 1024u * 1024u;
+constexpr unsigned int kGekkoDeltaStateCapacity = 256u * 1024u;
+// The largest prediction window a session can have. GekkoNet keeps window + 2
+// states, so a load goes back at most window + 1 frames before its newest save.
+constexpr int kGekkoMaxPredictionWindow = 10;
 constexpr int kGekkoMaxLoggedFrames = 600;
 constexpr int kGekkoWaitSleepUs = 100;
 // Lobby matches leave player drops to the lobby (MATCH_PEER_LEFT). GekkoNet's
@@ -162,6 +171,7 @@ enum class GekkoPacingMode
 struct PendingGekkoSave
 {
     int frame = 0;
+    bool stateOptional = false;
     unsigned int* checksum = nullptr;
     unsigned int* stateLen = nullptr;
     unsigned char* state = nullptr;
@@ -210,6 +220,10 @@ constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
 std::vector<PendingGekkoSave> g_GekkoPendingSaves;
+// This session's saves: delta states or full ones, and GekkoNet's buffer size
+// for them (configure_gekko_state_storage).
+bool g_GekkoDeltaSaves = false;
+unsigned int g_GekkoStateCapacity = kGekkoFullStateCapacity;
 
 // Slots (1-indexed) queued by request_disconnect_player() on another thread,
 // drained on the emulation thread before each frame's update_session. Guarded
@@ -1848,6 +1862,22 @@ void log_session_events()
     }
 }
 
+// Before gekko_start: a session saves delta states unless the graphics plugin
+// writes RDRAM where the core can't see it, or this machine can't track RDRAM
+// writes. GekkoNet's buffers are sized for that format. The
+// spectate probe hashes the states themselves, so it needs full ones.
+void configure_gekko_state_storage(GekkoConfig& config)
+{
+    CoreRollbackStopDeltaSaves();
+    g_GekkoDeltaSaves = !kSpectateProbeEnabled && CorePluginsGfxRdramWritesTracked() &&
+        CoreRollbackStartDeltaSaves(kGekkoMaxPredictionWindow + 1);
+    g_GekkoStateCapacity = g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity;
+    config.state_size = g_GekkoStateCapacity;
+    std::ostringstream stream;
+    stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
+    write_gekko_stall_log(stream.str());
+}
+
 bool save_gekko_state(const PendingGekkoSave& save)
 {
     const bool timingEnabled =
@@ -1873,39 +1903,44 @@ bool save_gekko_state(const PendingGekkoSave& save)
         return false;
     }
 
-    if (!CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(kGekkoStateCapacity), save.frame))
+    if (!save.stateOptional || kSpectateProbeEnabled)
     {
-        g_GekkoLastSaveStateUs = timingEnabled
-            ? std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - beginTime).count()
-            : 0;
-        std::ostringstream stream;
-        stream << "save_state result=fail elapsed_us=" << g_GekkoLastSaveStateUs;
-        write_gekko_log(stream.str());
-        return false;
+        const bool saved = g_GekkoDeltaSaves
+            ? CoreRollbackSaveDeltaStateInto(state, save.state, static_cast<int>(g_GekkoStateCapacity), save.frame)
+            : CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(g_GekkoStateCapacity), save.frame);
+        if (!saved)
+        {
+            g_GekkoLastSaveStateUs = timingEnabled
+                ? std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - beginTime).count()
+                : 0;
+            std::ostringstream stream;
+            stream << "save_state result=fail frame=" << save.frame << " delta=" << (g_GekkoDeltaSaves ? 1 : 0)
+                   << " capacity=" << g_GekkoStateCapacity << " elapsed_us=" << g_GekkoLastSaveStateUs;
+            write_gekko_stall_log(stream.str());
+            return false;
+        }
+
+        if (state.len < 1 || static_cast<unsigned int>(state.len) > g_GekkoStateCapacity)
+        {
+            std::ostringstream stream;
+            stream << "save_state result=fail reason=state_too_large len=" << state.len
+                   << " capacity=" << g_GekkoStateCapacity;
+            write_gekko_stall_log(stream.str());
+            CoreSetError("GekkoNet rollback state exceeded configured state buffer");
+            return false;
+        }
+
+        if (state.buffer != save.state)
+        {
+            write_gekko_log("save_state result=fail reason=state_not_written_in_place");
+            CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
+            return false;
+        }
     }
 
-    if (state.len < 1 || static_cast<unsigned int>(state.len) > kGekkoStateCapacity)
-    {
-        std::ostringstream stream;
-        stream << "save_state result=fail reason=state_too_large len=" << state.len
-               << " capacity=" << kGekkoStateCapacity;
-        write_gekko_log(stream.str());
-        CoreSetError("GekkoNet rollback state exceeded configured state buffer");
-        return false;
-    }
-
-    if (state.buffer != save.state)
-    {
-        write_gekko_log("save_state result=fail reason=state_not_written_in_place");
-        CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
-        return false;
-    }
-
-    if (save.stateLen != nullptr)
-    {
-        *save.stateLen = static_cast<unsigned int>(state.len);
-    }
+    // Mark omitted snapshots as empty. The core also reports checksum zero when it writes rollback bytes.
+    *save.stateLen = static_cast<unsigned int>(state.len);
     if (save.checksum != nullptr)
     {
         *save.checksum = static_cast<unsigned int>(state.checksum);
@@ -1920,7 +1955,8 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (g_GekkoLogEnabled && (g_GekkoLogFrames < kGekkoMaxLoggedFrames || g_GekkoLastSaveStateUs >= 2000))
     {
         std::ostringstream stream;
-        stream << "save_state result=ok frame=" << save.frame
+        stream << "save_state result=" << (state.len == 0 ? "metadata_only" : "ok")
+               << " frame=" << save.frame
                << " len=" << state.len
                << " checksum=" << static_cast<unsigned int>(state.checksum)
                << " elapsed_us=" << g_GekkoLastSaveStateUs;
@@ -1946,7 +1982,7 @@ bool save_gekko_state(const PendingGekkoSave& save)
     {
         captureKeyframe = false;
     }
-    if (captureKeyframe && save.frame >= 0 && state.len > 0 && save.state != nullptr)
+    if (captureKeyframe && save.frame >= 0)
     {
         CoreRollbackState fullState{};
         if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
@@ -2050,7 +2086,7 @@ void apply_live_settings()
     if (window != g_GekkoLivePredictionWindowSeen)
     {
         g_GekkoLivePredictionWindowSeen = window;
-        const int clampedWindow = std::clamp(window, 1, 10);
+        const int clampedWindow = std::clamp(window, 1, kGekkoMaxPredictionWindow);
         if (window >= 0 && clampedWindow != g_GekkoPredictionWindow)
         {
             const bool applied = gekko_set_prediction_window(g_GekkoSession,
@@ -2337,6 +2373,40 @@ bool latch_gekko_input(const GekkoGameEvent* event)
     return true;
 }
 
+bool is_local_seat(int slot);
+
+// Whether every remote player's input through `frame` has arrived. Inputs that
+// have arrived are never predicted, so no rollback can begin at or before it.
+bool remote_inputs_received_through(int frame)
+{
+    if (g_GekkoSession == nullptr)
+    {
+        return false;
+    }
+    for (int player = 1; player <= g_GekkoPlayers; player++)
+    {
+        if (is_local_seat(player) || player > static_cast<int>(g_GekkoPlayerHandles.size()))
+        {
+            continue;
+        }
+        const int handle = g_GekkoPlayerHandles[static_cast<size_t>(player - 1)];
+        if (handle < 0)
+        {
+            continue;
+        }
+        GekkoPeerStats stats = {};
+        if (!gekko_peer_stats(g_GekkoSession, handle, &stats) || stats.last_received_frame < frame)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Runs a visible frame's save on the next frame, after its network poll and
+// controller read but before any event of the next update. Nothing changes the
+// emulator in between, and by then an input that makes the state unneeded may
+// have arrived. Doing it here also keeps the copy off the controller read.
 bool process_pending_saves()
 {
     const bool timingEnabled =
@@ -2345,8 +2415,13 @@ bool process_pending_saves()
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
     const size_t pendingCount = g_GekkoPendingSaves.size();
-    for (const auto& save : g_GekkoPendingSaves)
+    for (auto& save : g_GekkoPendingSaves)
     {
+        // A load of this frame would begin a rollback at the next one.
+        if (!save.stateOptional && remote_inputs_received_through(save.frame + 1))
+        {
+            save.stateOptional = true;
+        }
         if (!save_gekko_state(save))
         {
             g_GekkoPendingSaves.clear();
@@ -2768,7 +2843,7 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(predictionWindow);
     config.input_size = static_cast<unsigned int>(g_GekkoInputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -2877,6 +2952,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
         {
             PendingGekkoSave save;
             save.frame = event->data.save.frame;
+            save.stateOptional = event->data.save.state_optional;
             save.checksum = event->data.save.checksum;
             save.stateLen = event->data.save.state_len;
             save.state = event->data.save.state;
@@ -2970,7 +3046,14 @@ int run_admit_cut()
 
     // At the cut: no new frame runs until the cut is released or cancelled.
     // Keep the session polling so late inputs still arrive and roll back
-    // earlier frames, and every peer still gets what it needs from us.
+    // earlier frames, and every peer still gets what it needs from us. The
+    // last frame's save goes first: the held updates load and replay frames,
+    // and the release replaces the session.
+    if (!process_pending_saves())
+    {
+        log_late_join("cut result=fail reason=save");
+        return 0;
+    }
     const auto holdBegin = std::chrono::steady_clock::now();
     {
         std::ostringstream stream;
@@ -3187,6 +3270,12 @@ int rollback_execute_begin_frame(void* userData)
     }
     if (g_GekkoDebugBeginFrame != nullptr)
     {
+        // The hook may change the emulator, so save the last frame first.
+        if (!process_pending_saves())
+        {
+            write_gekko_log("begin_frame result=fail reason=save");
+            return 0;
+        }
         const auto debugBeginTime = timingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
@@ -3204,13 +3293,20 @@ int rollback_execute_begin_frame(void* userData)
     }
 
     g_GekkoHasLatchedInput = false;
-    g_GekkoPendingSaves.clear();
 
     const auto networkPollTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
     gekko_network_poll(g_GekkoSession);
     lag_meter_listen(std::chrono::steady_clock::now());
+    // A new prediction window can reorganize the state storage the pending
+    // save writes to.
+    if (g_GekkoLivePredictionWindow.load(std::memory_order_relaxed) != g_GekkoLivePredictionWindowSeen &&
+        !process_pending_saves())
+    {
+        write_gekko_log("begin_frame result=fail reason=save");
+        return 0;
+    }
     // Live delay / prediction changes land on the frame boundary, before this
     // frame's local input is added.
     apply_live_settings();
@@ -3252,6 +3348,18 @@ int rollback_execute_begin_frame(void* userData)
     {
         const auto elapsed = std::chrono::steady_clock::now() - submitInputTime;
         summarySubmitInputUs = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+    }
+
+    // The previous frame's save, before this update's events can load or
+    // replay frames.
+    if (!g_GekkoPendingSaves.empty())
+    {
+        if (!process_pending_saves())
+        {
+            write_gekko_log("begin_frame result=fail reason=save");
+            return 0;
+        }
+        summarySaveUs += g_GekkoLastPendingSaveUs;
     }
 
     RemoteInputWindow window;
@@ -3432,6 +3540,7 @@ int rollback_execute_begin_frame(void* userData)
                 summarySaveCount++;
                 PendingGekkoSave save;
                 save.frame = event->data.save.frame;
+                save.stateOptional = event->data.save.state_optional;
                 save.checksum = event->data.save.checksum;
                 save.stateLen = event->data.save.state_len;
                 save.state = event->data.save.state;
@@ -3760,10 +3869,11 @@ int rollback_execute_end_frame(void* userData)
     const auto pendingSaveBeginTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
-    if (!process_pending_saves())
+    // The save itself waits for the next frame (see process_pending_saves),
+    // but the confirmation below needs this frame's save data tracked now.
+    for (const PendingGekkoSave& save : g_GekkoPendingSaves)
     {
-        write_gekko_log("end_frame result=fail reason=save");
-        return 0;
+        CoreNetplaySaveTrackStateSaved(save.frame);
     }
     if (g_GekkoSession != nullptr)
     {
@@ -3776,6 +3886,12 @@ int rollback_execute_end_frame(void* userData)
     long long debugEndUs = 0;
     if (g_GekkoDebugEndFrame != nullptr)
     {
+        // The hook may change the emulator, so save this frame first.
+        if (!process_pending_saves())
+        {
+            write_gekko_log("end_frame result=fail reason=save");
+            return 0;
+        }
         const auto debugEndBeginTime = timingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
@@ -3858,7 +3974,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     }
 
     const int clampedLocalDelay = std::clamp(localDelay, 0, 10);
-    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, 10);
+    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, kGekkoMaxPredictionWindow);
     lag_meter_reset(nullptr, 0);
 
     GekkoConfig config = {};
@@ -3866,7 +3982,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(clampedPredictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -3930,7 +4046,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
                << " clamped_prediction_window=" << clampedPredictionWindow
                << " cpu_mode=dynarec"
                << " dynarec_rollback=pumped"
-               << " state_capacity=" << kGekkoStateCapacity;
+               << " state_capacity=" << g_GekkoStateCapacity;
         write_gekko_log(stream.str());
     }
 
@@ -4124,7 +4240,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
 #endif
 
     const int clampedLocalDelay = std::clamp(localDelay, 0, 10);
-    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, 10);
+    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, kGekkoMaxPredictionWindow);
     lag_meter_reset(remotes, numRemotes);
 
 #ifdef NETPLAY
@@ -4179,7 +4295,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(clampedPredictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -4333,7 +4449,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(predictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -4420,6 +4536,9 @@ CORE_EXPORT void rmgk_gekko::close_session()
     rmgk_pacing_trace_flush();
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();
+    CoreRollbackStopDeltaSaves();
+    g_GekkoDeltaSaves = false;
+    g_GekkoStateCapacity = kGekkoFullStateCapacity;
     if (g_GekkoSession != nullptr)
     {
         gekko_destroy(&g_GekkoSession);

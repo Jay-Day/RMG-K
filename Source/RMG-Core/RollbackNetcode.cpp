@@ -86,6 +86,58 @@ CORE_EXPORT bool CoreRollbackSaveFullStateInto(CoreRollbackState& state, unsigne
     return true;
 }
 
+// Must match ROLLBACK_SAVE_DELTA_SENTINEL in mupen64plus-core savestates.h.
+static const int kRollbackSaveDeltaSentinel = 0x444c5441; /* 'DLTA' */
+
+CORE_EXPORT bool CoreRollbackStartDeltaSaves(int maxFrames)
+{
+    if (!m64p::Core.IsHooked() || maxFrames < 1)
+    {
+        return false;
+    }
+
+    return m64p::Core.DoCommand(M64CMD_ROLLBACK_DELTA_SAVES, maxFrames, nullptr) == M64ERR_SUCCESS;
+}
+
+CORE_EXPORT void CoreRollbackStopDeltaSaves(void)
+{
+    if (m64p::Core.IsHooked())
+    {
+        m64p::Core.DoCommand(M64CMD_ROLLBACK_DELTA_SAVES, 0, nullptr);
+    }
+}
+
+CORE_EXPORT bool CoreRollbackSaveDeltaStateInto(CoreRollbackState& state, unsigned char* buffer, int capacity, int frame)
+{
+    std::string error;
+    m64p_error ret;
+    m64p_rollback_state coreState = {};
+
+    if (!m64p::Core.IsHooked())
+    {
+        return false;
+    }
+
+    coreState.frame = frame;
+    coreState.buffer = buffer;
+    coreState.len = capacity;
+    coreState.checksum = kRollbackSaveDeltaSentinel;
+    ret = m64p::Core.DoCommand(M64CMD_ROLLBACK_SAVE_STATE, 0, &coreState);
+    if (ret != M64ERR_SUCCESS)
+    {
+        error = "CoreRollbackSaveDeltaStateInto DoCommand(M64CMD_ROLLBACK_SAVE_STATE) Failed: ";
+        error += m64p::Core.ErrorMessage(ret);
+        CoreSetError(error);
+        return false;
+    }
+
+    state.buffer = coreState.buffer;
+    state.len = coreState.len;
+    state.checksum = coreState.checksum;
+    state.frame = frame;
+    return true;
+}
+
 CORE_EXPORT bool CoreRollbackLoadGameState(const CoreRollbackState& state)
 {
     std::string error;

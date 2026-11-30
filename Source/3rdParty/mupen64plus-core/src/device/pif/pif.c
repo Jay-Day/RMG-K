@@ -131,10 +131,18 @@ static int rollback_channel_has_command(const struct pif_channel* channel)
         && channel->rx_buf != NULL;
 }
 
+/* -1 until first checked for the current input callback. The setting is
+ * published before emulation runs, after the session installs its callback,
+ * and channel logging is checked several times for every PIF update. */
+static int l_rollback_verbose_pif_logging = -1;
+
 static int rollback_verbose_pif_input_logging_enabled(void)
 {
-    const char* value = getenv("RMGK_VERBOSE_PIF_INPUT_LOGGING");
-    return value != NULL && value[0] == '1';
+    if (l_rollback_verbose_pif_logging < 0) {
+        const char* value = getenv("RMGK_VERBOSE_PIF_INPUT_LOGGING");
+        l_rollback_verbose_pif_logging = value != NULL && value[0] == '1';
+    }
+    return l_rollback_verbose_pif_logging;
 }
 
 static const char* rollback_log_path_separator(const char* directory)
@@ -201,7 +209,7 @@ static void rollback_log_pif_channel(const char* phase, size_t index, const stru
 {
     FILE* file;
 
-    if (!rollback_verbose_pif_input_logging_enabled() || l_rollback_input_callback == NULL || l_rollback_input_players <= 0 || !rollback_channel_has_command(channel)) {
+    if (l_rollback_input_callback == NULL || l_rollback_input_players <= 0 || !rollback_verbose_pif_input_logging_enabled() || !rollback_channel_has_command(channel)) {
         return;
     }
 
@@ -306,6 +314,7 @@ void pif_set_rollback_input_callback(m64p_rollback_input_callback callback)
 {
     l_rollback_input_callback = callback;
     l_rollback_input_valid = 0;
+    l_rollback_verbose_pif_logging = -1;
     if (callback == NULL) {
         l_rollback_input_players = 0;
     }

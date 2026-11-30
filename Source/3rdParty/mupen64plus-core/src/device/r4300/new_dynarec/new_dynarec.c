@@ -2880,6 +2880,226 @@ static void invalidate_page(u_int page)
   }
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+/* A compiled block has a jump_in and a jump_dirty entry for each of its entry
+ * points, and they all share the block's guest byte copy. The rollback check
+ * below finds entries through per-page hash tables and compares each copy once
+ * per pass, so its cost follows the amount of compiled code rather than the
+ * square of the entry points on a page. A page too large for the tables falls
+ * back to walking its lists. Slots are valid only for the stamp that wrote them. */
+#define ROLLBACK_LOOKUP_BITS 11
+#define ROLLBACK_LOOKUP_SIZE (1u << ROLLBACK_LOOKUP_BITS)
+#define ROLLBACK_LOOKUP_MAX_ENTRIES (ROLLBACK_LOOKUP_SIZE / 2)
+#define ROLLBACK_VERIFY_BITS 13
+#define ROLLBACK_VERIFY_SIZE (1u << ROLLBACK_VERIFY_BITS)
+#define ROLLBACK_VERIFY_PROBES 16
+
+struct rollback_lookup_slot
+{
+  const struct ll_entry *entry;
+  u_int stamp;
+};
+
+struct rollback_lookup_table
+{
+  u_int stamp;
+  u_int count;
+  struct rollback_lookup_slot slot[ROLLBACK_LOOKUP_SIZE];
+};
+
+struct rollback_verify_slot
+{
+  const void *copy;
+  u_int start;
+  u_int length;
+  u_int stamp;
+  int matches;
+};
+
+static struct rollback_lookup_table rollback_dirty_lookup;
+static struct rollback_lookup_table rollback_clean_lookup;
+static struct rollback_verify_slot rollback_verify_memo[ROLLBACK_VERIFY_SIZE];
+static u_int rollback_verify_stamp;
+
+static u_int rollback_hash(u_int vaddr, const void *addr, u_int bits)
+{
+  uint64_t h = ((uint64_t)vaddr << 32) ^ (uint64_t)(uintptr_t)addr;
+  h *= UINT64_C(0x9E3779B97F4A7C15);
+  return (u_int)(h >> (64 - bits));
+}
+
+static void rollback_lookup_reset(struct rollback_lookup_table *table)
+{
+  if (++table->stamp == 0) {
+    memset(table->slot, 0, sizeof(table->slot));
+    table->stamp = 1;
+  }
+  table->count = 0;
+}
+
+// Index an entry by (vaddr, addr), or by (vaddr, clean_addr) for jump_dirty.
+// The first entry inserted wins, as the first in list order does for a list
+// walk. Returns 0 once the table is too full to use.
+static int rollback_lookup_insert(struct rollback_lookup_table *table, const struct ll_entry *entry, int by_clean_addr)
+{
+  if (++table->count > ROLLBACK_LOOKUP_MAX_ENTRIES)
+    return 0;
+  const void *addr = by_clean_addr ? entry->clean_addr : entry->addr;
+  u_int index = rollback_hash(entry->vaddr, addr, ROLLBACK_LOOKUP_BITS);
+  for (;;) {
+    struct rollback_lookup_slot *slot = &table->slot[index];
+    if (slot->stamp != table->stamp) {
+      slot->stamp = table->stamp;
+      slot->entry = entry;
+      return 1;
+    }
+    if (slot->entry->vaddr == entry->vaddr &&
+        (by_clean_addr ? slot->entry->clean_addr : slot->entry->addr) == addr)
+      return 1;
+    index = (index + 1) & (ROLLBACK_LOOKUP_SIZE - 1);
+  }
+}
+
+static const struct ll_entry *rollback_lookup_find(const struct rollback_lookup_table *table, u_int vaddr, const void *addr, int by_clean_addr)
+{
+  u_int index = rollback_hash(vaddr, addr, ROLLBACK_LOOKUP_BITS);
+  while (table->slot[index].stamp == table->stamp) {
+    const struct ll_entry *entry = table->slot[index].entry;
+    if (entry->vaddr == vaddr && (by_clean_addr ? entry->clean_addr : entry->addr) == addr)
+      return entry;
+    index = (index + 1) & (ROLLBACK_LOOKUP_SIZE - 1);
+  }
+  return NULL;
+}
+
+static int rollback_copy_matches(const struct ll_entry *entry)
+{
+  const u_int rdram_offset = (entry->start & ~UINT32_C(0x20000000)) - UINT32_C(0x80000000);
+  const u_int sp_offset = entry->start - UINT32_C(0xa4000000);
+  if (!((rdram_offset < RDRAM_MAX_SIZE && entry->length <= RDRAM_MAX_SIZE - rdram_offset) ||
+        (sp_offset < 0x1000 && entry->length <= 0x1000 - sp_offset)))
+    return 0;
+
+  // The result depends only on the copy, its guest range and RAM, none of
+  // which the pass changes.
+  u_int slot = rollback_hash(0, entry->copy, ROLLBACK_VERIFY_BITS);
+  for (u_int probe = 0; probe < ROLLBACK_VERIFY_PROBES; ++probe) {
+    struct rollback_verify_slot *memo = &rollback_verify_memo[slot];
+    if (memo->stamp != rollback_verify_stamp) {
+      memo->stamp = rollback_verify_stamp;
+      memo->copy = entry->copy;
+      memo->start = entry->start;
+      memo->length = entry->length;
+      memo->matches = verify_dirty((struct ll_entry *)entry) == 0;
+      return memo->matches;
+    }
+    if (memo->copy == entry->copy && memo->start == entry->start && memo->length == entry->length)
+      return memo->matches;
+    slot = (slot + 1) & (ROLLBACK_VERIFY_SIZE - 1);
+  }
+  return verify_dirty((struct ll_entry *)entry) == 0;
+}
+
+static int rollback_page_matches(u_int page)
+{
+  if (jump_in[page] == NULL && jump_out[page] == NULL)
+    return 1;
+
+  // jump_in is indexed while it is walked, for the link check below.
+  int clean_indexed = jump_out[page] != NULL;
+  if (clean_indexed)
+    rollback_lookup_reset(&rollback_clean_lookup);
+
+  if (jump_in[page] != NULL) {
+    int dirty_indexed = 1;
+    rollback_lookup_reset(&rollback_dirty_lookup);
+    for (const struct ll_entry *entry = jump_dirty[page]; entry != NULL && dirty_indexed; entry = entry->next)
+      dirty_indexed = rollback_lookup_insert(&rollback_dirty_lookup, entry, 1);
+
+    for (const struct ll_entry *block = jump_in[page]; block != NULL; block = block->next) {
+      if (clean_indexed)
+        clean_indexed = rollback_lookup_insert(&rollback_clean_lookup, block, 0);
+
+      const struct ll_entry *entry;
+      if (dirty_indexed) {
+        entry = rollback_lookup_find(&rollback_dirty_lookup, block->vaddr, block->addr, 1);
+      } else {
+        entry = jump_dirty[page];
+        while (entry != NULL && (entry->vaddr != block->vaddr || entry->clean_addr != block->addr))
+          entry = entry->next;
+      }
+
+      // The dirty entry owns the guest byte copy. Cache expiration can remove it
+      // before removing every reference to the corresponding host code.
+      if (entry == NULL || !rollback_copy_matches(entry))
+        return 0;
+    }
+  }
+
+  // Check the actual patched destination. Cache expiration removes lookup
+  // entries and unpatches links in separate passes, and another version of the
+  // same guest address may already have a lookup entry.
+  for (const struct ll_entry *link = jump_out[page]; link != NULL; link = link->next) {
+    const void *target = (const void *)get_pointer(link->addr);
+    if (target == link->addr)
+      continue;
+    const struct ll_entry *block;
+    if (clean_indexed) {
+      block = rollback_lookup_find(&rollback_clean_lookup, link->vaddr, target, 0);
+    } else {
+      block = jump_in[page];
+      while (block != NULL && (block->vaddr != link->vaddr || block->addr != target))
+        block = block->next;
+    }
+    if (block == NULL)
+      return 0;
+  }
+  return 1;
+}
+
+// Pages below 2048 hold blocks entered through kseg0 RDRAM addresses, indexed
+// by the RDRAM page of the entry point. A block is at most MAXBLOCK
+// instructions (4 pages, see invalidate_block), so every block entered on the
+// page, and every block a link into the page leads to, lies within 4 pages of
+// it. If the restore changed none of those, the page's blocks and links are as
+// valid as they were before it. Other pages, such as those of blocks in SP
+// memory or ROM, are always checked.
+static int rollback_page_window_unchanged(u_int page, const uint64_t *changed_rdram_pages)
+{
+  const u_int rdram_pages = RDRAM_MAX_SIZE >> 12;
+  if (changed_rdram_pages == NULL || page >= rdram_pages)
+    return 0;
+  const u_int first = page >= 4 ? page - 4 : 0;
+  const u_int last = page + 4 < rdram_pages ? page + 4 : rdram_pages - 1;
+  for (u_int p = first; p <= last; ++p)
+    if (changed_rdram_pages[p >> 6] & (UINT64_C(1) << (p & 63)))
+      return 0;
+  return 1;
+}
+
+void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_pages)
+{
+  if (++rollback_verify_stamp == 0) {
+    memset(rollback_verify_memo, 0, sizeof(rollback_verify_memo));
+    rollback_verify_stamp = 1;
+  }
+
+  // The state loader has restored RAM and established that the TLB is unused
+  // on both sides of the load. Keep the map and its existing write protection.
+  for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page) {
+    if (jump_in[page] == NULL && jump_out[page] == NULL)
+      continue;
+    if (rollback_page_window_unchanged(page, changed_rdram_pages))
+      continue;
+    if (!rollback_page_matches(page))
+      invalidate_page(page);
+  }
+
+  // Return-address cache entries can bypass the checked block/link lists.
+  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht, -1, sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+}
+#endif
+
 void invalidate_block(u_int block)
 {
   u_int page;
