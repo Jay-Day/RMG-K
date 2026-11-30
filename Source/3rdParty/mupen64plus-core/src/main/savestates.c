@@ -139,6 +139,28 @@ static int rollback_save_prealloc_capacity = 0;
  * saves leave it 0, so their path is byte-for-byte unchanged. */
 static int rollback_save_full = 0;
 static int rollback_verbose_stats = 0;
+/* RDRAM pages the last rollback buffer load changed, one bit per 4 KiB page. */
+static uint64_t rollback_changed_rdram_pages[RDRAM_MAX_SIZE / 4096 / 64];
+
+/* Copies src over dst page by page, skipping pages that already match and
+ * recording the ones that differ. Comparing first costs about as much as
+ * copying everything, and tells the recompiler which code a load can have
+ * changed. */
+static void rollback_restore_pages(uint8_t *dst, const uint8_t *src, size_t size, uint64_t *changed)
+{
+    size_t page;
+    memset(changed, 0, (size / 4096 + 63) / 64 * sizeof(uint64_t));
+    for (page = 0; page < size / 4096; ++page)
+    {
+        uint8_t *d = dst + page * 4096;
+        const uint8_t *s = src + page * 4096;
+        if (memcmp(d, s, 4096) != 0)
+        {
+            memcpy(d, s, 4096);
+            changed[page / 64] |= UINT64_C(1) << (page % 64);
+        }
+    }
+}
 
 void savestates_set_rollback_verbose_stats(int enabled)
 {
@@ -825,7 +847,17 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         rollback_fixed_end = SDL_GetPerformanceCounter();
         rollback_rdram_start = rollback_fixed_end;
     }
-    COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+#if !defined(M64P_BIG_ENDIAN)
+    if (rollback_buffer_load)
+    {
+        rollback_restore_pages((uint8_t *)dev->rdram.dram, curr, RDRAM_MAX_SIZE, rollback_changed_rdram_pages);
+        curr += RDRAM_MAX_SIZE;
+    }
+    else
+#endif
+    {
+        COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    }
     if (memory_data != NULL && rollback_verbose_stats)
         rollback_rdram_end = SDL_GetPerformanceCounter();
     COPYARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
@@ -944,7 +976,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         memcpy(&restored_using_tlb, using_tlb_data, sizeof(restored_using_tlb));
         if (restored_using_tlb == 0)
         {
-            new_dynarec_rollback_invalidate_changed_code();
+            new_dynarec_rollback_invalidate_changed_code(rollback_changed_rdram_pages);
             invalidate_cached_code = 0;
         }
     }
@@ -1498,10 +1530,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         uint64_t rollback_extra_us = rollback_perf_us(rollback_cpu_end, rollback_extra_end);
         uint64_t rollback_finalize_us = rollback_perf_us(rollback_extra_end, rollback_finalize_end);
         uint64_t rollback_free_us = rollback_perf_us(rollback_finalize_end, rollback_load_end);
+        int rollback_changed_pages = 0;
+        if (rollback_buffer_load)
+        {
+            size_t word;
+            for (word = 0; word < sizeof(rollback_changed_rdram_pages) / sizeof(rollback_changed_rdram_pages[0]); ++word)
+            {
+                uint64_t bits = rollback_changed_rdram_pages[word];
+                for (; bits != 0; bits &= bits - 1)
+                    ++rollback_changed_pages;
+            }
+        }
 
         DebugMessage(M64MSG_INFO,
-            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
-            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_sp_pif_us,
+            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us rdram_changed_pages=%d sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
+            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_changed_pages, rollback_sp_pif_us,
             rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us,
             !invalidate_cached_code, rollback_extra_us, rollback_finalize_us, rollback_free_us);
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT,
