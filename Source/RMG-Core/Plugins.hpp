@@ -55,10 +55,13 @@ bool CorePluginsHasConfig(CorePluginType type);
 // used plugin of given type
 bool CorePluginsOpenConfig(CorePluginType type, void* parent = nullptr);
 
-// Runs the frontend's binding editor through the active USB plugin's device
-// handoff and settings reload, without pausing or replacing the running plugin.
+// Runs the frontend's binding editor through the active plugin. The dialog
+// receives a raw adapter state reader when the native GameCube plugin is active.
+struct GameCubeAdapterControllerState;
+using ReadGameCubeControllerState = void (*)(int port, GameCubeAdapterControllerState& state);
+using ShowLiveInputDialog = void (*)(void* context, ReadGameCubeControllerState readGameCubeState);
 bool CorePluginsCanConfigureInputLive(void);
-bool CorePluginsConfigureInputLive(void (*showDialog)(void*), void* context);
+bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context);
 
 // returns wether the currently used plugin
 // of the given type has a ROM config GUI

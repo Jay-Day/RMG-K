@@ -4,6 +4,7 @@
 #include "RaphnetPollingHealth.hpp"
 
 #include <common.hpp>
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Input/UserInterface/OptionsDialog.hpp>
 #include <RMG-Input/UserInterface/HotkeysDialog.hpp>
 
@@ -12,6 +13,7 @@
 #include <QDialog>
 #include <QStringList>
 #include <QSet>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -71,7 +73,8 @@ class UnifiedInputDialog : public QDialog
         QStringList lines;
     };
 
-    UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame = false);
+    UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame = false,
+        ReadGameCubeControllerState readGameCubeState = nullptr);
     ~UnifiedInputDialog(void) override;
 
     InputPluginType GetSelectedPlugin(void) const;
@@ -101,6 +104,7 @@ class UnifiedInputDialog : public QDialog
     void updateAllPages(void);
     void updateBackendChoices(void);
     void updatePageMode(int pageIndex);
+    void updatePagePortControls(int pageIndex);
     void updatePageDeviceChoices(int pageIndex);
     void updatePageBindingButtons(int pageIndex);
     void updateSliderLabels(int pageIndex);
@@ -136,6 +140,7 @@ class UnifiedInputDialog : public QDialog
 
     bool openGamecubePreview(void);
     bool pollGamecubePreview(void);
+    void offerGamecubeTriggerMode(int pageIndex, int port);
 
     bool openUsbPreview(void);
     bool pollUsbPreview(void);
@@ -151,10 +156,10 @@ class UnifiedInputDialog : public QDialog
 
     struct UsbDeviceChoice
     {
-        InputDeviceType type = InputDeviceType::None;
+        InputDeviceType type = InputDeviceType::Keyboard;
         SDL_JoystickID id = 0;
         bool isGamepad = false;
-        QString name;
+        QString name = QStringLiteral("Keyboard");
         QString path;
         QString serial;
         uint16_t vendorId = 0;
@@ -264,6 +269,7 @@ class UnifiedInputDialog : public QDialog
 
     InputPluginType selectedPlugin = InputPluginType::USB;
     bool inGame = false;
+    ReadGameCubeControllerState readGameCubeState = nullptr;
     InputDetectionReport detectionReport;
     PreviewBackend previewBackend = PreviewBackend::None;
 
@@ -304,6 +310,22 @@ class UnifiedInputDialog : public QDialog
     libusb_device_handle* gamecubeHandle = nullptr;
     bool gamecubeInterfaceClaimed = false;
     bool gamecubeSelectedPortMissingController = false;
+    bool gamecubeTriggerPromptShown = false;
+    struct GamecubeTriggerObservation
+    {
+        struct Trigger
+        {
+            int minimum = UINT8_MAX;
+            int maximum = 0;
+
+            bool wasHeld(int threshold) const { return minimum > threshold && maximum - minimum <= 4; }
+        };
+        QElapsedTimer connectedSince;
+        Trigger left;
+        Trigger right;
+        void observe(const GameCubeAdapterControllerState& state);
+    };
+    std::array<GamecubeTriggerObservation, 4> gamecubeTriggerObservations;
 
     SDL_Gamepad* sdlGamepad = nullptr;
     SDL_Joystick* sdlJoystick = nullptr;

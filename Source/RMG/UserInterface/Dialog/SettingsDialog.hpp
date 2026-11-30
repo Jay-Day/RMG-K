@@ -55,7 +55,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     };
 
     bool showGameSettings = false;
-    bool manualInputChoice = false;
 
     QString currentGameFile;
     CoreRomType     currentGameType;
@@ -87,6 +86,7 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     QStackedWidget* settingsPages = nullptr;
     QLineEdit* settingsSearch = nullptr;
     QPushButton* controllerConfigButton = nullptr;
+    QPushButton* graphicsConfigButton = nullptr;
     void setupNavigation(QWidget* rollbackPage, QWidget* diagnosticsPage);
     void setupSettingsFonts(QWidget* sidebar);
     void setupShortcutsPage();
@@ -153,8 +153,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void commonHotkeySettings(SettingsDialogAction);
     void commonPluginSettings(SettingsDialogAction);
 
-    QString getInputPluginDisplayName(const QString& fileName, const QString& originalName);
-
 #ifdef _WIN32
     void populateExclusiveFullscreenModes(void);
     void setExclusiveFullscreenControlsEnabled(bool enabled);
@@ -197,14 +195,10 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
   public:
     SettingsDialog(QWidget *parent, QString file = "");
     ~SettingsDialog(void);
-    bool ShouldRememberInputChoice(void) const
-    {
-        return this->result() == QDialog::Accepted && !this->showGameSettings && this->manualInputChoice;
-    }
 
     void ShowGameTab(void);
     void ShowPluginsTab(void);
-    void SetControllerConfigAction(QAction* action);
+    void SetConfigActions(QAction* controllerAction, QAction* graphicsAction);
 };
 } // namespace Dialog
 } // namespace UserInterface

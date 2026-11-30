@@ -86,7 +86,7 @@ static std::mutex l_ControllerStateMutex;
 static std::array<GameCubeAdapterControllerState, 4> l_ControllerState;
 static std::thread l_PollThread;
 static std::array<SettingsProfile, NUM_CONTROLLERS> l_Settings;
-static std::array<bool, NUM_CONTROLLERS> l_PortEnabled;
+static bool l_LiveConfigOpen = false;
 
 // Maps Control index (0-3) to physical adapter port index (0-3).
 // -1 means no controller mapped to this Control slot.
@@ -396,13 +396,18 @@ static void gca_poll_thread(void)
 
 static void load_settings(void)
 {
-    l_PortEnabled[0] = CoreSettingsGetBoolValue(SettingsID::GCAInput_Port1Enabled);
-    l_PortEnabled[1] = CoreSettingsGetBoolValue(SettingsID::GCAInput_Port2Enabled);
-    l_PortEnabled[2] = CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled);
-    l_PortEnabled[3] = CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled);
+    const std::array<bool, NUM_CONTROLLERS> portEnabled = {
+        CoreSettingsGetBoolValue(SettingsID::GCAInput_Port1Enabled),
+        CoreSettingsGetBoolValue(SettingsID::GCAInput_Port2Enabled),
+        CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled),
+        CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled)
+    };
+    const auto controlToPort = ResolveGameCubeControllerPorts(
+        CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts), portEnabled);
+    std::array<SettingsProfile, NUM_CONTROLLERS> profiles;
     for (int player = 0; player < NUM_CONTROLLERS; ++player)
     {
-        SettingsProfile settings;
+        SettingsProfile& settings = profiles[player];
         settings.DeadzoneValue = static_cast<double>(ReadGameCubePlayerInt(SettingsID::GCAInput_Deadzone, player)) / 100.0;
         settings.SensitivityValue = GCASensitivityPercentToScale(ReadGameCubePlayerInt(SettingsID::GCAInput_Sensitivity, player));
         settings.CButtonTreshold = static_cast<double>(ReadGameCubePlayerInt(SettingsID::GCAInput_CButtonTreshold, player)) / 100.0;
@@ -427,9 +432,11 @@ static void load_settings(void)
         settings.Mapping.CRight  = static_cast<GCInput>(ReadGameCubePlayerInt(SettingsID::GCAInput_Map_CRight, player));
 
         ApplyGCTriggerModes(settings.Mapping, settings.LeftTriggerAnalog, settings.RightTriggerAnalog);
-        std::lock_guard lock(l_ControllerStateMutex);
-        l_Settings[player] = settings;
     }
+
+    std::lock_guard lock(l_ControllerStateMutex);
+    l_Settings = profiles;
+    l_ControlToPort = controlToPort;
 }
 
 static int scale_axis(const double input, const double deadzone, const double n64Max)
@@ -585,6 +592,30 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
     return M64ERR_SUCCESS;
 }
 
+extern "C" EXPORT void CALL RMGGameCubeReadControllerState(int port, GameCubeAdapterControllerState& state)
+{
+    state = port >= 0 && port < NUM_CONTROLLERS ? GCA_GetControllerState(port) : GameCubeAdapterControllerState{};
+}
+
+extern "C" EXPORT m64p_error CALL RMGInputConfigureLive(void (*showDialog)(void*), void* context)
+{
+    if (!showDialog) return M64ERR_INPUT_ASSERT;
+    {
+        std::lock_guard lock(l_ControllerStateMutex);
+        if (l_LiveConfigOpen) return M64ERR_INVALID_STATE;
+        l_LiveConfigOpen = true;
+        l_Hint = {};
+    }
+
+    // Keep the adapter polling so the editor can capture raw input.
+    showDialog(context);
+    load_settings();
+
+    std::lock_guard lock(l_ControllerStateMutex);
+    l_LiveConfigOpen = false;
+    return M64ERR_SUCCESS;
+}
+
 //
 // Input Plugin Functions
 //
@@ -597,7 +628,7 @@ extern "C" EXPORT void CALL InputArmPadSamples(int control, std::uint64_t ticket
 {
     std::lock_guard lock(l_ControllerStateMutex);
     l_Hint = {};
-    if (control >= 0 && control < NUM_CONTROLLERS && publish)
+    if (!l_LiveConfigOpen && control >= 0 && control < NUM_CONTROLLERS && publish)
         l_Hint = {control, ticket, publish, std::chrono::steady_clock::now() + std::chrono::milliseconds(16)};
 }
 
@@ -650,7 +681,7 @@ EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
 {
     std::lock_guard lock(l_ControllerStateMutex);
     const int port = Control >= 0 && Control < NUM_CONTROLLERS ? l_ControlToPort[Control] : -1;
-    *Keys = port >= 0 ? map_controller(l_ControllerState[port], l_Settings[Control]) : BUTTONS{};
+    *Keys = !l_LiveConfigOpen && port >= 0 ? map_controller(l_ControllerState[port], l_Settings[Control]) : BUTTONS{};
 }
 
 EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
@@ -671,20 +702,14 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
-    // Map enabled physical ports to Control slots sequentially.
-    // This keeps Control 0 stable for rollback even if the adapter reports
-    // controller presence slightly after InitiateControllers().
-    l_ControllerStateMutex.lock();
-    l_ControlToPort = ResolveGameCubeControllerPorts(
-        CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts),
-        l_PortEnabled);
-
+    // Report controller presence once for the emulated ports. Live settings
+    // can change local routing without changing the game's controller setup.
+    std::lock_guard lock(l_ControllerStateMutex);
     for (int i = 0; i < NUM_CONTROLLERS; i++)
     {
         const int port = l_ControlToPort[i];
         ControlInfo.Controls[i].Present = (port >= 0 && l_ControllerState[port].Status > 0) ? 1 : 0;
     }
-    l_ControllerStateMutex.unlock();
 }
 
 EXPORT void CALL ReadController(int Control, unsigned char *Command)
@@ -706,6 +731,7 @@ EXPORT void CALL RomClosed(void)
     }
 
     gca_quit();
+    gca_reset_state();
 }
 
 EXPORT void CALL SDL_KeyDown(int keymod, int keysym)

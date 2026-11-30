@@ -28,6 +28,7 @@
   <file alias="icons/black/svg/aed-electrodes-fill.svg">Resource/icons/black/svg/aed-electrodes-fill.svg</file>
   <file alias="icons/black/svg/aed-electrodes-line.svg">Resource/icons/black/svg/aed-electrodes-line.svg</file>
   <file alias="icons/black/svg/brush-line.svg">Resource/icons/black/svg/brush-line.svg</file>
+  <file alias="icons/black/svg/computer-line.svg">Resource/lobby/icons/computer-line.svg</file>
   <file alias="icons/black/svg/check-line.svg">Resource/icons/black/svg/check-line.svg</file>
   <file alias="icons/black/svg/checkbox-blank-circle-line.svg">Resource/icons/black/svg/checkbox-blank-circle-line.svg</file>
   <file alias="icons/black/svg/close-line.svg">Resource/icons/black/svg/close-line.svg</file>
@@ -80,6 +81,7 @@
   <file alias="icons/white/svg/aed-electrodes-fill.svg">Resource/icons/white/svg/aed-electrodes-fill.svg</file>
   <file alias="icons/white/svg/aed-electrodes-line.svg">Resource/icons/white/svg/aed-electrodes-line.svg</file>
   <file alias="icons/white/svg/brush-line.svg">Resource/icons/white/svg/brush-line.svg</file>
+  <file alias="icons/white/svg/computer-line.svg">Resource/icons/white/svg/computer-line.svg</file>
   <file alias="icons/white/svg/check-line.svg">Resource/icons/white/svg/check-line.svg</file>
   <file alias="icons/white/svg/checkbox-blank-circle-line.svg">Resource/icons/white/svg/checkbox-blank-circle-line.svg</file>
   <file alias="icons/white/svg/close-line.svg">Resource/icons/white/svg/close-line.svg</file>

@@ -8,6 +8,7 @@
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Input-GCA/ControllerPorts.hpp>
+#include <RMG-Input-GCA/GCInput.hpp>
 #include <RMG-Input-GCA/PlayerSettings.hpp>
 #include <RMG-Input/DeviceIdentity.hpp>
 #include <3rdParty/mupen64plus-input-raphnetraw/src/polling_mode.h>
@@ -18,6 +19,7 @@
 
 #include <QCheckBox>
 #include <QApplication>
+#include <QColor>
 #include <QCoreApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -29,6 +31,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QInputDialog>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
@@ -295,42 +298,6 @@ const RaphnetAdapterDef kRaphnetAdapters[] = {
     { 0x0063, 2, 2, 63 },
     { 0x0064, 2, 2, 63 },
     { 0x0067, 1, 1, 63 },
-};
-
-enum class GCInput : int
-{
-    None = -1,
-    A = 0,
-    B,
-    X,
-    Y,
-    Z,
-    Start,
-    L,
-    R,
-    DpadUp,
-    DpadDown,
-    DpadLeft,
-    DpadRight,
-    LeftTrigger,
-    RightTrigger,
-    CStickUp,
-    CStickDown,
-    CStickLeft,
-    CStickRight
-};
-
-struct GameCubeState
-{
-    uint8_t status = 0;
-    uint8_t buttons1 = 0;
-    uint8_t buttons2 = 0;
-    uint8_t leftStickX = 128;
-    uint8_t leftStickY = 128;
-    uint8_t rightStickX = 128;
-    uint8_t rightStickY = 128;
-    uint8_t leftTrigger = 0;
-    uint8_t rightTrigger = 0;
 };
 
 struct BindingTarget
@@ -705,39 +672,7 @@ void apply_gamecube_trigger_mode(QVector<int>& bindings, bool leftTrigger, bool 
     }
 }
 
-bool gc_input_active(const GameCubeState& state, GCInput input,
-    double triggerThreshold, double cStickThreshold, bool leftTriggerAnalog, bool rightTriggerAnalog)
-{
-    const int triggerThresh = static_cast<int>(127.0 * triggerThreshold);
-    const int cStickThresh = static_cast<int>(127.0 * cStickThreshold);
-    const int8_t cX = static_cast<int8_t>(state.rightStickX + 128);
-    const int8_t cY = static_cast<int8_t>(state.rightStickY + 128);
-
-    switch (input)
-    {
-    case GCInput::A: return (state.buttons1 & 0x01) != 0;
-    case GCInput::B: return (state.buttons1 & 0x02) != 0;
-    case GCInput::X: return (state.buttons1 & 0x04) != 0;
-    case GCInput::Y: return (state.buttons1 & 0x08) != 0;
-    case GCInput::DpadLeft: return (state.buttons1 & 0x10) != 0;
-    case GCInput::DpadRight: return (state.buttons1 & 0x20) != 0;
-    case GCInput::DpadDown: return (state.buttons1 & 0x40) != 0;
-    case GCInput::DpadUp: return (state.buttons1 & 0x80) != 0;
-    case GCInput::Start: return (state.buttons2 & 0x01) != 0;
-    case GCInput::Z: return (state.buttons2 & 0x02) != 0;
-    case GCInput::R: return !rightTriggerAnalog && (state.buttons2 & 0x04) != 0;
-    case GCInput::L: return !leftTriggerAnalog && (state.buttons2 & 0x08) != 0;
-    case GCInput::LeftTrigger: return leftTriggerAnalog && state.leftTrigger > triggerThresh;
-    case GCInput::RightTrigger: return rightTriggerAnalog && state.rightTrigger > triggerThresh;
-    case GCInput::CStickUp: return cY > cStickThresh;
-    case GCInput::CStickDown: return cY < -cStickThresh;
-    case GCInput::CStickLeft: return cX < -cStickThresh;
-    case GCInput::CStickRight: return cX > cStickThresh;
-    default: return false;
-    }
-}
-
-GCInput detect_gamecube_input(const GameCubeState& state,
+GCInput detect_gamecube_input(const GameCubeAdapterControllerState& state,
     double triggerThreshold, double cStickThreshold, bool leftTriggerAnalog, bool rightTriggerAnalog)
 {
     const std::array<GCInput, 6> leadingInputs = {{
@@ -746,17 +681,17 @@ GCInput detect_gamecube_input(const GameCubeState& state,
 
     for (GCInput input : leadingInputs)
     {
-        if (gc_input_active(state, input, triggerThreshold, cStickThreshold, leftTriggerAnalog, rightTriggerAnalog))
+        if (isGCInputActive(state, input, triggerThreshold, cStickThreshold, leftTriggerAnalog, rightTriggerAnalog))
         {
             return input;
         }
     }
 
-    if ((state.buttons2 & 0x08) != 0)
+    if (state.L)
     {
         return leftTriggerAnalog ? GCInput::LeftTrigger : GCInput::L;
     }
-    if ((state.buttons2 & 0x04) != 0)
+    if (state.R)
     {
         return rightTriggerAnalog ? GCInput::RightTrigger : GCInput::R;
     }
@@ -769,7 +704,7 @@ GCInput detect_gamecube_input(const GameCubeState& state,
 
     for (GCInput input : remainingInputs)
     {
-        if (gc_input_active(state, input, triggerThreshold, cStickThreshold, leftTriggerAnalog, rightTriggerAnalog))
+        if (isGCInputActive(state, input, triggerThreshold, cStickThreshold, leftTriggerAnalog, rightTriggerAnalog))
         {
             return input;
         }
@@ -901,10 +836,12 @@ QWidget* create_slider_value_row(QWidget* parent, QSlider* slider, QLabel* value
 
 using namespace UserInterface::Dialog;
 
-UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame)
+UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame,
+    ReadGameCubeControllerState readGameCubeState)
     : QDialog(parent),
-      selectedPlugin(inGame ? InputPluginType::USB : currentPlugin),
-      inGame(inGame)
+      selectedPlugin(currentPlugin),
+      inGame(inGame),
+      readGameCubeState(readGameCubeState)
 {
     this->raphnetPollingHealth.connection.cached = CoreRaphnetAutoUsesCache();
     this->raphnetPollingHealth.initialLatencyWarning = CoreHasRaphnetLatencyWarning();
@@ -913,6 +850,7 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
     this->raphnetPlayer1Port = std::clamp(CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort), 1, 4) - 1;
     this->raphnetPollingMode = raphnet_polling_mode_from_int(CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode));
     this->initialRaphnetPollingMode = this->raphnetPollingMode;
+    this->gamecubeTriggerPromptShown = CoreSettingsGetBoolValue(SettingsID::GCAInput_TriggerModePromptShown);
     this->usbControllerMode = CoreSettingsGetIntValue(SettingsID::Input_ControllerMode);
     for (const auto& name : CoreSettingsGetStringListValue(SettingsID::Input_Profiles)) this->usbProfileNames.append(QString::fromStdString(name));
     for (const auto& name : CoreSettingsGetStringListValue(SettingsID::GCAInput_Profiles)) this->gamecubeProfileNames.append(QString::fromStdString(name));
@@ -1041,6 +979,7 @@ void UnifiedInputDialog::setupUi(void)
         this->stopListeningForBinding(true);
         this->rememberProfile(this->previousPageIndex);
         this->previousPageIndex = pageIndex;
+        this->updatePagePortControls(pageIndex);
         this->updatePageBindingButtons(pageIndex);
         this->openPreviewSource();
     });
@@ -1154,7 +1093,9 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     deviceRowLayout->addWidget(page->deviceComboBox, 1);
     deviceRowLayout->addWidget(page->pluggedInCheckBox, 0);
     portLayout->addRow(playerIndex == 0 ? tr("Device / port:") : tr("Device:"), deviceRowWidget);
-    page->profileControls = new QGroupBox(tr("Profile"), root);
+    page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
+    page->mappingsGroupBox->setProperty("plainSurface", true);
+    page->profileControls = new QGroupBox(tr("Profile"), page->mappingsGroupBox);
     page->profileControls->setObjectName(QStringLiteral("profileBox%1").arg(playerIndex));
     auto* profileLayout = new QHBoxLayout(page->profileControls);
     page->profileComboBox = new QComboBox(page->profileControls);
@@ -1178,9 +1119,9 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     }
     profileLayout->addWidget(addProfile);
     profileLayout->addWidget(page->removeProfileButton);
-    page->usbHotkeysButton = new QPushButton(QIcon::fromTheme("gamepad-line"), tr("Hotkeys"), root);
+    page->usbHotkeysButton = new QPushButton(QIcon::fromTheme("gamepad-line"), tr("Hotkeys"), page->mappingsGroupBox);
     page->usbHotkeysButton->setObjectName(QStringLiteral("usbHotkeys%1").arg(playerIndex));
-    page->usbOptionsButton = new QPushButton(QIcon::fromTheme("settings-3-line"), tr("Options"), root);
+    page->usbOptionsButton = new QPushButton(QIcon::fromTheme("settings-3-line"), tr("Options"), page->mappingsGroupBox);
     page->usbOptionsButton->setObjectName(QStringLiteral("usbOptions%1").arg(playerIndex));
     page->usbHotkeysButton->setIconSize(QSize(20, 16));
     page->usbOptionsButton->setIconSize(QSize(20, 16));
@@ -1216,7 +1157,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         }
         this->updateWarningLabel();
     });
-    connect(page->pluggedInCheckBox, &QCheckBox::toggled, this, [this, page](bool checked)
+    connect(page->pluggedInCheckBox, &QCheckBox::toggled, this, [this, page, playerIndex](bool checked)
     {
         if (this->selectedPlugin == InputPluginType::USB)
         {
@@ -1225,6 +1166,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         }
         if (this->selectedPlugin == InputPluginType::Gamecube) page->gamecubeEnabled = checked;
         this->stopListeningForBinding(true);
+        this->updatePagePortControls(playerIndex);
         this->openPreviewSource();
     });
 
@@ -1238,8 +1180,6 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     topLayout->addWidget(messageArea, 1);
     rootLayout->addLayout(topLayout);
 
-    page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
-    page->mappingsGroupBox->setProperty("plainSurface", true);
     auto* mappingsLayout = new QGridLayout(page->mappingsGroupBox);
     mappingsLayout->setContentsMargins(0, 0, 0, 0);
     auto* leftColumn = new QVBoxLayout();
@@ -1346,7 +1286,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->usbDeadzoneSlider->setTickPosition(QSlider::TicksBelow);
     page->usbRangeSlider = new QSlider(Qt::Horizontal, page->usbStickGroupBox);
     page->usbRangeSlider->setObjectName(QStringLiteral("range%1").arg(playerIndex));
-    page->usbRangeSlider->setRange(0, 200);
+    page->usbRangeSlider->setRange(0, USB_STICK_RANGE_MAX);
     page->usbRangeSlider->setTickInterval(10);
     page->usbRangeSlider->setTickPosition(QSlider::TicksBelow);
     page->realN64RangeCheckBox = new QCheckBox(tr("Use real N64 stick range"), page->usbStickGroupBox);
@@ -1476,7 +1416,7 @@ void UnifiedInputDialog::refreshDetection(void)
     this->closePreviewSource();
     this->keyboardState.clear();
     this->detectionReport = this->inGame ? InputDetectionReport{} : UnifiedInputDialog::ScanInputDevices();
-    this->refreshUsbDevices();
+    if (!this->inGame || this->selectedPlugin == InputPluginType::USB) this->refreshUsbDevices();
 
     if (this->detectedDevicesPlainTextEdit != nullptr)
     {
@@ -1489,6 +1429,8 @@ void UnifiedInputDialog::refreshDetection(void)
 
 QStringList UnifiedInputDialog::deviceTopology(void)
 {
+    if (this->inGame && this->selectedPlugin == InputPluginType::Gamecube) return {};
+
     // Enumerate identities without reopening the active preview or interrupting
     // its measurements. Only an actual device change requires a full refresh.
     QStringList devices;
@@ -1606,8 +1548,7 @@ void UnifiedInputDialog::offerRaphnetInputType(int pageIndex)
 void UnifiedInputDialog::refreshUsbDevices(void)
 {
     this->usbDevices.clear();
-    this->usbDevices.append({ InputDeviceType::None, 0, false, QStringLiteral("None"), QString(), QString(), 0, 0 });
-    this->usbDevices.append({ InputDeviceType::Keyboard, 0, false, QStringLiteral("Keyboard"), QString(), QString(), 0, 0 });
+    this->usbDevices.append(UsbDeviceChoice{});
 
     if (!SDL_WasInit(SDL_INIT_GAMEPAD) && !SDL_InitSubSystem(SDL_INIT_GAMEPAD))
     {
@@ -1709,14 +1650,6 @@ void UnifiedInputDialog::updateBackendChoices(void)
     QSignalBlocker blocker(comboBox);
     comboBox->clear();
 
-    if (this->inGame)
-    {
-        comboBox->addItem(tr("USB Controller / Keyboard"), static_cast<int>(InputPluginType::USB));
-        comboBox->setEnabled(false);
-        comboBox->setToolTip(tr("Controller type can be changed after the game ends."));
-        return;
-    }
-
     if (this->detectionReport.foundRaphnet || this->selectedPlugin == InputPluginType::Raphnet)
     {
         comboBox->addItem(tr("N64 Controller (Raphnet)"), static_cast<int>(InputPluginType::Raphnet));
@@ -1725,10 +1658,18 @@ void UnifiedInputDialog::updateBackendChoices(void)
     {
         comboBox->addItem(tr("GameCube Controller (Native)"), static_cast<int>(InputPluginType::Gamecube));
     }
-    comboBox->addItem(tr("USB Controller / Keyboard"), static_cast<int>(InputPluginType::USB));
+    if (!this->inGame || this->selectedPlugin == InputPluginType::USB)
+    {
+        comboBox->addItem(tr("USB Controller / Keyboard"), static_cast<int>(InputPluginType::USB));
+    }
 
     const int targetIndex = comboBox->findData(static_cast<int>(this->selectedPlugin));
     comboBox->setCurrentIndex(targetIndex >= 0 ? targetIndex : 0);
+    if (this->inGame)
+    {
+        comboBox->setEnabled(false);
+        comboBox->setToolTip(tr("Controller type can be changed after the game ends."));
+    }
 }
 
 void UnifiedInputDialog::updatePageMode(int pageIndex)
@@ -1781,7 +1722,19 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
         page->clearButtons[i]->setEnabled(enabled);
     }
 
+    this->updatePagePortControls(pageIndex);
     this->updatePageBindingButtons(pageIndex);
+}
+
+void UnifiedInputDialog::updatePagePortControls(int pageIndex)
+{
+    ControllerPage* page = this->controllerPages[pageIndex];
+    const bool raphnetMode = this->selectedPlugin == InputPluginType::Raphnet;
+    const bool enabled = pageIndex == 0 || raphnetMode || page->pluggedInCheckBox->isChecked();
+    page->mappingsGroupBox->setEnabled(enabled);
+    page->deviceComboBox->setEnabled(enabled && (!raphnetMode || pageIndex == 0));
+    if (this->buttonBox && pageIndex == this->currentPageIndex())
+        this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setEnabled(enabled);
     this->updateSliderLabels(pageIndex);
 }
 
@@ -1790,8 +1743,6 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
     ControllerPage* page = this->controllerPages[pageIndex];
     QSignalBlocker blocker(page->deviceComboBox);
     page->deviceComboBox->clear();
-    page->deviceComboBox->setEnabled(true);
-
     if (this->selectedPlugin == InputPluginType::USB)
     {
         const int matchedDevice = find_usb_device(page->usbDevice, this->usbDevices);
@@ -1799,9 +1750,7 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
         for (int i = 0; i < this->usbDevices.size(); ++i)
         {
             const UsbDeviceChoice& device = this->usbDevices[i];
-            if (pageIndex == 0 && device.type == InputDeviceType::None) continue;
-            const QString name = device.type == InputDeviceType::None ? tr("None") :
-                device.type == InputDeviceType::Keyboard ? tr("Keyboard") :
+            const QString name = device.type == InputDeviceType::Keyboard ? tr("Keyboard") :
                 (device.displayName.isEmpty() ? usb_device_label(device) : device.displayName);
             page->deviceComboBox->addItem(device.connected ? name : tr("%1 (disconnected)").arg(name), i);
             if (device.type == InputDeviceType::Joystick)
@@ -1843,7 +1792,6 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
         const int port = pageIndex == this->raphnetPlayer1Port ? 0 : pageIndex;
         page->deviceComboBox->addItem(port < this->raphnetChannelCount ?
             tr("Adapter port %1").arg(port + 1) : tr("No adapter port"), port);
-        page->deviceComboBox->setEnabled(false);
     }
 }
 
@@ -1882,8 +1830,29 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
     if (page->usbDeadzoneValueLabel != nullptr && page->usbRangeValueLabel != nullptr)
     {
         page->usbDeadzoneValueLabel->setText(tr("%1%").arg(page->usbDeadzoneSlider->value()));
-        page->usbRangeValueLabel->setText(tr("%1%")
-            .arg(page->realN64RangeCheckBox->isChecked() ? 66 : page->usbRangeSlider->value()));
+        const int rangePercent = page->usbRangeSlider->value();
+        const QString range = QString::number(static_cast<int>(GetUsbStickAxisMax(rangePercent)));
+        QString percentage = tr("(%1%)").arg(rangePercent);
+        QString format = tr("%1 %2");
+        auto* rangeLabel = page->usbRangeValueLabel;
+        const bool enabled = rangeLabel->isEnabled();
+        rangeLabel->setTextFormat(enabled ? Qt::RichText : Qt::PlainText);
+        if (enabled)
+        {
+            const QPalette palette = rangeLabel->palette();
+            const QColor ink = palette.windowText().color();
+            const QColor background = palette.window().color();
+            const auto mute = [](int inkChannel, int backgroundChannel)
+            {
+                return (55 * inkChannel + 45 * backgroundChannel) / 100;
+            };
+            const QColor muted(mute(ink.red(), background.red()), mute(ink.green(), background.green()),
+                mute(ink.blue(), background.blue()));
+            percentage = QStringLiteral("<span style=\"color:%1\">%2</span>")
+                .arg(muted.name(), percentage.toHtmlEscaped());
+            format = format.toHtmlEscaped();
+        }
+        rangeLabel->setText(format.arg(range, percentage));
     }
 
     if (page->gamecubeDeadzoneValueLabel != nullptr &&
@@ -1898,7 +1867,7 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
 
 void UnifiedInputDialog::setSelectedPlugin(InputPluginType plugin)
 {
-    if (this->inGame && plugin != InputPluginType::USB) return;
+    if (this->inGame) return;
     this->stopListeningForBinding(true);
     this->rememberProfile(this->currentPageIndex());
     this->selectedPlugin = plugin;
@@ -1923,7 +1892,8 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::readProfile(bool usb, const
     if (usb)
     {
         state.enabled = player == 0 || (exists && CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section));
-        state.deadzone = exists ? CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section) : 9;
+        state.deadzone = exists ? CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section) :
+            CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone);
         state.range = exists ? CoreSettingsGetIntValue(SettingsID::Input_Range, section) : 66;
         state.n64Range = !exists || CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
         state.options.ControllerPak = exists ? CoreSettingsGetIntValue(SettingsID::Input_Pak, section) : int(N64ControllerPak::MemoryPak);
@@ -1952,16 +1922,15 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::readProfile(bool usb, const
         }
         if (exists)
         {
-            state.device.type = InputDeviceType(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
-            state.device.name = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section));
-            state.device.path = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section));
-            state.device.serial = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section));
-            state.device.guid = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section));
-        }
-        else
-        {
-            state.device.type = player == 0 ? InputDeviceType::Keyboard : InputDeviceType::None;
-            state.device.name = player == 0 ? QStringLiteral("Keyboard") : QStringLiteral("None");
+            const auto type = InputDeviceType(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
+            if (type == InputDeviceType::Automatic || type == InputDeviceType::Joystick)
+            {
+                state.device.type = type;
+                state.device.name = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section));
+                state.device.path = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section));
+                state.device.serial = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section));
+                state.device.guid = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section));
+            }
         }
     }
     else
@@ -2440,7 +2409,7 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
     {
         page->usbDirty = true;
         page->pluggedInCheckBox->setChecked(pageIndex == 0);
-        page->usbDeadzoneSlider->setValue(9);
+        page->usbDeadzoneSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
         page->usbRangeSlider->setValue(66);
         page->realN64RangeCheckBox->setChecked(true);
         for (BindingValue& binding : page->usbBindings)
@@ -2661,8 +2630,9 @@ void UnifiedInputDialog::openPreviewSource(void)
     this->updateRaphnetDiagnostics();
     this->updateWarningLabel();
     ControllerPage* page = this->controllerPages[this->currentPageIndex()];
+    const bool disabledGamecubePort = this->selectedPlugin == InputPluginType::Gamecube && !page->gamecubeEnabled;
     if ((this->selectedPlugin == InputPluginType::USB && !page->usbEnabled) ||
-        (this->selectedPlugin == InputPluginType::Gamecube && !page->gamecubeEnabled))
+        (disabledGamecubePort && this->gamecubeTriggerPromptShown))
     {
         clear_status(page->statusLabel);
         return;
@@ -2683,6 +2653,7 @@ void UnifiedInputDialog::openPreviewSource(void)
         break;
     }
 
+    if (disabledGamecubePort) clear_status(page->statusLabel);
     this->updateWarningLabel();
     this->updateRaphnetDiagnostics();
     if (opened)
@@ -2998,6 +2969,14 @@ bool UnifiedInputDialog::openGamecubePreview(void)
     const int pageIndex = this->currentPageIndex();
     ControllerPage* page = this->controllerPages[pageIndex];
 
+    if (this->inGame)
+    {
+        if (!this->readGameCubeState) return false;
+        this->previewBackend = PreviewBackend::Gamecube;
+        clear_status(page->statusLabel);
+        return true;
+    }
+
     int result = libusb_init(&this->usbContext);
     if (result != LIBUSB_SUCCESS)
     {
@@ -3079,36 +3058,55 @@ bool UnifiedInputDialog::openGamecubePreview(void)
 
 bool UnifiedInputDialog::pollGamecubePreview(void)
 {
-    if (this->gamecubeHandle == nullptr)
-    {
-        return false;
-    }
-
     const int pageIndex = this->currentPageIndex();
     ControllerPage* page = this->controllerPages[pageIndex];
-    uint8_t readBuffer[37] = {};
-    int transferred = 0;
-    const int result = libusb_interrupt_transfer(
-        this->gamecubeHandle, this->gamecubeEndpointIn, readBuffer, sizeof(readBuffer), &transferred, 16);
-    if (result != LIBUSB_SUCCESS || transferred != static_cast<int>(sizeof(readBuffer)))
+    const int port = std::clamp(page->deviceComboBox->currentData().toInt(), 0, 3);
+    std::array<GameCubeAdapterControllerState, 4> states{};
+    if (this->inGame)
     {
-        return false;
+        if (this->gamecubeTriggerPromptShown)
+            this->readGameCubeState(port, states[port]);
+        else
+            for (int i = 0; i < static_cast<int>(states.size()); ++i)
+                this->readGameCubeState(i, states[i]);
+    }
+    else
+    {
+        if (this->gamecubeHandle == nullptr) return false;
+        uint8_t readBuffer[37] = {};
+        int transferred = 0;
+        const int result = libusb_interrupt_transfer(
+            this->gamecubeHandle, this->gamecubeEndpointIn, readBuffer, sizeof(readBuffer), &transferred, 16);
+        if (result == LIBUSB_ERROR_NO_DEVICE) this->gamecubeTriggerObservations = {};
+        if (result != LIBUSB_SUCCESS || transferred != static_cast<int>(sizeof(readBuffer))) return false;
+
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            auto& state = states[i];
+            const size_t offset = i * 9;
+            state.Status       = readBuffer[offset + 1];
+            state.Buttons1     = readBuffer[offset + 2];
+            state.Buttons2     = readBuffer[offset + 3];
+            state.LeftStickX  = readBuffer[offset + 4];
+            state.LeftStickY  = readBuffer[offset + 5];
+            state.RightStickX = readBuffer[offset + 6];
+            state.RightStickY = readBuffer[offset + 7];
+            state.LeftTrigger = readBuffer[offset + 8];
+            state.RightTrigger = readBuffer[offset + 9];
+        }
     }
 
-    const int port = std::clamp(page->deviceComboBox->currentData().toInt(), 0, 3);
-    const int offset = port * 9;
-    GameCubeState state;
-    state.status = readBuffer[offset + 1];
-    state.buttons1 = readBuffer[offset + 2];
-    state.buttons2 = readBuffer[offset + 3];
-    state.leftStickX = readBuffer[offset + 4];
-    state.leftStickY = readBuffer[offset + 5];
-    state.rightStickX = readBuffer[offset + 6];
-    state.rightStickY = readBuffer[offset + 7];
-    state.leftTrigger = readBuffer[offset + 8];
-    state.rightTrigger = readBuffer[offset + 9];
+    if (!this->gamecubeTriggerPromptShown)
+    {
+        // Observe all ports so changing tabs can't turn a new press into the first sample.
+        for (size_t i = 0; i < states.size(); ++i)
+            this->gamecubeTriggerObservations[i].observe(states[i]);
+        this->offerGamecubeTriggerMode(pageIndex, port);
+    }
 
-    if (!state.status)
+    if (!page->gamecubeEnabled) return false;
+    const auto& state = states[port];
+    if (!state.Status)
     {
         clear_status(page->statusLabel);
         if (!this->gamecubeSelectedPortMissingController)
@@ -3155,12 +3153,12 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
         }
 
         set_button(page->controllerImageWidget, target.imageButton,
-            gc_input_active(state, static_cast<GCInput>(settingsPage->gamecubeBindings[i]), triggerThreshold, cStickThreshold,
+            isGCInputActive(state, static_cast<GCInput>(settingsPage->gamecubeBindings[i]), triggerThreshold, cStickThreshold,
                 leftTriggerAnalog, rightTriggerAnalog));
     }
 
-    const int8_t x = static_cast<int8_t>(state.leftStickX + 128);
-    const int8_t y = static_cast<int8_t>(state.leftStickY + 128);
+    const int8_t x = static_cast<int8_t>(state.LeftStickX + 128);
+    const int8_t y = static_cast<int8_t>(state.LeftStickY + 128);
     const double inputX = static_cast<double>(x) / static_cast<double>(INT8_MAX);
     const double inputY = static_cast<double>(y) / static_cast<double>(INT8_MAX);
     const double deadzone = static_cast<double>(settingsPage->gamecubeDeadzoneSlider->value()) / 100.0;
@@ -3176,6 +3174,59 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
     page->axisYLabel->setText(QString::number(yValue));
     clear_status(page->statusLabel);
     return true;
+}
+
+void UnifiedInputDialog::GamecubeTriggerObservation::observe(const GameCubeAdapterControllerState& state)
+{
+    if (!state.Status)
+    {
+        *this = {};
+        return;
+    }
+    if (!this->connectedSince.isValid()) this->connectedSince.start();
+
+    // A release, click, or large value change disqualifies this trigger until disconnect.
+    const auto observeTrigger = [](Trigger& trigger, int value, bool clicked)
+    {
+        trigger.minimum = std::min(trigger.minimum, clicked ? 0 : value);
+        trigger.maximum = std::max(trigger.maximum, value);
+    };
+    observeTrigger(this->left, state.LeftTrigger, state.L);
+    observeTrigger(this->right, state.RightTrigger, state.R);
+}
+
+void UnifiedInputDialog::offerGamecubeTriggerMode(int pageIndex, int port)
+{
+    auto* page = this->controllerPages[pageIndex];
+    const auto& observation = this->gamecubeTriggerObservations[port];
+    if (!page->gamecubeEnabled || !this->isActiveWindow() ||
+        !observation.connectedSince.isValid() || !observation.connectedSince.hasExpired(500)) return;
+
+    const int threshold = INT8_MAX * page->gamecubeTriggerThresholdSlider->value() / 100;
+    const bool left = page->gamecubeLeftTriggerAnalogRadioButton->isChecked() && observation.left.wasHeld(threshold);
+    const bool right = page->gamecubeRightTriggerAnalogRadioButton->isChecked() && observation.right.wasHeld(threshold);
+    if (!left && !right) return;
+
+    const QString message = left && right
+        ? tr("Both triggers are reporting a continuous analog press. Switch them to Digital so only the clicks count?")
+        : (left ? tr("The L trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?")
+                : tr("The R trigger is reporting a continuous analog press. Switch it to Digital so only the click counts?"));
+    auto* prompt = new QMessageBox(QMessageBox::Question, tr("GameCube trigger input"), message, QMessageBox::NoButton, this);
+    auto* switchButton = prompt->addButton(tr("Switch to Digital"), QMessageBox::AcceptRole);
+    auto* keepButton = prompt->addButton(tr("Keep Analog"), QMessageBox::RejectRole);
+    prompt->setDefaultButton(switchButton);
+    prompt->setEscapeButton(keepButton);
+    prompt->setAttribute(Qt::WA_DeleteOnClose);
+    connect(prompt, &QMessageBox::buttonClicked, this, [page, switchButton, left, right](QAbstractButton* button)
+    {
+        if (button != switchButton) return;
+        if (left) page->gamecubeLeftTriggerDigitalRadioButton->setChecked(true);
+        if (right) page->gamecubeRightTriggerDigitalRadioButton->setChecked(true);
+    });
+    this->gamecubeTriggerPromptShown = true;
+    CoreSettingsSetValue(SettingsID::GCAInput_TriggerModePromptShown, true);
+    CoreSettingsSave();
+    prompt->open();
 }
 
 bool UnifiedInputDialog::openUsbPreview(void)
@@ -3200,11 +3251,6 @@ bool UnifiedInputDialog::openUsbPreview(void)
     if (!device.connected)
     {
         show_status(page->statusLabel, tr("Selected controller is disconnected. Reconnect it or select another controller."));
-        return false;
-    }
-    if (device.type == InputDeviceType::None)
-    {
-        clear_status(page->statusLabel);
         return false;
     }
     if (device.type == InputDeviceType::Keyboard)
@@ -3500,8 +3546,7 @@ bool UnifiedInputDialog::pollUsbPreview(void)
     }
 
     const double deadzone = static_cast<double>(page->usbDeadzoneSlider->value()) / 100.0;
-    const double range = page->realN64RangeCheckBox->isChecked() ? 66.0 : static_cast<double>(page->usbRangeSlider->value());
-    const double n64Max = 127.0 * (range / 100.0);
+    const double n64Max = GetUsbStickAxisMax(page->usbRangeSlider->value());
     const int xValue = scale_axis(inputX, deadzone, n64Max);
     const int yValue = scale_axis(inputY, deadzone, n64Max);
 

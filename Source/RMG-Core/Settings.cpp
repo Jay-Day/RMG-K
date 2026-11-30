@@ -884,7 +884,7 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {"", "DeviceGUID"};
         break;
     case SettingsID::Input_Deadzone:
-        setting = {"", "Deadzone"};
+        setting = {"", "Deadzone", 5};
         break;
     case SettingsID::Input_Range:
         setting = {"", "Range"};
@@ -1618,6 +1618,9 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::GCAInput_RightTriggerAnalog:
         setting = {SETTING_SECTION_GCA, "RightTriggerAnalog", true};
+        break;
+    case SettingsID::GCAInput_TriggerModePromptShown:
+        setting = {SETTING_SECTION_GCA, "TriggerModePromptShown", false};
         break;
     case SettingsID::GCAInput_SwapZL:
         setting = {SETTING_SECTION_GCA, "GCAInput_SwapZL", true};

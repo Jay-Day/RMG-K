@@ -10,11 +10,19 @@
 #ifndef COMMON_HPP
 #define COMMON_HPP
 
+#include <algorithm>
 #include <string>
 
 #include <SDL3/SDL.h>
 
 #define SDL_AXIS_PEAK 32767
+
+inline constexpr int USB_STICK_RANGE_MAX = 100;
+
+inline constexpr double GetUsbStickAxisMax(int rangePercent)
+{
+    return 127.0 * (std::clamp(rangePercent, 0, USB_STICK_RANGE_MAX) / 100.0);
+}
 
 enum class N64ControllerButton
 {

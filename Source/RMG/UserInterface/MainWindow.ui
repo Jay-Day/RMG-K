@@ -207,10 +207,10 @@
    <addaction name="action_System_Shutdown"/>
    <addaction name="separator"/>
    <addaction name="action_Netplay_Start"/>
+   <addaction name="action_Netplay_Replays"/>
    <addaction name="separator"/>
    <addaction name="action_View_Fullscreen"/>
    <addaction name="action_Settings_Settings"/>
-   <addaction name="action_Settings_Plugins"/>
    <addaction name="action_Toolbar_Input"/>
   </widget>
   <action name="action_System_StartRom">

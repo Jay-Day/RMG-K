@@ -1711,6 +1711,7 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
 
 #ifndef NETPLAY
     this->menuNetplay->menuAction()->setVisible(false);
+    this->action_Netplay_Replays->setVisible(false);
 #endif // NETPLAY
 
     this->initializeEmulationThread();
@@ -4396,15 +4397,16 @@ void MainWindow::on_Action_Settings_Input(void)
     if (this->emulationThread->isRunning() || CoreIsEmulationRunning())
     {
         if (!CorePluginsCanConfigureInputLive()) return;
-        if (!CorePluginsConfigureInputLive([](void* context)
+        if (!CorePluginsConfigureInputLive([](void* context, ReadGameCubeControllerState readGameCubeState)
         {
             auto* window = static_cast<MainWindow*>(context);
-            Dialog::UnifiedInputDialog dialog(window, InputPluginType::USB, true);
+            const auto plugin = readGameCubeState ? InputPluginType::Gamecube : InputPluginType::USB;
+            Dialog::UnifiedInputDialog dialog(window, plugin, true, readGameCubeState);
             dialog.exec();
             if (dialog.ShouldRememberInputChoice())
             {
                 // The running ROM can override the globally configured plugin.
-                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(InputPluginType::USB));
+                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
                 CoreSettingsSave();
             }
         }, this))
@@ -4796,12 +4798,11 @@ void MainWindow::on_Action_Settings_Settings(void)
     }
 
     Dialog::SettingsDialog dialog(this);
-    dialog.SetControllerConfigAction(this->action_Toolbar_Input);
+    dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
     const int result = dialog.exec();
 
     if (result == QDialog::Accepted)
     {
-        if (dialog.ShouldRememberInputChoice()) this->rememberInputPluginPreference();
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
         const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
         const QString currentIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
@@ -4838,13 +4839,12 @@ void MainWindow::on_Action_Settings_Plugins(void)
     }
 
     Dialog::SettingsDialog dialog(this);
-    dialog.SetControllerConfigAction(this->action_Toolbar_Input);
+    dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
     dialog.ShowPluginsTab();
     const int result = dialog.exec();
 
     if (result == QDialog::Accepted)
     {
-        if (dialog.ShouldRememberInputChoice()) this->rememberInputPluginPreference();
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
         const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
         const QString currentIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
@@ -6329,7 +6329,7 @@ void MainWindow::on_RomBrowser_EditGameSettings(QString file)
     }
 
     Dialog::SettingsDialog dialog(this, file);
-    dialog.SetControllerConfigAction(this->action_Toolbar_Input);
+    dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
     dialog.ShowGameTab();
     const int result = dialog.exec();
 

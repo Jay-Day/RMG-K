@@ -80,7 +80,7 @@ struct InputProfile
     std::string SettingsSection;
     bool PluggedIn    = false;
     double DeadzoneValue = 0.0;
-    double RangeValue = 66.0;  // 0-100, default 66 to match N-Rage
+    double StickAxisMax = GetUsbStickAxisMax(66); // Default matches N-Rage.
 
     N64ControllerPak ControllerPak = N64ControllerPak::None;
 
@@ -357,7 +357,7 @@ static void load_settings(void)
         profile->DeviceType = static_cast<InputDeviceType>(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
         profile->GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
         profile->GameboySave = CoreSettingsGetStringValue(SettingsID::Input_GameboySave, section);
-        profile->RangeValue = static_cast<double>(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
+        profile->StickAxisMax = GetUsbStickAxisMax(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
 
 #define LOAD_INPUT_MAPPING(mapping, setting) \
         load_inputmapping_settings(&profile->mapping, section, SettingsID::setting##_Name, SettingsID::setting##_InputType, SettingsID::setting##_Data, SettingsID::setting##_ExtraData)
@@ -958,13 +958,6 @@ static double get_axis_state(InputProfile* profile, const InputMapping* inputMap
     }
 }
 
-// Calculate N64 max axis value based on range setting (0-100)
-// Linear scale: 0% = 0, 100% = 127 (same as N-Rage)
-static double get_n64_max(const double range)
-{
-    return 127.0 * (range / 100.0);
-}
-
 // Scale a single axis from normalized input to N64 output
 // Similar to USBtoN64v2 approach - independent per-axis handling
 static int scale_axis(const double input, const double deadzone, const double n64Max)
@@ -1431,7 +1424,7 @@ EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
     // Scale each axis independently (like USBtoN64v2)
     // Range determines the maximum output: 100% = 127 (linear scale)
     const double deadzone = profile->DeadzoneValue;
-    const double n64Max = get_n64_max(profile->RangeValue);
+    const double n64Max = profile->StickAxisMax;
 
     Keys->X_AXIS = scale_axis(inputX, deadzone, n64Max);
     Keys->Y_AXIS = scale_axis(inputY, deadzone, n64Max);
