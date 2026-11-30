@@ -504,8 +504,7 @@ public:
         meta->setContentsMargins(0, 0, 0, 0);
         meta->setSpacing(2);
         m_time = new QLabel(m_meta);
-        m_time->setFont(LobbyTheme::pixelFont(11));
-        centerDisplayCaps(m_time);
+        m_time->setFont(LobbyTheme::uiFont(12, QFont::Bold));
         m_time->setProperty("role", "heading");
         m_time->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         meta->addWidget(m_time);
@@ -604,8 +603,7 @@ public:
         compactMeta->setContentsMargins(0, 0, 0, 0);
         compactMeta->setSpacing(3);
         m_compactTime = new QLabel(m_compactMeta);
-        m_compactTime->setFont(LobbyTheme::pixelFont(11));
-        centerDisplayCaps(m_compactTime);
+        m_compactTime->setFont(LobbyTheme::uiFont(12, QFont::Bold));
         m_compactTime->setProperty("role", "heading");
         compactMeta->addWidget(m_compactTime);
         compactMeta->addSpacing(7);
@@ -998,8 +996,7 @@ public:
         stats->addWidget(m_viewers);
         stats->addSpacing(10);
         m_time = new QLabel(this);
-        m_time->setFont(LobbyTheme::pixelFont(13));
-        centerDisplayCaps(m_time);
+        m_time->setFont(LobbyTheme::uiFont(13, QFont::Bold));
         stats->addWidget(m_time);
         right->addLayout(stats);
         m_watch = new LobbyButton(tr("Watch"), LobbyButton::Kind::Secondary, this);
@@ -1108,11 +1105,6 @@ LiveGallery::LiveGallery(QWidget* parent)
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::OnAir, header));
     head->addWidget(makeSectionLabel(tr("Live now"), header));
-    head->addSpacing(2);
-    m_countLabel = new QLabel(header);
-    m_countLabel->setFont(LobbyTheme::uiFont(11));
-    m_countLabel->setProperty("role", "muted");
-    head->addWidget(m_countLabel);
     head->addStretch(1);
 
     const auto makeChip = [](const QString& name, QWidget* parent) {
@@ -1325,15 +1317,8 @@ void LiveGallery::rebuild()
     for (const auto& match : visible)
         m_order.append(match.roomId);
 
-    int totalViewers = 0;
-    int sameGame = 0;
-    for (const auto& match : m_matches)
-    {
-        totalViewers += match.matchId != 0 ? match.viewers : 0;
-        sameGame += match.sameGame ? 1 : 0;
-    }
-    const QString matchCount = m_matches.size() == 1 ? tr("1 match") : tr("%1 matches").arg(m_matches.size());
-    m_countLabel->setText(QStringLiteral("%1 · %2").arg(matchCount, tr("%1 watching").arg(totalViewers)));
+    const auto sameGame = std::count_if(m_matches.cbegin(), m_matches.cend(),
+        [](const LiveMatchView& match) { return match.sameGame; });
     m_allChip->setText(QStringLiteral("%1  %2").arg(tr("All")).arg(m_matches.size()));
     m_thisGameChip->setText(QStringLiteral("%1  %2").arg(tr("This game")).arg(sameGame));
     fitHeader();
@@ -1423,8 +1408,8 @@ void LiveGallery::setExpandedRoom(quint64 roomId)
 void LiveGallery::fitHeader()
 {
     // A narrow list sheds its header's extras, least useful first.
-    QLayout* header = m_countLabel->parentWidget()->layout();
-    QWidget* const extras[] = {m_countLabel, m_sortCombo, m_thisGameChip};
+    QLayout* header = m_sortCombo->parentWidget()->layout();
+    QWidget* const extras[] = {m_sortCombo, m_thisGameChip};
     for (QWidget* extra : extras)
         extra->setVisible(true);
     for (QWidget* extra : extras)

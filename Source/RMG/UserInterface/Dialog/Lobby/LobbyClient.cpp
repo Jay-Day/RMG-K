@@ -1259,28 +1259,41 @@ void LobbyClient::handlePresenceFull(const QJsonObject& data)
         m_users.insert(u.id, u);
     }
     emit presenceFull();
+    if (!m_rooms.isEmpty())
+        emit roomListChanged();
 }
 
 void LobbyClient::handlePresenceDelta(const QJsonObject& data)
 {
+    bool roomPlayersChanged = false;
     for (const auto& v : data.value("added").toArray())
     {
         const auto u = parsePresenceUser(v.toObject());
         m_users.insert(u.id, u);
         emit userAdded(u.id);
+        roomPlayersChanged = true;
     }
     for (const auto& v : data.value("updated").toArray())
     {
         const auto u = parsePresenceUser(v.toObject());
+        const auto previous = m_users.constFind(u.id);
+        if (previous == m_users.constEnd() || previous->connection != u.connection ||
+            previous->username != u.username || previous->currentRoomId != u.currentRoomId)
+            roomPlayersChanged = true;
         m_users.insert(u.id, u);
         emit userUpdated(u.id);
     }
     for (const auto& v : data.value("removed").toArray())
     {
         const quint64 id = static_cast<quint64>(v.toDouble());
-        m_users.remove(id);
+        if (m_users.remove(id))
+            roomPlayersChanged = true;
         emit userRemoved(id);
     }
+    // ROOM_LIST and presence arrive independently. Refresh once per delta,
+    // after all seats in a local multiplayer group have been updated.
+    if (roomPlayersChanged && !m_rooms.isEmpty())
+        emit roomListChanged();
 }
 
 void LobbyClient::handleRoomList(const QJsonObject& data)

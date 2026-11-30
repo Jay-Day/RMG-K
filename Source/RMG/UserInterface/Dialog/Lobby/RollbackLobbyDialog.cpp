@@ -4036,7 +4036,7 @@ void RollbackLobbyDialog::onRoomListChanged()
     // Rows are matched to players by name, the only key playerNames offers.
     QHash<QString, QString> countries;
     QHash<QString, QString> connections;
-    QSet<quint64> roomsWithWifi;
+    QSet<quint64> wirelessPresenceRooms;
     if (connected)
     {
         for (const auto& user : m_client->users())
@@ -4046,7 +4046,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             if (!user.connection.isEmpty())
                 connections.insert(user.username, user.connection);
             if (user.currentRoomId != 0 && isWireless(user.connection))
-                roomsWithWifi.insert(user.currentRoomId);
+                wirelessPresenceRooms.insert(user.currentRoomId);
         }
     }
     // Everyone on this PC shares its connection.
@@ -4116,7 +4116,13 @@ void RollbackLobbyDialog::onRoomListChanged()
         room.hasRom = hasRom;
         room.sameGame = sameGame;
         room.hostCountry = countries.value(r.hostName);
-        room.anyWifi = roomsWithWifi.contains(r.id);
+        // ROOM_LIST can arrive before presence reflects a join or leave.
+        // Use its seated roster for membership whenever the server supplies it.
+        if (r.playerNames.isEmpty())
+            room.anyWifi = isWireless(connections.value(r.hostName)) || wirelessPresenceRooms.contains(r.id);
+        else
+            room.anyWifi = std::any_of(r.playerNames.cbegin(), r.playerNames.cend(),
+                [&connections](const QString& name) { return isWireless(connections.value(name)); });
         room.maxPing = r.maxPing;
         room.wiredOnly = r.wiredOnly;
         room.gameOptions = gameOptionsTag(r.romMd5, r.gameOptions, r.gameOptionsPreset);
@@ -7187,13 +7193,12 @@ void RollbackLobbyDialog::refreshDelaySuggestions()
         if (s.userId != 0 && s.peerId != selfId && m_client->measuredPingMs(s.peerId) < 0)
             complete = false;
     }
-    const QString nobody = tr("Auto suggests a delay once someone on another PC joins.");
     const QString ownLine = own < 0 ? tr("Auto suggests a delay once a ping is measured.")
-        : ping < 0 ? nobody
+        : ping < 0 ? QString()
         : complete ? tr("Auto suggests %1 f · %2 ms to %3").arg(own).arg(ping).arg(name)
                    : tr("Auto suggests %1 f so far · %2 ms to %3").arg(own).arg(ping).arg(name);
     m_delaySuggestion->setText(ownLine);
-    m_delaySuggestion->setVisible(m_currentRoomId != 0);
+    m_delaySuggestion->setVisible(m_currentRoomId != 0 && !ownLine.isEmpty());
 
     // Each seat's Delay, on hover: how it was picked, and what Auto would pick.
     // Other players' worst pings are only all known to the host.
@@ -7209,9 +7214,7 @@ void RollbackLobbyDialog::refreshDelaySuggestions()
         const int suggested = suggestedDelayFor(s.userId, &ping, &name, self);
         if (suggested >= 0 && ping >= 0)
             lines << tr("Auto would pick %1 f: %2 ms to %3.").arg(suggested).arg(ping).arg(name);
-        else if (suggested == 0)
-            lines << nobody;
-        else if (self || iAmHost)
+        else if (suggested < 0 && (self || iAmHost))
             lines << tr("Auto's pick shows once the pings it needs are measured.");
         s.row->setDelayTip(lines.join(QLatin1Char('\n')));
     }
