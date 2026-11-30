@@ -9,6 +9,8 @@
  */
 #include "RomBrowserSearchWidget.hpp"
 
+#include <QSignalBlocker>
+
 using namespace UserInterface::Widget;
 
 RomBrowserSearchWidget::RomBrowserSearchWidget(QWidget* parent) : QWidget(parent)
@@ -42,6 +44,17 @@ void RomBrowserSearchWidget::FocusSearchText(void)
 void RomBrowserSearchWidget::ClearSearchTerm(void)
 {
 	this->lineEdit->setText("");
+}
+
+void RomBrowserSearchWidget::SetSearchText(const QString& text)
+{
+	if (this->lineEdit->text() == text)
+	{
+		return;
+	}
+
+	const QSignalBlocker blocker(this->lineEdit);
+	this->lineEdit->setText(text);
 }
 
 void RomBrowserSearchWidget::on_lineEdit_textChanged(const QString& text)

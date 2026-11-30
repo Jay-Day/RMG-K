@@ -11,6 +11,7 @@
 #define MAINWINDOW_HPP
 
 #include "Thread/EmulationThread.hpp"
+#include "MainWindowChrome.hpp"
 #include "EventFilter.hpp"
 #include "RaphnetWarningPolicy.hpp"
 #include "ControllerStartupNotice.hpp"
@@ -102,6 +103,21 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     EventFilter *ui_EventFilter                    = nullptr;
     InputMethodFilter *ui_InputMethodFilter        = nullptr;
     QLabel *ui_StatusBar_Label                     = nullptr;
+
+    // The header band in the toolbar, the game count and the plugin links
+    // in the status bar (MainWindowChrome). A viewer window has none.
+    MainHeader *ui_MainHeader                      = nullptr;
+    QLabel *ui_StatusBar_GameCount                 = nullptr;
+    PluginLinks *ui_PluginLinks                    = nullptr;
+    int ui_ChromeStyledDark                        = -1;
+    void configureChrome(void);
+    void applyChromeStyle(void);
+    void updatePluginLinks(bool inEmulation);
+
+    // Last played: set when a game of this PC's own starts (not a replay,
+    // nor a live replay), recorded once it runs and again when it ends.
+    bool    ui_PlayHistoryPending = false;
+    QString ui_PlayHistoryMd5;
 
     QByteArray ui_Geometry;
     bool ui_Geometry_Maximized = false;
@@ -345,6 +361,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
   protected:
     void showEvent(QShowEvent *event) Q_DECL_OVERRIDE;
     void timerEvent(QTimerEvent *event) Q_DECL_OVERRIDE;
+    void changeEvent(QEvent *event) Q_DECL_OVERRIDE;
 
   private slots:
     void on_EventFilter_KeyPressed(QKeyEvent *event);

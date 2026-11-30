@@ -47,6 +47,11 @@ bool CoreApplyRomPluginSettings(void);
 // hooked and ready for emulation
 bool CoreArePluginsReady(void);
 
+// retrieves the file and name of the currently
+// loaded plugin of given type, returns false
+// when none is loaded
+bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin);
+
 // returns wether the currently used plugin
 // of given type has a config GUI
 bool CorePluginsHasConfig(CorePluginType type);

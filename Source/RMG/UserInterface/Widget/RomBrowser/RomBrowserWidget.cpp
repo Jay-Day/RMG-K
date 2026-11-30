@@ -8,6 +8,9 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "RomBrowserWidget.hpp"
+#include "RomLibrary.hpp"
+
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 
 #include <QDesktopServices>
 #include <QFileDialog>
@@ -16,6 +19,7 @@
 #include <QScrollBar>
 #include <QPixmap>
 #include <QLabel>
+#include <algorithm>
 #include <vector>
 #include <QList>
 #include <QDir>
@@ -61,6 +65,9 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     // configure signal types
     qRegisterMetaType<CoreRomType>("CoreRomType");
 
+    // before any column is sized or moved, which saves the settings
+    this->migrateColumnSettings();
+
     // configure stacked widget
     this->stackedWidget = new QStackedWidget(this);
 
@@ -96,12 +103,16 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
 
     // configure list view widget
     this->listViewWidget = new Widget::RomBrowserListViewWidget(this);
+    this->listViewWidget->setObjectName("RomBrowserList");
+    // its header draws the star column's star itself (see RomListHeader)
+    this->listViewWidget->setHorizontalHeader(new RomListHeader(this->listViewWidget));
     this->listViewModel  = new QStandardItemModel(this);
-    this->listViewProxyModel = new QSortFilterProxyModel(this);
+    this->listViewProxyModel = new RomBrowserSortProxy(false, this);
     this->listViewProxyModel->setSourceModel(this->listViewModel);
     this->listViewWidget->setModel(this->listViewProxyModel);
     this->listViewWidget->setFrameStyle(QFrame::NoFrame);
-    this->listViewWidget->setItemDelegate(new NoFocusDelegate(this));
+    this->listViewWidget->setItemDelegate(new RomListDelegate(this));
+    this->listViewWidget->setMouseTracking(true);
     this->listViewWidget->setWordWrap(false);
     this->listViewWidget->setShowGrid(false);
     this->listViewWidget->setSortingEnabled(true);
@@ -110,16 +121,25 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->listViewWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     this->listViewWidget->setVerticalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
     this->listViewWidget->verticalHeader()->hide();
-    this->listViewWidget->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    this->listViewWidget->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    this->listViewWidget->verticalHeader()->setDefaultSectionSize(RomListDelegate::RowHeight);
     this->listViewWidget->horizontalHeader()->setSectionsMovable(true);
-    this->listViewWidget->horizontalHeader()->setFirstSectionMovable(true);
+    // the favorite star stays the first column: Qt keeps the first section
+    // in place, and nothing can be dropped in front of it
+    this->listViewWidget->horizontalHeader()->setFirstSectionMovable(false);
     this->listViewWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    this->listViewWidget->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft);
-    this->listViewWidget->horizontalHeader()->setSortIndicatorShown(false);
+    this->listViewWidget->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    this->listViewWidget->horizontalHeader()->setSortIndicatorShown(true);
     this->listViewWidget->horizontalHeader()->setHighlightSections(false);
+    // narrow columns stay as narrow as before; the star column is fixed at
+    // its own width (fixStarColumnWidth)
+    this->listViewWidget->horizontalHeader()->setMinimumSectionSize(RomListDelegate::MinimumColumnWidth);
+    this->listViewWidget->horizontalHeader()->setFixedHeight(30);
+    this->listViewWidget->horizontalHeader()->setFont(UserInterface::Dialog::LobbyTheme::pixelFont(11, 1.0));
     this->listViewWidget->horizontalHeader()->setContextMenuPolicy(Qt::ContextMenuPolicy::CustomContextMenu);
     this->stackedWidget->addWidget(this->listViewWidget);
     connect(this->listViewWidget, &QTableView::doubleClicked, this, &RomBrowserWidget::on_DoubleClicked);
+    connect(this->listViewWidget, &QTableView::clicked, this, &RomBrowserWidget::on_listViewWidget_clicked);
     connect(this->listViewWidget->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this, &RomBrowserWidget::on_listViewWidget_sortIndicatorChanged);
     connect(this->listViewWidget->horizontalHeader(), &QHeaderView::sectionResized, this, &RomBrowserWidget::on_listViewWidget_sectionResized);
     connect(this->listViewWidget->horizontalHeader(), &QHeaderView::sectionMoved, this, &RomBrowserWidget::on_listViewWidget_sectionMoved);
@@ -128,8 +148,9 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     connect(this->listViewWidget, &Widget::RomBrowserListViewWidget::ZoomOut, this, &RomBrowserWidget::on_ZoomOut);
     connect(this->listViewWidget, &Widget::RomBrowserListViewWidget::FileDropped, this, &RomBrowserWidget::FileDropped);
 
-    // set up list view's columns
+    // set up list view's columns (see RomBrowserColumn)
     QStringList labels;
+    labels << tr("Favorite");
     labels << tr("Name");
     labels << tr("Internal Name");
     labels << tr("MD5");
@@ -139,26 +160,35 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     labels << tr("File Size");
     labels << tr("I.D.");
     labels << tr("Region");
+    labels << tr("Last Played");
     this->listViewModel->setColumnCount(labels.size());
     this->listViewModel->setHorizontalHeaderLabels(labels);
 
     // set full names of list view's columns
-    this->columnNames << labels.at(0);
-    this->columnNames << labels.at(1);
-    this->columnNames << labels.at(2);
+    this->columnNames << labels.at(RomBrowserColumn::Favorite);
+    this->columnNames << labels.at(RomBrowserColumn::Name);
+    this->columnNames << labels.at(RomBrowserColumn::InternalName);
+    this->columnNames << labels.at(RomBrowserColumn::MD5);
     this->columnNames << tr("Game Format");
-    this->columnNames << labels.at(4);
+    this->columnNames << labels.at(RomBrowserColumn::FileName);
     this->columnNames << tr("File Extension");
-    this->columnNames << labels.at(6);
+    this->columnNames << labels.at(RomBrowserColumn::FileSize);
     this->columnNames << tr("Game I.D.");
     this->columnNames << tr("Game Region");
+    this->columnNames << labels.at(RomBrowserColumn::LastPlayed);
+
+    this->listViewWidget->horizontalHeader()->setSectionResizeMode(RomBrowserColumn::Favorite, QHeaderView::Fixed);
+    this->fixStarColumnWidth();
 
     // configure grid view widget
     this->gridViewWidget = new Widget::RomBrowserGridViewWidget(this);
+    this->gridViewWidget->setObjectName("RomBrowserGrid");
     this->gridViewModel  = new QStandardItemModel(this);
-    this->gridViewProxyModel = new QSortFilterProxyModel(this);
+    this->gridViewProxyModel = new RomBrowserSortProxy(true, this);
     this->gridViewProxyModel->setSourceModel(this->gridViewModel);
     this->gridViewWidget->setModel(this->gridViewProxyModel);
+    this->gridViewWidget->setItemDelegate(new RomGridDelegate(this));
+    this->gridViewWidget->setMouseTracking(true);
     this->gridViewWidget->setFlow(QListView::Flow::LeftToRight);
     this->gridViewWidget->setResizeMode(QListView::Adjust);
     this->gridViewWidget->setUniformItemSizes(CoreSettingsGetBoolValue(SettingsID::RomBrowser_GridViewUniformItemSizes));
@@ -203,10 +233,36 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->action_ResetColumnSizes = new QAction(this);
     this->action_SetCoverImage = new QAction(this);
     this->action_RemoveCoverImage = new QAction(this);
+    this->action_ToggleFavorite = new QAction(this);
 
     // define columns menu and its contents
     this->menu_Columns = new QMenu(this->contextMenu);
     this->action_ColumnsMenuEntry = new QAction(this);
+
+    // define the sort menu, shown here and in the View menu
+    this->menu_SortBy = new QMenu(tr("Sort By"), this);
+    this->action_SortByName = this->menu_SortBy->addAction(tr("Name"));
+    this->action_SortByLastPlayed = this->menu_SortBy->addAction(tr("Last Played"));
+    this->action_SortByFavorites = this->menu_SortBy->addAction(tr("Favorites First"));
+    this->sortActionGroup = new QActionGroup(this);
+    this->sortActionGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    for (QAction* action : { this->action_SortByName, this->action_SortByLastPlayed, this->action_SortByFavorites })
+    {
+        action->setCheckable(true);
+        this->sortActionGroup->addAction(action);
+    }
+    connect(this->action_SortByName, &QAction::triggered, this, [this]()
+    {
+        this->sortListBy(RomBrowserColumn::Name, Qt::AscendingOrder);
+    });
+    connect(this->action_SortByLastPlayed, &QAction::triggered, this, [this]()
+    {
+        this->sortListBy(RomBrowserColumn::LastPlayed, Qt::DescendingOrder);
+    });
+    connect(this->action_SortByFavorites, &QAction::triggered, this, [this]()
+    {
+        this->sortListBy(RomBrowserColumn::Favorite, Qt::AscendingOrder);
+    });
 
     // configure context menu contents
     this->action_PlayGame->setText(tr("Play Game"));
@@ -239,6 +295,8 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->action_SetCoverImage->setIcon(QIcon::fromTheme("file-line"));
     this->action_RemoveCoverImage->setText(tr("Remove Cover Image"));
     this->action_RemoveCoverImage->setIcon(QIcon::fromTheme("delete-bin-line"));
+    this->action_ToggleFavorite->setText(tr("Add to Favorites"));
+    this->action_ToggleFavorite->setIcon(QIcon::fromTheme("star"));
     connect(this->action_PlayGame, &QAction::triggered, this, &RomBrowserWidget::on_Action_PlayGame);
     connect(this->action_PlayGameWith, &QAction::triggered, this, &RomBrowserWidget::on_Action_PlayGameWith);
     connect(this->menu_PlayGameWithDisk, &QMenu::triggered, this, &RomBrowserWidget::on_Menu_PlayGameWithDisk);
@@ -252,12 +310,16 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     connect(this->action_ResetColumnSizes, &QAction::triggered, this, &RomBrowserWidget::on_Action_ResetColumnSizes);
     connect(this->action_SetCoverImage, &QAction::triggered, this, &RomBrowserWidget::on_Action_SetCoverImage);
     connect(this->action_RemoveCoverImage, &QAction::triggered, this, &RomBrowserWidget::on_Action_RemoveCoverImage);
+    connect(this->action_ToggleFavorite, &QAction::triggered, this, &RomBrowserWidget::on_Action_ToggleFavorite);
+    connect(RomLibrary::Instance(), &RomLibrary::Changed, this, &RomBrowserWidget::on_RomLibrary_Changed);
 
     // configure context menu
     this->contextMenu->addAction(this->action_PlayGame);
     this->contextMenu->addAction(this->action_PlayGameWith);
     this->contextMenu->addMenu(this->menu_PlayGameWithDisk);
     this->contextMenu->addMenu(this->menu_PlayGameWithSlot);
+    this->contextMenu->addSeparator();
+    this->contextMenu->addAction(this->action_ToggleFavorite);
     this->contextMenu->addSeparator();
     this->contextMenu->addAction(this->action_RefreshRomList);
     this->contextMenu->addSeparator();
@@ -270,6 +332,7 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->contextMenu->addAction(this->action_EditGameInputSettings);
     this->contextMenu->addAction(this->action_EditCheats);
     this->contextMenu->addSeparator();
+    this->contextMenu->addMenu(this->menu_SortBy);
     this->contextMenu->addAction(this->action_ResetColumnSizes);
     this->contextMenu->addMenu(this->menu_Columns);
     this->contextMenu->addAction(this->action_SetCoverImage);
@@ -285,6 +348,11 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     {
         this->currentViewWidget = this->gridViewWidget;
     }
+
+    this->listViewSortSection = CoreSettingsGetIntValue(SettingsID::RomBrowser_ListViewSortSection);
+    this->listViewSortOrder   = CoreSettingsGetIntValue(SettingsID::RomBrowser_ListViewSortOrder);
+    this->updateSortActions();
+    this->applyStyleSheet();
 }
 
 RomBrowserWidget::~RomBrowserWidget()
@@ -304,6 +372,8 @@ void RomBrowserWidget::RefreshRomList(void)
 
     this->listViewSortSection = CoreSettingsGetIntValue(SettingsID::RomBrowser_ListViewSortSection);
     this->listViewSortOrder   = CoreSettingsGetIntValue(SettingsID::RomBrowser_ListViewSortOrder);
+
+    this->emitGameCount();
 
     QString directory = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::RomBrowser_Directory));
     if (directory.isEmpty())
@@ -403,6 +473,262 @@ void RomBrowserWidget::SetToggleSearch(void)
     }
 }
 
+bool RomBrowserWidget::IsSearchBarVisible(void)
+{
+    return this->searchWidget->isVisible();
+}
+
+void RomBrowserWidget::SetSearchText(const QString& text)
+{
+    this->searchWidget->SetSearchText(text);
+    this->on_searchWidget_SearchTextChanged(text);
+}
+
+QString RomBrowserWidget::GetSearchText(void) const
+{
+    return this->searchText;
+}
+
+QMenu* RomBrowserWidget::GetSortMenu(void)
+{
+    return this->menu_SortBy;
+}
+
+void RomBrowserWidget::RefreshTheme(void)
+{
+    this->applyStyleSheet();
+    this->listViewWidget->viewport()->update();
+    this->gridViewWidget->viewport()->update();
+}
+
+void RomBrowserWidget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+
+    // the application's light or dark can change while it runs
+    if (event->type() == QEvent::PaletteChange ||
+        event->type() == QEvent::ApplicationPaletteChange ||
+        event->type() == QEvent::StyleChange)
+    {
+        this->applyStyleSheet();
+    }
+}
+
+void RomBrowserWidget::applyStyleSheet(void)
+{
+    if (this->listViewWidget == nullptr || this->gridViewWidget == nullptr)
+    {
+        return;
+    }
+
+    const int dark = UserInterface::Dialog::LobbyTheme::appIsDark() ? 1 : 0;
+    if (dark == this->styledDark)
+    {
+        return;
+    }
+    this->styledDark = dark;
+
+    const QString styleSheet = RomBrowserStyleSheet();
+    this->listViewWidget->setStyleSheet(styleSheet);
+    this->gridViewWidget->setStyleSheet(styleSheet);
+    this->listViewWidget->horizontalHeader()->viewport()->update();
+}
+
+QStandardItem* RomBrowserWidget::dataItem(QStandardItemModel* model, int row)
+{
+    return model->item(row, model == this->listViewModel ? static_cast<int>(RomBrowserColumn::Name) : 0);
+}
+
+void RomBrowserWidget::migrateColumnSettings(void)
+{
+    // Two older layouts: the original nine columns (Name first), and the
+    // twelve of an earlier test build of this refit, which had a cartridge
+    // column in front of the favorite star.
+    constexpr size_t legacyCount = 9;
+    constexpr size_t cartridgeCount = 12;
+    constexpr size_t count = RomBrowserColumn::Count;
+
+    std::vector<int> sizes = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnSizes);
+    std::vector<int> order = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnOrder);
+    std::vector<int> visibility = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnVisibility);
+
+    // which layout the settings were saved with
+    size_t from = 0;
+    for (size_t size : { sizes.size(), order.size(), visibility.size() })
+    {
+        if (size == legacyCount || size == cartridgeCount)
+        {
+            from = size;
+            break;
+        }
+    }
+    if (from == 0)
+    {
+        return;
+    }
+
+    if (sizes.size() == legacyCount)
+    {
+        std::vector<int> newSizes = { RomListDelegate::FavoriteWidth };
+        newSizes.insert(newSizes.end(), sizes.begin(), sizes.end());
+        newSizes.push_back(-1);
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnSizes, newSizes);
+    }
+    else if (sizes.size() == cartridgeCount)
+    {
+        std::vector<int> newSizes(sizes.begin() + 1, sizes.end());
+        newSizes.front() = RomListDelegate::FavoriteWidth;
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnSizes, newSizes);
+    }
+
+    // order holds each column's place on screen
+    if (order.size() == legacyCount)
+    {
+        std::vector<int> newOrder = { RomBrowserColumn::Favorite };
+        for (int place : order)
+        {
+            newOrder.push_back(place + 1);
+        }
+        newOrder.push_back(RomBrowserColumn::LastPlayed);
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnOrder, newOrder);
+    }
+    else if (order.size() == cartridgeCount)
+    {
+        // without the cartridge, the others keep their order on screen
+        std::vector<int> places(order.begin() + 1, order.end());
+        std::vector<int> sorted = places;
+        std::sort(sorted.begin(), sorted.end());
+        std::vector<int> newOrder;
+        for (int place : places)
+        {
+            newOrder.push_back(static_cast<int>(std::lower_bound(sorted.begin(), sorted.end(), place) - sorted.begin()));
+        }
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnOrder, newOrder);
+    }
+
+    if (visibility.size() == legacyCount)
+    {
+        std::vector<int> newVisibility = { 1 };
+        newVisibility.insert(newVisibility.end(), visibility.begin(), visibility.end());
+        newVisibility.push_back(1);
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnVisibility, newVisibility);
+    }
+    else if (visibility.size() == cartridgeCount)
+    {
+        std::vector<int> newVisibility(visibility.begin() + 1, visibility.end());
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnVisibility, newVisibility);
+    }
+
+    const int section = CoreSettingsGetIntValue(SettingsID::RomBrowser_ListViewSortSection);
+    int newSection = RomBrowserColumn::Name;
+    if (from == legacyCount && section >= 0 && section < static_cast<int>(legacyCount))
+    {
+        newSection = section + 1;
+    }
+    else if (from == cartridgeCount && section >= 1 && section < static_cast<int>(cartridgeCount))
+    {
+        // the cartridge sorted by name; the rest move down one
+        newSection = section - 1;
+    }
+    if (newSection < 0 || newSection >= static_cast<int>(count))
+    {
+        newSection = RomBrowserColumn::Name;
+    }
+    CoreSettingsSetValue(SettingsID::RomBrowser_ListViewSortSection, newSection);
+}
+
+void RomBrowserWidget::fixStarColumnWidth(void)
+{
+    this->listViewWidget->horizontalHeader()->resizeSection(RomBrowserColumn::Favorite, RomListDelegate::FavoriteWidth);
+}
+
+void RomBrowserWidget::toggleFavorite(const QString& md5)
+{
+    if (md5.isEmpty())
+    {
+        return;
+    }
+
+    RomLibrary* library = RomLibrary::Instance();
+    library->SetFavorite(md5, !library->IsFavorite(md5));
+}
+
+void RomBrowserWidget::sortListBy(int column, Qt::SortOrder order)
+{
+    // the header's sortIndicatorChanged sorts, saves it and updates the grid
+    this->listViewWidget->sortByColumn(column, order);
+    this->on_listViewWidget_sortIndicatorChanged(column, order);
+}
+
+void RomBrowserWidget::applyGridSort(void)
+{
+    if (this->gridViewProxyModel == nullptr)
+    {
+        return;
+    }
+
+    RomBrowserSortField field = RomBrowserSortField::Name;
+    Qt::SortOrder order = Qt::AscendingOrder;
+    switch (this->listViewSortSection)
+    {
+        case RomBrowserColumn::Favorite:
+            field = RomBrowserSortField::Favorite;
+            order = static_cast<Qt::SortOrder>(this->listViewSortOrder);
+            break;
+        case RomBrowserColumn::LastPlayed:
+            field = RomBrowserSortField::LastPlayed;
+            order = static_cast<Qt::SortOrder>(this->listViewSortOrder);
+            break;
+        case RomBrowserColumn::Name:
+            order = static_cast<Qt::SortOrder>(this->listViewSortOrder);
+            break;
+        default:
+            // sorted by a column the grid doesn't show: names, A to Z
+            break;
+    }
+
+    this->gridViewProxyModel->SetGridSortField(field);
+    this->gridViewProxyModel->sort(0, order);
+}
+
+void RomBrowserWidget::updateSortActions(void)
+{
+    if (this->sortActionGroup == nullptr)
+    {
+        return;
+    }
+
+    QAction* action = nullptr;
+    switch (this->listViewSortSection)
+    {
+        case RomBrowserColumn::Name:
+            action = this->action_SortByName;
+            break;
+        case RomBrowserColumn::LastPlayed:
+            action = this->action_SortByLastPlayed;
+            break;
+        case RomBrowserColumn::Favorite:
+            action = this->action_SortByFavorites;
+            break;
+        default:
+            break;
+    }
+
+    if (action != nullptr)
+    {
+        action->setChecked(true);
+    }
+    else if (this->sortActionGroup->checkedAction() != nullptr)
+    {
+        this->sortActionGroup->checkedAction()->setChecked(false);
+    }
+}
+
+void RomBrowserWidget::emitGameCount(void)
+{
+    emit this->GameCountChanged(this->listViewProxyModel->rowCount(), this->listViewModel->rowCount());
+}
+
 QMap<QString, CoreRomSettings> RomBrowserWidget::GetModelData(void)
 {
     QMap<QString, CoreRomSettings> data;
@@ -416,7 +742,7 @@ QMap<QString, CoreRomSettings> RomBrowserWidget::GetModelData(void)
 
     for (int i = 0; i < model.first->rowCount(); i++)
     {
-        modelData = model.first->item(i)->data().value<RomBrowserModelData>();
+        modelData = this->dataItem(model.first, i)->data().value<RomBrowserModelData>();
         // only add cartridges, 64dd disks aren't supported
         if (modelData.type == CoreRomType::Cartridge)
         {
@@ -478,7 +804,7 @@ bool RomBrowserWidget::getCurrentData(RomBrowserModelData& data)
     }
 
     QModelIndex    index = model.second->mapToSource(view->currentIndex());
-    QStandardItem* item  = model.first->item(index.row(), 0);
+    QStandardItem* item  = this->dataItem(model.first, index.row());
 
     if (item == nullptr)
     {
@@ -549,8 +875,18 @@ void RomBrowserWidget::addRomData(QString file, CoreRomType type, CoreRomHeader 
     // create item data
     itemData = QVariant::fromValue<RomBrowserModelData>(modelData);
 
+    // favorite and last played, kept apart from the ROM cache
+    const QString md5 = QString::fromStdString(settings.MD5);
+    const bool favorite = RomLibrary::Instance()->IsFavorite(md5);
+    const qint64 lastPlayed = RomLibrary::Instance()->LastPlayed(md5);
+
     QList<QStandardItem*> listViewRow;
-    // goodname
+    // favorite
+    QStandardItem* listViewFavoriteItem = new QStandardItem();
+    listViewFavoriteItem->setData(favorite, RomBrowserFavoriteRole);
+    listViewFavoriteItem->setToolTip(favorite ? tr("Remove from Favorites") : tr("Add to Favorites"));
+    listViewRow.append(listViewFavoriteItem);
+    // goodname (it holds the row's data, see dataItem)
     QStandardItem* listViewItem1 = new QStandardItem();
     listViewItem1->setText(name);
     listViewItem1->setData(itemData);
@@ -587,12 +923,20 @@ void RomBrowserWidget::addRomData(QString file, CoreRomType type, CoreRomHeader 
     QStandardItem* listViewItem9 = new QStandardItem();
     listViewItem9->setText(QString::fromStdString(header.Region));
     listViewRow.append(listViewItem9);
+    // last played
+    QStandardItem* listViewLastPlayedItem = new QStandardItem();
+    listViewLastPlayedItem->setText(RomLibrary::LastPlayedText(lastPlayed));
+    listViewLastPlayedItem->setData(lastPlayed, RomBrowserLastPlayedRole);
+    listViewLastPlayedItem->setToolTip(RomLibrary::LastPlayedToolTip(lastPlayed));
+    listViewRow.append(listViewLastPlayedItem);
     this->listViewModel->appendRow(listViewRow);
 
     QStandardItem* gridViewItem = new QStandardItem();
     gridViewItem->setIcon(coverIcon);
     gridViewItem->setText(name);
     gridViewItem->setData(itemData);
+    gridViewItem->setData(favorite, RomBrowserFavoriteRole);
+    gridViewItem->setData(lastPlayed, RomBrowserLastPlayedRole);
     this->gridViewModel->appendRow(gridViewItem);
 }
 
@@ -679,6 +1023,13 @@ void RomBrowserWidget::timerEvent(QTimerEvent* event)
 
 void RomBrowserWidget::on_DoubleClicked(const QModelIndex& index)
 {
+    // two quick clicks on the star are two toggles, not a launch
+    if (this->getCurrentModelView() == this->listViewWidget &&
+        index.column() == RomBrowserColumn::Favorite)
+    {
+        return;
+    }
+
     emit this->PlayGame(this->getCurrentRom());
 }
 
@@ -716,6 +1067,10 @@ void RomBrowserWidget::customContextMenuRequested(QPoint position)
     this->action_SetCoverImage->setVisible(view == this->gridViewWidget);
     this->action_RemoveCoverImage->setEnabled(hasSelection && !data.coverFile.isEmpty());
     this->action_RemoveCoverImage->setVisible(view == this->gridViewWidget);
+    const bool favorite = RomLibrary::Instance()->IsFavorite(QString::fromStdString(data.settings.MD5));
+    this->action_ToggleFavorite->setEnabled(hasSelection && !data.settings.MD5.empty());
+    this->action_ToggleFavorite->setText(favorite ? tr("Remove from Favorites") : tr("Add to Favorites"));
+    this->action_ToggleFavorite->setIcon(QIcon::fromTheme(favorite ? "star-fill" : "star"));
 
     if (hasSelection)
     {
@@ -759,6 +1114,12 @@ void RomBrowserWidget::generateColumnsMenu(void)
     {
         int column = this->listViewWidget->horizontalHeader()->logicalIndex(i);
 
+        // the star is always shown
+        if (column == RomBrowserColumn::Favorite)
+        {
+            continue;
+        }
+
         this->action_ColumnsMenuEntry = menu_Columns->addAction(this->columnNames.at(column));
         this->action_ColumnsMenuEntry->setCheckable(true);
         this->action_ColumnsMenuEntry->setChecked(!this->listViewWidget->horizontalHeader()->isSectionHidden(column));
@@ -785,7 +1146,8 @@ void RomBrowserWidget::generatePlayWithDiskMenu(void)
 
     for (int i = 0; i < model.first->rowCount(); i++)
     {
-        modelData = model.first->item(i)->data().value<RomBrowserModelData>();
+        QStandardItem* item = this->dataItem(model.first, i);
+        modelData = item->data().value<RomBrowserModelData>();
         if (modelData.type == CoreRomType::Disk)
         {
             if (count == 0)
@@ -795,8 +1157,8 @@ void RomBrowserWidget::generatePlayWithDiskMenu(void)
             }
 
             playGameWithAction = new QAction(this);
-            playGameWithAction->setText(model.first->item(i)->text());
-            playGameWithAction->setData(model.first->item(i)->data());
+            playGameWithAction->setText(item->text());
+            playGameWithAction->setData(item->data());
             this->menu_PlayGameWithDisk->addAction(playGameWithAction);
 
             // only add 10 disks to menu,
@@ -855,17 +1217,46 @@ void RomBrowserWidget::on_searchWidget_SearchTextChanged(const QString& text)
     // model at this point to save memory & CPU cycles...
     this->listViewProxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
     this->listViewProxyModel->setFilterWildcard(text);
-    this->listViewProxyModel->setFilterKeyColumn(0);
+    this->listViewProxyModel->setFilterKeyColumn(RomBrowserColumn::Name);
 
     this->gridViewProxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
     this->gridViewProxyModel->setFilterWildcard(text);
     this->gridViewProxyModel->setFilterKeyColumn(0);
+
+    if (this->searchText != text)
+    {
+        this->searchText = text;
+        emit this->SearchTextChanged(text);
+    }
+    this->emitGameCount();
+}
+
+void RomBrowserWidget::on_listViewWidget_clicked(const QModelIndex& index)
+{
+    if (index.column() != RomBrowserColumn::Favorite)
+    {
+        return;
+    }
+
+    const QModelIndex source = this->listViewProxyModel->mapToSource(index);
+    QStandardItem* item = this->dataItem(this->listViewModel, source.row());
+    if (item == nullptr)
+    {
+        return;
+    }
+
+    this->toggleFavorite(QString::fromStdString(item->data().value<RomBrowserModelData>().settings.MD5));
 }
 
 void RomBrowserWidget::on_listViewWidget_sortIndicatorChanged(int logicalIndex, Qt::SortOrder sortOrder)
 {
     CoreSettingsSetValue(SettingsID::RomBrowser_ListViewSortSection, logicalIndex);
     CoreSettingsSetValue(SettingsID::RomBrowser_ListViewSortOrder, static_cast<int>(sortOrder));
+
+    this->listViewSortSection = logicalIndex;
+    this->listViewSortOrder = static_cast<int>(sortOrder);
+    this->applyGridSort();
+    this->updateSortActions();
 }
 
 void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int oldWidth, int newWidth)
@@ -874,7 +1265,8 @@ void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int ol
 
     // this only happens when the ROM browser is
     // refreshing and the user exits
-    if (columnSizes.empty())
+    if (columnSizes.empty() ||
+        logicalIndex < 0 || static_cast<size_t>(logicalIndex) >= columnSizes.size())
     {
         return;
     }
@@ -887,6 +1279,10 @@ void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int ol
     else
     {
         std::vector<int> columnVisibility = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnVisibility);
+        if (static_cast<size_t>(logicalIndex) >= columnVisibility.size())
+        {
+            return;
+        }
 
         if (newWidth == 0)
         {
@@ -919,6 +1315,15 @@ void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int ol
 
 void RomBrowserWidget::on_listViewWidget_sectionMoved(int logicalIndex, int oldVisualIndex, int newVisualIndex)
 {
+    QHeaderView* header = this->listViewWidget->horizontalHeader();
+
+    // the star stays in front
+    if (header->visualIndex(RomBrowserColumn::Favorite) != 0)
+    {
+        header->moveSection(header->visualIndex(RomBrowserColumn::Favorite), 0);
+        return;
+    }
+
     std::vector<int> columnOrder = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnOrder);
 
     for (size_t i = 0; i < columnOrder.size(); i++)
@@ -977,9 +1382,14 @@ void RomBrowserWidget::on_RomBrowserThread_RomsFound(QList<RomSearcherThreadData
 
 void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
 {
-    // sort data
-    this->listViewProxyModel->sort(this->listViewSortSection, static_cast<Qt::SortOrder>(this->listViewSortOrder));
-    this->gridViewProxyModel->sort(0, Qt::SortOrder::AscendingOrder);
+    // sort data (through the header, so its sort arrow agrees)
+    if (this->listViewSortSection < 0 || this->listViewSortSection >= this->listViewModel->columnCount())
+    {
+        this->listViewSortSection = RomBrowserColumn::Name;
+    }
+    this->listViewWidget->sortByColumn(this->listViewSortSection, static_cast<Qt::SortOrder>(this->listViewSortOrder));
+    this->applyGridSort();
+    this->updateSortActions();
 
     // retrieve column settings
     std::vector<int> columnSizes = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnSizes);
@@ -1016,6 +1426,9 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
         }
     }
 
+    // the star column keeps its width
+    this->fixStarColumnWidth();
+
     // enable stretching last column in list view
     this->listViewWidget->horizontalHeader()->setStretchLastSection(true);
 
@@ -1041,19 +1454,16 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
     if (!columnVisibility.empty() &&
         columnVisibility.size() != this->listViewModel->columnCount())
     {
-        columnVisibility.clear();
+        columnVisibility = CoreSettingsGetDefaultIntListValue(SettingsID::RomBrowser_ColumnVisibility);
         columnVisibility.resize(this->listViewModel->columnCount(), 0);
-        for (int i = 0; i < 3; i++)
-        {
-            columnVisibility.at(i) = 1;
-        }
         CoreSettingsSetValue(SettingsID::RomBrowser_ColumnVisibility, columnVisibility);
     }
 
     // update list view's column visibilities
+    // (the star is always shown)
     for (size_t i = 0; i < columnVisibility.size(); i++)
     {
-        if (columnVisibility.at(i) == 0)
+        if (columnVisibility.at(i) == 0 && i != RomBrowserColumn::Favorite)
         {
             this->listViewWidget->horizontalHeader()->setSectionHidden(i, true);
         }
@@ -1063,6 +1473,8 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
     // instead of when a context menu has been requested,
     // this should save a lot of otherwise wasted CPU cycles
     this->generatePlayWithDiskMenu();
+
+    this->emitGameCount();
 
     // when canceled, we shouldn't switch to the grid/list view
     // because that can cause some flicker, so just return here
@@ -1200,11 +1612,12 @@ void RomBrowserWidget::on_Action_ResetColumnSizes(void)
     }
 
     this->listViewWidget->resizeColumnsToContents();
+    this->fixStarColumnWidth();
     this->listViewWidget->horizontalHeader()->setStretchLastSection(true);
 
     for (size_t i = 0; i < columnVisibility.size(); i++)
     {
-        if (columnVisibility.at(i) == 0)
+        if (columnVisibility.at(i) == 0 && i != RomBrowserColumn::Favorite)
         {
             this->listViewWidget->horizontalHeader()->setSectionHidden(i, true);
         }
@@ -1240,7 +1653,12 @@ void RomBrowserWidget::on_Action_SetCoverImage(void)
 
     QModelIndex         index = model.second->mapToSource(view->currentIndex());
     QStandardItem*      item  = model.first->item(index.row(), index.column());
-    RomBrowserModelData data  = model.first->itemData(index).last().value<RomBrowserModelData>();
+    if (item == nullptr)
+    {
+        return;
+    }
+    // (the item has favorite and last played data after this, in higher roles)
+    RomBrowserModelData data  = item->data().value<RomBrowserModelData>();
 
     // construct new file name (for the cover)
     QString newFileName = this->coversDirectory;
@@ -1285,7 +1703,11 @@ void RomBrowserWidget::on_Action_RemoveCoverImage(void)
 
     QModelIndex         index = model.second->mapToSource(view->currentIndex());
     QStandardItem*      item  = model.first->item(index.row(), index.column());
-    RomBrowserModelData data  = model.first->itemData(index).last().value<RomBrowserModelData>();
+    if (item == nullptr)
+    {
+        return;
+    }
+    RomBrowserModelData data  = item->data().value<RomBrowserModelData>();
     QString coverFile;
 
     if (!data.coverFile.isEmpty() && QFile::exists(data.coverFile))
@@ -1297,4 +1719,60 @@ void RomBrowserWidget::on_Action_RemoveCoverImage(void)
     item->setIcon(this->getCurrentCover(data.file, data.header, data.settings, coverFile));
     data.coverFile = coverFile;
     item->setData(QVariant::fromValue<RomBrowserModelData>(data));
+}
+
+void RomBrowserWidget::on_Action_ToggleFavorite(void)
+{
+    RomBrowserModelData data;
+    if (!this->getCurrentData(data))
+    {
+        return;
+    }
+
+    this->toggleFavorite(QString::fromStdString(data.settings.MD5));
+}
+
+void RomBrowserWidget::on_RomLibrary_Changed(const QString& md5)
+{
+    RomLibrary* library = RomLibrary::Instance();
+    const bool favorite = library->IsFavorite(md5);
+    const qint64 lastPlayed = library->LastPlayed(md5);
+
+    for (int row = 0; row < this->listViewModel->rowCount(); row++)
+    {
+        QStandardItem* item = this->dataItem(this->listViewModel, row);
+        if (item == nullptr ||
+            QString::fromStdString(item->data().value<RomBrowserModelData>().settings.MD5).compare(md5, Qt::CaseInsensitive) != 0)
+        {
+            continue;
+        }
+
+        QStandardItem* favoriteItem = this->listViewModel->item(row, RomBrowserColumn::Favorite);
+        if (favoriteItem != nullptr)
+        {
+            favoriteItem->setData(favorite, RomBrowserFavoriteRole);
+            favoriteItem->setToolTip(favorite ? tr("Remove from Favorites") : tr("Add to Favorites"));
+        }
+
+        QStandardItem* lastPlayedItem = this->listViewModel->item(row, RomBrowserColumn::LastPlayed);
+        if (lastPlayedItem != nullptr)
+        {
+            lastPlayedItem->setText(RomLibrary::LastPlayedText(lastPlayed));
+            lastPlayedItem->setData(lastPlayed, RomBrowserLastPlayedRole);
+            lastPlayedItem->setToolTip(RomLibrary::LastPlayedToolTip(lastPlayed));
+        }
+    }
+
+    for (int row = 0; row < this->gridViewModel->rowCount(); row++)
+    {
+        QStandardItem* item = this->gridViewModel->item(row);
+        if (item == nullptr ||
+            QString::fromStdString(item->data().value<RomBrowserModelData>().settings.MD5).compare(md5, Qt::CaseInsensitive) != 0)
+        {
+            continue;
+        }
+
+        item->setData(favorite, RomBrowserFavoriteRole);
+        item->setData(lastPlayed, RomBrowserLastPlayedRole);
+    }
 }

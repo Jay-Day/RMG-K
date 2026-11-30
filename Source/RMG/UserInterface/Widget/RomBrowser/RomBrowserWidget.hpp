@@ -18,8 +18,10 @@
 #include "RomBrowserLoadingWidget.hpp"
 #include "RomBrowserSearchWidget.hpp"
 #include "RomBrowserEmptyWidget.hpp"
+#include "RomBrowserItems.hpp"
 
 #include <QSortFilterProxyModel>
+#include <QActionGroup>
 #include <QStandardItemModel>
 #include <QStackedWidget>
 #include <QGridLayout>
@@ -58,8 +60,23 @@ class RomBrowserWidget : public QWidget
 
     void SetGridViewUniformSizes(bool value);
     void SetToggleSearch(void);
+    bool IsSearchBarVisible(void);
+
+    // Filters the games by name, as the search bar under the list does (the
+    // two show the same text).
+    void SetSearchText(const QString& text);
+    QString GetSearchText(void) const;
+
+    // Name, Last Played and Favorites First, for the View menu.
+    QMenu* GetSortMenu(void);
+
+    // Restyles the list and grid for the application's light or dark.
+    void RefreshTheme(void);
 
     QMap<QString, CoreRomSettings> GetModelData(void);
+
+  protected:
+    void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
 
   private:
     QStackedWidget* stackedWidget = nullptr;
@@ -68,10 +85,14 @@ class RomBrowserWidget : public QWidget
 
     Widget::RomBrowserListViewWidget* listViewWidget = nullptr;
     QStandardItemModel* listViewModel                = nullptr;
-    QSortFilterProxyModel* listViewProxyModel        = nullptr;
+    RomBrowserSortProxy* listViewProxyModel          = nullptr;
     Widget::RomBrowserGridViewWidget* gridViewWidget = nullptr;
     QStandardItemModel* gridViewModel                = nullptr;
-    QSortFilterProxyModel* gridViewProxyModel        = nullptr;
+    RomBrowserSortProxy* gridViewProxyModel          = nullptr;
+
+    QString searchText;
+    // The theme the list and grid were last styled for.
+    int styledDark = -1;
 
     Widget::RomBrowserSearchWidget* searchWidget = nullptr;
     bool showSearchWidget = false;
@@ -99,11 +120,18 @@ class RomBrowserWidget : public QWidget
     QAction* action_ResetColumnSizes;
     QAction* action_SetCoverImage;
     QAction* action_RemoveCoverImage;
+    QAction* action_ToggleFavorite;
 
     QMenu*   menu_PlayGameWithDisk;
     QMenu*   menu_PlayGameWithSlot;
     QMenu*   menu_Columns;
     QAction* action_ColumnsMenuEntry;
+
+    QMenu*        menu_SortBy             = nullptr;
+    QActionGroup* sortActionGroup         = nullptr;
+    QAction*      action_SortByName       = nullptr;
+    QAction*      action_SortByLastPlayed = nullptr;
+    QAction*      action_SortByFavorites  = nullptr;
 
     QString coversDirectory;
 
@@ -117,6 +145,23 @@ class RomBrowserWidget : public QWidget
 
     QIcon getCurrentCover(QString file, CoreRomHeader header, CoreRomSettings settings, QString& coverFileName);
 
+    // The item holding a row's RomBrowserModelData: the list's name column,
+    // or the grid's only one.
+    QStandardItem* dataItem(QStandardItemModel* model, int row);
+
+    // Moves column settings saved by older layouts onto the current one:
+    // the original nine columns, and the twelve of an earlier test build
+    // that had a cartridge column in front.
+    void migrateColumnSettings(void);
+    void fixStarColumnWidth(void);
+    void applyStyleSheet(void);
+
+    void toggleFavorite(const QString& md5);
+    void sortListBy(int column, Qt::SortOrder order);
+    void applyGridSort(void);
+    void updateSortActions(void);
+    void emitGameCount(void);
+
   protected:
     void timerEvent(QTimerEvent *event) Q_DECL_OVERRIDE;
 
@@ -129,6 +174,7 @@ class RomBrowserWidget : public QWidget
 
     void on_searchWidget_SearchTextChanged(const QString& text);
 
+    void on_listViewWidget_clicked(const QModelIndex& index);
     void on_listViewWidget_sortIndicatorChanged(int logicalIndex, Qt::SortOrder sortOrder);
     void on_listViewWidget_sectionResized(int logicalIndex, int oldWidth, int newWidth);
     void on_listViewWidget_sectionMoved(int logicalIndex, int oldVisualIndex, int newVisualIndex);
@@ -156,6 +202,9 @@ class RomBrowserWidget : public QWidget
     void on_Action_ResetColumnSizes(void);
     void on_Action_SetCoverImage(void);
     void on_Action_RemoveCoverImage(void);
+    void on_Action_ToggleFavorite(void);
+
+    void on_RomLibrary_Changed(const QString& md5);
 
   signals:
     void PlayGame(QString file);
@@ -171,6 +220,11 @@ class RomBrowserWidget : public QWidget
     void FileDropped(QDropEvent* event);
 
     void RomListRefreshFinished(bool canceled);
+
+    // Typed in the search bar under the list.
+    void SearchTextChanged(const QString& text);
+    // How many games the list shows (after the search) of how many it has.
+    void GameCountChanged(int shown, int total);
 };
 } // namespace Widget
 } // namespace UserInterface

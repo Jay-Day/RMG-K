@@ -1,16 +1,17 @@
 #ifndef LOBBYTHEME_HPP
 #define LOBBYTHEME_HPP
 
-#ifdef NETPLAY
+// Built without netplay too: the main window's header, ROM list and status
+// bar are drawn from the same tokens, fonts and icons.
 
 #include <QColor>
 #include <QFont>
 #include <QPixmap>
+#include <QRectF>
 #include <QString>
 
 class QPainter;
 class QPointF;
-class QRectF;
 
 namespace UserInterface
 {
@@ -57,6 +58,12 @@ ThemeChoice themeChoice();
 
 bool isDark();
 const Tokens& tokens();
+// The application's own light or dark: what the lobby follows when its
+// choice is App. The main window always follows this, whatever the lobby's
+// choice, since that choice is the lobby's alone.
+bool appIsDark();
+const Tokens& appTokens();
+const Tokens& tokensFor(bool dark);
 QColor roleColor(Role role);
 QColor portColor(int slot);
 
@@ -78,8 +85,28 @@ QFont brandFont(int px, qreal letterSpacing = 0.0);
 QString nameInitial(const QString& name);
 QFont uiFont(int px, QFont::Weight weight = QFont::Normal);
 
+// The point nearest to it on the device's pixel grid. The widget's offset in
+// the window counts (at 125% a widget at y 6 starts 7.5 device pixels down),
+// and halves always round the same way, so a layout rounds alike wherever the
+// window puts it.
+QPointF snapToDevice(const QPainter& painter, const QPointF& point);
+// The baseline that puts the middle of the font's capitals on centerY,
+// measured from the ink of a capital H rather than from the line box (whose
+// ascent and descent are uneven in both Josefin Sans and Segoe UI).
+qreal capBaseline(const QFont& font, qreal centerY);
+
 // A tinted icon from the lobby's resources, sized for the given pixel ratio.
+// A name starting with ":/" is taken as the SVG's full resource path.
 QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixelRatio);
+
+// The lobby's raised button, drawn with a lip the face presses into. lip is 0
+// for a flat button. Returns the face, where the label goes (it moves down
+// with a press), and sets ink to the label's color.
+enum class ButtonKind { Primary, Secondary, Ghost, Danger };
+QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
+                   bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
+                   QColor* ink);
+
 // The bundled country flag at 15x10, or a null pixmap when there isn't one.
 QPixmap flag(const QString& country, qreal devicePixelRatio);
 
@@ -104,5 +131,4 @@ QString styleSheet();
 } // namespace Dialog
 } // namespace UserInterface
 
-#endif // NETPLAY
 #endif // LOBBYTHEME_HPP

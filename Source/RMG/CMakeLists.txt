@@ -60,7 +60,11 @@ pkg_check_modules(LIBUSB1 REQUIRED libusb-1.0)
 set(RMG_SOURCES
     UserInterface/MainWindow.cpp
     UserInterface/MainWindow.ui
+    UserInterface/MainWindowChrome.cpp
+    UserInterface/Dialog/Lobby/LobbyTheme.cpp
     UserInterface/Widget/RomBrowser/RomBrowserWidget.cpp
+    UserInterface/Widget/RomBrowser/RomBrowserItems.cpp
+    UserInterface/Widget/RomBrowser/RomLibrary.cpp
     UserInterface/Widget/RomBrowser/RomBrowserListViewWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserGridViewWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserLoadingWidget.cpp
@@ -138,7 +142,6 @@ if (NETPLAY)
         UserInterface/Dialog/Kaillera/KailleraP2PDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraWaitingGamesDialog.cpp
         UserInterface/Dialog/Lobby/LobbyClient.cpp
-        UserInterface/Dialog/Lobby/LobbyTheme.cpp
         UserInterface/Dialog/Lobby/LobbyWidgets.cpp
         UserInterface/Dialog/Lobby/LobbyBrowsePanels.cpp
         UserInterface/Dialog/Lobby/LobbyPanelLayout.cpp

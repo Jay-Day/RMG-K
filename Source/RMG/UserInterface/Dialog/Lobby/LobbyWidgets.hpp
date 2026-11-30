@@ -72,6 +72,11 @@ public:
     void setButtonSize(Size size);
     // A dashed outline: there's a reason you can't, not just "not now".
     void setDashed(bool dashed);
+    // For the main window's own windows (the Replays window): follow the
+    // application's light or dark rather than the lobby's choice, and put the
+    // label's capitals and the icon on one middle line on the pixel grid, as
+    // the main window's header does. The lobby's buttons don't set it.
+    void setAppChrome(bool appChrome);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -90,6 +95,7 @@ private:
     QString m_subText;
     bool m_pixelLabel = false;
     bool m_dashed = false;
+    bool m_appChrome = false;
 };
 
 // A button whose face is a layout of other widgets, sized from that layout.
