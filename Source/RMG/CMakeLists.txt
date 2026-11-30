@@ -89,6 +89,7 @@ set(RMG_SOURCES
     UserInterface/Dialog/LogDialog.ui
     UserInterface/NoFocusDelegate.cpp
     UserInterface/EventFilter.cpp
+    UserInterface/WheelGuard.cpp
     UserInterface/UIResources.rc
     UserInterface/UIResources.qrc
     UserInterface/Flags.qrc

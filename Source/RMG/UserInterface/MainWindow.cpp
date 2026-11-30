@@ -3308,6 +3308,16 @@ void MainWindow::connectActionSignals(void)
     connect(this->action_Netplay_P2P, &QAction::triggered, this, &MainWindow::on_Action_Netplay_P2P);
 #ifdef NETPLAY
     connect(this->action_Rollback_Lobby, &QAction::triggered, this, &MainWindow::on_Action_Rollback_Lobby);
+    // The lobby's Lag Stats window, from the game's window too. Its numbers
+    // come from the lobby, so it needs the lobby to have been opened; with no
+    // match yet, the window says how it fills in.
+    connect(this->menuNetplay, &QMenu::aboutToShow, this, [this]() {
+        this->action_Netplay_LagStats->setEnabled(this->rollbackLobbyDialog != nullptr);
+    });
+    connect(this->action_Netplay_LagStats, &QAction::triggered, this, [this]() {
+        if (this->rollbackLobbyDialog != nullptr)
+            this->rollbackLobbyDialog->showLagStats();
+    });
 #endif
 
     connect(this->action_Help_Github, &QAction::triggered, this, &MainWindow::on_Action_Help_Github);

@@ -16,7 +16,10 @@ namespace
 {
 // Crockford's base32: no I, L, O or U, so a code can't be misread or spell much.
 constexpr char kCodeAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+// Version 2 is version 1's layout with Random icons as entries (the Random
+// id, mode 0); a list without them keeps version 1, which older clients read.
 constexpr int kCodeVersion = 1;
+constexpr int kCodeVersionRandomIcons = 2;
 constexpr int kVersionBits = 4;
 constexpr int kCountBits = 7;
 constexpr int kEntryBits = 10;
@@ -446,13 +449,20 @@ CORE_EXPORT int CoreStageListInfo::pagesFor(int n) const
 CORE_EXPORT CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info,
                                                         std::vector<CoreStageListEntry>& entries)
 {
+    while (!entries.empty() && info.isRandom(entries.back()))
+        entries.pop_back();
     if (entries.empty())
         return CoreStageListProblem::Empty;
-    if (int(entries.size()) > info.MaxStages)
+    if (int(entries.size()) > info.MaxEntries || info.stageCount(entries) > info.MaxStages)
         return CoreStageListProblem::TooMany;
     std::set<int> seen;
     for (CoreStageListEntry& entry : entries)
     {
+        if (info.isRandom(entry))
+        {
+            entry.Mode = 0;
+            continue;
+        }
         const CoreStageListStage* s = info.stage(entry.Stage);
         if (!s)
             return CoreStageListProblem::UnknownStage;
@@ -470,8 +480,9 @@ CORE_EXPORT std::string CoreEncodeStageList(const CoreStageListInfo& info, std::
 {
     if (CoreNormalizeStageList(info, entries) != CoreStageListProblem::None || entries.size() >= (1u << kCountBits))
         return std::string();
+    const bool randomIcons = info.stageCount(entries) != int(entries.size());
     Bits bits;
-    append_bits(bits, kCodeVersion, kVersionBits);
+    append_bits(bits, randomIcons ? kCodeVersionRandomIcons : kCodeVersion, kVersionBits);
     append_bits(bits, uint32_t(entries.size()), kCountBits);
     for (const CoreStageListEntry& entry : entries)
     {
@@ -521,11 +532,12 @@ CORE_EXPORT CoreStageListProblem CoreDecodeStageList(const CoreStageListInfo& in
     }
     if (bits.size() < size_t(kVersionBits + kCountBits + kEntryBits + kCrcBits))
         return CoreStageListProblem::BadLength;
-    if (read_bits(bits, 0, kVersionBits) != uint32_t(kCodeVersion))
+    const uint32_t version = read_bits(bits, 0, kVersionBits);
+    if (version != uint32_t(kCodeVersion) && version != uint32_t(kCodeVersionRandomIcons))
         return CoreStageListProblem::BadVersion;
     const int n = int(read_bits(bits, kVersionBits, kCountBits));
     const size_t end = size_t(kVersionBits + kCountBits) + size_t(n) * kEntryBits;
-    if (n < 1 || n > info.MaxStages || bits.size() < end + kCrcBits)
+    if (n < 1 || n > info.MaxEntries || bits.size() < end + kCrcBits)
         return CoreStageListProblem::BadLength;
     // Exactly the padding a code of n stages has, all zero.
     const size_t padded = (end + kCrcBits + 4) / 5 * 5;
@@ -550,9 +562,9 @@ std::vector<CoreGameOptionPatch> CoreStageListPatches(const CoreStageListInfo& i
 {
     std::vector<CoreGameOptionPatch> patches;
 
-    // The stage select's icons, page by page: the list's stages in order on
-    // each page's first PageStages icons, Random on the rest and once the
-    // list runs out.
+    // The stage select's icons, page by page: the list's entries in order on
+    // each page's first PageStages icons (a Random icon of the list is the
+    // Random id), Random on the rest and once the list runs out.
     CoreGameOptionPatch table{ layout.TableOffset, {}, layout.TableExpect };
     size_t next = 0;
     for (size_t slot = 0; slot < layout.TableExpect.size(); slot++)
@@ -572,7 +584,7 @@ std::vector<CoreGameOptionPatch> CoreStageListPatches(const CoreStageListInfo& i
     CoreGameOptionPatch modes{ layout.ModesOffset, layout.ModesExpect, layout.ModesExpect };
     for (const CoreStageListEntry& entry : entries)
     {
-        if (entry.Stage < modes.Bytes.size())
+        if (!info.isRandom(entry) && entry.Stage < modes.Bytes.size())
             modes.Bytes[entry.Stage] = entry.Mode;
     }
     patches.push_back(std::move(modes));

@@ -155,6 +155,7 @@
     </property>
     <addaction name="action_Rollback_Lobby"/>
     <addaction name="action_Netplay_Replays"/>
+    <addaction name="action_Netplay_LagStats"/>
     <addaction name="separator"/>
     <addaction name="action_Netplay_P2P"/>
     <addaction name="action_Netplay_BrowseSessions"/>
@@ -489,6 +490,14 @@
    </property>
    <property name="text">
     <string>&amp;Replays</string>
+   </property>
+  </action>
+  <action name="action_Netplay_LagStats">
+   <property name="icon">
+    <iconset theme="pulse-line"/>
+   </property>
+   <property name="text">
+    <string>&amp;Lag Stats</string>
    </property>
   </action>
   <action name="action_View_Fullscreen">

@@ -9,9 +9,11 @@
 #include <QEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QIcon>
 #include <QLabel>
 #include <QPushButton>
+#include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -23,6 +25,9 @@ using LobbyTheme::Tokens;
 
 namespace
 {
+// Where the window was left, across restarts.
+const char* const kGeometrySetting = "RollbackLobby/LagStatsGeometry";
+
 QString number(double value, int decimals)
 {
     return QString::number(value, 'f', decimals);
@@ -101,13 +106,27 @@ void addRowRule(QGridLayout* grid, int row, int columns, QWidget* parent)
 }
 } // namespace
 
-LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* parent)
-    : QDialog(parent), m_source(std::move(source))
+// No parent: a child window would stay over the lobby, hide with it when it's
+// minimized, and have no taskbar button. The flags are the lobby's own.
+LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
+    : QDialog(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint |
+                           Qt::WindowCloseButtonHint),
+      m_source(std::move(source)), m_owner(owner)
 {
     setWindowTitle(tr("Lag Stats"));
     setWindowIcon(QIcon(":Resource/RMG.png"));
     setObjectName("LagStatsDialog");
+    setWindowModality(Qt::NonModal);
     resize(980, 470);
+    const QByteArray geometry = QSettings("RMG-K", "n02").value(kGeometrySetting).toByteArray();
+    m_placed = !geometry.isEmpty() && restoreGeometry(geometry);
+    applyTheme();
+    if (owner != nullptr)
+    {
+        owner->installEventFilter(this);
+        // Its report comes from the owner.
+        connect(owner, &QObject::destroyed, this, [this]() { delete this; });
+    }
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -214,24 +233,97 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* parent)
     showWindow(false);
 }
 
+LagStatsDialog::~LagStatsDialog()
+{
+    if (isVisible())
+        saveGeometrySetting();
+}
+
+void LagStatsDialog::showAndRaise()
+{
+    // The first time, with no place saved: over the lobby, where a child
+    // window would have opened.
+    if (!m_placed)
+    {
+        m_placed = true;
+        if (m_owner != nullptr && m_owner->isVisible() && !m_owner->isMinimized())
+            move(m_owner->frameGeometry().center() - QPoint(width() / 2, height() / 2));
+    }
+    if (isMinimized())
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+    show();
+    raise();
+    activateWindow();
+}
+
+void LagStatsDialog::saveGeometrySetting()
+{
+    QSettings("RMG-K", "n02").setValue(kGeometrySetting, saveGeometry());
+}
+
+// The lobby's stylesheet, which a child would inherit from it.
+void LagStatsDialog::applyTheme()
+{
+    const QString sheet = LobbyTheme::styleSheet();
+    if (sheet == m_appliedStyleSheet)
+        return;
+    m_appliedStyleSheet = sheet;
+    setStyleSheet(sheet);
+}
+
 void LagStatsDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
+    applyTheme();
     refresh();
     m_timer->start();
 }
 
 void LagStatsDialog::hideEvent(QHideEvent* event)
 {
+    // Minimized, it catches up as it comes back (showEvent).
     m_timer->stop();
+    // A spontaneous hide is the window being minimized, not closed.
+    if (!event->spontaneous())
+        saveGeometrySetting();
     QDialog::hideEvent(event);
 }
 
 void LagStatsDialog::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    if (event->type() == QEvent::ApplicationPaletteChange && isVisible())
-        refresh();
+    if (event->type() == QEvent::ApplicationPaletteChange)
+    {
+        // The lobby may follow the app's theme.
+        applyTheme();
+        if (isVisible())
+            refresh();
+    }
+}
+
+bool LagStatsDialog::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_owner)
+    {
+        switch (event->type())
+        {
+        // The owner restyled itself: its theme changed (it can be kept dark
+        // or light apart from the app).
+        case QEvent::StyleChange:
+            applyTheme();
+            if (isVisible())
+                refresh();
+            break;
+        // Closed, not minimized: the lobby's windows go with it.
+        case QEvent::Hide:
+            if (!event->spontaneous() && isVisible())
+                close();
+            break;
+        default:
+            break;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 void LagStatsDialog::showWindow(bool wholeMatch)

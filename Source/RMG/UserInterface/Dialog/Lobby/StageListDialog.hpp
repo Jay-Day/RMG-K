@@ -21,6 +21,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QScrollArea;
+class QTimer;
 class QVBoxLayout;
 
 namespace UserInterface
@@ -40,8 +41,12 @@ const QHash<int, QImage>& stageListIcons(const QString& romMd5, const QString& o
 
 // "1 stage", "12 stages".
 QString stageCountText(int stages);
-// "12 stages on 1 page" and the like.
+// "12 stages on 1 page" and the like, for a list of that many stages.
 QString stageListCountText(const CoreStageListInfo& info, int stages);
+// The same for a list, its Random icons counted for its pages only.
+QString stageListCountText(const CoreStageListInfo& info, const std::vector<CoreStageListEntry>& entries);
+// A list's stages, without its Random icons: what a summary names.
+std::vector<CoreStageListEntry> stageListStages(const CoreStageListInfo& info, std::vector<CoreStageListEntry> entries);
 
 // A stage list kept under a name, per game, in QSettings("RMG-K", "n02")
 // under CreateRoomDialog::romSettingsGroup(), value "SavedStageLists": a JSON
@@ -73,9 +78,11 @@ class StageStrip : public QWidget
 
 // The stage list editor: the game's stages as cards with the stage select's
 // own icons, the list in match order as the stage select pages it, a
-// hazards and a movement switch per stage that has them, the pack's preset
-// lists and the saved ones to start from, and share codes. Read-only it shows
-// the host's list, which a guest can copy as a code or keep as their own.
+// hazards and a movement switch per stage that has them, Random icons placed
+// between stages, a preview of each page whose icons drag like the list's
+// rows, the pack's preset lists and the saved ones to start from, and share
+// codes. Read-only it shows the host's list, which a guest can copy as a code
+// or keep as their own.
 class StageListDialog : public QDialog
 {
     Q_OBJECT
@@ -106,6 +113,8 @@ class StageListDialog : public QDialog
 
   protected:
     void keyPressEvent(QKeyEvent* event) override;
+    // Dragging an icon over the preview's page arrows turns the page.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
     class Card;
@@ -123,7 +132,20 @@ class StageListDialog : public QDialog
     void toggleStage(int stage);
     void setMode(int index, uint8_t mode);
     void move(int from, int to);
+    // Puts the stage at from on the icon at index slot, a Random one: on a
+    // Random icon of the list it trades places with it, past the list's end
+    // the list grows Random icons up to it. Nothing else moves.
+    void place(int from, int slot);
     void removeAt(int index);
+    // A Random icon in front of the selected entry.
+    void addRandom();
+    // Why the list can't take another entry (stage or Random icon), or empty.
+    QString fullText(bool stage) const;
+    // The entry Add Random goes in front of, shown on the list and the
+    // preview; -1 for none.
+    void setCurrent(int index);
+    // While an entry is dragged (-1: none), so both views show it lifted.
+    void setDragging(int index);
     // Replaces the whole list, with an undo for what it was.
     void replaceList(const std::vector<CoreStageListEntry>& entries, const QString& note);
     void setAll(uint8_t clear, uint8_t set, const QString& note);
@@ -170,6 +192,8 @@ class StageListDialog : public QDialog
     QString m_filter;
     int m_filterKind = 0;
     int m_page = 0;
+    int m_current = -1;
+    int m_dragging = -1;
 
     QList<Card*> m_cards;
     QList<QWidget*> m_sections;
@@ -183,11 +207,14 @@ class StageListDialog : public QDialog
     QWidget* m_pager = nullptr;
     QWidget* m_prevPage = nullptr;
     QWidget* m_nextPage = nullptr;
+    QTimer* m_flipTimer = nullptr;
+    int m_flipStep = 0;
     QScrollArea* m_listScroll = nullptr;
     ListView* m_listView = nullptr;
     QWidget* m_empty = nullptr;
     QList<Row*> m_rows;
     QList<LobbyButton*> m_bulkButtons;
+    LobbyButton* m_randomButton = nullptr;
 
     QComboBox* m_startCombo = nullptr;
     QLabel* m_savedAs = nullptr;

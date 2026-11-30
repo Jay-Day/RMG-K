@@ -284,13 +284,26 @@ signals:
 protected:
     bool canWatch() const
     {
-        return m_view.matchId != 0 && m_view.hasRom && !m_view.inRoom && !m_view.watching;
+        return m_view.matchId != 0 && m_view.hasRom && !m_view.inRoom && !m_view.watching && !m_view.mine;
     }
 
-    // A window of its own can open from inside a room, or beside a game.
+    // A window of its own can open from inside a room, or beside a game; never
+    // on this client's own match.
     bool canWatchInWindow() const
     {
-        return m_view.matchId != 0 && m_view.hasRom;
+        return m_view.matchId != 0 && m_view.hasRom && !m_view.mine;
+    }
+
+    // Watch's own way in (kWatchOpensViewerWindow): a window, or the main window.
+    bool canWatchByDefault() const
+    {
+        return kWatchOpensViewerWindow ? canWatchInWindow() : canWatch();
+    }
+
+    // The button beside Watch, there only while Watch plays in the main window.
+    bool showsWindowButton() const
+    {
+        return !kWatchOpensViewerWindow && canWatchInWindow();
     }
 
     // The main window shows a live replay, this one or another.
@@ -308,7 +321,7 @@ protected:
     // The button beside Watch that opens the match in a window of its own.
     void applyWindowButton(IconButton* button) const
     {
-        button->setVisible(canWatchInWindow());
+        button->setVisible(showsWindowButton());
         button->setToolTip(m_view.watchingInWindow
             ? tr("Bring its window to the front")
             : tr("Watch in a new window (Ctrl+double-click)"));
@@ -344,6 +357,18 @@ protected:
             button->setIconName(QStringLiteral("stop-fill"));
             button->setToolTip(m_view.watchingInWindow ? tr("Stop watching this match and close its window.")
                                                        : tr("Stop watching this match."));
+        }
+        else if (m_view.mine)
+        {
+            button->setText(tr("Watch"));
+            button->setEnabled(false);
+            button->setToolTip(tr("You're in this match."));
+        }
+        else if (kWatchOpensViewerWindow)
+        {
+            // A window of its own opens from a room too, and beside another watch.
+            button->setText(tr("Watch"));
+            button->setToolTip(tr("Watch in a window of its own. Right-click the match to watch it in the main window instead."));
         }
         else if (m_view.inRoom)
         {
@@ -411,7 +436,7 @@ protected:
         // brings its window forward, wherever that is.
         if ((event->modifiers() & Qt::ControlModifier) && canWatchInWindow())
             emit watchInWindowRequested(m_view.roomId);
-        else if (canWatch() || (m_view.watching && canWatchInWindow()))
+        else if (canWatchByDefault() || (m_view.watching && canWatchInWindow()))
             emit watchRequested(m_view.roomId);
     }
 
@@ -538,9 +563,10 @@ public:
         actions->addWidget(m_watch);
         m_watchWindow = new IconButton(QStringLiteral("external-link-line"), 22, this);
         m_watchWindow->setObjectName("MatchWatchWindowButton");
-        // Kept in the layout while hidden, so the columns still line up.
+        // Kept in the layout while hidden, so the columns still line up; not
+        // when Watch opens a window itself, and the button never shows.
         QSizePolicy windowPolicy = m_watchWindow->sizePolicy();
-        windowPolicy.setRetainSizeWhenHidden(true);
+        windowPolicy.setRetainSizeWhenHidden(!kWatchOpensViewerWindow);
         m_watchWindow->setSizePolicy(windowPolicy);
         actions->addWidget(m_watchWindow);
         m_more = new IconButton(QStringLiteral("arrow-right-s-line"), 22, this);
@@ -903,7 +929,7 @@ private:
         const bool hovered = m_minimal && !m_expanded && underMouse();
         const bool watch = !m_watch->isHidden() && m_watch->isEnabled();
         m_hoverWatch->setVisible(hovered && watch);
-        m_hoverWatchWindow->setVisible(hovered && canWatchInWindow());
+        m_hoverWatchWindow->setVisible(hovered && showsWindowButton());
         m_hoverJoin->setVisible(hovered && !watch && canJoin());
     }
 
@@ -1069,7 +1095,7 @@ protected:
         QColor border = t.line;
         if (m_view.watching)
             border = t.stateWatch;
-        else if (underMouse() && canWatch())
+        else if (underMouse() && canWatchByDefault())
             border = t.line2.lighter(t.dark ? 130 : 90);
         painter.strokePath(path, QPen(border, 1.0));
     }

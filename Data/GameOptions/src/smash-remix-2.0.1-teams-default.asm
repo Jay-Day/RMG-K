@@ -1,5 +1,5 @@
-// Smash Remix 2.0.1: "Teams by default" game option (id teams-default,
-// hidden: turned on by a preset's player-count rule, never shown as a toggle)
+// Smash Remix 2.0.1: "Start on Team Battle" game option (id teams-default;
+// a switch of its own, and turned on by the presets' player-count rule)
 //
 // The game boots with Team Battle on, so the first character select screen
 // (CSS) opens in Team Battle: the announcer says "Team battle!", panels have
