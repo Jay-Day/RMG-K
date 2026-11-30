@@ -520,6 +520,26 @@ bool EmulatorProxy::setSaveData(const std::vector<std::vector<uint8_t>>& kinds)
     return coreDoCommand(M64CMD_ROLLBACK_SET_SAVE_DATA, 0, &save) == M64ERR_SUCCESS;
 }
 
+bool EmulatorProxy::setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration)
+{
+    if (coreDoCommand == nullptr || !m_RomOpen)
+    {
+        return false;
+    }
+
+    m64p_rom_settings settings = {};
+    if (coreDoCommand(M64CMD_ROM_GET_SETTINGS, sizeof(settings), &settings) != M64ERR_SUCCESS)
+    {
+        return false;
+    }
+    settings.savetype = static_cast<unsigned char>(saveType);
+    settings.disableextramem = disableExtraMem ? 1 : 0;
+    settings.transferpak = transferPak ? 1 : 0;
+    settings.countperop = static_cast<unsigned int>(countPerOp);
+    settings.sidmaduration = static_cast<unsigned int>(siDmaDuration);
+    return coreDoCommand(M64CMD_ROM_SET_SETTINGS, sizeof(settings), &settings) == M64ERR_SUCCESS;
+}
+
 bool EmulatorProxy::patchRom(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& patches)
 {
     if (patches.empty())

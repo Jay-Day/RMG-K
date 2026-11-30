@@ -97,6 +97,23 @@ void recordingSetSaveData(const std::string& saveData);
 constexpr unsigned char KREC_GAME_OPTIONS_RECORD = 0x17;
 void recordingSetGameOptions(const std::string& gameOptions);
 
+// The host's per-game ROM settings the next lobby capture's match runs on
+// (RMG-Core's serialized "RMGKROM1" section), or empty when it runs on the ROM
+// database's. recordingOpen() writes them as a 0x18 record (u32 length +
+// section) after the header and any 0x16 and 0x17 records, in the local file
+// only: a live replay viewer gets them from the match's manifest. Readers
+// before ROM settings stop at that record, so a match on the database's
+// settings, as nearly all are, gets none and reads as it always did.
+//
+// A lobby capture also sets KREC_HEADER_FLAG_ROM_SETTINGS in the header's
+// flags byte, the last byte of the appName field, which was always 0 before.
+// It says the file follows this rule, so no record means the database's
+// settings; without the flag the file doesn't say what the match ran on.
+constexpr unsigned char KREC_ROM_SETTINGS_RECORD = 0x18;
+constexpr int KREC_HEADER_FLAGS_OFFSET = 131;
+constexpr unsigned char KREC_HEADER_FLAG_ROM_SETTINGS = 0x01;
+void recordingSetRomSettings(const std::string& romSettings);
+
 // Register a sink for replay bytes (header + every flushed record), independent
 // of local file saving. Pass nullptr to clear. Set/clear only while emulation
 // is stopped; the sink is invoked on the emulation thread during play.
@@ -240,6 +257,13 @@ std::string playbackSaveData();
 // The game options a loaded .krec's match was played with (its 0x17
 // record), empty when it had none. Valid from playbackLoad() until playback ends.
 std::string playbackGameOptions();
+
+// Whether a loaded .krec says which ROM settings its match ran on (its
+// header's KREC_HEADER_FLAG_ROM_SETTINGS), and then the host's settings (its
+// 0x18 record), empty for the ROM database's. Both are false/empty for a
+// stream, whose viewer gets them from the match's manifest.
+bool playbackKnowsRomSettings();
+std::string playbackRomSettings();
 
 // True while the playback is a live stream rather than a file.
 bool playbackIsStream();

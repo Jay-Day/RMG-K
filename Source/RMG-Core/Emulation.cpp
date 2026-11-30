@@ -1117,10 +1117,13 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     {
         CoreNetplaySaveData replaySave;
         CoreNetplayGameOptions replayOptions;
+        CoreNetplayRomSettings replayRomSettings;
         const std::string recorded = n02::playbackSaveData();
         const std::string recordedOptions = n02::playbackGameOptions();
+        const std::string recordedRomSettings = n02::playbackRomSettings();
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
-            (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions)))
+            (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions)) ||
+            (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)))
         {
             CoreClearCheats();
             CoreDetachPlugins();
@@ -1130,8 +1133,36 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         CoreSetNetplaySaveData(replaySave);
         CoreSetNetplayGameOptions(replayOptions);
+        // A file that doesn't say which ROM settings its match ran on is from
+        // a Kaillera server game or an older build, where each PC ran on its
+        // own, so it replays on this PC's own as it always has.
+        if (!recordedRomSettings.empty())
+        {
+            CoreSetNetplayRomSettings(replayRomSettings);
+        }
+        else if (n02::playbackKnowsRomSettings())
+        {
+            CoreSetNetplayRomSettings(std::nullopt);
+        }
+        else
+        {
+            CoreClearNetplayRomSettings();
+        }
     }
 #endif
+
+    // A lobby match runs on its host's per-game settings (counter factor, SI
+    // DMA duration, memory size, save type), or the ROM database's when the
+    // host changed none, in place of the ones this PC applied on opening
+    // the ROM. Before the save data, which goes by the save type.
+    if (!CoreApplyNetplayRomSettings(gameOptionsSession))
+    {
+        CoreClearCheats();
+        CoreDetachPlugins();
+        CoreApplyPluginSettings();
+        CoreCloseRom();
+        return false;
+    }
 
     // A synced session keeps the game's saves in memory, starting from the
     // host's pick (blank without one), so no player's own save files are read

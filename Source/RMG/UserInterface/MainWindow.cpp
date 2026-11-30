@@ -4707,6 +4707,7 @@ void MainWindow::cleanupLobbySpectateSession()
     CoreSetNetplayCheats({}); // also clear a manifest staged before the ROM opened
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
+    CoreClearNetplayRomSettings();
 
     if (this->kailleraSessionManager != nullptr)
     {
@@ -5506,6 +5507,10 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         if (!CoreGetNetplayGameOptions().IsEmpty())
             CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
         n02::recordingSetGameOptions(gameOptions);
+        // And one that runs on its host's own per-game ROM settings.
+        CoreNetplayRomSettings romSettings;
+        n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
+            ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
         const std::string recAppName = "RMG-K " + CoreGetVersion();
         n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
                            localPlayer, seatCount);

@@ -226,6 +226,11 @@ static std::string recording_save_data;
 static std::string playback_save_data;
 static std::string recording_game_options;
 static std::string playback_game_options;
+// And the host's ROM settings, with whether the loaded file says which
+// settings its match ran on at all (KREC_HEADER_FLAG_ROM_SETTINGS).
+static std::string recording_rom_settings;
+static std::string playback_rom_settings;
+static bool playback_knows_rom_settings = false;
 
 // Local saving and live streaming are independent destinations for the same
 // replay bytes. A stream-only session never opens a file or creates a directory.
@@ -504,16 +509,23 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         memcpy(header + 264, &player, 4);                 // [264,268) local player
         memcpy(header + 268, &numplayers_arg, 4);         // [268,272) num players
         memcpy(header + 272, recording_player_names, 128);// [272,400) player names
+        // A lobby capture says which ROM settings its match runs on: the
+        // record below, or the ROM database's without one.
+        if (lobbyCapture)
+            header[n02::KREC_HEADER_FLAGS_OFFSET] = static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS);
 
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
-        // The match's starting save, then its game options, file only (see
-        // recordingSetSaveData and recordingSetGameOptions).
+        // The match's starting save, then its game options, then its host's
+        // ROM settings, file only (see recordingSetSaveData,
+        // recordingSetGameOptions and recordingSetRomSettings).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
             if (!recording_game_options.empty())
                 writeFileRecord(n02::KREC_GAME_OPTIONS_RECORD, recording_game_options);
+            if (!recording_rom_settings.empty())
+                writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
         }
     }
 
@@ -998,13 +1010,17 @@ static bool player_play(const char* fn) {
         pb.reset_all();
         return false;
     }
-    // A lobby match's starting save and then its game options, when it had
-    // them, come right after the header.
+    // A lobby match's starting save, then its game options, then its host's
+    // ROM settings, when it had them, come right after the header.
     playback_save_data.clear();
     playback_game_options.clear();
+    playback_rom_settings.clear();
+    playback_knows_rom_settings = pb.headerSize == 400 &&
+        (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
     const std::pair<unsigned char, std::string*> leadRecords[] = {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
+        { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
     };
     for (const auto& [type, contents] : leadRecords) {
         if (pb.pos + 5 > pb.size() || static_cast<unsigned char>(pb.data[pb.pos]) != type)
@@ -1410,6 +1426,10 @@ void recordingSetGameOptions(const std::string& gameOptions) {
     recording_game_options = gameOptions;
 }
 
+void recordingSetRomSettings(const std::string& romSettings) {
+    recording_rom_settings = romSettings;
+}
+
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
 }
@@ -1546,6 +1566,16 @@ std::string playbackSaveData() {
 std::string playbackGameOptions() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_game_options;
+}
+
+bool playbackKnowsRomSettings() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return !PlayBackBuffer.streaming && (playback_knows_rom_settings || !playback_rom_settings.empty());
+}
+
+std::string playbackRomSettings() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_rom_settings;
 }
 
 bool playbackIsStream() {

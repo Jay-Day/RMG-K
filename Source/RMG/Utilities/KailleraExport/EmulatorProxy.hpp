@@ -136,6 +136,24 @@ typedef struct
     unsigned int   generation;
 } m64p_save_data;
 
+// As in m64p_types.h: the open ROM's settings.
+typedef struct
+{
+    char goodname[256];
+    char MD5[33];
+    unsigned char savetype;
+    unsigned char status;
+    unsigned char players;
+    unsigned char rumble;
+    unsigned char transferpak;
+    unsigned char mempak;
+    unsigned char biopak;
+    unsigned char disableextramem;
+    unsigned int countperop;
+    unsigned int sidmaduration;
+    unsigned int aidmamodifier;
+} m64p_rom_settings;
+
 // As in m64p_types.h: a game option's change to the ROM image.
 typedef struct
 {
@@ -270,6 +288,9 @@ public:
     // Patches the open ROM the way the replay's game options did, before
     // execute(): (offset, bytes) in .z64 byte order, all of them or none.
     bool patchRom(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& patches);
+    // Runs the open ROM on the per-game settings the replay's host had, in
+    // place of the ROM database's, before execute().
+    bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);
     void configureControllersForReplay(int numPlayers);
     void setPifCallback(pif_sync_callback_t callback);
     void setFrameCallback(m64p_frame_callback callback);
