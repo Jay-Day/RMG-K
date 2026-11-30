@@ -69,8 +69,15 @@ void MainWindow::configureStreamViewerUI(void)
 
     // The toolbar has the same, and the catch-up progress the main window
     // shows in its title: a viewer's title stays put, since that's how the
-    // taskbar and window capture tell the windows apart.
+    // taskbar and window capture tell the windows apart. Stop Watching comes
+    // first, with the main window's face for it: here it closes the window,
+    // as Close in the menu does, and it works while the stream connects too.
+    auto* stopWatching = new QAction(QIcon::fromTheme("shut-down-line"), tr("Stop &Watching"), this);
+    stopWatching->setObjectName("action_StreamViewer_StopWatching");
+    connect(stopWatching, &QAction::triggered, this, [this]() { this->closeStreamViewer(); });
     this->toolBar->clear();
+    this->toolBar->addAction(stopWatching);
+    this->toolBar->addSeparator();
     this->toolBar->addAction(this->action_View_Fullscreen);
     this->toolBar->addAction(this->action_StreamViewer_Mute);
     this->toolBar->addAction(this->action_System_Screenshot);

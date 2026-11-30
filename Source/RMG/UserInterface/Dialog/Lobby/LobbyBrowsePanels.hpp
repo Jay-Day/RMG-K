@@ -49,6 +49,7 @@ struct LiveMatchView
     bool watchingInWindow = false; // ...in a viewer window of its own
     bool watchingOther = false; // the main window is watching a different one
     bool inRoom = false;      // this client is seated in a room
+    bool mine = false;        // ...this match's room, or plays in it: never watched
     QList<Player> players;
     // The host's game settings, named for this client (the preset, the one
     // option, or "Custom (n)"; empty for none), and what they do.
@@ -90,6 +91,13 @@ struct RoomRowView
 
 // QSettings("RMG-K", "n02") key: both lists drawn a line a row (off by default).
 inline constexpr char kMinimalListsSetting[] = "RollbackLobby/MinimalLists";
+
+// What Watch does, everywhere a match can be watched from (its button, a
+// double-click, the match's and a player's menus): true opens the live replay
+// in a viewer window of its own, and the menus offer "Watch in Main Window".
+// false is the earlier way round: Watch plays in the main window, with a second
+// button and "Watch in New Window" for a window of its own.
+inline constexpr bool kWatchOpensViewerWindow = true;
 
 class LiveMatchBase;
 class LiveMatchRow;

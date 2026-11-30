@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include <UserInterface/MainWindow.hpp>
+#include <UserInterface/WheelGuard.hpp>
 #include <Utilities/Translation.hpp>
 #if defined(NETPLAY)
 #include <Utilities/KailleraExport/KrecMp4Export.hpp>
@@ -266,6 +267,10 @@ int main(int argc, char **argv)
 #endif
 
     QApplication app(argc, argv);
+
+    // the mouse wheel scrolls settings pages
+    // instead of changing the fields it passes over
+    UserInterface::WheelGuard::Install();
 
 #ifdef PORTABLE_INSTALL
     // only change current directory

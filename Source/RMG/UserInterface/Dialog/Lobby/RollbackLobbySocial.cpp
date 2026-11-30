@@ -389,13 +389,24 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
         if (theirRoom->state == QLatin1String("in_game"))
         {
             const bool canWatch = theirRoom->broadcasting && theirRoom->matchId != 0 &&
-                                  !localRomPathForMd5(theirRoom->romMd5).isEmpty();
+                                  !localRomPathForMd5(theirRoom->romMd5).isEmpty() && !isOwnMatch(theirRoom.value());
             if (canWatch)
             {
                 connect(menu.addItem(QStringLiteral("eye-line"), tr("Watch match")), &QAction::triggered, this,
                         [this, roomId]() { onMatchWatchRequested(roomId); });
-                connect(menu.addItem(QStringLiteral("external-link-line"), tr("Watch in New Window")),
-                        &QAction::triggered, this, [this, roomId]() { onMatchWatchInWindowRequested(roomId); });
+                // The way Watch doesn't go (kWatchOpensViewerWindow). A match
+                // watched already is on screen, wherever it is.
+                if (kWatchOpensViewerWindow)
+                {
+                    if (!watchingStream(theirRoom->matchId))
+                        connect(menu.addItem(QStringLiteral("home-4-line"), tr("Watch in Main Window")),
+                                &QAction::triggered, this, [this, roomId]() { requestWatch(roomId, false); });
+                }
+                else
+                {
+                    connect(menu.addItem(QStringLiteral("external-link-line"), tr("Watch in New Window")),
+                            &QAction::triggered, this, [this, roomId]() { onMatchWatchInWindowRequested(roomId); });
+                }
             }
         }
         else if (!theirRoom->privateRoom)

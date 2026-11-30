@@ -556,6 +556,8 @@ private:
     // isn't one this client knows (known says which).
     QString spectateReasonText(const QString& reason, bool* known = nullptr) const;
     bool watchingStream(quint64 matchId) const;
+    // The match this PC plays in, or holds a seat in the room of: never watched.
+    bool isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const;
     // The local ROM for a match's game, by MD5, else by name.
     QString romPathForMatch(const LobbyClient::LobbyRoomSummary& room) const;
 

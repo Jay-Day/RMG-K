@@ -282,7 +282,8 @@ class GameSettingsDialog : public QDialog
     // Options that take a stage list can't be turned on: the lobby server
     // would drop the list (why: the reason shown).
     void setListsUnavailable(const QString& why);
-    // Why the limit is lower than this client's own (an older lobby server).
+    // Why the limit is lower than this client's own (an older lobby server):
+    // the count's tooltip while the count names the limit.
     void setLimitNote(const QString& note);
     // Read-only: what the room has now, including options this client's
     // packs don't know (shown with the host's label). savedByHost: the preset

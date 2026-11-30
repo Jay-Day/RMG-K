@@ -903,6 +903,10 @@
             <translation>リプレイ(&amp;R)</translation>
         </message>
         <message>
+            <source>&amp;Lag Stats</source>
+            <translation>ラグ統計(&amp;L)</translation>
+        </message>
+        <message>
             <source>&amp;Fullscreen</source>
             <translation>全画面表示(&amp;F)</translation>
         </message>
@@ -2835,6 +2839,18 @@ A local replay is saved only if Record locally is checked.</source>
             <translation>ルームを退出してロビーへ戻ります。</translation>
         </message>
         <message>
+            <source>Close Room</source>
+            <translation>ルームを閉じる</translation>
+        </message>
+        <message>
+            <source>End the match and close the room for everyone in it, then return to the lobby.</source>
+            <translation>対戦を終了してルームを閉じ、ロビーへ戻ります。ルームにいる全員が退出します。</translation>
+        </message>
+        <message>
+            <source>Close the room for everyone in it and return to the lobby.</source>
+            <translation>ルームを閉じてロビーへ戻ります。ルームにいる全員が退出します。</translation>
+        </message>
+        <message>
             <source>Drag onto another seat to swap players</source>
             <translation>別の参加枠へドラッグしてプレイヤーを入れ替えます</translation>
         </message>
@@ -4255,6 +4271,42 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>"%1" is already one of the stage lists' entries.</source>
             <translation>「%1」はすでにステージリストの項目にあります。</translation>
+        </message>
+        <message>
+            <source>Random icon, number %1</source>
+            <translation>ランダムアイコン（%1番目）</translation>
+        </message>
+        <message>
+            <source>Picks one of the listed stages</source>
+            <translation>リストのステージから1つ選びます</translation>
+        </message>
+        <message>
+            <source>Random, on the last icon of every page</source>
+            <translation>ランダム（各ページの最後のアイコン）</translation>
+        </message>
+        <message>
+            <source>Drag the icons to move them. A stage dropped on a Random icon takes its place.</source>
+            <translation>アイコンはドラッグで移動できます。ランダムのアイコンに重ねたステージは、その場所に入ります。</translation>
+        </message>
+        <message>
+            <source>Add Random</source>
+            <translation>ランダムを追加</translation>
+        </message>
+        <message>
+            <source>The stage select has no icon left: its %1 pages hold %2 stages and Random icons each, with Random on the last icon. Take a stage or a Random icon off to add another.</source>
+            <translation>ステージセレクトに空きアイコンがありません。%1ページそれぞれにステージとランダムアイコンが%2個まで入り、最後のアイコンはランダムです。追加するには、ステージかランダムアイコンを1つ外してください。</translation>
+        </message>
+        <message>
+            <source>Select a stage on the list or the preview first: the Random icon goes in front of it.</source>
+            <translation>先にリストかプレビューでステージを選んでください。ランダムアイコンはその前に入ります。</translation>
+        </message>
+        <message>
+            <source>Put a Random icon in front of %1, so it and the stages after it move one icon on: say, to start them on the next row. It drags like a stage.</source>
+            <translation>%1の前にランダムアイコンを入れ、%1とその後のステージを1つ後ろへずらします（次の段から並べたいときなど）。ステージと同じくドラッグで動かせます。</translation>
+        </message>
+        <message>
+            <source>A Random icon after the last stage is left off: the icons the list doesn't fill are Random anyway.</source>
+            <translation>最後のステージより後のランダムアイコンは外しました。リストで埋まらないアイコンはもともとランダムです。</translation>
         </message>
 </context>
 <context>
@@ -7291,8 +7343,8 @@ A local replay is saved only if Save replay is on.</source>
             <translation>「%2」が必要な「%1」もオフにしました。</translation>
         </message>
         <message>
-            <source>%1 of %2 on</source>
-            <translation>%2個中%1個がオン</translation>
+            <source>%1 on · at most %2 at once</source>
+            <translation>%1個がオン · 同時に%2個まで</translation>
         </message>
         <message numerus="yes">
             <source>%n on</source>
@@ -7797,8 +7849,16 @@ The save you picked comes back when it's off.</source>
             <translation>新しいウィンドウで観戦</translation>
         </message>
         <message>
+            <source>Watch in Main Window</source>
+            <translation>メインウィンドウで観戦</translation>
+        </message>
+        <message>
             <source>No ROM</source>
             <translation>ROMなし</translation>
+        </message>
+        <message>
+            <source>You're in this match</source>
+            <translation>この対戦に参加中です</translation>
         </message>
         <message>
             <source>Too many windows</source>
@@ -7809,12 +7869,20 @@ The save you picked comes back when it's off.</source>
             <translation>別ウィンドウで同時に観戦できるライブリプレイは%1件までです。別のものを開くには、どれかを閉じてください。</translation>
         </message>
         <message>
+            <source>You can watch up to %1 live replays in windows of their own at once. Close one to open another, or right-click the match to watch it in the main window.</source>
+            <translation>別ウィンドウで同時に観戦できるライブリプレイは%1件までです。別のものを開くには、どれかを閉じるか、対戦を右クリックしてメインウィンドウで観戦してください。</translation>
+        </message>
+        <message>
             <source>Opening %1 in a window of its own…</source>
             <translation>%1を別ウィンドウで開いています…</translation>
         </message>
         <message>
             <source>Couldn't watch %1: %2</source>
             <translation>%1を観戦できませんでした: %2</translation>
+        </message>
+        <message>
+            <source>Watching %1 in the main window: %2</source>
+            <translation>%1をメインウィンドウで観戦します: %2</translation>
         </message>
         <message>
             <source>Your game is starting, so the live replay windows were closed: games running in the background cost a rollback match frames.</source>
@@ -7916,6 +7984,14 @@ The save you picked comes back when it's off.</source>
         <message>
             <source>Stop watching this match and close its window.</source>
             <translation>この対戦の観戦をやめ、ウィンドウを閉じます。</translation>
+        </message>
+        <message>
+            <source>Watch in a window of its own. Right-click the match to watch it in the main window instead.</source>
+            <translation>別ウィンドウで観戦します。メインウィンドウで観戦するには、対戦を右クリックしてください。</translation>
+        </message>
+        <message>
+            <source>You're in this match.</source>
+            <translation>この対戦に参加中です。</translation>
         </message>
     </context>
     <context>

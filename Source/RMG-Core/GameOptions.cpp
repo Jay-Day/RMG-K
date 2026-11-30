@@ -1080,10 +1080,11 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
         info.PageColumns = info.PageIcons;
     info.MaxPages = int(layout.TableExpect.size() / size_t(info.PageIcons));
     const int fits = info.PageStages * info.MaxPages;
-    // The code counts stages in 7 bits.
-    if (!parse_int(block->find("maxStages"), 1, std::min(fits, 127), info.MaxStages))
+    // The code counts entries (stages and Random icons) in 7 bits.
+    info.MaxEntries = std::min(fits, 127);
+    if (!parse_int(block->find("maxStages"), 1, info.MaxEntries, info.MaxStages))
     {
-        error = where + "maxStages must be 1 to " + std::to_string(std::min(fits, 127));
+        error = where + "maxStages must be 1 to " + std::to_string(info.MaxEntries);
         return false;
     }
     if (layout.PagesExpect.size() > 4 || (layout.PagesExpect.size() < 4 && info.MaxPages >= (1 << (8 * layout.PagesExpect.size()))))

@@ -55,6 +55,7 @@
   <file alias="icons/black/svg/pencil-line.svg">Resource/icons/black/svg/pencil-line.svg</file>
   <file alias="icons/black/svg/play-line.svg">Resource/icons/black/svg/play-line.svg</file>
   <file alias="icons/black/svg/plug-line.svg">Resource/icons/black/svg/plug-line.svg</file>
+  <file alias="icons/black/svg/pulse-line.svg">Resource/icons/black/svg/pulse-line.svg</file>
   <file alias="icons/black/svg/refresh-line.svg">Resource/icons/black/svg/refresh-line.svg</file>
   <file alias="icons/black/svg/restart-line.svg">Resource/icons/black/svg/restart-line.svg</file>
   <file alias="icons/black/svg/save-3-line.svg">Resource/icons/black/svg/save-3-line.svg</file>
@@ -107,6 +108,7 @@
   <file alias="icons/white/svg/pencil-line.svg">Resource/icons/white/svg/pencil-line.svg</file>
   <file alias="icons/white/svg/play-line.svg">Resource/icons/white/svg/play-line.svg</file>
   <file alias="icons/white/svg/plug-line.svg">Resource/icons/white/svg/plug-line.svg</file>
+  <file alias="icons/white/svg/pulse-line.svg">Resource/icons/white/svg/pulse-line.svg</file>
   <file alias="icons/white/svg/refresh-line.svg">Resource/icons/white/svg/refresh-line.svg</file>
   <file alias="icons/white/svg/restart-line.svg">Resource/icons/white/svg/restart-line.svg</file>
   <file alias="icons/white/svg/save-3-line.svg">Resource/icons/white/svg/save-3-line.svg</file>

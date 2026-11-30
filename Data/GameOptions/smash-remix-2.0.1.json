@@ -1338,8 +1338,8 @@
             "stages": [["0x06", 0]] },
           { "id": "competitive", "label": "Competitive stages", "description": "Dream Land, Goomba Road, Pokemon Stadium 2 and Pokemon Stadium, hazards on.", "translations": { "ja": { "label": "大会向けステージ", "description": "プププランド、Goomba Road、ポケモンスタジアム2、ポケモンスタジアム（仕掛けあり）。" } },
             "stages": [["0x06", 0], ["0x6F", 0], ["0xA4", 0], ["0x2D", 0]] },
-          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land and every stage's Dream Land layout version (DL), hazards and movement off.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランドと、各ステージのプププランド地形版（DL）。仕掛けと動きはオフ。" } },
-            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x92", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x8F", 0], ["0x94", 0], ["0x3F", 0], ["0xA9", 1], ["0xB5", 0], ["0xB6", 0], ["0x50", 0], ["0xC8", 0], ["0x93", 0]] }
+          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land, the Dream Land layout versions (DL) of other stages and Fray's Stage - Night, hazards and movement off. Not Cool Cool Mountain DL: its ice platforms play differently.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランド、各ステージのプププランド地形版（DL）、Fray's Stage - Night。仕掛けと動きはオフ。Cool Cool Mountain DLは氷の足場で戦い方が変わるため入っていません。" } },
+            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x92", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x8F", 0], ["0x94", 0], ["0x3F", 0], ["0xA9", 1], ["0xB5", 0], ["0xB6", 0], ["0x50", 0], ["0xC8", 0], ["0x6E", 0]] }
         ],
         "stages": [
           {"id": "0x00", "name": "Peach's Castle", "group": "page1", "hazards": true, "movement": true},
@@ -1633,15 +1633,14 @@
     },
     {
       "id": "team-battle",
-      "label": "Teams",
+      "label": "Team Battle only",
       "group": "rules",
-      "hidden": true,
       "conflicts": ["teams-default"],
-      "description": "Team battle with team attack on, and the character select screen can't switch back to free-for-all.",
+      "description": "Every match is a Team Battle with team attack on, and the character select screen can't switch to free-for-all. P1 and P2 start on red, so for a 1v1 one of them changes color.",
       "translations": {
         "ja": {
-          "label": "チーム戦",
-          "description": "チームアタックありのチーム戦で、キャラクター選択画面から個人戦に戻せません。"
+          "label": "チーム戦のみ",
+          "description": "すべての対戦がチームアタックありのチーム戦になり、キャラクター選択画面から個人戦に切り替えられません。P1とP2は赤チームで始まるので、1対1ではどちらかがチームの色を変えます。"
         }
       },
       "patches": [
@@ -1667,15 +1666,14 @@
     },
     {
       "id": "teams-default",
-      "label": "Teams by default",
+      "label": "Start on Team Battle",
       "group": "rules",
-      "hidden": true,
       "conflicts": ["team-battle"],
-      "description": "Matches start in Team Battle, but players can still switch to free-for-all on the character select screen and it stays as they set it.",
+      "description": "The first character select screen is in Team Battle with team attack on. Players can still switch to free-for-all there, and what they pick stays for the next matches.",
       "translations": {
         "ja": {
-          "label": "チーム戦を初期設定に",
-          "description": "最初はチーム戦で始まりますが、キャラクター選択画面で個人戦に切り替えることができ、その設定がそのまま残ります。"
+          "label": "チーム戦で開始",
+          "description": "最初のキャラクター選択画面がチームアタックありのチーム戦になります。そこで個人戦に切り替えることもでき、選んだ設定は次の対戦にも残ります。"
         }
       },
       "patches": [

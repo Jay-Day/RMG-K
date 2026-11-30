@@ -1,4 +1,4 @@
-// Smash Remix 2.0.1: "Teams" game option (id team-battle)
+// Smash Remix 2.0.1: "Team Battle only" game option (id team-battle)
 //
 // VS matches are team battles with team attack on. The character select
 // screen (CSS) opens in Team Battle and its Free-for-all/Team Battle button

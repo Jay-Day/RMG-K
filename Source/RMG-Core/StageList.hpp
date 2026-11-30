@@ -22,7 +22,10 @@
 constexpr uint8_t CoreStageModeHazardsOff = 1;
 constexpr uint8_t CoreStageModeMovementOff = 2;
 
-// A stage on a list, in match order.
+// A stage on a list, in match order, or a Random icon the list puts between
+// its stages (Stage is the info's RandomStage, Mode 0): the stage select
+// fills its icons with a list's entries in order, so a Random icon moves the
+// stages after it one icon on (to start them on the next row, say).
 struct CoreStageListEntry
 {
     uint8_t Stage = 0;
@@ -87,14 +90,18 @@ struct CoreStageListInfo
     std::string OptionId;
     // At most this many stages, each once.
     int MaxStages = 0;
-    // The stage select shows PageStages stages per page, then Random up to
-    // PageIcons icons, on at most MaxPages pages.
+    // At most this many entries, stages and Random icons together: the
+    // icons the pages have for them.
+    int MaxEntries = 0;
+    // The stage select shows a list's first PageStages entries per page, then
+    // Random up to PageIcons icons, on at most MaxPages pages.
     int PageStages = 0;
     int PageIcons = 0;
     int MaxPages = 0;
     // A page's icons are in rows of this many.
     int PageColumns = 0;
-    // The Random icon's id, which CoreReadStageListIcons gives its icon under.
+    // The Random icon's id, which CoreReadStageListIcons gives its icon under,
+    // and a list's Random icons have.
     uint8_t RandomStage = 0;
     // Share codes start with CodePrefix + "-"; their checksum is salted with
     // CodeSalt, so a code for another game or version doesn't read.
@@ -109,8 +116,21 @@ struct CoreStageListInfo
 
     const CoreStageListStage* stage(int id) const;
     const CoreStageListPreset* preset(const std::string& id) const;
-    // How many stage select pages a list of n stages takes.
+    // How many stage select pages a list of n entries takes.
     int pagesFor(int n) const;
+
+    bool isRandom(const CoreStageListEntry& entry) const
+    {
+        return entry.Stage == RandomStage;
+    }
+    // How many stages a list has, its Random icons left out.
+    int stageCount(const std::vector<CoreStageListEntry>& entries) const
+    {
+        int n = 0;
+        for (const CoreStageListEntry& entry : entries)
+            n += isRandom(entry) ? 0 : 1;
+        return n;
+    }
 };
 
 enum class CoreStageListProblem
@@ -133,12 +153,17 @@ bool CoreGetStageList(const std::string& romMd5, const std::string& optionId,
                       const std::string& language, CoreStageListInfo& info);
 
 // Checks a list against the rules (1 to MaxStages stages the info has, each
-// once) and reduces each mode to what its stage has.
+// once, and at most MaxEntries entries with its Random icons) and reduces
+// each mode to what its stage has. Random icons after the last stage are
+// taken off: the icons a list doesn't fill are Random anyway.
 CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info,
                                             std::vector<CoreStageListEntry>& entries);
 
 // The share code for a list ("STG-20GC-HPK0"), normalized first: the same
 // list always gives the same code. Empty for a list that breaks the rules.
+// A list without Random icons has a version 1 code, which clients from
+// before Random icons read too; one with them a version 2 code, which those
+// clients refuse as made by a newer version.
 std::string CoreEncodeStageList(const CoreStageListInfo& info, std::vector<CoreStageListEntry> entries);
 
 // The list a share code holds, normalized. Case, spaces and hyphens don't

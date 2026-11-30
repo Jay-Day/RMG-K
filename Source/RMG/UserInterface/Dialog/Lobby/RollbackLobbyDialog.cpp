@@ -1176,6 +1176,16 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     m_challengesButton->setVisible(false);
     corner->addWidget(m_challengesButton, 0, Qt::AlignVCenter);
 
+    // Someone else playing on this PC goes in beside your own name here, which
+    // keeps the players panel's width for the names (refreshLocalRoster).
+    m_rosterAdd = new LobbyButton(tr("Add local player"), LobbyButton::Kind::Ghost, m_marquee);
+    m_rosterAdd->setObjectName("AddLocalPlayerBtn");
+    m_rosterAdd->setButtonSize(LobbyButton::Size::Small);
+    m_rosterAdd->setIconName(QStringLiteral("user-add-line"));
+    m_rosterAdd->setVisible(false);
+    connect(m_rosterAdd, &QPushButton::clicked, this, &RollbackLobbyDialog::openRosterEditor);
+    corner->addWidget(m_rosterAdd, 0, Qt::AlignVCenter);
+
     m_userChip = new LayoutButton(m_marquee);
     m_userChip->setObjectName("UserChip");
     m_userChip->setAutoDefault(false);
@@ -2633,23 +2643,16 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     });
 
     // Your own row stays in view above the list, with this PC's other players.
+    // It has the panel's width to itself: Add local player is in the header.
     m_selfRowBox = new QFrame(card);
     m_selfRowBox->setObjectName("SelfPlayerRow");
     auto* selfLayout = new QHBoxLayout(m_selfRowBox);
-    // The 1 px frame and 2 px margins put the button's 4 px corners
-    // 3 px inside the row's 7 px corners.
     selfLayout->setContentsMargins(1, 2, 2, 2);
     selfLayout->setSpacing(0);
     m_selfRow = makePlayersList();
     m_selfRow->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_selfRow->setFixedHeight(24);
     selfLayout->addWidget(m_selfRow, 1);
-    m_rosterAdd = new LobbyButton(tr("Add local player"), LobbyButton::Kind::Ghost, m_selfRowBox);
-    m_rosterAdd->setObjectName("AddLocalPlayerBtn");
-    m_rosterAdd->setButtonSize(LobbyButton::Size::Compact);
-    m_rosterAdd->setIconName(QStringLiteral("user-add-line"));
-    selfLayout->addWidget(m_rosterAdd);
-    connect(m_rosterAdd, &QPushButton::clicked, this, &RollbackLobbyDialog::openRosterEditor);
     m_selfRowBox->hide();
 
     // One heading per state, in the order people look for them. Each hides
@@ -3433,6 +3436,22 @@ void RollbackLobbyDialog::refreshRoomBadge()
     m_roomStatePill->setState(text, QColor(m_roomBadgeColor));
 }
 
+namespace
+{
+// The lobby server closes a room when its host leaves, ending a match that's
+// running, and never hands the room to anyone else: the host's way out says so.
+void labelLeaveRoomButton(LobbyButton* button, bool host, bool inMatch)
+{
+    if (!button)
+        return;
+    button->setText(host ? RollbackLobbyDialog::tr("Close Room") : RollbackLobbyDialog::tr("Leave Room"));
+    button->setToolTip(!host    ? RollbackLobbyDialog::tr("Leave the room and return to the lobby.")
+                       : inMatch ? RollbackLobbyDialog::tr("End the match and close the room for everyone in it, "
+                                                           "then return to the lobby.")
+                                 : RollbackLobbyDialog::tr("Close the room for everyone in it and return to the lobby."));
+}
+} // namespace
+
 // The play bar holds one height through every state: choosing a game, searching,
 // watching, or seated in a room while browsing. Nothing below it ever moves.
 void RollbackLobbyDialog::refreshPlayBar()
@@ -3464,6 +3483,8 @@ void RollbackLobbyDialog::refreshPlayBar()
     };
 
     m_ticketLeave->setVisible(m_currentRoomId != 0);
+    labelLeaveRoomButton(m_ticketLeave, m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId(),
+                         m_currentRoomState == "in_game");
     refreshPlayBarButtons();
     // The tray's cards and log go by much of what the play bar does.
     scheduleChallengeTrayRefresh();
@@ -4089,6 +4110,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             match.watching = (m_spectatingMatchId != 0 && m_spectatingMatchId == r.matchId) || match.watchingInWindow;
             match.watchingOther = m_spectatingMatchId != 0 && m_spectatingMatchId != r.matchId;
             match.inRoom = m_currentRoomId != 0;
+            match.mine = isOwnMatch(r);
             for (const QString& name : r.playerNames)
                 match.players.append({ name, countries.value(name), connections.value(name) });
             match.gameOptions = gameOptionsTag(r.romMd5, r.gameOptions, r.gameOptionsPreset);
@@ -4321,14 +4343,28 @@ void RollbackLobbyDialog::showAdminRoomMenu(quint64 roomId, const QPoint& global
     const bool inGame = room->state == QLatin1String("in_game");
     const bool hasRom = !romPathForMatch(room.value()).isEmpty();
     const bool watched = live && watchingStream(room->matchId);
+    const bool own = isOwnMatch(room.value());
 
     LobbyMenu menu(this);
     QAction* watchAction = nullptr;
-    QAction* windowAction = nullptr;
-    if (live && hasRom)
+    QAction* windowAction = nullptr; // the way Watch doesn't go (kWatchOpensViewerWindow)
+    if (live && own)
+    {
+        menu.addDisabledItem(QStringLiteral("eye-line"), tr("Watch"), tr("You're in this match"));
+    }
+    else if (live && hasRom)
     {
         watchAction = menu.addItem(QStringLiteral("eye-line"), watched ? tr("Bring to Front") : tr("Watch"));
-        windowAction = menu.addItem(QStringLiteral("external-link-line"), tr("Watch in New Window"));
+        if (!kWatchOpensViewerWindow)
+            windowAction = menu.addItem(QStringLiteral("external-link-line"), tr("Watch in New Window"));
+        else if (!watched) // a watched match is on screen already, wherever it is
+        {
+            // The main window keeps its rules (requestWatch).
+            if (m_currentRoomId != 0)
+                menu.addDisabledItem(QStringLiteral("home-4-line"), tr("Watch in Main Window"), tr("You're in a room"));
+            else
+                windowAction = menu.addItem(QStringLiteral("home-4-line"), tr("Watch in Main Window"));
+        }
     }
     else if (live)
     {
@@ -4348,7 +4384,7 @@ void RollbackLobbyDialog::showAdminRoomMenu(quint64 roomId, const QPoint& global
         return;
     if (chosen == watchAction || chosen == windowAction)
     {
-        requestWatch(roomId, chosen == windowAction);
+        requestWatch(roomId, (chosen == watchAction) == kWatchOpensViewerWindow);
         return;
     }
     if (chosen != closeAction)
@@ -4604,7 +4640,7 @@ void RollbackLobbyDialog::onRoomJoinRequested(quint64 roomId)
     {
         if (summary.broadcasting && summary.matchId != 0)
         {
-            requestWatch(roomId, false);
+            requestWatch(roomId, kWatchOpensViewerWindow);
         }
         else
         {
@@ -4731,7 +4767,7 @@ void RollbackLobbyDialog::onPingCheckFinished(quint64 roomId, int pingMs, bool m
 
 void RollbackLobbyDialog::onMatchWatchRequested(quint64 roomId)
 {
-    requestWatch(roomId, false);
+    requestWatch(roomId, kWatchOpensViewerWindow);
 }
 
 void RollbackLobbyDialog::onMatchWatchInWindowRequested(quint64 roomId)
@@ -4749,6 +4785,9 @@ void RollbackLobbyDialog::requestWatch(quint64 roomId, bool newWindow)
         focusStream(room->matchId);
         return;
     }
+    // Never a viewer of this PC's own match, from anywhere.
+    if (room != m_client->rooms().constEnd() && isOwnMatch(room.value()))
+        return;
     // A window of its own watches beside a room or a game; the main window
     // keeps its rules.
     if (!newWindow && m_currentRoomId != 0)
@@ -4849,7 +4888,9 @@ namespace
     QString stageListLine(const QString& romMd5, const LobbyClient::LobbyGameOption& option)
     {
         CoreStageListInfo info;
-        const std::vector<CoreStageListEntry> entries = roomStageList(romMd5, option, info);
+        const std::vector<CoreStageListEntry> all = roomStageList(romMd5, option, info);
+        // Its stages by name; its Random icons count for its pages only.
+        const std::vector<CoreStageListEntry> entries = stageListStages(info, all);
         if (entries.empty())
             return QString();
         QStringList names;
@@ -4860,7 +4901,7 @@ namespace
         }
         if (entries.size() > 5)
             names << RollbackLobbyDialog::tr("and %n more", nullptr, int(entries.size()) - 5);
-        return QStringLiteral("%1: %2").arg(stageListCountText(info, int(entries.size())), names.join(QStringLiteral(", ")));
+        return QStringLiteral("%1: %2").arg(stageListCountText(info, all), names.join(QStringLiteral(", ")));
     }
 
     // A room option's stage list's name, in this client's language when it's
@@ -5967,7 +6008,7 @@ QString RollbackLobbyDialog::gameOptionsTag(const QString& romMd5,
     for (const auto& option : options)
     {
         CoreStageListInfo info;
-        const size_t stages = roomStageList(romMd5, option, info).size();
+        const size_t stages = size_t(info.stageCount(roomStageList(romMd5, option, info)));
         const QString name = stages > 0 ? roomStageListName(romMd5, option) : QString();
         if (stages > 0)
             tag += QStringLiteral(" · ") + (name.isEmpty() ? stageCountText(int(stages)) : name);
@@ -6487,6 +6528,8 @@ void RollbackLobbyDialog::refreshStartButton()
     // Lag stats stay up after the match, for a look back at what happened.
     m_lagStatsBtn->setVisible((inGame && playing) || (m_currentRoomId != 0 && m_lagStatsRoomId == m_currentRoomId));
     m_leaveBtn->setKind(inGame && playing ? LobbyButton::Kind::Ghost : LobbyButton::Kind::Danger);
+    labelLeaveRoomButton(m_leaveBtn, iAmHost && m_currentRoomId != 0, inGame);
+    labelLeaveRoomButton(m_ticketLeave, iAmHost && m_currentRoomId != 0, inGame);
 
     const Tokens& t = LobbyTheme::tokens();
     const auto showWhy = [&](const QString& icon, const QColor& ink, const QColor& fill,
@@ -7719,9 +7762,7 @@ void RollbackLobbyDialog::showLagStats()
 {
     if (m_lagStatsDialog == nullptr)
         m_lagStatsDialog = new LagStatsDialog([this](bool wholeMatch) { return lagReport(wholeMatch); }, this);
-    m_lagStatsDialog->show();
-    m_lagStatsDialog->raise();
-    m_lagStatsDialog->activateWindow();
+    m_lagStatsDialog->showAndRaise();
 }
 
 QString RollbackLobbyDialog::chatMessageHtml(const QString& time, quint64 userId, const QString& who,
@@ -8753,10 +8794,10 @@ void RollbackLobbyDialog::onBroadcastViewerCount(quint64 matchId, int viewerCoun
 
 // ── Viewer windows and the Watching strip ─────────────────────────────
 //
-// "Watch in New Window" plays a live replay in another copy of RMG-K (one game
-// per process), fed by this window's lobby connection through
-// StreamViewerHost. The strip under the top bar lists everything watched, the
-// main window's watch included.
+// Watch (kWatchOpensViewerWindow; otherwise "Watch in New Window") plays a
+// live replay in another copy of RMG-K (one game per process), fed by this
+// window's lobby connection through StreamViewerHost. The strip under the top
+// bar lists everything watched, the main window's watch included.
 
 namespace
 {
@@ -8768,6 +8809,15 @@ namespace
 bool RollbackLobbyDialog::watchingStream(quint64 matchId) const
 {
     return matchId != 0 && (matchId == m_spectatingMatchId || (m_viewerHost && m_viewerHost->has(matchId)));
+}
+
+bool RollbackLobbyDialog::isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const
+{
+    // By room, which takes in this PC's other players and a seat waiting to be
+    // added; by match too, for the one being played or joined.
+    if (m_currentRoomId != 0 && room.id == m_currentRoomId)
+        return true;
+    return room.matchId != 0 && (room.matchId == m_currentMatchId || room.matchId == m_lateJoin.matchId);
 }
 
 QString RollbackLobbyDialog::streamTitle(quint64 matchId) const
@@ -8799,8 +8849,11 @@ void RollbackLobbyDialog::openViewerWindow(const LobbyClient::LobbyRoomSummary& 
     const LobbyClient::LobbyRoomSummary room = roomRef;
     if (m_viewerHost->count() >= StreamViewer::kMaxViewerWindows)
     {
-        QMessageBox::information(this, tr("Too many windows"),
-            tr("You can watch up to %1 live replays in windows of their own at once. Close one to open another.")
+        // Said, with the way out: never played in the main window unasked.
+        QMessageBox::information(this, tr("Too many windows"), kWatchOpensViewerWindow
+            ? tr("You can watch up to %1 live replays in windows of their own at once. Close one to open another, "
+                 "or right-click the match to watch it in the main window.").arg(StreamViewer::kMaxViewerWindows)
+            : tr("You can watch up to %1 live replays in windows of their own at once. Close one to open another.")
                 .arg(StreamViewer::kMaxViewerWindows));
         return;
     }
@@ -8825,6 +8878,19 @@ void RollbackLobbyDialog::openViewerWindow(const LobbyClient::LobbyRoomSummary& 
     QString error;
     if (!m_viewerHost->open(room.matchId, title, room.romName, romPath, startMuted, &error))
     {
+        // Watch's window couldn't start at all (no pipe, no process): when the
+        // main window is free, the match plays there instead, and the chat
+        // says why.
+        const bool mainFree = m_currentRoomId == 0 && m_spectatingMatchId == 0 && m_pendingSpectate.matchId == 0 &&
+                              !m_localGameOpen && !CoreIsEmulationRunning();
+        if (kWatchOpensViewerWindow && mainFree)
+        {
+            appendChatSystemLine(CHANNEL_LOBBY, tr("Watching %1 in the main window: %2")
+                                                    .arg(title.toHtmlEscaped(), error.toHtmlEscaped()),
+                                 QStringLiteral("error-warning-line"), Role::Warn);
+            beginSpectate(room.matchId, room.romName, room.romMd5);
+            return;
+        }
         QMessageBox::warning(this, tr("Live Replay"), error);
         return;
     }

@@ -409,7 +409,7 @@ bool GameSettingsCatalog::stageList(const QString& id, CoreStageListInfo& info) 
 int GameSettingsCatalog::stageCount(const QString& id, const QString& code) const
 {
     CoreStageListInfo info;
-    return stageList(id, info) ? int(stageListEntries(info, code).size()) : 0;
+    return stageList(id, info) ? info.stageCount(stageListEntries(info, code)) : 0;
 }
 
 GameOptionLists GameSettingsCatalog::listsFor(const QStringList& ids, const GameOptionLists& lists) const
@@ -567,7 +567,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
                    tr("The game's own stage select.") });
     for (const CoreStageListPreset& preset : info.Presets)
     {
-        const QString tip = preset.Description.empty() ? stageListCountText(info, int(preset.Stages.size()))
+        const QString tip = preset.Description.empty() ? stageListCountText(info, preset.Stages)
                                                        : QString::fromStdString(preset.Description);
         items.append({ QString::fromStdString(preset.Label), QStringLiteral("preset:") + QString::fromStdString(preset.Id), tip });
     }
@@ -577,17 +577,17 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
         items.append({ QString(), QString(), QString(), false, true });
         for (const SavedStageList& list : saved)
             items.append({ list.Name, QStringLiteral("saved:") + list.Id,
-                           tr("Your saved list: %1").arg(stageListCountText(info, int(stageListEntries(info, list.Code).size()))) });
+                           tr("Your saved list: %1").arg(stageListCountText(info, stageListEntries(info, list.Code))) });
     }
     // A list made with Customize... that's none of the above, only while
     // it's the one picked.
     if (current.Type == StageListChoice::Kind::Custom)
     {
-        const int stages = int(stageListEntries(info, current.Code).size());
+        const std::vector<CoreStageListEntry> entries = stageListEntries(info, current.Code);
         items.append({ QString(), QString(), QString(), false, true });
         items.append({ tr("Custom (%1)", "a stage list that isn't a preset or saved, with how many stages it has")
-                           .arg(stageCountText(stages)),
-                       QStringLiteral("custom"), stageListCountText(info, stages) });
+                           .arg(stageCountText(info.stageCount(entries))),
+                       QStringLiteral("custom"), stageListCountText(info, entries) });
     }
     if (currentIndex)
     {
@@ -1346,6 +1346,8 @@ void GameSettingsDialog::refreshStageRows()
         const QString code = on ? m_lists.value(stage.Id) : QString();
         const std::vector<CoreStageListEntry> entries = known ? stageListEntries(info, code)
                                                               : std::vector<CoreStageListEntry>();
+        // What the summary names: the stages, without the list's Random icons.
+        const std::vector<CoreStageListEntry> stages = stageListStages(info, entries);
 
         // The list: every choice for the host, the room's for anyone else.
         const QList<SavedStageList> saved = known ? m_catalog.savedStageLists(stage.Id) : QList<SavedStageList>();
@@ -1367,7 +1369,7 @@ void GameSettingsDialog::refreshStageRows()
                                : !name.isEmpty() ? name
                                : entries.empty() ? tr("The host's list")
                                                  : tr("Custom (%1)", "a stage list that isn't a preset or saved, with how many stages it has")
-                                                       .arg(stageCountText(int(entries.size())));
+                                                       .arg(stageCountText(int(stages.size())));
             items.append({ text, QString(), QString() });
         }
         GameSettingsCatalog::fillList(stage.Combo, items);
@@ -1380,12 +1382,12 @@ void GameSettingsDialog::refreshStageRows()
         const bool blocked = !m_listsUnavailable.isEmpty() && !on;
         stage.Combo->setEnabled(m_editable && known && !blocked);
         stage.Combo->setToolTip(blocked && m_editable ? m_listsUnavailable
-                                : !m_editable && on && !entries.empty() ? stageListCountText(info, int(entries.size()))
+                                : !m_editable && on && !entries.empty() ? stageListCountText(info, entries)
                                                                         : QString());
 
         stage.Box->setVisible(on);
         const QHash<int, QImage>& icons = known ? stageListIcons(m_catalog.RomMd5, stage.Id, m_romPath) : QHash<int, QImage>();
-        stage.Strip->setStages(icons, entries);
+        stage.Strip->setStages(icons, stages);
         stage.Strip->setVisible(!entries.empty() && !icons.isEmpty());
         QString text;
         if (entries.empty())
@@ -1395,14 +1397,14 @@ void GameSettingsDialog::refreshStageRows()
         else
         {
             QStringList names;
-            for (size_t i = 0; i < entries.size() && i < 4; i++)
+            for (size_t i = 0; i < stages.size() && i < 4; i++)
             {
-                if (const CoreStageListStage* s = info.stage(entries[i].Stage))
+                if (const CoreStageListStage* s = info.stage(stages[i].Stage))
                     names << QString::fromStdString(s->Name);
             }
-            if (entries.size() > 4)
-                names << tr("and %n more", nullptr, int(entries.size()) - 4);
-            text = tr("%1: %2").arg(stageListCountText(info, int(entries.size())), names.join(QStringLiteral(", ")));
+            if (stages.size() > 4)
+                names << tr("and %n more", nullptr, int(stages.size()) - 4);
+            text = tr("%1: %2").arg(stageListCountText(info, entries), names.join(QStringLiteral(", ")));
         }
         stage.Summary->setText(text);
         stage.Button->setEnabled(known && (m_editable ? m_listsUnavailable.isEmpty() : !entries.empty()));
@@ -1681,13 +1683,17 @@ void GameSettingsDialog::refresh()
     refreshStageRows();
 
     // Options on that the packs don't know count too (read-only view only);
-    // hidden ones don't, but they take their room in the limit.
+    // hidden ones don't, but they take their room in the limit. The limit is
+    // only said when the list could reach it.
     const int otherCount = int(m_otherLabels.size());
     const int hiddenCount = int(m_catalog.hidden(m_on).size());
     const int count = int(m_on.size()) - hiddenCount + otherCount;
-    m_count->setText(m_editable ? tr("%1 of %2 on").arg(count).arg(std::max(0, m_limit - hiddenCount))
-                                : tr("%n on", nullptr, count));
-    m_count->setToolTip(m_limitNote);
+    const int listed = int(m_rows.size() + m_stageRows.size());
+    const int room = std::max(0, m_limit - hiddenCount);
+    const bool capped = m_editable && room < listed;
+    m_count->setText(capped ? tr("%1 on · at most %2 at once").arg(count).arg(room)
+                            : tr("%n on", nullptr, count));
+    m_count->setToolTip(capped ? m_limitNote : QString());
 
     const CoreGameOptionPresetInfo* preset = otherCount == 0 ? m_catalog.presetFor(m_on, m_lists) : nullptr;
     const SavedGameSettings* saved = otherCount == 0 && !preset ? savedMatching(m_on, m_lists) : nullptr;
@@ -1706,8 +1712,6 @@ void GameSettingsDialog::refresh()
     else
         matches = m_saveAsButton ? tr("Custom: not one of the presets or your saved settings.")
                                  : tr("Custom: not one of the presets.");
-    if (!m_limitNote.isEmpty() && m_editable)
-        matches += QStringLiteral("  ·  ") + m_limitNote;
     m_matches->setText(matches);
     // A preset can add options in bigger matches (Teams at 4 players), which
     // the switches don't show.
