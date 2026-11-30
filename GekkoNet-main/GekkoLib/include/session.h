@@ -92,6 +92,11 @@ namespace Gekko {
 
         bool MissingRemoteInput();
 
+        // The last frame every remote player's input has arrived for, or
+        // INT_MAX without remote players. Only remote inputs are predicted, so
+        // a rollback can only start after it.
+        Frame MinRemoteReceivedFrame();
+
 		bool AllActorsValid();
 
 		void HandleReceivedInputs();

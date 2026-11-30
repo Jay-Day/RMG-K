@@ -44,7 +44,6 @@ static struct
      * period began right there */
     int synced;
     int max_frames;
-    int verify;
     uint32_t next_id; /* never reset: a token from an earlier history never matches */
     unsigned char* shadow;
     struct rd_record records[RD_MAX_RECORDS];
@@ -169,29 +168,6 @@ static int rd_find(const unsigned char* token, int frame)
     return -1;
 }
 
-/* RMGK_ROLLBACK_DELTA_VERIFY: every page that changed since the previous save
- * must be among the written ones. */
-static int rd_verify_written(const unsigned char* rdram, int count)
-{
-    int missed = 0;
-    int page;
-    int i;
-    memset(l_rd.mark, 0, sizeof(l_rd.mark));
-    for (i = 0; i < count; ++i)
-        l_rd.mark[l_rd.written[i]] = 1;
-    for (page = 0; page < RD_PAGES; ++page)
-    {
-        const size_t offset = (size_t)page * RD_PAGE_SIZE;
-        const int same = memcmp(rdram + offset, l_rd.shadow + offset, RD_PAGE_SIZE) == 0;
-        if (!l_rd.mark[page] && !same)
-        {
-            if (missed++ == 0)
-                DebugMessage(M64MSG_ERROR, "Rollback delta check: RDRAM page 0x%06x changed without a tracked write", page * RD_PAGE_SIZE);
-        }
-    }
-    return missed == 0;
-}
-
 int rollback_delta_start(int max_frames)
 {
     rollback_delta_stop();
@@ -212,10 +188,6 @@ int rollback_delta_start(int max_frames)
     if (max_frames > RD_MAX_RECORDS - 1)
         max_frames = RD_MAX_RECORDS - 1;
     l_rd.max_frames = max_frames;
-    {
-        const char* verify = getenv("RMGK_ROLLBACK_DELTA_VERIFY");
-        l_rd.verify = verify != NULL && strcmp(verify, "1") == 0;
-    }
     l_rd.active = 1;
     l_rd.synced = 0;
     return 1;
@@ -273,6 +245,23 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         record = rd_append(frame);
         l_rd.synced = 1;
     }
+    else if (frame - rd_record(l_rd.count - 1)->frame > l_rd.max_frames)
+    {
+        /* The frames since the newest save kept no state (they could not be
+         * loaded), so no save so far can be loaded any more: bring the copy up
+         * to date without undo records, and the history begins here. */
+        int count = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
+        int i;
+        if (count < 0)
+            memcpy(l_rd.shadow, rdram, RDRAM_MAX_SIZE);
+        for (i = 0; i < count; ++i)
+        {
+            const size_t offset = (size_t)l_rd.written[i] * RD_PAGE_SIZE;
+            memcpy(l_rd.shadow + offset, rdram + offset, RD_PAGE_SIZE);
+        }
+        rd_clear();
+        record = rd_append(frame);
+    }
     else
     {
         int count = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
@@ -284,11 +273,6 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
             for (i = 0; i < RD_PAGES; ++i)
                 l_rd.written[i] = (uint16_t)i;
             count = RD_PAGES;
-        }
-        if (l_rd.verify && !rd_verify_written(rdram, count))
-        {
-            l_rd.synced = 0;
-            return 0;
         }
         record = rd_append(frame);
         if (!rd_reserve(record, count))
@@ -329,17 +313,18 @@ int rollback_delta_can_load(const unsigned char* token, int frame)
     return rd_find(token, frame) >= 0;
 }
 
-static void rd_restore_page(unsigned char* rdram, uint16_t page, const unsigned char* from, uint16_t* changed, int* count)
+static void rd_restore_page(unsigned char* rdram, uint16_t page, const unsigned char* from, uint64_t* changed, int* count)
 {
     const size_t offset = (size_t)page * RD_PAGE_SIZE;
     if (memcmp(rdram + offset, from, RD_PAGE_SIZE) != 0)
     {
         memcpy(rdram + offset, from, RD_PAGE_SIZE);
-        changed[(*count)++] = page;
+        changed[page / 64] |= UINT64_C(1) << (page % 64);
+        (*count)++;
     }
 }
 
-int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint16_t* changed)
+int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64_t* changed)
 {
     uint32_t frame;
     int index;
@@ -354,6 +339,7 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint16
 
     written = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
     memset(l_rd.mark, 0, sizeof(l_rd.mark));
+    memset(changed, 0, RD_PAGES / 64 * sizeof(*changed));
     for (i = index + 1; i < l_rd.count; ++i)
     {
         const struct rd_record* record = rd_record(i);
@@ -396,12 +382,5 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint16
     }
     /* the copies above belong to the loaded state */
     mem_base_rdram_reset_written(g_mem_base);
-
-    if (l_rd.verify && memcmp(rdram, l_rd.shadow, RDRAM_MAX_SIZE) != 0)
-    {
-        DebugMessage(M64MSG_ERROR, "Rollback delta check: RDRAM after a load differs from its saved copy");
-        l_rd.synced = 0;
-        return -1;
-    }
     return count;
 }

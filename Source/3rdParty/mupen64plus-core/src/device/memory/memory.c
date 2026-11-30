@@ -256,19 +256,11 @@ void* init_mem_base(void)
 
     /* First try the full mem base alloc */
 #ifdef _WIN32
-    /* With write tracking, unless RMGK_ROLLBACK_DELTA=0 turns delta saves off.
-     * VirtualAlloc memory is 64 KB aligned. Untracked pages cost nothing extra:
-     * only a write after a tracking reset (rollback sessions) takes a fault. */
-    mem_base = NULL;
-    l_mem_base_write_watch = 0;
-    {
-        const char* delta = getenv("RMGK_ROLLBACK_DELTA");
-        if (delta == NULL || strcmp(delta, "0") != 0)
-        {
-            mem_base = VirtualAlloc(NULL, MB_MAX_SIZE_FULL, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
-            l_mem_base_write_watch = mem_base != NULL;
-        }
-    }
+    /* With write tracking, for delta rollback saves. VirtualAlloc memory is
+     * 64 KB aligned. Untracked pages cost nothing extra: only a write after a
+     * tracking reset (rollback sessions) takes a fault. */
+    mem_base = VirtualAlloc(NULL, MB_MAX_SIZE_FULL, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    l_mem_base_write_watch = mem_base != NULL;
     if (mem_base == NULL)
         mem_base = _aligned_malloc(MB_MAX_SIZE_FULL, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT);
 #else

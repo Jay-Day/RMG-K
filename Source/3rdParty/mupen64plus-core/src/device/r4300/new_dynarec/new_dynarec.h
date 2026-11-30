@@ -111,11 +111,9 @@ extern unsigned int using_tlb;
 
 void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t address, size_t size);
 #if NEW_DYNAREC == NEW_DYNAREC_X64
-/* Checks every compiled block against RAM and drops the pages whose code no
- * longer matches; returns how many. Rollback loads invalidate just the pages
- * they changed instead and run this as a cross-check only
- * (RMGK_ROLLBACK_DELTA_VERIFY=1, see savestates.c). */
-unsigned int new_dynarec_rollback_invalidate_changed_code(void);
+/* changed_rdram_pages has a bit for each 4 KiB RDRAM page the restore changed,
+ * or is NULL when that isn't known. */
+void new_dynarec_rollback_invalidate_changed_code(const uint64_t* changed_rdram_pages);
 #endif
 void new_dynarec_rollback_stats_reset(void);
 void new_dynarec_rollback_stats_get(struct new_dynarec_rollback_stats* stats);

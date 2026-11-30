@@ -146,6 +146,28 @@ static int rollback_save_full = 0;
 /* Set only for GekkoNet's per-frame saves (savestates_save_delta_buffer). */
 static int rollback_save_delta = 0;
 static int rollback_verbose_stats = 0;
+/* RDRAM pages the last rollback buffer load changed, one bit per 4 KiB page. */
+static uint64_t rollback_changed_rdram_pages[RDRAM_MAX_SIZE / 4096 / 64];
+
+/* Copies src over dst page by page, skipping pages that already match and
+ * recording the ones that differ. Comparing first costs about as much as
+ * copying everything, and tells the recompiler which code a load can have
+ * changed. */
+static void rollback_restore_pages(uint8_t *dst, const uint8_t *src, size_t size, uint64_t *changed)
+{
+    size_t page;
+    memset(changed, 0, (size / 4096 + 63) / 64 * sizeof(uint64_t));
+    for (page = 0; page < size / 4096; ++page)
+    {
+        uint8_t *d = dst + page * 4096;
+        const uint8_t *s = src + page * 4096;
+        if (memcmp(d, s, 4096) != 0)
+        {
+            memcpy(d, s, 4096);
+            changed[page / 64] |= UINT64_C(1) << (page % 64);
+        }
+    }
+}
 
 void savestates_set_rollback_verbose_stats(int enabled)
 {
@@ -157,60 +179,6 @@ static uint64_t rollback_perf_us(uint64_t start, uint64_t end)
     uint64_t frequency = SDL_GetPerformanceFrequency();
     return ((end - start) * 1000000) / frequency;
 }
-
-enum { ROLLBACK_PAGE_SIZE = 4096, ROLLBACK_RDRAM_PAGES = RDRAM_MAX_SIZE / ROLLBACK_PAGE_SIZE };
-
-/* RDRAM pages a rollback load changed. Only these can hold compiled code that
- * no longer matches memory after the load. */
-static uint16_t rollback_changed_pages[ROLLBACK_RDRAM_PAGES];
-
-#if !defined(M64P_BIG_ENDIAN)
-/* A rollback usually returns to a state a few frames old, so most of RDRAM is
- * already right: copy only the pages that differ, and note them. */
-static int rollback_copy_changed_pages(unsigned char* dram, const unsigned char* src, uint16_t* changed)
-{
-    int count = 0;
-    int page;
-    for (page = 0; page < ROLLBACK_RDRAM_PAGES; ++page)
-    {
-        const size_t offset = (size_t)page * ROLLBACK_PAGE_SIZE;
-        if (memcmp(dram + offset, src + offset, ROLLBACK_PAGE_SIZE) != 0)
-        {
-            memcpy(dram + offset, src + offset, ROLLBACK_PAGE_SIZE);
-            changed[count++] = (uint16_t)page;
-        }
-    }
-    return count;
-}
-#endif
-
-#if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
-/* RMGK_ROLLBACK_DELTA_VERIFY=1 also checks every compiled block after such a
- * load (new_dynarec_rollback_invalidate_changed_code). */
-static int rollback_verify_compiled_code(void)
-{
-    static int verify = -1;
-    if (verify < 0)
-    {
-        const char* value = getenv("RMGK_ROLLBACK_DELTA_VERIFY");
-        verify = value != NULL && strcmp(value, "1") == 0;
-    }
-    return verify;
-}
-
-/* Drop the code compiled from these RDRAM pages, through the cached and the
- * uncached view, the way a game write to them would. */
-static void rollback_invalidate_pages(struct r4300_core* r4300, const uint16_t* pages, int count)
-{
-    int i;
-    for (i = 0; i < count; ++i)
-    {
-        const uint32_t address = (uint32_t)pages[i] * ROLLBACK_PAGE_SIZE;
-        invalidate_r4300_cached_code(r4300, UINT32_C(0x80000000) + address, ROLLBACK_PAGE_SIZE);
-        invalidate_r4300_cached_code(r4300, UINT32_C(0xA0000000) + address, ROLLBACK_PAGE_SIZE);
-    }
-}
-#endif
 
 /* Returns the malloc'd full path of the currently selected savestate. */
 static char *savestates_generate_path(savestates_type type)
@@ -393,10 +361,6 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_flashram = 0;
     int rollback_has_save_generation = 0;
     int rollback_rdram_delta = 0;
-    int rollback_changed_count = 0;
-#if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
-    int rollback_sp_mem_changed = 1;
-#endif
     unsigned int rollback_save_generation = 0;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
@@ -907,8 +871,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     }
     if (rollback_rdram_delta)
     {
-        rollback_changed_count = rollback_delta_load((unsigned char*)dev->rdram.dram, curr, rollback_changed_pages);
-        if (rollback_changed_count < 0)
+        /* The token names a save in this machine's RDRAM history. */
+        if (rollback_delta_load((unsigned char*)dev->rdram.dram, curr, rollback_changed_rdram_pages) < 0)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state could not be restored");
             if (free_savestate_data)
@@ -917,27 +881,22 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         }
         curr += ROLLBACK_DELTA_TOKEN_SIZE;
     }
+#if !defined(M64P_BIG_ENDIAN)
+    else if (rollback_buffer_load)
+    {
+        rollback_restore_pages((uint8_t *)dev->rdram.dram, curr, RDRAM_MAX_SIZE, rollback_changed_rdram_pages);
+        curr += RDRAM_MAX_SIZE;
+    }
+#endif
     else
     {
-        /* Only delta loads follow the delta history. */
-        rollback_delta_forget();
-#if !defined(M64P_BIG_ENDIAN)
-        if (rollback_buffer_load)
-        {
-            rollback_changed_count = rollback_copy_changed_pages((unsigned char*)dev->rdram.dram, curr, rollback_changed_pages);
-            curr += RDRAM_MAX_SIZE;
-        }
-        else
-#endif
         COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
     }
+    /* Only delta loads follow the delta history. */
+    if (!rollback_rdram_delta)
+        rollback_delta_forget();
     if (memory_data != NULL && rollback_verbose_stats)
         rollback_rdram_end = SDL_GetPerformanceCounter();
-#if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
-    /* Code also runs from SP memory (the boot code does). */
-    if (rollback_buffer_load)
-        rollback_sp_mem_changed = memcmp(dev->sp.mem, curr, SP_MEM_SIZE) != 0;
-#endif
     COPYARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
     COPYARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
     if (memory_data != NULL && rollback_verbose_stats)
@@ -1054,17 +1013,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         memcpy(&restored_using_tlb, using_tlb_data, sizeof(restored_using_tlb));
         if (restored_using_tlb == 0)
         {
-            /* Only the pages this load changed can hold code that no longer
-             * matches RAM; the rest of the compiled code and its links stay. */
-            rollback_invalidate_pages(&dev->r4300, rollback_changed_pages, rollback_changed_count);
-            if (rollback_sp_mem_changed)
-                invalidate_r4300_cached_code(&dev->r4300, UINT32_C(0xA4000000), SP_MEM_SIZE);
-            if (rollback_verify_compiled_code())
-            {
-                const unsigned int stale = new_dynarec_rollback_invalidate_changed_code();
-                if (stale > 0)
-                    DebugMessage(M64MSG_WARNING, "Rollback load check: compiled code on %u pages didn't match RAM", stale);
-            }
+            new_dynarec_rollback_invalidate_changed_code(rollback_changed_rdram_pages);
             invalidate_cached_code = 0;
         }
     }
@@ -1618,10 +1567,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         uint64_t rollback_extra_us = rollback_perf_us(rollback_cpu_end, rollback_extra_end);
         uint64_t rollback_finalize_us = rollback_perf_us(rollback_extra_end, rollback_finalize_end);
         uint64_t rollback_free_us = rollback_perf_us(rollback_finalize_end, rollback_load_end);
+        int rollback_changed_pages = 0;
+        if (rollback_buffer_load)
+        {
+            size_t word;
+            for (word = 0; word < sizeof(rollback_changed_rdram_pages) / sizeof(rollback_changed_rdram_pages[0]); ++word)
+            {
+                uint64_t bits = rollback_changed_rdram_pages[word];
+                for (; bits != 0; bits &= bits - 1)
+                    ++rollback_changed_pages;
+            }
+        }
 
         DebugMessage(M64MSG_INFO,
-            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
-            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_sp_pif_us,
+            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us rdram_changed_pages=%d sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
+            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_changed_pages, rollback_sp_pif_us,
             rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us,
             !invalidate_cached_code, rollback_extra_us, rollback_finalize_us, rollback_free_us);
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT,
