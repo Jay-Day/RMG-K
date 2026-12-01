@@ -199,6 +199,7 @@ class MainHeader : public QWidget
     void centerSearchText(void);
     void updateSlotLabel(void);
     bool isShown(HeaderButton* button) const;
+    bool dividerAfter(HeaderButton* button) const;
 
     bool playing = false;
     bool netplayButtons = false;

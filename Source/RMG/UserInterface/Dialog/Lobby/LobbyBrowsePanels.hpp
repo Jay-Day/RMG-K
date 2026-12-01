@@ -72,6 +72,7 @@ struct RoomRowView
     bool pingMeasured = false;
     bool hasPassword = false;
     bool inGame = false;
+    bool otherBuild = false;  // in game on another RMG-K build: joining waits for the next match
     bool mine = false;
     bool hasRom = true;
     bool sameGame = false;

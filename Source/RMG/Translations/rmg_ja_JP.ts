@@ -3497,6 +3497,50 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>相手のRMG-Kのバージョンが異なります</translation>
         </message>
         <message>
+            <source>Different version</source>
+            <translation>バージョン違い</translation>
+        </message>
+        <message>
+            <source>%1 is on a different RMG-K version (%2; you have %3), so they can't join a game that's running. They can play in the next match.</source>
+            <translation>%1はRMG-Kのバージョンが異なる（%2、あなたは%3）ため、進行中のゲームには参加できません。次の対戦から参加できます。</translation>
+        </message>
+        <message>
+            <source>%1 is on a different RMG-K version, so they can't join a game that's running. They can play in the next match.</source>
+            <translation>%1はRMG-Kのバージョンが異なるため、進行中のゲームには参加できません。次の対戦から参加できます。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting to join, but they're on a different RMG-K version, so they can't be added to this game. They can play in the next match.</source>
+            <translation>%1が参加待ちですが、RMG-Kのバージョンが異なるため、このゲームには追加できません。次の対戦から参加できます。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting to join, but they're on a different RMG-K version from the host, so they'll play in the next match.</source>
+            <translation>%1が参加待ちですが、ホストとRMG-Kのバージョンが異なるため、次の対戦から参加します。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting for the next match (different version)</source>
+            <translation>%1は次の対戦を待っています（バージョン違い）</translation>
+        </message>
+        <message>
+            <source>A match is in progress. You're on a different RMG-K version from the host (you have %1, they have %2), so you can't be added to it. You'll play in the next match.</source>
+            <translation>対戦が進行中です。ホストとRMG-Kのバージョンが異なる（あなたは%1、ホストは%2）ため、この対戦には追加されません。次の対戦から参加します。</translation>
+        </message>
+        <message>
+            <source>You'll play in the next match</source>
+            <translation>次の対戦から参加します</translation>
+        </message>
+        <message>
+            <source>You're on a different RMG-K version from the host, so you can't join the game that's running.</source>
+            <translation>ホストとRMG-Kのバージョンが異なるため、進行中のゲームには参加できません。</translation>
+        </message>
+        <message>
+            <source>%1 can't join this game</source>
+            <translation>%1はこのゲームに参加できません</translation>
+        </message>
+        <message>
+            <source>They're on a different RMG-K version. They can play in the next match.</source>
+            <translation>RMG-Kのバージョンが異なります。次の対戦から参加できます。</translation>
+        </message>
+        <message>
             <source>another player is joining right now</source>
             <translation>別のプレイヤーが参加中です</translation>
         </message>
@@ -5685,6 +5729,10 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Match in progress. Join, and the host can add you to the game.</source>
             <translation>対戦中です。参加すると、ホストがゲームに追加できます。</translation>
+        </message>
+        <message>
+            <source>Match in progress on a different RMG-K version from yours, so the host can't add you to it. Join to play in the next match.</source>
+            <translation>あなたとは異なるRMG-Kのバージョンで対戦中のため、ホストはあなたをこの対戦に追加できません。参加すると次の対戦から遊べます。</translation>
         </message>
         <message>
             <source>Needs %1 seats</source>

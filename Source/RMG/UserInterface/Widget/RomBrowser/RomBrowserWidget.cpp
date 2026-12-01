@@ -120,6 +120,8 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->listViewWidget->setSelectionBehavior(QTableView::SelectRows);
     this->listViewWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     this->listViewWidget->setVerticalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
+    // Per column, the bar jumps a whole column at a time.
+    this->listViewWidget->setHorizontalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
     this->listViewWidget->verticalHeader()->hide();
     this->listViewWidget->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     this->listViewWidget->verticalHeader()->setDefaultSectionSize(RomListDelegate::RowHeight);

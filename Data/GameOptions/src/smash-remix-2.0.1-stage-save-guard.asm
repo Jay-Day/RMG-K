@@ -1,4 +1,4 @@
-// Smash Remix 2.0.1: Stage Settings guard for vanilla-sss
+// Smash Remix 2.0.1: Stage Settings guard for vanilla-sss and tournament-layout
 //
 // Part of vanilla-sss (it was in stages-dream-land and stages-competitive too,
 // before those became stage-list's preset lists). Its stage list is Remix
@@ -6,6 +6,8 @@
 // usually boots with empty save data and keeps those values, but a
 // host-picked starting save that holds Remix settings is loaded over them at
 // boot, so the match would take its stages from the save's random stage list.
+// tournament-layout carries it for the same reason: its Stage Select Layout
+// value would lose to the save's.
 //
 // This guard makes Toggles.load_ skip the Stage Settings block of the save:
 // every Stage Settings toggle (Stage Select Layout, Hazard Mode, Whispy Mode,

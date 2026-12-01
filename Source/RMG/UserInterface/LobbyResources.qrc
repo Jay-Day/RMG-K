@@ -76,9 +76,9 @@
   <file alias="icons/header-globe.svg">Resource/lobby/icons/header-globe.svg</file>
   <file alias="icons/header-pause.svg">Resource/lobby/icons/header-pause.svg</file>
   <file alias="icons/header-play.svg">Resource/lobby/icons/header-play.svg</file>
+  <file alias="icons/header-play-circle.svg">Resource/lobby/icons/header-play-circle.svg</file>
   <file alias="icons/header-plug.svg">Resource/lobby/icons/header-plug.svg</file>
   <file alias="icons/header-power.svg">Resource/lobby/icons/header-power.svg</file>
-  <file alias="icons/header-reel.svg">Resource/lobby/icons/header-reel.svg</file>
   <file alias="icons/header-reset.svg">Resource/lobby/icons/header-reset.svg</file>
   <file alias="icons/header-sliders.svg">Resource/lobby/icons/header-sliders.svg</file>
 </qresource>

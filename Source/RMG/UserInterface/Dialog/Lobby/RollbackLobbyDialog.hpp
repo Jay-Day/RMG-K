@@ -794,7 +794,7 @@ private:
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
     QLabel*      m_rosterError    = nullptr;
-    LobbyButton* m_rosterAdd      = nullptr;
+    QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet
     int          m_rosterSeatsShown = 1; // the room list was last drawn for this many
     QList<QTreeWidgetItem*> m_playerGroups; // one heading per state
@@ -1252,6 +1252,9 @@ private:
     qint64 m_keepCopyWrittenMs = 0;
     QTimer* m_saveDataTimer = nullptr;
     quint64 m_admitRequestedUserId = 0;   // host clicked Add; no answer yet
+    // PCs the lobby refused to add for being on another build, in case the
+    // versions this client sees didn't tell. Kept while they stay in the room.
+    QSet<quint64> m_lateJoinOtherBuild;
     bool m_announcedWaitingSelf = false;
     // When each member's "waiting to join" last went to the overlay, so one
     // who keeps leaving and rejoining the room shows there once in a while.
@@ -1263,6 +1266,12 @@ private:
     QSet<int> m_matchWatchSeenSlots;   // remotes connected in that session
     void onMatchWatchTick();
     QString lobbyUserName(quint64 userId) const;
+    // The build a user's client gave the lobby (empty when unknown).
+    QString lobbyClientVersion(quint64 userId) const;
+    // The lobby only adds a PC to a running match when it runs the host's
+    // build, so these can't be added mid-game (peerId: the PC's own user).
+    bool lateJoinOtherBuild(quint64 userId, quint64 peerId) const;
+    bool selfOtherBuildThanHost() const;
     // Who a late join adds: "Mira", or "Mira and Sam".
     QString lateJoinNames() const;
     // The banner above a running match while they're added.

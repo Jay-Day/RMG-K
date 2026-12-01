@@ -41,12 +41,20 @@ constexpr int kDividerMargin = 6;
 // Room between the left group and the right one.
 constexpr int kMinSpacer = 12;
 constexpr int kIconSide = 14;
-constexpr int kFlatIconSide = 16;
-constexpr int kLabelGap = 7;
-constexpr int kRaisedPadding = 11;
+// A labeled button is spaced as the lobby's small button is.
+constexpr int kLabelGap = 5;
+constexpr int kRaisedPadding = 8;
+// The icon-only buttons at the right: a box a little wider than tall, with
+// an icon larger than a labeled button's, as they have no label to carry them.
+constexpr int kFlatWidth = 32;
+constexpr int kFlatIconSide = 20;
+constexpr int kFlatSpacing = 2;
+constexpr int kSearchIconSide = 16;
 constexpr int kSegmentPadding = 10;
-constexpr int kSearchMax = 220;
-constexpr int kSearchMin = 140;
+// The search field's narrowest still shows "Search games" whole (it elides
+// below 114).
+constexpr int kSearchMax = 180;
+constexpr int kSearchMin = 116;
 constexpr int kBrandMarkHeight = 24;
 constexpr int kBrandGap = 8;
 constexpr int kBrandMargin = 10;
@@ -294,7 +302,7 @@ int HeaderButton::WidthFor(bool labelShown) const
     switch (this->kind)
     {
         case Kind::Flat:
-            return kButtonHeight;
+            return kFlatWidth;
         case Kind::Segment:
         {
             QAction* action = this->defaultAction();
@@ -460,7 +468,16 @@ void HeaderButton::paintEvent(QPaintEvent*)
     {
         // (the pixmap's own height: 14 px at 125% is 18 device pixels, not 17.5)
         const QPixmap pixmap = LobbyTheme::icon(icon, iconColor, iconSide, dpr);
-        painter.drawPixmap(snapToDevice(painter, QPointF(x, centerY - pixmap.deviceIndependentSize().height() / 2.0)), pixmap);
+        qreal top = centerY - pixmap.deviceIndependentSize().height() / 2.0;
+        // An icon-only button's icon can be an odd number of device pixels
+        // tall (20 px at 125% is 25); its spare row goes above the middle
+        // line, where it keeps the ink on the line the other controls share
+        // (the half would otherwise round down the page).
+        if (this->kind == Kind::Flat && pixmap.height() % 2 != 0)
+        {
+            top -= 0.5 / dpr;
+        }
+        painter.drawPixmap(snapToDevice(painter, QPointF(x, top)), pixmap);
         x += iconSide + (showLabel ? kLabelGap : 0);
     }
     if (showLabel)
@@ -487,9 +504,14 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
 
     this->startRom = new HeaderButton(actions.startRom, "header-play", HeaderButton::Kind::Raised, this);
     this->startRom->SetIconTint(HeaderButton::IconTint::Ok);
+    // the power symbol alone: its tooltip and accessible name are the
+    // action's text (Shutdown, or Stop Watching)
     this->shutdown = new HeaderButton(actions.shutdown, "header-power", HeaderButton::Kind::Raised, this);
+    this->shutdown->SetIconTint(HeaderButton::IconTint::Accent);
     this->netplay = new HeaderButton(actions.netplay, "header-globe", HeaderButton::Kind::Primary, this);
-    this->replays = new HeaderButton(actions.replays, "header-reel", HeaderButton::Kind::Raised, this);
+    // a play button, as the old toolbar's Playback had (Start ROM's is the
+    // bare green triangle, so this one sits in a circle)
+    this->replays = new HeaderButton(actions.replays, "header-play-circle", HeaderButton::Kind::Raised, this);
     this->pause = new HeaderButton(actions.pause, "header-pause", HeaderButton::Kind::Raised, this);
     this->pause->SetCheckedLook(tr("Resume"), "header-play");
     this->reset = new HeaderButton(actions.reset, "header-reset", HeaderButton::Kind::Raised, this);
@@ -660,12 +682,20 @@ bool MainHeader::isShown(HeaderButton* button) const
     return button->defaultAction()->isVisible();
 }
 
+bool MainHeader::dividerAfter(HeaderButton* button) const
+{
+    // the button that starts or stops the game, apart from the rest
+    return button == this->startRom || button == this->shutdown;
+}
+
 QList<HeaderButton*> MainHeader::leftButtons(void) const
 {
+    // Shutdown only while a game runs: idle, it could only ever be disabled
+    // (Start ROM is in its place).
     QList<HeaderButton*> buttons;
     const QList<HeaderButton*> all = this->playing
         ? QList<HeaderButton*>{ this->shutdown, this->pause, this->reset, this->screenshot }
-        : QList<HeaderButton*>{ this->startRom, this->shutdown, this->netplay, this->replays };
+        : QList<HeaderButton*>{ this->startRom, this->netplay, this->replays };
     for (HeaderButton* button : all)
     {
         if (this->isShown(button))
@@ -708,8 +738,9 @@ QList<HeaderButton*> MainHeader::saveGroupButtons(void) const
 
 QList<MainHeader::Step> MainHeader::steps(void) const
 {
-    // The order labels give way in as the window narrows: the least used
-    // first, the red Netplay button and Shutdown last.
+    // The order things give way in as the window narrows: the wordmark first
+    // (the mark stays), then the least used labels, the red Netplay button's
+    // last. Shutdown has no label to drop (see layoutAfter).
     QList<Step> steps;
     const auto label = [&](HeaderButton* button)
     {
@@ -719,23 +750,20 @@ QList<MainHeader::Step> MainHeader::steps(void) const
         }
     };
 
+    steps << Step{ Drop::Wordmark };
     if (this->playing)
     {
         label(this->screenshot);
         label(this->reset);
         label(this->pause);
-        steps << Step{ Drop::Wordmark };
         if (!this->saveGroupButtons().isEmpty())
         {
             steps << Step{ Drop::SaveGroup };
         }
-        label(this->shutdown);
     }
     else
     {
         label(this->replays);
-        label(this->shutdown);
-        steps << Step{ Drop::Wordmark };
         label(this->startRom);
         steps << Step{ Drop::SearchIcon };
         label(this->netplay);
@@ -750,7 +778,11 @@ MainHeader::Layout MainHeader::layoutAfter(int stepCount) const
     Layout layout;
     for (HeaderButton* button : this->leftButtons())
     {
-        layout.labeled << button;
+        // the power symbol needs no label
+        if (button != this->shutdown)
+        {
+            layout.labeled << button;
+        }
     }
     for (HeaderButton* button : this->saveGroupButtons())
     {
@@ -820,11 +852,12 @@ int MainHeader::requiredWidth(const Layout& layout) const
     {
         HeaderButton* button = buttons[i];
         left += button->WidthFor(layout.labeled.contains(button));
-        // a divider after Shutdown, a gap after the others
+        // a divider after the first (Start ROM, or Shutdown in a game), a gap
+        // after the others
         const bool last = i == buttons.size() - 1;
         if (!last)
         {
-            left += button == this->shutdown ? kDividerMargin * 2 + 1 : kGap;
+            left += this->dividerAfter(button) ? kDividerMargin * 2 + 1 : kGap;
         }
     }
     const int saveGroup = this->saveGroupWidth(layout.saveGroupCompact);
@@ -836,13 +869,13 @@ int MainHeader::requiredWidth(const Layout& layout) const
     int right = kPadX;
     if (!this->playing)
     {
-        right += layout.searchCollapsed ? kButtonHeight : kSearchMin;
+        right += layout.searchCollapsed ? this->searchButton->WidthFor(false) : kSearchMin;
         right += kGap;
     }
     const QList<HeaderButton*> flat = this->rightButtons();
     for (int i = 0; i < flat.size(); i++)
     {
-        right += flat[i]->WidthFor(false) + (i > 0 ? 2 : 0);
+        right += flat[i]->WidthFor(false) + (i > 0 ? kFlatSpacing : 0);
     }
 
     return left + kMinSpacer + right;
@@ -880,7 +913,7 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
         x += width;
         if (i < buttons.size() - 1)
         {
-            if (button == this->shutdown)
+            if (this->dividerAfter(button))
             {
                 this->dividers << x + kDividerMargin;
                 x += kDividerMargin * 2 + 1;
@@ -921,8 +954,8 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
     {
         if (layout.searchCollapsed)
         {
-            right -= kButtonHeight;
-            this->searchButton->setGeometry(right, y, kButtonHeight, kButtonHeight);
+            right -= kFlatWidth;
+            this->searchButton->setGeometry(right, y, kFlatWidth, kButtonHeight);
             placed << this->searchButton;
             this->searchBox->hide();
         }
@@ -945,10 +978,10 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
     std::reverse(flat.begin(), flat.end());
     for (int i = 0; i < flat.size(); i++)
     {
-        right -= kButtonHeight;
-        flat[i]->setGeometry(right, y, kButtonHeight, kButtonHeight);
+        right -= kFlatWidth;
+        flat[i]->setGeometry(right, y, kFlatWidth, kButtonHeight);
         placed << flat[i];
-        right -= 2;
+        right -= kFlatSpacing;
     }
 
     for (HeaderButton* button : all)
@@ -1062,7 +1095,7 @@ void MainHeader::applySearchStyle(void)
     palette.setColor(QPalette::PlaceholderText, t.muted);
     this->searchEdit->setPalette(palette);
     // at the size QLineEdit draws its icons (16), so it isn't scaled up
-    this->searchIconAction->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("search-line"), t.muted, kFlatIconSide, this->devicePixelRatioF())));
+    this->searchIconAction->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("search-line"), t.muted, kSearchIconSide, this->devicePixelRatioF())));
     this->centerSearchText();
 }
 
