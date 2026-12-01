@@ -4,22 +4,29 @@ on:
   push:
     branches: [master]
     tags: ['v*']
+    # Doc-only changes don't need a build (tag pushes ignore this filter)
+    paths-ignore: ['**.md', '**.html']
   pull_request:
+    paths-ignore: ['**.md', '**.html']
+  # Manual runs build the full matrix (all configs, features OFF, aarch64)
   workflow_dispatch:
 
 # A newer master push replaces an older one, so an older build can't overwrite
-# test-latest. Every other run gets its own group and is left alone.
+# test-latest. A newer push to a PR replaces that PR's older run.
+# Every other run gets its own group and is left alone.
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'test-release' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && 'test-release' || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
 
 jobs:
   build-linux:
     strategy:
       matrix:
-        # master pushes only build what goes into the test release
+        # Only the shipped build runs automatically; manual runs build everything
         include: >-
-          ${{ fromJSON((github.event_name == 'push' && github.ref == 'refs/heads/master')
+          ${{ fromJSON(github.event_name != 'workflow_dispatch'
           && '[
             {"os": "ubuntu-24.04", "features": "ON", "architecture": "x86_64", "configuration": "Release"}
           ]'
@@ -121,9 +128,9 @@ jobs:
     runs-on: windows-2025
     strategy:
       matrix:
-        # master pushes only build what goes into the test release
+        # Only the shipped build runs automatically; manual runs build everything
         include: >-
-          ${{ fromJSON((github.event_name == 'push' && github.ref == 'refs/heads/master')
+          ${{ fromJSON(github.event_name != 'workflow_dispatch'
           && '[
             {"features": "ON", "configuration": "Release"}
           ]'
