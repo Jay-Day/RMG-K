@@ -119,7 +119,7 @@ jobs:
         shell: bash
       - name: Upload RMG (AppImage)
         if: ${{ matrix.features == 'ON' && matrix.architecture == 'x86_64' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Portable-Linux64-${{ env.GIT_REVISION }}
           path: Bin/*.AppImage
@@ -221,13 +221,13 @@ jobs:
         shell: msys2 {0}
       - name: Upload RMG (Portable)
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Portable-Windows64-${{ env.GIT_REVISION }}
           path: Bin/Release/*
       - name: Upload RMG (Installer)
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Setup-Windows64-${{ env.GIT_REVISION }}
           path: Bin/*.exe
@@ -240,7 +240,7 @@ jobs:
       contents: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
       # Fixed file names keep the download links the same between builds
@@ -282,7 +282,7 @@ jobs:
         run: |
           echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
       - name: Download all artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Prepare release files
@@ -304,7 +304,7 @@ jobs:
 
           ls -la release/
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           generate_release_notes: true
