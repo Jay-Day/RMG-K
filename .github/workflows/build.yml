@@ -4,22 +4,29 @@ on:
   push:
     branches: [master]
     tags: ['v*']
+    # Doc-only changes don't need a build (tag pushes ignore this filter)
+    paths-ignore: ['**.md', '**.html']
   pull_request:
+    paths-ignore: ['**.md', '**.html']
+  # Manual runs build the full matrix (all configs, features OFF, aarch64)
   workflow_dispatch:
 
 # A newer master push replaces an older one, so an older build can't overwrite
-# test-latest. Every other run gets its own group and is left alone.
+# test-latest. A newer push to a PR replaces that PR's older run.
+# Every other run gets its own group and is left alone.
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'test-release' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && 'test-release' || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
 
 jobs:
   build-linux:
     strategy:
       matrix:
-        # master pushes only build what goes into the test release
+        # Only the shipped build runs automatically; manual runs build everything
         include: >-
-          ${{ fromJSON((github.event_name == 'push' && github.ref == 'refs/heads/master')
+          ${{ fromJSON(github.event_name != 'workflow_dispatch'
           && '[
             {"os": "ubuntu-24.04", "features": "ON", "architecture": "x86_64", "configuration": "Release"}
           ]'
@@ -112,7 +119,7 @@ jobs:
         shell: bash
       - name: Upload RMG (AppImage)
         if: ${{ matrix.features == 'ON' && matrix.architecture == 'x86_64' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Portable-Linux64-${{ env.GIT_REVISION }}
           path: Bin/*.AppImage
@@ -121,9 +128,9 @@ jobs:
     runs-on: windows-2025
     strategy:
       matrix:
-        # master pushes only build what goes into the test release
+        # Only the shipped build runs automatically; manual runs build everything
         include: >-
-          ${{ fromJSON((github.event_name == 'push' && github.ref == 'refs/heads/master')
+          ${{ fromJSON(github.event_name != 'workflow_dispatch'
           && '[
             {"features": "ON", "configuration": "Release"}
           ]'
@@ -214,13 +221,13 @@ jobs:
         shell: msys2 {0}
       - name: Upload RMG (Portable)
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Portable-Windows64-${{ env.GIT_REVISION }}
           path: Bin/Release/*
       - name: Upload RMG (Installer)
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: RMG-K-Setup-Windows64-${{ env.GIT_REVISION }}
           path: Bin/*.exe
@@ -233,7 +240,7 @@ jobs:
       contents: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
       # Fixed file names keep the download links the same between builds
@@ -275,7 +282,7 @@ jobs:
         run: |
           echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
       - name: Download all artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Prepare release files
@@ -297,7 +304,7 @@ jobs:
 
           ls -la release/
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           generate_release_notes: true
