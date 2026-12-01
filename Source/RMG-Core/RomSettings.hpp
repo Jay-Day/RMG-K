@@ -73,7 +73,20 @@ struct CoreNetplayRomSettings
     int32_t CountPerOp = 0;
     int32_t SiDMADuration = 0;
 
-    bool operator==(const CoreNetplayRomSettings& other) const = default;
+    // spelled out, not defaulted: the plugins include this header and are
+    // built as C++17
+    bool operator==(const CoreNetplayRomSettings& other) const
+    {
+        return SaveType == other.SaveType &&
+               DisableExtraMem == other.DisableExtraMem &&
+               TransferPak == other.TransferPak &&
+               CountPerOp == other.CountPerOp &&
+               SiDMADuration == other.SiDMADuration;
+    }
+    bool operator!=(const CoreNetplayRomSettings& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 // What the host of a match on this ROM file sends: its own per-game settings
