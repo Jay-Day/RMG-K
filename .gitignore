@@ -19,6 +19,7 @@ squashfs-root
 *.AppImage
 Package/AppImage/appimagetool
 Package/AppImage/lib4bin
+Package/AppImage/runtime
 Package/AppImage/sharun
 # Kaillera client (downloaded during CI)
 Data/kailleraclient.dll
