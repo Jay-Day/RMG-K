@@ -466,6 +466,7 @@ int g_RmgkTraceSampleFrame = 0;
 bool g_RollbackPresentPacerEnabled = true;
 double g_RollbackPresentBaseHz = 60.0;
 bool g_RollbackPresentBaseHzOverridden = false;
+bool g_RollbackPresentBaseHzRead = false;
 bool g_RollbackPresentPacerInitialized = false;
 std::chrono::steady_clock::time_point g_RollbackPresentLastSwapTime;
 std::chrono::steady_clock::time_point g_RollbackPresentTargetTime;
@@ -527,6 +528,7 @@ void reset_rollback_present_pacer()
 
     g_RollbackPresentBaseHz = 60.0;
     g_RollbackPresentBaseHzOverridden = false;
+    g_RollbackPresentBaseHzRead = false;
 
     const char* hzEnv =
         std::getenv("RMGK_ROLLBACK_PRESENT_HZ");
@@ -1290,6 +1292,8 @@ void rmgk_pacing_trace_end_frame(
 // record written for F has index recordingFrameCount()-1, so the tail must begin at
 // that index + 1. Keeping this explicit prevents the original one-frame input shift.
 constexpr int kKeyframeNextInputOffset = 1;
+// Room for a full state: about 16.2 MiB with every kind of cartridge save.
+constexpr size_t kKeyframeCapacity = 17u * 1024u * 1024u;
 std::atomic<bool> g_GekkoKeyframeRequested{false};
 bool g_GekkoKeyframePending = false;
 int  g_GekkoKeyframePendingLiveFrame = -1; // the live frame F we snapshotted (confirm when flushed)
@@ -1869,12 +1873,32 @@ void log_session_events()
 void configure_gekko_state_storage(GekkoConfig& config)
 {
     CoreRollbackStopDeltaSaves();
-    g_GekkoDeltaSaves = !kSpectateProbeEnabled && CorePluginsGfxRdramWritesTracked() &&
-        CoreRollbackStartDeltaSaves(kGekkoMaxPredictionWindow + 1);
+    std::string fullReason;
+    if (kSpectateProbeEnabled)
+    {
+        fullReason = "the spectate probe needs full states";
+    }
+    else if (!CorePluginsGfxRdramWritesTracked())
+    {
+        CorePlugin gfx;
+        fullReason = "graphics plugin " +
+            (CorePluginsGetCurrent(CorePluginType::Gfx, gfx) ? gfx.File : std::string("(none)")) +
+            " can write RDRAM where write tracking doesn't see it";
+    }
+    else if (!CoreRollbackStartDeltaSaves(kGekkoMaxPredictionWindow + 1))
+    {
+        fullReason = "RDRAM writes can't be tracked on this machine";
+    }
+    g_GekkoDeltaSaves = fullReason.empty();
     g_GekkoStateCapacity = g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity;
     config.state_size = g_GekkoStateCapacity;
     std::ostringstream stream;
     stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
+    if (!g_GekkoDeltaSaves)
+    {
+        stream << " reason=\"" << fullReason << "\"";
+        CoreAddCallbackMessage(CoreDebugMessageType::Info, "Rollback saves full states: " + fullReason);
+    }
     write_gekko_stall_log(stream.str());
 }
 
@@ -1971,7 +1995,9 @@ bool save_gekko_state(const PendingGekkoSave& save)
     // state is after the event's labelled frame and stays aligned with the next krec input.
     // The full save is read-only on the
     // device and calls no plugins (verified in savestates_save_m64p), so it cannot disturb the
-    // live rollback. Core mallocs the buffer; we copy it out and free it. HOLD the snapshot —
+    // live rollback. The core writes it straight into the pending keyframe buffer, which
+    // keeps its capacity from one keyframe to the next; a state that doesn't fit is saved
+    // the old way, into a buffer the core allocates, and copied. HOLD the snapshot —
     // it's only committed once the recording flushes this frame to the krec without an
     // intervening rollback, so the bytes match the confirmed krec a spectator replays.
     bool captureKeyframe = g_GekkoKeyframeRequested.load(std::memory_order_relaxed) &&
@@ -1984,11 +2010,38 @@ bool save_gekko_state(const PendingGekkoSave& save)
     }
     if (captureKeyframe && save.frame >= 0)
     {
-        CoreRollbackState fullState{};
-        if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
-            fullState.buffer != nullptr && fullState.len > 0)
+        std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
+        if (keyframe.capacity() < kKeyframeCapacity)
         {
-            g_GekkoKeyframePendingBuf.assign(fullState.buffer, fullState.buffer + fullState.len);
+            // what it holds is an old keyframe's bytes at most: don't copy them over
+            keyframe.clear();
+            keyframe.reserve(kKeyframeCapacity);
+        }
+        keyframe.resize(keyframe.capacity());
+        CoreRollbackState fullState{};
+        bool captured = CoreRollbackSaveFullStateInto(fullState, keyframe.data(),
+                static_cast<int>(std::min<size_t>(keyframe.size(), INT_MAX)), save.frame) &&
+            fullState.buffer == keyframe.data() && fullState.len > 0 &&
+            static_cast<size_t>(fullState.len) <= keyframe.size();
+        if (captured)
+        {
+            keyframe.resize(static_cast<size_t>(fullState.len));
+        }
+        else
+        {
+            // Its capacity grows to this state's size, for the next keyframe.
+            keyframe.clear();
+            fullState = {};
+            if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
+                fullState.buffer != nullptr && fullState.len > 0)
+            {
+                keyframe.assign(fullState.buffer, fullState.buffer + fullState.len);
+                captured = true;
+            }
+            CoreRollbackFreeGameState(fullState);
+        }
+        if (captured)
+        {
             g_GekkoKeyframePendingLiveFrame = save.frame;
             g_GekkoKeyframePending = true;
             g_GekkoKeyframeRequested.store(false, std::memory_order_relaxed);
@@ -1999,11 +2052,10 @@ bool save_gekko_state(const PendingGekkoSave& save)
             {
                 std::ostringstream stream;
                 stream << "keyframe snapshot frame=" << save.frame
-                       << " full_len=" << fullState.len << " rollback_len=" << state.len;
+                       << " full_len=" << keyframe.size() << " rollback_len=" << state.len;
                 write_gekko_log(stream.str());
             }
         }
-        CoreRollbackFreeGameState(fullState);
     }
 
     // Spectate divergence probe (diagnostic): hash the broadcaster's confirmed state for
@@ -2639,7 +2691,10 @@ void commit_oldest_recorded_frame()
     {
         {
             std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
-            g_GekkoKeyframeReadyBuf = g_GekkoKeyframePendingBuf;
+            // Hand the bytes over without copying them. The pending side takes the
+            // ready side's buffer for the next capture: the one take_keyframe's caller
+            // gave back, or a keyframe nobody took.
+            g_GekkoKeyframeReadyBuf.swap(g_GekkoKeyframePendingBuf);
             // Publish the krec RECORD INDEX of the NEXT input after this state,
             // not the GekkoNet frame. recordingWriteInputs just wrote F, whose
             // zero-based index is recordingFrameCount()-1; because the deferred
@@ -4850,10 +4905,12 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
     g_LagMeter.pacerRan = true;
 
     /*
-     * The core publishes the exact nominal VI rate before the first bypassed
-     * visible-frame limiter call. An explicit environment override wins.
+     * The core publishes the exact nominal VI rate once, right after the
+     * first paced frame, so the first frame can still see an earlier
+     * session's rate; the rate a later frame reads is kept. An explicit
+     * environment override wins.
      */
-    if (!g_RollbackPresentBaseHzOverridden)
+    if (!g_RollbackPresentBaseHzOverridden && !g_RollbackPresentBaseHzRead)
     {
         const char* effectiveHzEnv =
             std::getenv(
@@ -4871,6 +4928,7 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
                 value <= 240.0)
             {
                 g_RollbackPresentBaseHz = value;
+                g_RollbackPresentBaseHzRead = g_RollbackPresentPacerInitialized;
             }
         }
     }
@@ -5271,6 +5329,16 @@ CORE_EXPORT bool rmgk_gekko::take_keyframe(std::vector<unsigned char>& out, int&
     frame = g_GekkoKeyframeReadyFrame;
     g_GekkoKeyframeReady = false;
     return true;
+}
+
+CORE_EXPORT void rmgk_gekko::return_keyframe_buffer(std::vector<unsigned char>& buffer)
+{
+    std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
+    // Kept as room for the next keyframe, never in place of one that waits.
+    if (!g_GekkoKeyframeReady && buffer.capacity() > g_GekkoKeyframeReadyBuf.capacity())
+    {
+        g_GekkoKeyframeReadyBuf.swap(buffer);
+    }
 }
 
 CORE_EXPORT uint64_t rmgk_gekko::hash_bytes(const unsigned char* data, size_t len)

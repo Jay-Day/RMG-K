@@ -244,6 +244,10 @@ class rmgk_gekko
     // consume after restore, and return true (clearing the ready slot).
     // Returns false if none is ready.
     static bool take_keyframe(std::vector<unsigned char>& out, int& frame);
+    // Thread-safe: once the caller is done with the bytes take_keyframe gave it, it can hand
+    // the vector back so the next keyframe reuses its memory instead of allocating on the
+    // emulation thread. What the vector holds afterwards is unspecified.
+    static void return_keyframe_buffer(std::vector<unsigned char>& buffer);
 
     // --- Spectate keyframe divergence probe (diagnostic) ---
     // FNV-1a 64-bit content hash over raw bytes — a real fingerprint of a rollback

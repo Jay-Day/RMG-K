@@ -8542,6 +8542,8 @@ void RollbackLobbyDialog::onBroadcastDrainTick()
             QByteArray(reinterpret_cast<const char*>(kf.data()), static_cast<int>(kf.size())),
             kfFrame);
     }
+    // The QByteArray above holds its own copy, so the engine can reuse this memory.
+    rmgk_gekko::return_keyframe_buffer(kf);
 }
 
 // ── Spectator ─────────────────────────────────────────────────────────
