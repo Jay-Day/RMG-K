@@ -226,7 +226,7 @@ void RSP_ProcessDList()
 		RSP.infloop = false;
 		RSP.halt = false;
 	} else {
-		FBTransitions_Update(s_skipHiddenRendering);
+		FBTransitions_Update();
 
 		if (*REG.VI_ORIGIN != VI.lastOrigin) {
 			VI_UpdateSize();

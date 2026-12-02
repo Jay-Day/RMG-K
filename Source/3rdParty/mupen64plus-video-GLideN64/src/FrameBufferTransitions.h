@@ -4,9 +4,9 @@
 // RMG-K: frame buffer emulation for the game transitions that need it, for
 // players who keep it off (see FrameBufferTransitions.cpp).
 
-// Call at the start of each display list, before anything is drawn.
-// _hiddenFrame: rollback re-simulates this frame and never shows it.
-void FBTransitions_Update(bool _hiddenFrame);
+// Call at the start of each display list, before anything is drawn, also in
+// frames that rollback re-simulates and never shows.
+void FBTransitions_Update();
 
 // Gives the user's own frame buffer settings back. Call when the renderer
 // stops or a ROM opens; the buffers are rebuilt from the settings anyway.
