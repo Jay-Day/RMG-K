@@ -11,7 +11,6 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRadialGradient>
 #include <QSignalBlocker>
 #include <QSvgRenderer>
 #include <QTextLayout>
@@ -282,9 +281,11 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const qreal radius = m_size == Size::Compact ? 4.0 : m_size == Size::Small ? 7.0 : m_size == Size::Medium ? 8.0 : 10.0;
 
     const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    // In app chrome a secondary button takes the app windows' darker shade.
     const LobbyTheme::ButtonKind kind = m_kind == Kind::Primary  ? LobbyTheme::ButtonKind::Primary
                                       : m_kind == Kind::Ghost    ? LobbyTheme::ButtonKind::Ghost
                                       : m_kind == Kind::Danger   ? LobbyTheme::ButtonKind::Danger
+                                      : m_appChrome              ? LobbyTheme::ButtonKind::Chrome
                                                                  : LobbyTheme::ButtonKind::Secondary;
     QColor ink;
     const QRectF face = LobbyTheme::paintButton(painter, outer, t, kind, enabled, hover, down,
@@ -469,22 +470,7 @@ void IconLabel::paintEvent(QPaintEvent*)
 void LobbyBackdrop::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    const Tokens& t = LobbyTheme::tokens();
-    painter.fillRect(rect(), t.bg);
-
-    QColor clear = t.glowA;
-    clear.setAlpha(0);
-    QRadialGradient red(QPointF(width() * 0.08, -40), 620);
-    red.setColorAt(0, t.glowA);
-    red.setColorAt(1, clear);
-    painter.fillRect(rect(), red);
-
-    clear = t.glowB;
-    clear.setAlpha(0);
-    QRadialGradient gold(QPointF(width(), height() + 40), 520);
-    gold.setColorAt(0, t.glowB);
-    gold.setColorAt(1, clear);
-    painter.fillRect(rect(), gold);
+    painter.fillRect(rect(), LobbyTheme::tokens().bg);
 }
 
 LobbyCard::LobbyCard(QWidget* parent, bool scanlines)
@@ -758,7 +744,7 @@ void UserAvatar::paintEvent(QPaintEvent*)
     painter.setBrush(fill);
     painter.drawRoundedRect(QRectF(rect()), 7, 7);
     painter.setFont(LobbyTheme::pixelFont(13));
-    painter.setPen(Qt::white);
+    painter.setPen(t.onAccent);
     painter.drawText(QRectF(rect()).translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, m_initial);
 }
 
@@ -875,6 +861,7 @@ void StatusTag::paintEvent(QPaintEvent*)
         case Kind::Amber:   fill = t.warnTint;   ink = t.warn;       break;
         case Kind::Purple:  fill = t.watchTint;  ink = t.stateWatch; break;
         case Kind::Live:    fill = t.liveBg;     ink = Qt::white;    break;
+        case Kind::Accent:  fill = t.accentTint; ink = t.accentInk;  break;
     }
     painter.setPen(Qt::NoPen);
     painter.setBrush(fill);
@@ -1437,10 +1424,20 @@ void ToggleSwitch::paintEvent(QPaintEvent*)
     painter.save();
     painter.setOpacity(opacity);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(LobbyTheme::mix(t.ok, t.line2, on));
+    painter.setBrush(LobbyTheme::mix(t.switchOn, t.switchOff, on));
     painter.drawRoundedRect(track, kToggleTrackHeight / 2.0, kToggleTrackHeight / 2.0);
-    painter.setBrush(LobbyTheme::mix(QColor(Qt::white), t.panel, on));
-    painter.drawEllipse(QPointF(track.left() + 9 + 14 * on, track.center().y()), 6, 6);
+    painter.setBrush(LobbyTheme::mix(t.switchKnob, t.panel, on));
+    const QPointF knob(track.left() + 9 + 14 * on, track.center().y());
+    if (t.switchKnobEdge.alpha() > 0)
+    {
+        // The edge inside the knob's size, so it's no bigger with one.
+        painter.setPen(QPen(t.switchKnobEdge, 1.0));
+        painter.drawEllipse(knob, 5.5, 5.5);
+    }
+    else
+    {
+        painter.drawEllipse(knob, 6, 6);
+    }
     painter.restore();
 
     const int x = 41;

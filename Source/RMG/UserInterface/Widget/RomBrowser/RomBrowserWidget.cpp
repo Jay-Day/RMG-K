@@ -523,12 +523,13 @@ void RomBrowserWidget::applyStyleSheet(void)
         return;
     }
 
-    const int dark = UserInterface::Dialog::LobbyTheme::appIsDark() ? 1 : 0;
-    if (dark == this->styledDark)
+    // light or dark, and the color scheme
+    const int key = UserInterface::Dialog::LobbyTheme::styleKey(UserInterface::Dialog::LobbyTheme::appIsDark());
+    if (key == this->styledDark)
     {
         return;
     }
-    this->styledDark = dark;
+    this->styledDark = key;
 
     const QString styleSheet = RomBrowserStyleSheet();
     this->listViewWidget->setStyleSheet(styleSheet);

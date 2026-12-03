@@ -44,6 +44,7 @@ namespace
     const char* const kDangerProperty = "lobbyMenuDanger";
     const char* const kNoteProperty   = "lobbyMenuNote";
     const char* const kPingProperty   = "lobbyMenuPing";     // ping limit bars as the icon
+    const char* const kSwatchProperty = "lobbyMenuSwatch";   // a color swatch as the icon
     const char* const kStayProperty   = "lobbyMenuStayOpen"; // triggering it leaves the menu open
 
     // A heading between a menu's groups of items.
@@ -174,6 +175,13 @@ QAction* LobbyMenu::addPingItem(int maxPingMs, const QString& text, bool checked
     return action;
 }
 
+QAction* LobbyMenu::addSwatchItem(const QColor& color, const QString& text, bool checked, QActionGroup* group)
+{
+    QAction* action = addCheckItem(QString(), text, checked, group);
+    action->setProperty(kSwatchProperty, color);
+    return action;
+}
+
 void LobbyMenu::mouseReleaseEvent(QMouseEvent* event)
 {
     QAction* action = actionAt(event->position().toPoint());
@@ -251,7 +259,8 @@ void LobbyMenu::paintEvent(QPaintEvent*)
 
         const QString iconName = action->property(kIconProperty).toString();
         const QVariant ping = action->property(kPingProperty);
-        const int textLeft = iconName.isEmpty() && !ping.isValid() ? 13 : kMenuTextLeft;
+        const QVariant swatch = action->property(kSwatchProperty);
+        const int textLeft = iconName.isEmpty() && !ping.isValid() && !swatch.isValid() ? 13 : kMenuTextLeft;
         if (!iconName.isEmpty())
         {
             painter.drawPixmap(r.left() + kMenuIconLeft, r.center().y() - kMenuIconSize / 2,
@@ -261,6 +270,13 @@ void LobbyMenu::paintEvent(QPaintEvent*)
         {
             painter.drawPixmap(r.left() + kMenuIconLeft, r.center().y() - 7,
                                LobbyTheme::pingLimitIcon(ping.toInt(), iconColor, devicePixelRatioF()));
+        }
+        else if (swatch.isValid())
+        {
+            const QRectF chip(r.left() + kMenuIconLeft + 0.5, r.center().y() - 6.5, 14, 14);
+            painter.setPen(QPen(t.line2, 1.0));
+            painter.setBrush(swatch.value<QColor>());
+            painter.drawRoundedRect(chip, 4, 4);
         }
         if (action->isCheckable() && action->isChecked())
         {
@@ -595,20 +611,23 @@ void PlayerTile::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
 
-    uint hash = 0;
-    for (const QChar ch : m_name)
-        hash = hash * 31 + ch.toLower().unicode();
-    const int slot = 1 + int(hash % 4);
-    QColor color = LobbyTheme::portColor(slot);
+    // The color scheme's, as your own avatar in the header is.
+    QColor top = t.accentHi;
+    QColor bottom = t.accentLo;
+    QColor ink = t.onAccent;
     if (m_dimmed)
-        color = LobbyTheme::mix(color, t.line2, 0.25);
+    {
+        top = LobbyTheme::mix(top, t.line2, 0.25);
+        bottom = LobbyTheme::mix(bottom, t.line2, 0.25);
+        ink = LobbyTheme::mix(ink, t.line2, 0.5);
+    }
 
     const qreal radius = width() * 0.22;
     QPainterPath shape;
     shape.addRoundedRect(QRectF(rect()), radius, radius);
     QLinearGradient fill(0, 0, width(), height());
-    fill.setColorAt(0, LobbyTheme::mix(color, QColor(Qt::white), 0.85));
-    fill.setColorAt(1, LobbyTheme::mix(color, QColor(Qt::black), 0.55));
+    fill.setColorAt(0, top);
+    fill.setColorAt(1, bottom);
     painter.fillPath(shape, fill);
     painter.setClipPath(shape);
     painter.fillRect(QRect(0, height() - 2, width(), 2), QColor(0, 0, 0, 56));
@@ -616,8 +635,7 @@ void PlayerTile::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing, false);
     LobbyTheme::paintScanlines(painter, QRectF(rect()), QColor(0, 0, 0, 28));
 
-    const bool darkInk = !t.dark ? false : (slot == 3 || slot == 4);
-    painter.setPen(darkInk ? QColor(0, 0, 0, 200) : QColor(Qt::white));
+    painter.setPen(ink);
     painter.setFont(LobbyTheme::pixelFont(int(width() * 0.46)));
     painter.drawText(QRectF(rect()).translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, LobbyTheme::nameInitial(m_name));
 }

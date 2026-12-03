@@ -7038,6 +7038,14 @@ A local replay is saved only if Save replay is on.</source>
         <translation>ライト</translation>
     </message>
     <message>
+        <source>Green</source>
+        <translation>グリーン</translation>
+    </message>
+    <message>
+        <source>Cream</source>
+        <translation>クリーム</translation>
+    </message>
+    <message>
         <source>Layout</source>
         <translation>レイアウト</translation>
     </message>

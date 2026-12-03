@@ -154,7 +154,7 @@ private:
     QColor m_override;
 };
 
-// The window-wide background: flat colour with two soft glows in the corners.
+// The window-wide background: one flat colour.
 class LobbyBackdrop : public QWidget
 {
     Q_OBJECT
@@ -340,13 +340,14 @@ private:
     QColor m_fill;
 };
 
-// A short status word in a filled box. Live is the red on-air mark.
+// A short status word in a filled box. Live is the red on-air mark; Accent is
+// in the color scheme's color.
 class StatusTag : public QWidget
 {
     Q_OBJECT
 
 public:
-    enum class Kind { Neutral, Red, Green, Amber, Purple, Live };
+    enum class Kind { Neutral, Red, Green, Amber, Purple, Live, Accent };
 
     explicit StatusTag(Kind kind = Kind::Neutral, QWidget* parent = nullptr);
     void setTag(Kind kind, const QString& text);

@@ -56,6 +56,8 @@ public:
                           QActionGroup* group = nullptr);
     // The same, with the signal bars of a ping limit for its icon (0: none).
     QAction* addPingItem(int maxPingMs, const QString& text, bool checked, QActionGroup* group);
+    // The same, with a swatch of a color for its icon.
+    QAction* addSwatchItem(const QColor& color, const QString& text, bool checked, QActionGroup* group);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -120,8 +122,7 @@ private:
     QList<QToolButton*> m_scrollButtons;
 };
 
-// A player's initial on a tile in one of the port colours, picked from the name so
-// a person keeps their colour.
+// A player's initial on a tile in the color scheme's color.
 class PlayerTile : public QWidget
 {
     Q_OBJECT

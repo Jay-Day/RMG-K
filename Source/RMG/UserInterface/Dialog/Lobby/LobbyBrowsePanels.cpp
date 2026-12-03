@@ -80,12 +80,13 @@ namespace
     // A room's or match's game settings, on a tag beside it: they decide what
     // can be played, so they show before anyone joins or watches. The preset's
     // name, the one option's, or "Custom (n)"; the tip names every option.
+    // In the color scheme's color: it describes the room, it isn't a warning.
     void applyGameOptionsTag(StatusTag* tag, const QString& text, const QString& tip)
     {
         tag->setVisible(!text.isEmpty());
         if (text.isEmpty())
             return;
-        tag->setTag(StatusTag::Kind::Amber, text);
+        tag->setTag(StatusTag::Kind::Accent, text);
         tag->setToolTip(tip);
     }
 } // namespace
@@ -599,7 +600,7 @@ public:
         m_seats->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
         // With a game options tag on the line too, the game's name gives way first.
         m_seats->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, m_sub);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_sub);
         m_gameOptionsTag->setVisible(false);
         sub->addWidget(m_watchingTag);
         sub->addWidget(m_game);
@@ -1089,13 +1090,15 @@ public:
         middle->setSpacing(5);
         auto* top = new QHBoxLayout;
         top->setSpacing(6);
-        m_markIcon = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Warn, 12, this);
-        m_mark = new ElidedLabel(Role::Warn, this);
+        // Most watched is in the color scheme's color; Watching keeps the
+        // watching purple, as it's where you are.
+        m_markIcon = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Accent, 12, this);
+        m_mark = new ElidedLabel(Role::Accent, this);
         m_mark->setFont(LobbyTheme::pixelFont(10, 1.0));
         m_game = new ElidedLabel(Role::Muted, this);
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, this);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, this);
         m_gameOptionsTag->setVisible(false);
         top->addWidget(m_markIcon);
         top->addWidget(m_mark);
@@ -1145,8 +1148,8 @@ public:
         m_badge->setGame(view.game, view.coverPath);
         m_badge->setToolTip(view.game);
         m_markIcon->setIconName(view.watching ? QStringLiteral("eye-line") : QStringLiteral("vip-crown-fill"));
-        m_markIcon->setRole(view.watching ? Role::Watch : Role::Warn);
-        m_mark->setRole(view.watching ? Role::Watch : Role::Warn);
+        m_markIcon->setRole(view.watching ? Role::Watch : Role::Accent);
+        m_mark->setRole(view.watching ? Role::Watch : Role::Accent);
         m_mark->setText((view.watching ? tr("Watching") : tr("Most watched")).toUpper());
         m_game->setText(view.roomName.isEmpty() || view.roomName == view.game
             ? view.game : view.game + QStringLiteral(" · ") + view.roomName);
@@ -1616,7 +1619,7 @@ public:
         m_pingLimit->setProperty("role", "muted");
         pingLimit->addWidget(m_pingLimitBars);
         pingLimit->addWidget(m_pingLimit);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, m_nameLine);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
         m_gameOptionsTag->setVisible(false);
         nameRow->addWidget(m_lock);
         nameRow->addWidget(m_inGame);

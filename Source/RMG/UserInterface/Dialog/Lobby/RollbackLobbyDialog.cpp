@@ -382,7 +382,9 @@ namespace
     QString stateHex(const QString& state, bool /*dark*/)
     {
         const Tokens& t = LobbyTheme::tokens();
-        if (state == "idle" || state == "waiting")          return t.ok.name();
+        if (state == "idle")                                return t.ok.name();
+        // A room between matches: news, not a go-ahead.
+        if (state == "waiting")                             return t.stateWaiting.name();
         if (state == "hosting" || state == "in_room")       return t.stateRoom.name();
         if (state == "searching" || state == "starting" ||
             state == "connecting")                          return t.warn.name();
@@ -489,7 +491,7 @@ namespace
                     painter->setBrush(hot ? t.accent : t.tint);
                     painter->drawRoundedRect(QRectF(button), 5, 5);
                     painter->drawPixmap(button.center().x() - 6, button.center().y() - 6,
-                                        LobbyTheme::icon(icon, hot ? QColor(Qt::white) : enabled ? t.ink2 : t.faint, 13, dpr));
+                                        LobbyTheme::icon(icon, hot ? t.onAccent : enabled ? t.ink2 : t.faint, 13, dpr));
                 };
                 paintButton(challengeRect(r), QStringLiteral("sword-fill"), !index.data(kNoChallengesRole).toBool());
                 paintButton(messageRect(r), QStringLiteral("mail-line"), !index.data(kNoMessagesRole).toBool());
@@ -1354,7 +1356,8 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
             });
     idleLay->addWidget(picker, 1);
 
-    m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Primary, idle);
+    // Creating a room is the main way in; Quick Match is the shortcut beside it.
+    m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Secondary, idle);
     m_quickMatchBtn->setObjectName("QuickMatchBtn");
     m_quickMatchBtn->setEnabled(false);
     m_quickMatchBtn->setButtonSize(LobbyButton::Size::Large);
@@ -1364,7 +1367,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
         tr("Auto-match with another player searching for the selected game.\n"
            "Uses Auto frame delay unless remembering your last choice is enabled.\n"
            "Your frame delay can be changed during the warmup. Prediction defaults to 7 frames."));
-    m_createRoomBtn = new LobbyButton(tr("Create Room"), LobbyButton::Kind::Secondary, idle);
+    m_createRoomBtn = new LobbyButton(tr("Create Room"), LobbyButton::Kind::Primary, idle);
     m_createRoomBtn->setObjectName("CreateRoomBtn");
     m_createRoomBtn->setButtonSize(LobbyButton::Size::Large);
     m_createRoomBtn->setPixelLabel(true);
@@ -1544,7 +1547,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     bannerWords->setAlignment(Qt::AlignVCenter);
     auto* bannerHead = new QHBoxLayout;
     bannerHead->setSpacing(10);
-    m_matchTitle = new ElidedLabel(Role::Live, m_matchBanner);
+    m_matchTitle = new ElidedLabel(Role::Accent, m_matchBanner);
     m_matchTitle->setObjectName("MatchBannerTitle");
     m_matchTitle->setFont(LobbyTheme::pixelFont(14, 0.4));
     bannerHead->addWidget(m_matchTitle);
@@ -2725,7 +2728,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
 
 void RollbackLobbyDialog::applyStylesheet()
 {
-    m_appliedDarkTheme = isDarkTheme();
+    m_appliedStyleKey = LobbyTheme::styleKey(isDarkTheme());
     setStyleSheet(LobbyTheme::styleSheet());
     refreshChatTabIcons();
 }
@@ -2733,9 +2736,14 @@ void RollbackLobbyDialog::applyStylesheet()
 void RollbackLobbyDialog::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    // The theme can change in Settings while this dialog is alive. Painted
-    // widgets pick the new colours up on their next paint.
-    if (event->type() == QEvent::ApplicationPaletteChange && m_appliedDarkTheme != isDarkTheme())
+    // The theme can change in Settings while this dialog is alive, and the color
+    // scheme in its own menu (LobbyTheme::setColorScheme sends PaletteChange).
+    // Painted widgets pick the new colours up on their next paint. Only
+    // PaletteChange reaches here: ApplicationPaletteChange stops in
+    // QWidget::event. Our own setStyleSheet sends one too; the key stops that,
+    // and nothing restyles before the first stylesheet (the UI is still being built).
+    if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange) &&
+        m_appliedStyleKey >= 0 && m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
         refreshTheme();
 }
 
@@ -2758,6 +2766,11 @@ void RollbackLobbyDialog::refreshTheme()
     // The role line under the name is coloured as it's set.
     updateUserChip();
     onRoomListChanged();
+    // Icon buttons lit in the accent were given its color as they lit: chat
+    // split on, players filtered (room settings light in updateJoinLimitControls).
+    if (m_chatSplitButton)
+        m_chatSplitButton->setIconColorOverride(m_chatSplitOn ? LobbyTheme::tokens().accentInk : QColor());
+    refreshPlayerGroups();
     update();
 }
 
@@ -2768,7 +2781,7 @@ void RollbackLobbyDialog::setLobbyTheme(LobbyTheme::ThemeChoice choice)
         choice == LobbyTheme::ThemeChoice::Dark    ? QStringLiteral("dark")
         : choice == LobbyTheme::ThemeChoice::Light ? QStringLiteral("light")
                                                    : QStringLiteral("app"));
-    if (m_appliedDarkTheme != isDarkTheme())
+    if (m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
         refreshTheme();
 }
 
@@ -3439,13 +3452,28 @@ void RollbackLobbyDialog::onConnectError(const QString& msg)
 
 void RollbackLobbyDialog::updateStatusIndicator(LobbyClient::ConnectionState s)
 {
-    const QString sc = statusColor(s);
+    QString word = humanState(s);
+    QString sc = statusColor(s);
+    // Online, it's what everyone else sees by your name in their players
+    // list: the same word and the same color as your dot there.
+    if (s == LobbyClient::ConnectionState::Connected && m_client)
+    {
+        const auto self = m_client->users().constFind(m_client->selfUserId());
+        if (self != m_client->users().constEnd() && !self->state.isEmpty())
+        {
+            word = stateGlyph(self->state);
+            sc = stateHex(self->state, isDarkTheme());
+        }
+    }
     if (m_statusLed)
         m_statusLed->setColor(QColor(sc));
     if (m_statusText)
     {
-        m_statusText->setText(humanState(s).toUpper());
-        m_statusText->setStyleSheet(QString("color: %1;").arg(sc));
+        m_statusText->setText(word.toUpper());
+        // This runs whenever your own row does; a stylesheet isn't free.
+        const QString style = QString("color: %1;").arg(sc);
+        if (m_statusText->styleSheet() != style)
+            m_statusText->setStyleSheet(style);
     }
 }
 
@@ -3535,11 +3563,12 @@ void RollbackLobbyDialog::refreshPlayBar()
             if (room->maxPlayers > 0)
                 seats = tr(" · %1 of %2 seats").arg(room->players).arg(room->maxPlayers);
         }
-        setTicket(tr("You're in a room"), t.ok, name, seats);
+        // In the color scheme's color, like the match banner in the room.
+        setTicket(tr("You're in a room"), t.accentInk, name, seats);
         setValues(QString(), QString(), QString(), QString());
         m_ticketSpinner->setVisible(false);
         m_ticketBadge->setVisible(true);
-        m_ticketBadge->setIconAndColors(QStringLiteral("home-4-line"), t.ok, t.okTint);
+        m_ticketBadge->setIconAndColors(QStringLiteral("home-4-line"), t.accentInk, t.accentTint);
         m_ticketAction->setText(tr("Return to room"));
         m_ticketAction->setKind(LobbyButton::Kind::Primary);
         m_ticketAction->setIconName(QStringLiteral("arrow-right-line"));
@@ -4062,6 +4091,9 @@ void RollbackLobbyDialog::refreshPlayerRow(QTreeWidgetItem* item, const LobbyCli
     item->setToolTip(0, tipLines.join(QChar('\n')));
 
     placePlayerRow(item, u);
+    // The header's status word follows your own row.
+    if (isSelf)
+        updateStatusIndicator(m_client->state());
 }
 
 QString RollbackLobbyDialog::stateGlyph(const QString& state) const
@@ -6664,12 +6696,14 @@ void RollbackLobbyDialog::refreshStartButton()
             showWhy(QStringLiteral("error-warning-line"), t.warn, t.warnTint,
                     tr("%1 can't join this game").arg(lobbyUserName(otherBuildUser)),
                     tr("They're on a different RMG-K version. They can play in the next match."));
+        // The match being on is the banner's news, in the color scheme's
+        // color like the banner; the warnings above keep their amber.
         else if (playing)
-            showWhy(QStringLiteral("gamepad-line"), t.live, t.liveTint, tr("You're in the match"),
+            showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("You're in the match"),
                     iAmHost ? tr("Dropping ends the match for everyone in the room.")
                             : tr("Dropping takes you out. The other players keep playing."));
         else
-            showWhy(QStringLiteral("gamepad-line"), t.live, t.liveTint, tr("A match is in progress"),
+            showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("A match is in progress"),
                     tr("It's playing without you. You'll be back here when it ends."));
     }
     else if (m_currentRoomState == "starting")
@@ -6745,11 +6779,12 @@ void RollbackLobbyDialog::refreshMatchBanner()
         return;
 
     // Passed in as colors, so a theme change needs this to run again
-    // (refreshTheme does, through refreshStartButton).
+    // (refreshTheme does, through refreshStartButton). In the color scheme's
+    // color: the header's status says the match is on, in the Live red.
     const Tokens& t = LobbyTheme::tokens();
-    m_matchBanner->setBorderColor(LobbyTheme::mix(t.live, t.line, 0.7));
-    m_matchBanner->setFillTint(t.liveTint);
-    m_matchLed->setColor(t.live);
+    m_matchBanner->setBorderColor(LobbyTheme::mix(t.accent, t.line, 0.7));
+    m_matchBanner->setFillTint(t.accentTint);
+    m_matchLed->setColor(t.accentInk);
 
     const bool playing = m_emulationActive || m_awaitingEmulationStart;
     m_backToGameBtn->setVisible(playing);

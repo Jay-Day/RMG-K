@@ -111,8 +111,10 @@ void paintLip(QPainter& painter, const QRectF& outer, const QColor& color)
 }
 
 
-// The save state group's box: one face for the slot picker (in the well's
-// color) and the Save and Load segments, ruled apart, and one lip.
+// The save state group's box: one face for the slot picker and the Save and
+// Load segments, ruled apart, and one lip. The face is a raised button's, so
+// the group matches the buttons beside it; a disabled segment takes a
+// disabled button's flat fill.
 class SaveGroupFrame : public QWidget
 {
   public:
@@ -130,7 +132,10 @@ class SaveGroupFrame : public QWidget
 
         QPainterPath path;
         path.addRoundedRect(face, kRadius, kRadius);
-        painter.fillPath(path, t.secondaryB);
+        QLinearGradient fill(face.topLeft(), face.bottomLeft());
+        fill.setColorAt(0, t.chromeA);
+        fill.setColorAt(1, t.chromeB);
+        painter.fillPath(path, fill);
 
         QList<HeaderButton*> segments;
         for (HeaderButton* button : this->findChildren<HeaderButton*>(Qt::FindDirectChildrenOnly))
@@ -149,19 +154,23 @@ class SaveGroupFrame : public QWidget
         painter.setClipPath(path);
         for (HeaderButton* button : segments)
         {
-            if (button->defaultAction() != nullptr && button->defaultAction()->menu() != nullptr)
+            if (!button->isEnabled())
             {
-                painter.fillRect(QRectF(face.left(), face.top(), button->geometry().right() + 1 - face.left(), face.height()), t.well);
+                const QRect r = button->geometry();
+                painter.fillRect(QRectF(r.left(), face.top(), r.width(), face.height()), t.panel2);
             }
         }
+        // the raised button's shine along the top
+        painter.setPen(QPen(QColor(255, 255, 255, 14), 1.0));
+        painter.drawLine(QPointF(face.left() + kRadius, face.top() + 1.0), QPointF(face.right() - kRadius, face.top() + 1.0));
         painter.restore();
 
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(t.line2, 1.0));
+        painter.setPen(QPen(t.chromeBorder, 1.0));
         painter.drawPath(path);
         for (int i = 0; i + 1 < segments.size(); i++)
         {
-            painter.fillRect(QRect(segments[i]->geometry().right() + 1, 1, 1, kFaceHeight - 1), t.line2);
+            painter.fillRect(QRect(segments[i]->geometry().right() + 1, 1, 1, kFaceHeight - 1), t.chromeBorder);
         }
     }
 };
@@ -378,9 +387,11 @@ void HeaderButton::paintEvent(QPaintEvent*)
     {
         case Kind::Raised:
         case Kind::Primary:
+            // a raised button in the app's darker chrome shade, so the row
+            // reads as one, enabled or not
             face = LobbyTheme::paintButton(painter, outer, t,
                                            this->kind == Kind::Primary ? LobbyTheme::ButtonKind::Primary
-                                                                       : LobbyTheme::ButtonKind::Secondary,
+                                                                       : LobbyTheme::ButtonKind::Chrome,
                                            enabled, hover, down, kRadius, kLip, false, &ink);
             break;
         case Kind::Flat:
@@ -450,7 +461,9 @@ void HeaderButton::paintEvent(QPaintEvent*)
         }
         else if (this->iconTint == IconTint::Accent)
         {
-            iconColor = t.accentInk;
+            // only Shutdown's power icon: it means stop, so it keeps the red
+            // whatever color the primary buttons take
+            iconColor = t.alertInk;
         }
     }
 
@@ -1077,20 +1090,21 @@ bool MainHeader::eventFilter(QObject* object, QEvent* event)
 
 void MainHeader::applySearchStyle(void)
 {
-    const int dark = LobbyTheme::appIsDark() ? 1 : 0;
-    if (dark == this->styledDark)
+    // light or dark, and the color scheme (the selection and focus color)
+    const int key = LobbyTheme::styleKey(LobbyTheme::appIsDark());
+    if (key == this->styledDark)
     {
         return;
     }
-    this->styledDark = dark;
+    this->styledDark = key;
 
     const Tokens& t = LobbyTheme::appTokens();
     this->searchEdit->setStyleSheet(QStringLiteral(
         "QLineEdit#HeaderSearch { background-color: %1; color: %2; border: 1px solid %3; border-radius: 7px;"
-        " padding: 0 4px; selection-background-color: %4; selection-color: #ffffff; }"
+        " padding: 0 4px; selection-background-color: %4; selection-color: %5; }"
         "QLineEdit#HeaderSearch:focus { border-color: %4; }")
         .arg(LobbyTheme::css(t.well), LobbyTheme::css(t.ink), LobbyTheme::css(t.dark ? t.line : t.line2),
-             LobbyTheme::css(t.accent)));
+             LobbyTheme::css(t.accent), LobbyTheme::css(t.onAccent)));
     QPalette palette = this->searchEdit->palette();
     palette.setColor(QPalette::PlaceholderText, t.muted);
     this->searchEdit->setPalette(palette);

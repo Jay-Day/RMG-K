@@ -881,7 +881,8 @@ private:
     QString      m_moderatorName;
     QString      m_undoAction;
     QString      m_undoIp;
-    bool         m_appliedDarkTheme = false;
+    // LobbyTheme::styleKey of the sheet applied: light or dark, and the color scheme.
+    int          m_appliedStyleKey = -1;
 
     // ── The stage: the browse view, and the room window over it ──
     QWidget*     m_stage      = nullptr;

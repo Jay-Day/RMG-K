@@ -177,7 +177,7 @@ static QString buildPlaybackStyleSheet()
 
         QLineEdit {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 7px;
-            padding: 4px 8px; selection-background-color: @accent; selection-color: #ffffff;
+            padding: 4px 8px; selection-background-color: @accent; selection-color: @onAccent;
         }
         QLineEdit:focus { border-color: @accent; }
 
@@ -185,15 +185,15 @@ static QString buildPlaybackStyleSheet()
             border-radius: 8px; min-height: 22px; padding: 3px 14px 2px 14px; font-weight: 700;
         }
         QPushButton#KailleraPrimaryButton {
-            color: #ffffff; border: 1px solid @accentLo; border-bottom: 3px solid @accentLip;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @accentHi, stop:1 @accent);
+            color: @onAccent; border: 1px solid @accentLo; border-bottom: 3px solid @accentLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @accentHi, stop:1 @primaryFill);
         }
         QPushButton#KailleraPrimaryButton:hover { background: @accentHi; }
         QPushButton#KailleraSecondaryButton {
-            color: @ink; border: 1px solid @line2; border-bottom: 3px solid @secondaryLip;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @secondaryA, stop:1 @secondaryB);
+            color: @ink; border: 1px solid @chromeBorder; border-bottom: 3px solid @secondaryLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @chromeA, stop:1 @chromeB);
         }
-        QPushButton#KailleraSecondaryButton:hover { background: @secondaryA; }
+        QPushButton#KailleraSecondaryButton:hover { background: @chromeA; }
         /* pressed: the face sinks into its lip */
         QPushButton#KailleraPrimaryButton:pressed, QPushButton#KailleraSecondaryButton:pressed {
             border-bottom-width: 1px; padding-top: 5px; padding-bottom: 2px;
@@ -203,7 +203,7 @@ static QString buildPlaybackStyleSheet()
         }
         QMessageBox QPushButton, QInputDialog QPushButton {
             min-height: 24px; min-width: 64px; padding: 2px 12px; border-radius: 7px;
-            border: 1px solid @line2; background-color: @secondaryB; color: @ink;
+            border: 1px solid @secondaryBorder; background-color: @secondaryB; color: @ink;
         }
         QMessageBox QPushButton:hover, QInputDialog QPushButton:hover { background-color: @raise; }
         QMessageBox QPushButton:default, QInputDialog QPushButton:default { border-color: @accent; }
@@ -217,7 +217,9 @@ static QString buildPlaybackStyleSheet()
 
     const std::pair<const char*, QColor> colors[] = {
         // Longest names first, so @panel2 isn't half-replaced by @panel.
+        {"@secondaryBorder", t.secondaryBorder}, {"@onAccent", t.onAccent}, {"@primaryFill", t.primaryFill},
         {"@secondaryLip", t.secondaryLip}, {"@secondaryA", t.secondaryA}, {"@secondaryB", t.secondaryB},
+        {"@chromeBorder", t.chromeBorder}, {"@chromeA", t.chromeA}, {"@chromeB", t.chromeB},
         {"@accentTint", t.accentTint}, {"@accentLip", t.accentLip}, {"@accentHi", t.accentHi},
         {"@accentLo", t.accentLo}, {"@accent", t.accent},
         // small display-font captions, as the lobby's: light uses full ink
@@ -721,13 +723,14 @@ void KailleraPlaybackDialog::setupUI()
 void KailleraPlaybackDialog::applyPlaybackTheme()
 {
     // the painted parts (buttons, rows, timeline) read the tokens as they
-    // paint; the sheet is rebuilt when the application turns light or dark
-    const int dark = LobbyTheme::appIsDark() ? 1 : 0;
-    if (dark == m_styledDark)
+    // paint; the sheet is rebuilt when the application turns light or dark,
+    // or the color scheme changes
+    const int key = LobbyTheme::styleKey(LobbyTheme::appIsDark());
+    if (key == m_styledDark)
     {
         return;
     }
-    m_styledDark = dark;
+    m_styledDark = key;
     setStyleSheet(buildPlaybackStyleSheet());
     update();
 }

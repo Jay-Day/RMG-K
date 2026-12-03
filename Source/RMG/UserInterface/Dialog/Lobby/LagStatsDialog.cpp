@@ -292,11 +292,15 @@ void LagStatsDialog::hideEvent(QHideEvent* event)
 void LagStatsDialog::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    if (event->type() == QEvent::ApplicationPaletteChange)
+    // The lobby may follow the app's theme, and the color scheme can change
+    // (LobbyTheme::setColorScheme sends PaletteChange; a sent
+    // ApplicationPaletteChange never reaches here). Our own setStyleSheet
+    // sends a PaletteChange too, so only a new sheet refreshes.
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
     {
-        // The lobby may follow the app's theme.
+        const QString before = m_appliedStyleSheet;
         applyTheme();
-        if (isVisible())
+        if (m_appliedStyleSheet != before && isVisible())
             refresh();
     }
 }

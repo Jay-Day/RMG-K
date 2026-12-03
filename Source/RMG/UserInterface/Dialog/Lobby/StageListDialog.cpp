@@ -486,7 +486,7 @@ class StageListDialog::Card : public QAbstractButton
             painter.setPen(Qt::NoPen);
             painter.setBrush(t.accent);
             painter.drawEllipse(badge);
-            painter.setPen(Qt::white);
+            painter.setPen(t.onAccent);
             painter.setFont(LobbyTheme::uiFont(10, QFont::Bold));
             painter.drawText(badge, Qt::AlignCenter, ordinalText(m_position));
         }
