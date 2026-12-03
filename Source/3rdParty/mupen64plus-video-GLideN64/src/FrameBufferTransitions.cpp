@@ -20,25 +20,20 @@
 // Super Smash Bros. (U) and Smash Remix, which is built on it and keeps these.
 // The VS results scene starts by copying the frame on screen out of RDRAM
 // (lbTransitionSetupTransition) and animates that copy away. GAME SET (or TIME
-// UP) sets the battle's game status to End, then BossDefeat for 90 frames, then
-// Set for 3 frames before the scene ends.
+// UP) sets the battle's game status to End for one frame, then BossDefeat for
+// 90 frames, then Set for 3 frames before the scene ends. Quitting from the
+// pause menu (A+B+R+Z) goes to Set with is_reset, and the results scene then
+// takes no copy.
 static const u32 kSmashSceneCurrent = 0x800A4AD0;	// u8 gSCManagerSceneData.scene_curr
+static const u32 kSmashSceneIsReset = 0x800A4AE2;	// u8 gSCManagerSceneData.is_reset
 static const u32 kSmashBattleState = 0x800A50E8;	// SCBattleState * gSCManagerBattleState
 static const u32 kSmashGameStatus = 0x11;			// u8 SCBattleState.game_status
 static const u8 kSmashSceneVSBattle = 0x16;
 static const u8 kSmashStatusEnd = 5;
 static const u8 kSmashStatusSet = 7;
 
-// A rollback can show a GAME SET that never happens for up to its prediction
-// window (10 frames at most), so the switch waits for twice that. That still
-// leaves about 70 frames before the copy is taken.
-static const u32 kEndFramesBeforeOn = 20;
-// In case a battle stays ended without leaving the scene.
-static const u32 kEndFramesMax = kEndFramesBeforeOn + 600;
-
 static bool s_forced = false;
 static u32 s_userCopyToRDRAM = 0;
-static u32 s_endFrames = 0;
 static u32 s_keepPictureVIs = 0;
 static std::atomic<bool> s_settingsReloaded(false);
 
@@ -58,23 +53,22 @@ static u32 _readU32(u32 _address)
 	return *reinterpret_cast<u32*>(RDRAM + _address);
 }
 
-// On from shortly after GAME SET until the next scene draws its first frame:
-// the results scene has taken its copy by then, and the copy is plain RDRAM.
+// On from GAME SET until the next scene draws its first frame: the results
+// scene has taken its copy by then, and the copy is plain RDRAM.
+//
+// With frame buffer emulation on, every frame writes its picture and its depth
+// buffer into RDRAM, so it has to be on or off for a frame the same way
+// whether the frame is shown or re-simulated by a rollback, or players' RAM
+// differs. It is decided from the frame's own RAM only. A GAME SET that a
+// rollback takes back turns it on and off again, which only costs the two
+// buffer rebuilds.
 static bool _smashNeedsFrameBuffer()
 {
-	bool ending = false;
-	if (_readU8(kSmashSceneCurrent) == kSmashSceneVSBattle) {
-		const u32 battle = _readU32(kSmashBattleState);
-		const u8 status = battle != 0 ? _readU8(battle + kSmashGameStatus) : 0;
-		ending = status >= kSmashStatusEnd && status <= kSmashStatusSet;
-	}
-	if (!ending) {
-		s_endFrames = 0;
+	if (_readU8(kSmashSceneCurrent) != kSmashSceneVSBattle || _readU8(kSmashSceneIsReset) != 0)
 		return false;
-	}
-	if (s_endFrames < kEndFramesMax)
-		++s_endFrames;
-	return s_endFrames >= kEndFramesBeforeOn && s_endFrames < kEndFramesMax;
+	const u32 battle = _readU32(kSmashBattleState);
+	const u8 status = battle != 0 ? _readU8(battle + kSmashGameStatus) : 0;
+	return status >= kSmashStatusEnd && status <= kSmashStatusSet;
 }
 
 static bool _canForce()
@@ -124,7 +118,7 @@ static void _force(bool _on)
 	_rebuildBuffers();
 }
 
-void FBTransitions_Update(bool _hiddenFrame)
+void FBTransitions_Update()
 {
 	bool rebuild = false;
 	if (s_settingsReloaded.exchange(false) && s_forced) {
@@ -133,9 +127,7 @@ void FBTransitions_Update(bool _hiddenFrame)
 		rebuild = true;
 	}
 
-	// Only frames that are shown count: rollback re-simulates frames many
-	// times, and a mispredicted GAME SET shows only until the rollback.
-	if ((config.generalEmulation.hacks & hack_SmashTransitions) != 0 && !_hiddenFrame) {
+	if ((config.generalEmulation.hacks & hack_SmashTransitions) != 0) {
 		const bool needed = _smashNeedsFrameBuffer();
 		if (needed != s_forced && (!needed || _canForce())) {
 			_force(needed);
@@ -154,7 +146,6 @@ void FBTransitions_Reset()
 		config.frameBufferEmulation.copyToRDRAM = s_userCopyToRDRAM;
 		s_forced = false;
 	}
-	s_endFrames = 0;
 	s_keepPictureVIs = 0;
 	s_settingsReloaded = false;
 }
