@@ -1881,8 +1881,10 @@ static void video_plugin_render_callback(int bScreenRedrawn)
         if (!bOSD || bScreenRedrawn)
 #endif /* M64P_OSD */
         {
-            TakeScreenshot(l_TakeScreenshot - 1);  // current frame number +1 is in l_TakeScreenshot
-            l_TakeScreenshot = 0; // reset flag
+            // current frame number +1 is in l_TakeScreenshot; while the last
+            // screenshot is still being written, the request waits for it
+            if (TakeScreenshot(l_TakeScreenshot - 1))
+                l_TakeScreenshot = 0; // reset flag
         }
     }
 

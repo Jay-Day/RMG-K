@@ -1178,6 +1178,38 @@
             <translation>スクリーンショットを撮影しました。</translation>
         </message>
         <message>
+            <source>Saving state to slot: %1</source>
+            <translation>スロット %1 にステートを保存しています</translation>
+        </message>
+        <message>
+            <source>Saving state to: %1</source>
+            <translation>ステートを保存しています: %1</translation>
+        </message>
+        <message>
+            <source>Save State (*.state);;All Files (*)</source>
+            <translation>セーブステート (*.state);;すべてのファイル (*)</translation>
+        </message>
+        <message>
+            <source>Project64 save states can't be made during a match. Save as .state instead.</source>
+            <translation>対戦中は Project64 形式のセーブステートを作成できません。.state 形式で保存してください。</translation>
+        </message>
+        <message>
+            <source>Still saving the last save state.</source>
+            <translation>前回のステートをまだ保存しています。</translation>
+        </message>
+        <message>
+            <source>Save state available again in %1 s.</source>
+            <translation>ステートの保存は %1 秒後に再びできます。</translation>
+        </message>
+        <message>
+            <source>Still saving the last screenshot.</source>
+            <translation>前回のスクリーンショットをまだ保存しています。</translation>
+        </message>
+        <message>
+            <source>Screenshot available again in %1 s.</source>
+            <translation>スクリーンショットは %1 秒後に再び撮影できます。</translation>
+        </message>
+        <message>
             <source>Core Error</source>
             <translation>コアエラー</translation>
         </message>

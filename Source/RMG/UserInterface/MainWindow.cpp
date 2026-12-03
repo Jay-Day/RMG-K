@@ -4372,7 +4372,8 @@ void MainWindow::on_Action_System_Pause(void)
 
 void MainWindow::on_Action_System_Screenshot(void)
 {
-    if (!CoreTakeScreenshot())
+    // a rollback match turns some down; the core says so on screen
+    if (!CoreTakeScreenshot() && !CoreNetplayRefusedLastRequest())
     {
         this->showErrorMessage("CoreTakeScreenshot() Failed", QString::fromStdString(CoreGetError()));
     }
@@ -4398,12 +4399,22 @@ void MainWindow::on_Action_System_SpeedFactor(int factor)
 
 void MainWindow::on_Action_System_SaveState(void)
 {
-    this->ui_ManuallySavedState = true;
+    // In a rollback match the state is written in the background, from a
+    // frame every player's input has reached; the core says when it's saved.
+    const bool inMatch = rmgk_gekko::is_netplay_session_active();
+    this->ui_ManuallySavedState = !inMatch;
 
     if (!CoreSaveState())
     {
         this->ui_ManuallySavedState = false;
-        this->showErrorMessage("CoreSaveState() Failed", QString::fromStdString(CoreGetError()));
+        if (!CoreNetplayRefusedLastRequest())
+        {
+            this->showErrorMessage("CoreSaveState() Failed", QString::fromStdString(CoreGetError()));
+        }
+    }
+    else if (inMatch)
+    {
+        OnScreenDisplaySetMessage(tr("Saving state to slot: %1").arg(CoreGetSaveStateSlot()).toStdString());
     }
     else
     {
@@ -4421,19 +4432,37 @@ void MainWindow::on_Action_System_SaveAs(void)
         this->on_Action_System_Pause();
     }
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Save State"), "", tr("Save State (*.state);;Project64 Save State (*.pj);;All Files (*)"));
+    // In a rollback match the state is written in the background (see
+    // on_Action_System_SaveState); Project64 states aren't, so they're not offered.
+    const bool inMatch = rmgk_gekko::is_netplay_session_active();
+    const QString filter = inMatch ?
+        tr("Save State (*.state);;All Files (*)") :
+        tr("Save State (*.state);;Project64 Save State (*.pj);;All Files (*)");
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Save State"), "", filter);
     if (!fileName.isEmpty())
     {
-        this->ui_ManuallySavedState = true;
+        this->ui_ManuallySavedState = !inMatch;
 
         CoreSaveStateType type = fileName.endsWith(".pj") ?
                                     CoreSaveStateType::Project64 :
                                     CoreSaveStateType::Mupen64Plus;
 
-        if (!CoreSaveState(fileName.toStdU32String(), type))
+        if (inMatch && type == CoreSaveStateType::Project64)
         {
             this->ui_ManuallySavedState = false;
-            this->showErrorMessage("CoreSaveState() Failed", QString::fromStdString(CoreGetError()));
+            OnScreenDisplaySetMessage(tr("Project64 save states can't be made during a match. Save as .state instead.").toStdString());
+        }
+        else if (!CoreSaveState(fileName.toStdU32String(), type))
+        {
+            this->ui_ManuallySavedState = false;
+            if (!CoreNetplayRefusedLastRequest())
+            {
+                this->showErrorMessage("CoreSaveState() Failed", QString::fromStdString(CoreGetError()));
+            }
+        }
+        else if (inMatch)
+        {
+            OnScreenDisplaySetMessage(tr("Saving state to: %1").arg(QDir::toNativeSeparators(fileName)).toStdString());
         }
         else
         {
@@ -7191,6 +7220,30 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             else
             {
                 OnScreenDisplaySetMessage(tr("Captured screenshot.").toStdString());
+            }
+        } break;
+        // during a rollback match: value is the seconds left, 0 while the
+        // last one is still being saved
+        case CoreStateCallbackType::SaveStateRefused:
+        {
+            if (value <= 0)
+            {
+                OnScreenDisplaySetMessage(tr("Still saving the last save state.").toStdString());
+            }
+            else
+            {
+                OnScreenDisplaySetMessage(tr("Save state available again in %1 s.").arg(value).toStdString());
+            }
+        } break;
+        case CoreStateCallbackType::ScreenshotRefused:
+        {
+            if (value <= 0)
+            {
+                OnScreenDisplaySetMessage(tr("Still saving the last screenshot.").toStdString());
+            }
+            else
+            {
+                OnScreenDisplaySetMessage(tr("Screenshot available again in %1 s.").arg(value).toStdString());
             }
         } break;
     }

@@ -45,16 +45,43 @@ bool CoreGetSaveStatePath(CoreRomHeader header, CoreRomSettings settings, int sl
 
 
 // saves state
+//
+// During a rollback match the state is of the first frame whose inputs every
+// player has (so no rollback can change it), and it's compressed and written
+// in the background: true means the save is on its way, and
+// CoreStateCallbackType::SaveStateSaved reports how it went. One save at a
+// time, at most one every 10 seconds; see CoreNetplayRefusedLastRequest.
 bool CoreSaveState(void);
 
 // saves state to file
+// (in a rollback match as above; Project64 states are refused there)
 bool CoreSaveState(std::filesystem::path file, CoreSaveStateType type = CoreSaveStateType::Mupen64Plus);
 
 // loads saved state
+// (refused during netplay: it would desync this player)
 bool CoreLoadSaveState(void);
 
 // loads saved state from file
+// (refused during netplay)
 bool CoreLoadSaveState(std::filesystem::path file);
+
+// True when the last CoreSaveState or CoreTakeScreenshot call on this thread
+// was turned down because a rollback match allows only one at a time, with a
+// cooldown. The player has already been told on the on-screen display
+// (CoreStateCallbackType::SaveStateRefused / ScreenshotRefused), so the caller
+// shows nothing more.
+bool CoreNetplayRefusedLastRequest(void);
+
+#ifdef CORE_INTERNAL
+#include "Callback.hpp"
+
+// clears the flag CoreNetplayRefusedLastRequest reads, for this thread
+void CoreClearNetplayRefusal(void);
+
+// turns a request down in a rollback match: sets the flag and tells the
+// player how many seconds are left, or 0 while the last one is still saving
+void CoreRefuseNetplayRequest(CoreStateCallbackType type, int secondsLeft);
+#endif // CORE_INTERNAL
 
 // saves state to memory buffer for rollback
 bool CoreSaveRollbackState(void);
