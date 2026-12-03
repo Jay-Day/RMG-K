@@ -335,6 +335,8 @@ static void FrameCallback(unsigned int frameIndex)
 // must run on the emulation thread, not cross-thread from the UI.
 static std::mutex          s_SpectateKeyframeMutex;
 static std::vector<unsigned char> s_SpectateKeyframeBuf;
+// emulation-thread-owned copy handed to the deferred load (see the staging code)
+static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
@@ -505,9 +507,14 @@ static void KailleraPifSyncCallback(struct pif* pif)
 #ifdef RMGK_HAVE_P2P_TRANSPORT
             if (s_SpectateKeyframeStaged && !s_SpectateKeyframeLoaded && !s_SpectateKeyframeBuf.empty() &&
                 n02::playbackGetTotalFrames() > 0) {
+                // The deferred load keeps a raw pointer until gen_interrupt drains it,
+                // outside this lock. Hand it a copy only this thread touches, so a new
+                // keyframe arriving or CoreClearSpectateKeyframe() on the UI thread
+                // can't free the buffer underneath it.
+                s_SpectateKeyframeLoadBuf = s_SpectateKeyframeBuf;
                 CoreRollbackState kfState{};
-                kfState.buffer = s_SpectateKeyframeBuf.data();
-                kfState.len    = static_cast<int>(s_SpectateKeyframeBuf.size());
+                kfState.buffer = s_SpectateKeyframeLoadBuf.data();
+                kfState.len    = static_cast<int>(s_SpectateKeyframeLoadBuf.size());
                 kfState.frame  = s_SpectateKeyframeFrame;
                 const bool deferOk = CoreRollbackLoadGameStateDeferred(kfState);
 

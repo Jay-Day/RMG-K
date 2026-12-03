@@ -834,13 +834,23 @@ inline void kaillera_ProcessGameInstruction(k_instruction * ki) {
 		
 		//kaillera_core_debug("GAMEDATA %08X  l = %i", *((DWORD*)kdd), *((short*)kd));
 		KAILLERAC.kaillera_incoming_data_cache.add(kd);
+
+		// len comes from the server: it must split evenly into conset
+		// non-empty chunks, or the loop below never ends / reads past kdd.
+		if (KAILLERAC.conset <= 0 || len == 0 || len % KAILLERAC.conset != 0)
+			return;
 		int ilen = len / KAILLERAC.conset;
-		
+
 		//kaillera_core_debug("CACHESI = %i, PLC = %i, INCL = %i", KAILLERAC.kaillera_incoming_data_cache.length, PACKETLOSSCOUNT, KAILLERAC.connection->in_cache.length);
-		
+
 		for (int x = 0; x < len; x+= ilen) {
+			// fixed-size queue: drop rather than write past the end
+			if (KAILLERAC.kaillera_gv_queue.length >= 256)
+				break;
 			char * kds = (char *)malloc(ilen + 2);
-			*((short*)kds) = ilen;
+			if (kds == nullptr)
+				break;
+			*((unsigned short*)kds) = (unsigned short)ilen;
 			//kaillera_core_debug("GVADD %i, x=%i D: %i", x, ilen, *((DWORD*)(kds+2)));
 			memcpy(kds+2, kdd + x, ilen);
 			KAILLERAC.kaillera_gv_queue.add(kds);
@@ -851,16 +861,28 @@ inline void kaillera_ProcessGameInstruction(k_instruction * ki) {
 		//kaillera_core_debug("GAMCDATA");
 		
 		int index = ki->load_char();
-		
+
+		// index comes from the server; it must name an entry we actually cached
+		if (index < 0 || index >= KAILLERAC.kaillera_incoming_data_cache.length)
+			return;
+
 		char * kd = KAILLERAC.kaillera_incoming_data_cache[index];
-		
-		short len = *((short*)kd);
-		
+		if (kd == nullptr)
+			return;
+
+		unsigned short len = *((unsigned short*)kd);
+
 		char * kdd = kd + 2;
+		if (KAILLERAC.conset <= 0 || len == 0 || len % KAILLERAC.conset != 0)
+			return;
 		int ilen = len / KAILLERAC.conset;
 		for (int x = 0; x < len; x+= ilen) {
+			if (KAILLERAC.kaillera_gv_queue.length >= 256)
+				break;
 			char * kds = (char *)malloc(ilen + 2);
-			*((short*)kds) = ilen;
+			if (kds == nullptr)
+				break;
+			*((unsigned short*)kds) = (unsigned short)ilen;
 			//kaillera_core_debug("GVADD %i, x=%i D: %i", x, ilen, *((DWORD*)(kds+2)));
 			memcpy(kds+2, kdd + x, ilen);
 			KAILLERAC.kaillera_gv_queue.add(kds);
@@ -924,7 +946,9 @@ int kaillera_modify_play_values (void * values, int size) {
 			if (KAILLERAC.PLAYERSTAT > 1 && KAILLERAC.kaillera_gv_queue.length > 0) {
 				char * kd = KAILLERAC.kaillera_gv_queue[0];
 				KAILLERAC.kaillera_gv_queue.removei(0);
-				int l = *((short*)kd);
+				// stored as unsigned: a signed read turned lengths >= 32768
+				// negative and made this memcpy enormous
+				int l = *((unsigned short*)kd);
 				memcpy(values, kd+2, l);
 				free(kd);
 				KAILLERAC.frameno++;

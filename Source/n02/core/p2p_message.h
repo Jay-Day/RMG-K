@@ -16,6 +16,7 @@
 #include <vector>
 
 #define ICACHESIZE 32
+#define P2P_SSRV_QUEUE_MAX 64
 
 #pragma pack(push, 1)
 
@@ -153,7 +154,9 @@ class p2p_message : public k_socket {
 		} else {
 			if (instruction_count == 0 && bufflen > 5) {
 				const int payload_len = bufflen - 1;
-				if (payload_len > 0) {
+				// ssrv packets are accepted from any address, so cap how many
+				// can queue up before the consumer drains them.
+				if (payload_len > 0 && ssrv_cache.length < P2P_SSRV_QUEUE_MAX) {
 					const size_t alloc_size = 2 + sizeof(sockaddr_in) + (size_t)payload_len;
 					char* inb = (char*)malloc(alloc_size);
 					if (inb) {
@@ -226,10 +229,16 @@ public:
 		return ssrv_cache.length > 0;
 	}
 
-	int receive_ssrv(char * buf, sockaddr_in * addrr){
+	int receive_ssrv(char * buf, int buf_size, sockaddr_in * addrr){
 		if (ssrv_cache.length > 0) {
 			char * bbb = ssrv_cache[0];
 			int len = *((short*)bbb);
+			// payload length comes from the sender; never copy more than the
+			// caller's buffer holds.
+			if (len < 0)
+				len = 0;
+			if (len > buf_size)
+				len = buf_size;
 			memcpy(buf, bbb+2+sizeof(sockaddr_in), len);
 			memcpy(addrr, bbb+2, sizeof(sockaddr_in));
 			free(bbb);

@@ -42,7 +42,9 @@ namespace Gekko {
             u8 count = 0;
             u8 value = 0;
 
-            while (idx < length) {
+            // pairs of (count, value); a trailing odd byte from a malformed
+            // packet is ignored instead of reading past the buffer.
+            while (idx + 1 < length) {
                 count = data[idx];
                 value = data[idx + 1];
 

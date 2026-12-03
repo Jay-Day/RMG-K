@@ -508,6 +508,32 @@ void Gekko::MessageSystem::SendDataTo(NetData* pkt, GekkoNetAdapter* host)
     }
 }
 
+bool Gekko::MessageSystem::BodyMatchesType(const NetPacket& pkt)
+{
+    const MsgBody* body = pkt.body.get();
+    if (body == nullptr) {
+        return false;
+    }
+
+    switch (pkt.header.type)
+    {
+    case Inputs:
+    case SpectatorInputs:
+        return dynamic_cast<const InputMsg*>(body) != nullptr;
+    case InputAck:
+        return dynamic_cast<const InputAckMsg*>(body) != nullptr;
+    case SyncRequest:
+    case SyncResponse:
+        return dynamic_cast<const SyncMsg*>(body) != nullptr;
+    case SessionHealth:
+        return dynamic_cast<const SessionHealthMsg*>(body) != nullptr;
+    case NetworkHealth:
+        return dynamic_cast<const NetworkHealthMsg*>(body) != nullptr;
+    default:
+        return false;
+    }
+}
+
 void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 packet_size)
 {
     u64 now = TimeSinceEpoch();
@@ -525,6 +551,15 @@ void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 pac
                 player->stats.bytes_received_accum += packet_size;
             }
         }
+    }
+
+    // reject packets whose body class does not match the header type. the body
+    // class is chosen by the sender, so without this a peer can pair e.g. an
+    // Inputs header with a smaller body and make the handlers below cast and
+    // index past the allocation.
+    if (!BodyMatchesType(pkt)) {
+        printf("dropped malformed packet!\n");
+        return;
     }
 
     // handle packet.
@@ -662,6 +697,23 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
     const u32 input_count = body->input_count;
 
     const bool is_spectator = (pkt.header.type == SpectatorInputs);
+
+    // SpectatorInputs carry every player's input, so only a spectator session
+    // (no local players) may accept them, and only from its host (its sole
+    // remote). otherwise any peer could inject inputs for any handle.
+    if (is_spectator) {
+        if (!locals.empty() || GetRemoteHandlesForAddress(&addr).empty()) {
+            return;
+        }
+    }
+
+    // input_count comes from the wire: make sure the payload actually holds
+    // that many inputs before indexing into it.
+    const u64 senders = is_spectator ? (u64)_num_players : (u64)GetRemoteHandlesForAddress(&addr).size();
+    const u64 needed = (u64)input_count * (u64)_input_size * senders;
+    if (needed > (u64)body->inputs.size()) {
+        return;
+    }
 
     if (is_spectator) {
         for (u32 frame_idx = 0; frame_idx < input_count; frame_idx++) {
