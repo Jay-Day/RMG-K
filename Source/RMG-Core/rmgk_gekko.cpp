@@ -615,6 +615,21 @@ struct RemoteInputWindow
     long long waitedUs = 0;
 };
 
+// The latest moment a visible frame's own work can start and still keep its
+// reserve before the present deadline: the worst recent work plus 1 ms, at
+// least 4 ms. False until the pacer has timed enough frames.
+bool frame_work_latest(std::chrono::steady_clock::time_point& latest)
+{
+    using namespace std::chrono;
+    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.recentWork.back().count())
+        return false;
+    const auto period = rollback_period();
+    const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
+    const auto reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
+    latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
+    return true;
+}
+
 // Give Gekko a chance to ingest packets between short high-resolution waits.
 // One absolute deadline covers all peers and polls for this visible frame.
 bool wait_for_remote_input(void* context)
@@ -2215,6 +2230,273 @@ void step_local_delay(const std::vector<uint32_t>& sampledInputs)
     g_GekkoDelayStepWaitFrames = 0;
 }
 
+// ---------------------------------------------------------------------------
+// Waiting for the pad's next state.
+//
+// Many pads deliver new states on a schedule of their own: an Xbox pad every
+// 8 ms, a raphnet adapter on a slow USB port every 5-6 ms. Against 16.7 ms
+// frames, the newest state at the controller read is anywhere from fresh to
+// a whole interval old. The input plugin measures its own device's schedule
+// (InputGetPadSchedule); when it says the next state is due within
+// t = min(interval / 2, 4 ms), the read waits for it, so the frame counts
+// input from up to a whole interval later for a wait that averages about a
+// quarter of one. The read itself is unchanged and so are the values; the
+// input goes out on average about 1 ms later. Keyboards, devices faster than
+// 2 ms and schedules that aren't steady make nothing wait.
+// ---------------------------------------------------------------------------
+constexpr int kPadWaitMinIntervalUs = 2000;
+constexpr int kPadWaitMaxUs = 4000;
+// More than kPadWaitSkipLimit of the last kPadWaitSkipWindow frames that wanted a
+// wait couldn't afford it: off for kPadWaitOffFor. A skip itself costs nothing, but a
+// frame budget that keeps failing means the next spike may come right after a wait.
+constexpr int kPadWaitSkipWindow = 60;
+constexpr int kPadWaitSkipLimit = 30;
+constexpr auto kPadWaitOffFor = std::chrono::seconds{10};
+// Where rollback_period() clamps time sync's speed-up.
+constexpr double kPadWaitSpeedUpLimit = 1.01;
+// Seen pad ages go into 100 us bins up to 40 ms (the last bin holds the rest), for their p95.
+constexpr int kPadAgeBinUs = 100;
+constexpr int kPadAgeBins = 400;
+
+struct PadWait
+{
+    InputPadScheduleFn schedule = nullptr;
+    InputPadStateAgeFn stateAge = nullptr; // null for input plugins that can't tell
+    bool resolved = false;
+    std::chrono::steady_clock::time_point offUntil{};
+    // The last kPadWaitSkipWindow frames that wanted a wait, 1 = skipped.
+    std::uint64_t skipBits = 0;
+    int skipCount = 0;
+    // Session totals, for the summary line.
+    long long frames = 0, offFrames = 0, unknownFrames = 0, fastFrames = 0, unsteadyFrames = 0,
+        notDueFrames = 0, noBudgetFrames = 0, wanted = 0, budgetSkips = 0, waits = 0, waitUs = 0,
+        maxWaitUs = 0;
+    int offForSkips = 0, offForSpeedUp = 0;
+    int intervalUs = 0, marginUs = 0;
+    long long lastWaitUs = 0; // this frame's, for the verbose log
+    // Pad age at the read, session totals (record_pad_age).
+    long long ageSchedFrames = 0, ageSchedBeforeUs = 0, ageSchedReadUs = 0;
+    long long ageSeenFrames = 0, ageSeenBeforeUs = 0, ageSeenReadUs = 0;
+    std::array<std::uint32_t, kPadAgeBins> ageSeenBeforeBins{}, ageSeenReadBins{};
+};
+PadWait g_PadWait; // emulation thread
+
+void log_pad_wait_summary()
+{
+    const PadWait& wait = g_PadWait;
+    if (wait.frames == 0)
+        return;
+    std::ostringstream stream;
+    stream << "pad_wait frames=" << wait.frames << " waits=" << wait.waits
+           << " wait_avg_us=" << (wait.waits ? wait.waitUs / wait.waits : 0)
+           << " wait_max_us=" << wait.maxWaitUs
+           << " wait_per_frame_us=" << wait.waitUs / wait.frames
+           << " budget_skips=" << wait.budgetSkips << " no_budget_yet=" << wait.noBudgetFrames
+           << " not_due=" << wait.notDueFrames << " unsteady=" << wait.unsteadyFrames
+           << " fast=" << wait.fastFrames << " unknown=" << wait.unknownFrames
+           << " off_frames=" << wait.offFrames << " off_for_skips=" << wait.offForSkips
+           << " off_for_speed_up=" << wait.offForSpeedUp
+           << " interval_us=" << wait.intervalUs << " margin_us=" << wait.marginUs;
+    const auto mean = [](long long sum, long long count) { return count ? std::to_string(sum / count) : std::string("-"); };
+    // The upper edge of the bin the 95th percentile falls in.
+    const auto p95 = [](const std::array<std::uint32_t, kPadAgeBins>& bins, long long count) {
+        if (count == 0)
+            return std::string("-");
+        const long long rank = (count * 95 + 99) / 100;
+        long long seen = 0;
+        int bin = 0;
+        while (bin < kPadAgeBins - 1 && (seen += bins[bin]) < rank)
+            ++bin;
+        return std::to_string(static_cast<long long>(bin + 1) * kPadAgeBinUs);
+    };
+    stream << " age_sched_before_us=" << mean(wait.ageSchedBeforeUs, wait.ageSchedFrames)
+           << " age_sched_read_us=" << mean(wait.ageSchedReadUs, wait.ageSchedFrames)
+           << " age_sched_frames=" << wait.ageSchedFrames;
+    if (wait.stateAge == nullptr)
+    {
+        stream << " age_seen_before_us=absent age_seen_before_p95_us=absent age_seen_read_us=absent"
+               << " age_seen_read_p95_us=absent age_seen_frames=absent";
+    }
+    else
+    {
+        stream << " age_seen_before_us=" << mean(wait.ageSeenBeforeUs, wait.ageSeenFrames)
+               << " age_seen_before_p95_us=" << p95(wait.ageSeenBeforeBins, wait.ageSeenFrames)
+               << " age_seen_read_us=" << mean(wait.ageSeenReadUs, wait.ageSeenFrames)
+               << " age_seen_read_p95_us=" << p95(wait.ageSeenReadBins, wait.ageSeenFrames)
+               << " age_seen_frames=" << wait.ageSeenFrames;
+    }
+    write_gekko_stall_log(stream.str());
+}
+
+// How old the newest pad state is at the controller read: at entry to
+// wait_for_pad_state (where the read would be without a wait) and at its
+// return (where the read is). Every frame that asked the schedule comes here,
+// whether it waited or not.
+//  - Predicted, any input plugin with a schedule: time since the schedule's last
+//    state arrival (grid point + margin), on frames whose schedule is steady and
+//    at least kPadWaitMinIntervalUs.
+//  - Seen, input plugins with InputGetPadStateAgeUs: time since the plugin's
+//    sample thread saw the state change, on frames where it changed less than
+//    1.5 intervals before entry (a pad held still has no meaningful age). The
+//    thread looks about every millisecond, and a state that arrived since its
+//    last look isn't seen yet, so these run about half a look (~0.5 ms) high,
+//    at entry and at the read alike.
+void record_pad_age(PadWait& wait, int control, bool steady, int intervalUs, int dueInUs, int marginUs,
+                    std::chrono::steady_clock::time_point entry, int seenBeforeUs)
+{
+    using namespace std::chrono;
+    const long long elapsedUs = duration_cast<microseconds>(steady_clock::now() - entry).count();
+    if (steady && intervalUs >= kPadWaitMinIntervalUs)
+    {
+        // The schedule's next arrival is due + margin from entry (never before
+        // entry); the one before it came a whole interval earlier.
+        const long long untilArrivalUs = std::clamp<long long>(
+            static_cast<long long>(dueInUs) + std::max(marginUs, 0), 0, intervalUs);
+        const long long beforeUs = (intervalUs - untilArrivalUs) % intervalUs;
+        ++wait.ageSchedFrames;
+        wait.ageSchedBeforeUs += beforeUs;
+        wait.ageSchedReadUs += (beforeUs + std::max(elapsedUs, 0LL)) % intervalUs;
+    }
+    if (wait.stateAge != nullptr && seenBeforeUs >= 0 && intervalUs > 0 &&
+        seenBeforeUs < intervalUs + intervalUs / 2)
+    {
+        const int seenReadUs = wait.stateAge(control);
+        if (seenReadUs >= 0)
+        {
+            ++wait.ageSeenFrames;
+            wait.ageSeenBeforeUs += seenBeforeUs;
+            wait.ageSeenReadUs += seenReadUs;
+            ++wait.ageSeenBeforeBins[std::min(seenBeforeUs / kPadAgeBinUs, kPadAgeBins - 1)];
+            ++wait.ageSeenReadBins[std::min(seenReadUs / kPadAgeBinUs, kPadAgeBins - 1)];
+        }
+    }
+}
+
+void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, int marginUs,
+                     std::chrono::steady_clock::time_point now);
+
+// Right before a real frame's controller read, on the emulation thread. Frames
+// re-run by a rollback and the game's own controller polls never come here.
+void wait_for_pad_state()
+{
+    using namespace std::chrono;
+    PadWait& wait = g_PadWait;
+    wait.lastWaitUs = 0;
+    if (!wait.resolved)
+    {
+        wait.schedule = CoreGetInputPadSchedule();
+        wait.stateAge = CoreGetInputPadStateAge();
+        wait.resolved = true;
+    }
+    if (wait.schedule == nullptr || g_GekkoDebugInputProvider)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(g_GekkoClientReplayMutex);
+        if (g_GekkoClientReplayMode == ClientInputReplayMode::Playing)
+            return;
+    }
+    // With several players on this PC, only the local player's own controller:
+    // the others are read in the same call and lose nothing by it.
+    const std::size_t seat = static_cast<std::size_t>(g_GekkoLocalPlayer - 1);
+    if (g_GekkoLocalPlayer < 1 || seat >= g_GekkoLocalHandles.size() || g_GekkoLocalHandles[seat] < 0)
+        return;
+    const int control = seat < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[seat] : 0;
+    if (control < 0)
+        return;
+
+    ++wait.frames;
+    int intervalUs = 0, dueInUs = 0, marginUs = 0;
+    // Asked even while off: asking keeps the plugin measuring.
+    const bool steady = wait.schedule(control, &intervalUs, &dueInUs, &marginUs) != 0;
+    if (intervalUs > 0)
+    {
+        wait.intervalUs = intervalUs;
+        wait.marginUs = marginUs;
+    }
+
+    const auto now = steady_clock::now();
+    const int seenBeforeUs = wait.stateAge != nullptr ? wait.stateAge(control) : -1;
+    pad_wait_decide(wait, steady, intervalUs, dueInUs, marginUs, now);
+    record_pad_age(wait, control, steady, intervalUs, dueInUs, marginUs, now, seenBeforeUs);
+}
+
+// Whether this frame waits for the pad's next state, and the wait. now is
+// when the schedule was asked.
+void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, int marginUs,
+                     std::chrono::steady_clock::time_point now)
+{
+    using namespace std::chrono;
+    // Time sync at its speed-up limit: this PC is behind, and reading later adds to that.
+    if (g_GekkoTimesyncTargetScale >= kPadWaitSpeedUpLimit - 1e-9)
+    {
+        if (now >= wait.offUntil)
+        {
+            ++wait.offForSpeedUp;
+            write_gekko_stall_log("pad_wait off reason=speed_up_limit for_s=10");
+        }
+        wait.offUntil = now + kPadWaitOffFor;
+    }
+    if (now < wait.offUntil)
+    {
+        ++wait.offFrames;
+        return;
+    }
+    if (intervalUs <= 0)
+    {
+        ++wait.unknownFrames;
+        return;
+    }
+    if (intervalUs < kPadWaitMinIntervalUs)
+    {
+        ++wait.fastFrames;
+        return;
+    }
+    if (!steady)
+    {
+        ++wait.unsteadyFrames;
+        return;
+    }
+
+    const int limitUs = std::min(intervalUs / 2, kPadWaitMaxUs);
+    const int waitUs = std::min(dueInUs + std::max(marginUs, 0), limitUs);
+    if (dueInUs > limitUs || waitUs <= 0)
+    {
+        ++wait.notDueFrames;
+        return;
+    }
+    const auto target = now + microseconds{waitUs};
+    steady_clock::time_point latest;
+    if (!frame_work_latest(latest))
+    {
+        ++wait.noBudgetFrames;
+        return;
+    }
+
+    // Never into the reserve the frame's own work keeps before the present.
+    ++wait.wanted;
+    const bool skip = target > latest;
+    wait.skipCount += (skip ? 1 : 0) - static_cast<int>((wait.skipBits >> (kPadWaitSkipWindow - 1)) & 1);
+    wait.skipBits = ((wait.skipBits << 1) | (skip ? 1 : 0)) & ((1ull << kPadWaitSkipWindow) - 1);
+    if (skip)
+    {
+        ++wait.budgetSkips;
+        if (wait.skipCount > kPadWaitSkipLimit)
+        {
+            ++wait.offForSkips;
+            wait.offUntil = now + kPadWaitOffFor;
+            wait.skipBits = 0;
+            wait.skipCount = 0;
+            write_gekko_stall_log("pad_wait off reason=budget_skips for_s=10");
+        }
+        return;
+    }
+    const long long waited = wait_for_frame_phase(target);
+    ++wait.waits;
+    wait.waitUs += waited;
+    wait.maxWaitUs = std::max(wait.maxWaitUs, waited);
+    wait.lastWaitUs = waited;
+}
+
 bool submit_local_input()
 {
     // Several local controllers without a seat table: the local testing session.
@@ -3392,6 +3674,7 @@ int rollback_execute_begin_frame(void* userData)
                 std::chrono::steady_clock::now() - pacingTime).count();
     }
 
+    wait_for_pad_state();
     const auto submitInputTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
@@ -3419,17 +3702,14 @@ int rollback_execute_begin_frame(void* userData)
 
     RemoteInputWindow window;
     bool offerWindow = false;
-    if (g_GekkoRemoteHandle >= 0 && g_LobbyTiming.remoteDecisionShift.count())
     {
-        using namespace std::chrono;
         const auto now = std::chrono::steady_clock::now();
+        // Every frame's own work is timed: the reserve below and the pad wait
+        // (wait_for_pad_state) both keep room for it.
         g_LobbyTiming.decisionStart = now;
-        if (g_RollbackPresentPacerInitialized && g_LagMeter.pacerRan && g_LobbyTiming.recentWork.back().count())
+        std::chrono::steady_clock::time_point latest;
+        if (g_GekkoRemoteHandle >= 0 && g_LobbyTiming.remoteDecisionShift.count() && frame_work_latest(latest))
         {
-            const auto period = rollback_period();
-            const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
-            const auto reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
-            const auto latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
             window.deadline = std::min(latest, now + g_LobbyTiming.remoteDecisionShift);
             offerWindow = now < window.deadline;
         }
@@ -3831,6 +4111,7 @@ int rollback_execute_begin_frame(void* userData)
                            << " debug_begin_us=" << summaryDebugBeginUs
                            << " network_poll_us=" << summaryNetworkPollUs
                            << " pacing_us=" << summaryPacingUs
+                           << " pad_wait_us=" << g_PadWait.lastWaitUs
                            << " submit_input_us=" << summarySubmitInputUs
                            << " update_session_us=" << summaryUpdateSessionUs
                            << " latch_input_us=" << summaryLatchInputUs
@@ -4589,6 +4870,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
 {
 #ifdef RMGK_HAVE_GEKKONET
     rmgk_pacing_trace_flush();
+    log_pad_wait_summary();
+    g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();
     CoreRollbackStopDeltaSaves();

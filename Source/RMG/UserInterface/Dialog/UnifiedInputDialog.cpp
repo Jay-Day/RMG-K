@@ -1564,6 +1564,12 @@ void UnifiedInputDialog::refreshUsbDevices(void)
         const SDL_JoystickID joystickId = joysticks[i];
         const bool isGamepad = SDL_IsGamepad(joystickId);
         const auto identity = ReadInputDeviceIdentity(joystickId);
+        // Not offered, as the input plugin leaves it out: a joystick without
+        // inputs, like a raphnet adapter's config interface beside its pad.
+        if (!identity.hasInputs)
+        {
+            continue;
+        }
         const uint16_t vendorId = isGamepad ? SDL_GetGamepadVendorForID(joystickId) : SDL_GetJoystickVendorForID(joystickId);
         const uint16_t productId = isGamepad ? SDL_GetGamepadProductForID(joystickId) : SDL_GetJoystickProductForID(joystickId);
 

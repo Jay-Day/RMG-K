@@ -143,6 +143,32 @@ static atomic_int g_game_io_pending = 0;
 static int g_getKeys_thread_running = 0;
 static int g_threading_initialized = 0;
 
+/* Cached polling timing. Rollback netplay's controller read can wait for an
+ * exchange that is about to land (pb_getSchedule): the worker publishes when
+ * each channel's exchange started, how long exchanges usually take and the
+ * usual time between their results. Every exchange also goes into histograms
+ * logged at ROM close, which show how steady a slow USB port is. */
+#define PB_EXCHANGE_HISTORY 64
+#define PB_HIST_BUCKETS 200 /* 100 us each; the last one also takes longer exchanges */
+#define PB_HIST_POLLS 17
+struct exchange_stats {
+    int64_t lengths[PB_EXCHANGE_HISTORY];
+    int64_t gaps[PB_EXCHANGE_HISTORY];
+    unsigned char late[PB_EXCHANGE_HISTORY];
+    int count, next, late_count;
+    int64_t last_end, max_length;
+    unsigned int exchanges;
+    unsigned int hist_length[PB_HIST_BUCKETS], hist_send[PB_HIST_BUCKETS], hist_answer[PB_HIST_BUCKETS];
+    unsigned int hist_polls[PB_HIST_POLLS];
+};
+static struct exchange_stats g_exchange[MAX_CHANNELS]; /* worker only, or with it stopped */
+static atomic_llong g_exchange_start_us[MAX_CHANNELS]; /* 0 when none is in flight */
+static atomic_llong g_exchange_end_us[MAX_CHANNELS];   /* the last result */
+static atomic_int g_exchange_length_us[MAX_CHANNELS];  /* median exchange */
+static atomic_int g_exchange_gap_us[MAX_CHANNELS];     /* median time between results */
+static atomic_int g_exchange_margin_us[MAX_CHANNELS];
+static atomic_int g_exchange_steady[MAX_CHANNELS];
+
 static int pb_commandIsValid(int Control, unsigned char *Command);
 
 static void pb_threadingInit(void);
@@ -211,11 +237,147 @@ static void pb_resetDirectHintTiming(void)
     atomic_store(&g_direct_retry_us, 0);
 }
 
+/* With the worker stopped. */
+static void pb_resetExchangeTiming(void)
+{
+    memset(g_exchange, 0, sizeof(g_exchange));
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        atomic_store(&g_exchange_start_us[i], 0);
+        atomic_store(&g_exchange_end_us[i], 0);
+        atomic_store(&g_exchange_length_us[i], 0);
+        atomic_store(&g_exchange_gap_us[i], 0);
+        atomic_store(&g_exchange_margin_us[i], 0);
+        atomic_store(&g_exchange_steady[i], 0);
+    }
+}
+
+static int pb_compareInt64(const void *a, const void *b)
+{
+    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void pb_histAdd(unsigned int *hist, int buckets, int64_t value)
+{
+    const int64_t bucket = value < 0 ? 0 : value;
+    ++hist[bucket >= buckets ? buckets - 1 : (int)bucket];
+}
+
+/* The value at a quantile, as its bucket's middle. */
+static int pb_histQuantile(const unsigned int *hist, int buckets, unsigned int total, double q, int scale)
+{
+    unsigned int sum = 0;
+    for (int i = 0; i < buckets; ++i) {
+        sum += hist[i];
+        if (sum > 0 && sum >= q * total) return i * scale + scale / 2;
+    }
+    return (buckets - 1) * scale + scale / 2;
+}
+
+/* Worker: a cached exchange on this channel finished. Publishes the result's
+ * end before clearing the start, so a reader that sees no exchange in flight
+ * also sees its result. */
+static void pb_recordExchange(int control, int valid, int64_t start, int64_t end, gcn64_hdl_t handle)
+{
+    struct exchange_stats *s = &g_exchange[control];
+    int64_t send_us = 0, answer_us = 0, sorted[PB_EXCHANGE_HISTORY];
+    int polls = 0, gaps = 0;
+    const int64_t length = end - start;
+    if (!valid) {
+        atomic_store(&g_exchange_start_us[control], 0);
+        return;
+    }
+    atomic_store(&g_exchange_end_us[control], end);
+    atomic_store(&g_exchange_start_us[control], 0);
+
+    gcn64_lastExchangeTiming(handle, &send_us, &answer_us, &polls);
+    ++s->exchanges;
+    if (length > s->max_length) s->max_length = length;
+    pb_histAdd(s->hist_length, PB_HIST_BUCKETS, length / 100);
+    pb_histAdd(s->hist_send, PB_HIST_BUCKETS, send_us / 100);
+    pb_histAdd(s->hist_answer, PB_HIST_BUCKETS, answer_us / 100);
+    pb_histAdd(s->hist_polls, PB_HIST_POLLS, polls);
+
+    /* Late: past the due time and margin published before it finished. */
+    const int published_length = atomic_load(&g_exchange_length_us[control]);
+    const int late = published_length > 0 &&
+        length > (int64_t)published_length + atomic_load(&g_exchange_margin_us[control]);
+    if (s->count == PB_EXCHANGE_HISTORY) s->late_count -= s->late[s->next];
+    s->late[s->next] = (unsigned char)late;
+    s->late_count += late;
+    s->lengths[s->next] = length;
+    s->gaps[s->next] = s->last_end ? end - s->last_end : 0;
+    s->last_end = end;
+    s->next = (s->next + 1) % PB_EXCHANGE_HISTORY;
+    if (s->count < PB_EXCHANGE_HISTORY) ++s->count;
+
+    memcpy(sorted, s->lengths, sizeof(int64_t) * (size_t)s->count);
+    qsort(sorted, (size_t)s->count, sizeof(int64_t), pb_compareInt64);
+    const int64_t median = sorted[s->count / 2];
+    const int64_t p90 = sorted[s->count * 9 / 10];
+    for (int i = 0; i < s->count; ++i)
+        if (s->gaps[i] > 0) sorted[gaps++] = s->gaps[i];
+    qsort(sorted, (size_t)gaps, sizeof(int64_t), pb_compareInt64);
+    atomic_store(&g_exchange_length_us[control], (int)median);
+    atomic_store(&g_exchange_gap_us[control], gaps ? (int)sorted[gaps / 2] : 0);
+    atomic_store(&g_exchange_margin_us[control], (int)(p90 - median) + 100);
+    /* Steady: enough exchanges, and at most one in five past its due time and margin. */
+    atomic_store(&g_exchange_steady[control], s->count >= 32 && gaps >= 16 && s->late_count * 5 <= s->count);
+}
+
+/* ROM close, with the worker stopped: how steady the cached exchanges were.
+ * A tester on a slow USB port can send this line. */
+static void pb_logExchangeTiming(void)
+{
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        const struct exchange_stats *s = &g_exchange[i];
+        unsigned int polls_max = 0;
+        if (!s->exchanges) continue;
+        for (int p = 0; p < PB_HIST_POLLS; ++p)
+            if (s->hist_polls[p]) polls_max = (unsigned int)p;
+        DebugMessage(PB_MSG_INFO, "Raphnet cached exchanges channel %d: count=%u exchange_us p5/p50/p95/max=%d/%d/%d/%lld "
+            "send_us p50/p95=%d/%d answer_us p50/p95=%d/%d answer_polls p50/max=%d/%u (100 us buckets)",
+            i + 1, s->exchanges,
+            pb_histQuantile(s->hist_length, PB_HIST_BUCKETS, s->exchanges, 0.05, 100),
+            pb_histQuantile(s->hist_length, PB_HIST_BUCKETS, s->exchanges, 0.50, 100),
+            pb_histQuantile(s->hist_length, PB_HIST_BUCKETS, s->exchanges, 0.95, 100),
+            (long long)s->max_length,
+            pb_histQuantile(s->hist_send, PB_HIST_BUCKETS, s->exchanges, 0.50, 100),
+            pb_histQuantile(s->hist_send, PB_HIST_BUCKETS, s->exchanges, 0.95, 100),
+            pb_histQuantile(s->hist_answer, PB_HIST_BUCKETS, s->exchanges, 0.50, 100),
+            pb_histQuantile(s->hist_answer, PB_HIST_BUCKETS, s->exchanges, 0.95, 100),
+            pb_histQuantile(s->hist_polls, PB_HIST_POLLS, s->exchanges, 0.50, 2) / 2, polls_max);
+    }
+}
+
+int pb_getSchedule(int channel, int *interval_us, int *due_in_us, int *margin_us)
+{
+    *interval_us = *due_in_us = *margin_us = 0;
+    /* Direct reads talk to the controller at the read itself: nothing to wait for. */
+    if (channel < 0 || channel >= g_n_channels || !atomic_load(&g_rom_active) ||
+        !atomic_load(&g_cached_mode[channel]))
+        return 0;
+    const int length = atomic_load(&g_exchange_length_us[channel]);
+    const int gap = atomic_load(&g_exchange_gap_us[channel]);
+    if (!length || !gap) return 0;
+    const int64_t now = pb_nowUs();
+    /* In flight: its result is due one usual exchange after it started.
+     * Between exchanges: one usual gap after the last result. */
+    const int64_t start = atomic_load(&g_exchange_start_us[channel]);
+    const int64_t due = start ? start + length : atomic_load(&g_exchange_end_us[channel]) + gap;
+    const int64_t due_in = due - now;
+    *interval_us = gap;
+    *due_in_us = (int)(due_in < -1000000 ? -1000000 : due_in > 1000000 ? 1000000 : due_in);
+    *margin_us = atomic_load(&g_exchange_margin_us[channel]);
+    return atomic_load(&g_exchange_steady[channel]);
+}
+
 /** Return the number of channels available. */
 int pb_scanControllers(int pollingMode)
 {
     pb_stopGetKeysPolling();
     pb_resetDirectHintTiming();
+    pb_resetExchangeTiming();
     g_polling_mode = raphnet_polling_mode_from_int(pollingMode);
     // Run before controller initialization and rollback setup, with no worker
     // competing for USB. Reuse recent idle results where possible.
@@ -379,6 +541,8 @@ int pb_romOpen(void)
 int pb_romClosed(void)
 {
     pb_stopGetKeysPolling();
+    pb_logExchangeTiming();
+    pb_resetExchangeTiming();
     pb_armButtonHint(-1, 0, 0, NULL, NULL);
     pb_resetDirectHintTiming();
     atomic_store(&g_rom_active, 0);
@@ -592,6 +756,10 @@ static int pb_pollGetKeys(int control, unsigned int *keys, int64_t probe_armed_u
         pb_mutexLockIo();
         start = pb_nowUs();
     }
+    /* The cached worker's exchanges during a game are timed for pb_getSchedule. */
+    const int timed = !requested_us && !probe_armed_us && atomic_load(&g_rom_active) &&
+        atomic_load(&g_cached_mode[control]);
+    if (timed) atomic_store(&g_exchange_start_us[control], start);
     if (channel->adapter->handle) {
         const int res = gcn64lib_blockIO(channel->adapter->handle, &bio, 1);
         atomic_store(&g_transport_failed[channel->adapter - g_adapters], res != 0);
@@ -608,6 +776,7 @@ static int pb_pollGetKeys(int control, unsigned int *keys, int64_t probe_armed_u
         atomic_store(&g_direct_retry_us, g_direct_stats.next_probe_us);
     }
     pb_recordSample(control, valid, *keys, end - start, end);
+    if (timed) pb_recordExchange(control, valid, start, end, channel->adapter->handle);
     pb_mutexUnlockIo();
     return valid;
 }

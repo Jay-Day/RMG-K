@@ -83,6 +83,14 @@ static m64p_error rollback_sample_input(m64p_rollback_input_sample* sample)
         return M64ERR_INVALID_STATE;
 
     values = (uint32_t*)sample->values;
+    /* The once-per-frame SDL_PumpEvents() in main_check_inputs() can run long
+     * before this read (e.g. before the after-present wait), so refresh the
+     * pads here. Returns at once when the joystick subsystem isn't running. */
+#ifdef USE_SDL3
+    SDL_UpdateJoysticks();
+#else
+    SDL_JoystickUpdate();
+#endif
     for (i = 0; i < sample->players; ++i)
     {
         BUTTONS keys;

@@ -2,6 +2,7 @@
 #define _gcn64_h__
 
 #include <wchar.h>
+#include <stdint.h>
 
 #define OUR_VENDOR_ID 	0x289b
 #define PRODNAME_MAXCHARS	256
@@ -54,6 +55,9 @@ int gcn64_send_cmd(gcn64_hdl_t hdl, const unsigned char *cmd, int len);
 int gcn64_poll_result(gcn64_hdl_t hdl, unsigned char *cmd, int cmdlen);
 
 int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max);
+/* The last successful exchange: microseconds to send the request, microseconds
+ * from then until the answer, and how many polls the answer took. */
+void gcn64_lastExchangeTiming(gcn64_hdl_t hdl, int64_t *send_us, int64_t *answer_us, int *polls);
 
 #endif // _gcn64_h__
 

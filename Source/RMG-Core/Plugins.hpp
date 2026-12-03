@@ -123,6 +123,18 @@ RaphnetArmHint CoreGetRaphnetArmHint();
 using InputPadSample = void (*)(std::uint64_t, std::uint32_t);
 using ArmInputPadSamples = void (*)(int control, std::uint64_t ticket, InputPadSample);
 ArmInputPadSamples CoreGetInputArmPadSamples();
+// When the controller's next state is due, from the input plugin's own
+// measurements: its report interval, microseconds until the next state is due
+// (negative when due but maybe still on its way), and how long after that it
+// has usually arrived. Returns 1 when that schedule is steady enough to wait
+// for, 0 otherwise. Null when the plugin can't tell.
+using InputPadScheduleFn = int (*)(int control, int* intervalUs, int* dueInUs, int* marginUs);
+InputPadScheduleFn CoreGetInputPadSchedule();
+// How long ago, in microseconds, the input plugin saw the controller's state
+// change, or -1 when it can't tell right now. Lock-free, for rollback netplay's
+// pad_wait log. Null when the plugin doesn't measure it.
+using InputPadStateAgeFn = int (*)(int control);
+InputPadStateAgeFn CoreGetInputPadStateAge();
 using RaphnetPadSample = InputPadSample;
 using RaphnetArmPadSamples = void (*)(std::uint64_t, RaphnetPadSample);
 RaphnetArmPadSamples CoreGetRaphnetArmPadSamples();

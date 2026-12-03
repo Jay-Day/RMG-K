@@ -669,6 +669,20 @@ ArmInputPadSamples CoreGetInputArmPadSamples()
         CoreGetLibrarySymbol(plugin.GetHandle(), "InputArmPadSamples")) : nullptr;
 }
 
+InputPadScheduleFn CoreGetInputPadSchedule()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadScheduleFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadSchedule")) : nullptr;
+}
+
+InputPadStateAgeFn CoreGetInputPadStateAge()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadStateAgeFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadStateAgeUs")) : nullptr;
+}
+
 RaphnetArmHint CoreGetRaphnetArmHint()
 {
     auto& plugin = get_plugin(CorePluginType::Input);

@@ -217,6 +217,8 @@ gcn64_hdl_t gcn64_openDevice(struct gcn64_info *dev)
 	}
 	hdl->hdev = hdev;
 	hdl->report_size = 63;
+	hdl->last_send_us = hdl->last_answer_us = 0;
+	hdl->last_polls = 0;
 	memcpy(&hdl->caps, &dev->caps, sizeof(hdl->caps));
 
 	if (!dev->caps.bio_support) {
@@ -358,21 +360,40 @@ static uint64_t monotonic_ms(void)
 #endif
 }
 
+static int64_t monotonic_us(void)
+{
+#if defined(_WIN32)
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (now.QuadPart / frequency.QuadPart) * 1000000 +
+        (now.QuadPart % frequency.QuadPart) * 1000000 / frequency.QuadPart;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+#endif
+}
+
 int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max)
 {
     const uint64_t started = monotonic_ms();
-	int n;
+    const int64_t started_us = monotonic_us();
+    int64_t sent_us;
+	int n, polls = 0;
 
 	n = gcn64_send_cmd(hdl, outcmd, outlen);
 	if (n<0) {
 		fprintf(stderr, "Error sending command\n");
 		return -1;
 	}
+    sent_us = monotonic_us();
 
 	/* Answer to the command comes later. For now, this is polled, but in
 	 * the future an interrupt-in transfer could be used. */
 	do {
 		n = gcn64_poll_result(hdl, result, result_max);
+        ++polls;
 		if (n < 0) {
 			fprintf(stderr, "Error\r\n");
 			break;
@@ -383,6 +404,17 @@ int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned 
 
 	} while (n==0);
 
+    if (n > 0) {
+        hdl->last_send_us = sent_us - started_us;
+        hdl->last_answer_us = monotonic_us() - sent_us;
+        hdl->last_polls = polls;
+    }
 	return n;
 }
 
+void gcn64_lastExchangeTiming(gcn64_hdl_t hdl, int64_t *send_us, int64_t *answer_us, int *polls)
+{
+    *send_us = hdl ? hdl->last_send_us : 0;
+    *answer_us = hdl ? hdl->last_answer_us : 0;
+    *polls = hdl ? hdl->last_polls : 0;
+}

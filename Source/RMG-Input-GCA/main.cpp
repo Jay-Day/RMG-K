@@ -17,6 +17,7 @@
 
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Plugins.hpp>
+#include <RMG-Core/ReportSchedule.hpp>
 #include <libusb.h>
 
 #include "Adapter.hpp"
@@ -101,6 +102,13 @@ struct HintRequest
 };
 static HintRequest l_Hint{}; // protected by l_ControllerStateMutex
 
+// Report schedule (rollback netplay). Every report the adapter sends is a
+// timestamp, changed or not: the poll thread fits the interval they arrive on,
+// so netplay can wait for a report that's due just after its controller read.
+static rmgk::input::ReportScheduleFit l_ReportFit; // poll thread only
+static std::mutex l_ReportScheduleMutex;
+static rmgk::input::ReportSchedule l_ReportSchedule; // protected by l_ReportScheduleMutex
+
 // Config polling flag (true when config dialog started the poll thread)
 static bool l_ConfigPollingStarted = false;
 
@@ -154,9 +162,48 @@ static void usb_quit(void)
 
 static void gca_reset_state(void)
 {
-    std::lock_guard lock(l_ControllerStateMutex);
-    l_ControllerState = {0};
-    l_Hint = {};
+    {
+        std::lock_guard lock(l_ControllerStateMutex);
+        l_ControllerState = {0};
+        l_Hint = {};
+    }
+    std::lock_guard lock(l_ReportScheduleMutex);
+    l_ReportSchedule = {};
+}
+
+static std::int64_t steady_now_us(void)
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Poll thread: one report arrived at arrivedUs.
+static void observe_report(std::int64_t arrivedUs)
+{
+    l_ReportFit.Observe(arrivedUs, arrivedUs);
+    std::lock_guard lock(l_ReportScheduleMutex);
+    l_ReportSchedule = l_ReportFit.Schedule();
+}
+
+static void log_report_schedule(void)
+{
+    const rmgk::input::ReportSchedule& schedule = l_ReportFit.Schedule();
+    const rmgk::input::ReportScheduleStats& stats = l_ReportFit.Stats();
+    if (stats.observed == 0)
+    {
+        return;
+    }
+    std::ostringstream message;
+    message << "gca report schedule: locked=" << schedule.locked << " steady=" << schedule.steady
+            << " interval_us=" << schedule.periodUs << " fast_interval_us=" << schedule.fastIntervalUs
+            << " points=" << schedule.points << " residual_us=" << schedule.residualUs
+            << " margin_us=" << schedule.marginUs << " arrival_us_q05/q50/q95=" << stats.q05Us << "/"
+            << stats.q50Us << "/" << stats.q95Us << " reports=" << stats.observed << " on_grid=" << stats.onGrid
+            << " off_grid=" << stats.offGrid << " late=" << stats.late << " locks=" << stats.locks
+            << " unlocks=" << stats.unlocks << " fraction_fixes=" << stats.fractionFixes
+            << " unsteady_arrivals_offgrid/late/spread=" << stats.unsteadyOffGrid << "/" << stats.unsteadyLate << "/"
+            << stats.unsteadySpread;
+    PluginDebugMessage(M64MSG_INFO, message.str());
 }
 
 // Read the active config descriptor and pick the interrupt IN/OUT endpoint
@@ -346,10 +393,12 @@ static void gca_poll_thread(void)
     int offset;
     std::array<GameCubeAdapterControllerState, 4> state;
     std::string debugMessage;
+    l_ReportFit.Reset();
 
     while (l_PollThreadRunning.load(std::memory_order_relaxed))
     {
         ret = libusb_interrupt_transfer(l_DeviceHandle, l_EndpointIn, readBuf, sizeof(readBuf), &transferred, 16);
+        const std::int64_t arrivedUs = steady_now_us();
         if (ret == LIBUSB_ERROR_NO_DEVICE)
         {
             debugMessage = "gca_poll_thread(): adapter disconnected, stopping polling thread";
@@ -357,6 +406,7 @@ static void gca_poll_thread(void)
 
             // reset state
             gca_reset_state();
+            log_report_schedule();
 
             // ensure that we don't get stuck in InitiateControllers(),
             // because that might be waiting on l_PolledState to be set
@@ -386,12 +436,14 @@ static void gca_poll_thread(void)
         }
 
         accept_report(state);
+        observe_report(arrivedUs);
 
         l_PolledState.store(true, std::memory_order_relaxed);
 
         // poll every 1ms
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    log_report_schedule();
 }
 
 static void load_settings(void)
@@ -630,6 +682,46 @@ extern "C" EXPORT void CALL InputArmPadSamples(int control, std::uint64_t ticket
     l_Hint = {};
     if (!l_LiveConfigOpen && control >= 0 && control < NUM_CONTROLLERS && publish)
         l_Hint = {control, ticket, publish, std::chrono::steady_clock::now() + std::chrono::milliseconds(16)};
+}
+
+// Rollback netplay asks this once per real frame, from the emulation thread,
+// just before its controller read: the adapter's measured report interval, how
+// long until its next report is due (negative when it's due but may still be
+// on its way), and how long after that it has usually arrived. Returns 1 when
+// the schedule is steady enough to wait for that report, otherwise 0.
+extern "C" EXPORT int CALL InputGetPadSchedule(int control, int* intervalUs, int* dueInUs, int* marginUs)
+{
+    if (intervalUs == nullptr || dueInUs == nullptr || marginUs == nullptr)
+    {
+        return 0;
+    }
+    *intervalUs = *dueInUs = *marginUs = 0;
+    if (control < 0 || control >= NUM_CONTROLLERS || !l_PollThreadRunning.load(std::memory_order_relaxed))
+    {
+        return 0;
+    }
+    {
+        std::lock_guard lock(l_ControllerStateMutex);
+        if (l_LiveConfigOpen || l_ControlToPort[control] < 0)
+        {
+            return 0;
+        }
+    }
+    rmgk::input::ReportSchedule schedule;
+    {
+        std::lock_guard lock(l_ReportScheduleMutex);
+        schedule = l_ReportSchedule;
+    }
+    const std::int64_t nowUs = steady_now_us();
+    const auto next = schedule.Predict(nowUs);
+    *intervalUs = next.intervalUs;
+    if (!schedule.locked)
+    {
+        return 0;
+    }
+    *dueInUs = static_cast<int>(std::clamp<std::int64_t>(next.dueUs - nowUs, -1'000'000, 1'000'000));
+    *marginUs = next.marginUs;
+    return next.trusted ? 1 : 0;
 }
 
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings)
