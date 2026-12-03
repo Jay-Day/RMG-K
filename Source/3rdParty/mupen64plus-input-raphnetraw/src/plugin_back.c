@@ -372,6 +372,20 @@ int pb_getSchedule(int channel, int *interval_us, int *due_in_us, int *margin_us
     return atomic_load(&g_exchange_steady[channel]);
 }
 
+/* How long ago, in microseconds, the cached worker's newest result landed: the
+ * controller's newest state. -1 for direct reads, which talk to the controller
+ * at the read itself, and before any result. */
+int pb_getStateAge(int channel)
+{
+    if (channel < 0 || channel >= g_n_channels || !atomic_load(&g_rom_active) ||
+        !atomic_load(&g_cached_mode[channel]))
+        return -1;
+    const int64_t end = atomic_load(&g_exchange_end_us[channel]);
+    if (!end) return -1;
+    const int64_t age = pb_nowUs() - end;
+    return age < 0 ? 0 : age > 1000000 ? -1 : (int)age;
+}
+
 /** Return the number of channels available. */
 int pb_scanControllers(int pollingMode)
 {

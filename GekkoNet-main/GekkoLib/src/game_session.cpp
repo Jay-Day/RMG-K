@@ -481,6 +481,20 @@ bool Gekko::GameSession::PeerStats(i32 handle, GekkoPeerStats* stats)
     return false;
 }
 
+i32 Gekko::GameSession::PendingRollback()
+{
+    // The same frames HandleRollback would re-simulate right now.
+    if (!_started || IsLockstepActive() || IsPlayingLocally()) {
+        return 0;
+    }
+    const Frame min = _sync.GetMinIncorrectFrame();
+    if (min == GameInput::NULL_FRAME || min <= 0) {
+        return 0;
+    }
+    const Frame sync_frame = _config.limited_saving ? _last_saved_frame : min - 1;
+    return std::max<i32>(0, _sync.GetCurrentFrame() - 1 - sync_frame);
+}
+
 void Gekko::GameSession::DisconnectPlayer(i32 handle)
 {
 	// Mirror MessageSystem::HandleTooFarBehindActors for a single actor, but

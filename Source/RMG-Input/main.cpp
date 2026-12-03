@@ -256,12 +256,25 @@ static int l_PadScheduleControl = -1;             // guarded by l_PadScheduleMut
 
 // Pad state age (rollback netplay's pad_wait log). The sample thread publishes
 // which controller it times, when it last looked at that controller's joystick,
-// and the middle of the look gap in which it last saw the state change (steady
-// clock microseconds, 0 = none). Atomics, so InputGetPadStateAgeUs on the
-// emulation thread never waits on the thread's SDL calls.
+// and when its newest joystick state arrived (steady clock microseconds, 0 =
+// not known): the middle of the look gap it changed in. The netplay read stamps
+// a newer state it finds itself (GetKeys), between the thread's last look and
+// the read, so the age is right straight after the read. Atomics, so
+// InputGetPadStateAgeUs on the emulation thread never waits on the thread's SDL calls.
 static std::atomic<int> l_PadSeenControl{-1};
 static std::atomic<std::int64_t> l_PadSeenLookUs{0};
 static std::atomic<std::int64_t> l_PadSeenChangeUs{0};
+static std::atomic<std::uint64_t> l_PadSeenRaw{0}; // the joystick state l_PadSeenChangeUs is for
+
+// The sample thread and the read can both find the same new state: only the first stamps it.
+static void stamp_pad_state(std::uint64_t raw, std::int64_t arrivedUs)
+{
+    std::uint64_t seen = l_PadSeenRaw.load();
+    if (seen != raw && l_PadSeenRaw.compare_exchange_strong(seen, raw))
+    {
+        l_PadSeenChangeUs.store(arrivedUs);
+    }
+}
 
 //
 // Local Functions
@@ -1525,10 +1538,13 @@ static void read_keys(int Control, BUTTONS* Keys, bool fireHotkeys)
     // This ensures sync works with ALL input plugins including raphnet
 }
 
+static void stamp_read_state(int control);
+
 EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
 {
     std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
     read_keys(Control, Keys, true);
+    stamp_read_state(Control);
 }
 
 // Every axis, button and hat, so each device report that changes anything
@@ -1543,6 +1559,26 @@ static std::uint64_t raw_pad_state(SDL_Joystick* joystick)
     for (int i = 0; i < buttons; i++) state = state * 31 + SDL_GetJoystickButton(joystick, i);
     for (int i = 0; i < hats; i++) state = state * 31 + SDL_GetJoystickHat(joystick, i);
     return state;
+}
+
+// Caller holds l_InputMutex. A read of the controller the sample thread times
+// (rollback netplay's, after its own SDL refresh) may find a state the thread
+// hasn't looked at yet: it arrived after the thread's last look.
+static void stamp_read_state(int control)
+{
+    using namespace std::chrono;
+    if (l_PadSeenControl.load() != control)
+    {
+        return;
+    }
+    SDL_Joystick* joystick = l_InputProfiles[control].SDLJoystick;
+    const std::int64_t lookUs = l_PadSeenLookUs.load();
+    if (joystick == nullptr || lookUs == 0)
+    {
+        return;
+    }
+    const std::int64_t nowUs = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    stamp_pad_state(raw_pad_state(joystick), (lookUs + nowUs) / 2);
 }
 
 // Gaps between observed pad state changes in 1 ms buckets, the last one for
@@ -1712,7 +1748,6 @@ static void pad_sample_thread(void)
                     ++gaps[std::min<std::size_t>(duration_cast<milliseconds>(now - lastChange).count(), gaps.size() - 1)];
                 }
                 lastChange = now;
-                l_PadSeenChangeUs.store(lastLookUs != 0 ? (lastLookUs + lookUs) / 2 : lookUs);
                 if (lastLookUs != 0)
                 {
                     fit.Observe(lastLookUs, lookUs);
@@ -1721,6 +1756,15 @@ static void pad_sample_thread(void)
             }
             if (measuredJoystick)
             {
+                // Without a look before this one, when a new state arrived is unknown.
+                if (lastLookUs != 0)
+                {
+                    stamp_pad_state(raw, (lastLookUs + lookUs) / 2);
+                }
+                else if (l_PadSeenRaw.exchange(raw) != raw)
+                {
+                    l_PadSeenChangeUs.store(0);
+                }
                 l_PadSeenLookUs.store(lookUs);
             }
             lastRaw = raw;
