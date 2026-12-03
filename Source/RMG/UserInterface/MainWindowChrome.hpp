@@ -9,6 +9,7 @@
 #include <QWidget>
 
 class QAction;
+class QLabel;
 class QLineEdit;
 class QMenu;
 class QSvgRenderer;
@@ -46,6 +47,13 @@ class HeaderButton : public QToolButton
 
     // A label in place of the action's text (the tooltip keeps the action's).
     void SetLabel(const QString& label);
+    // Another icon, for a button whose action changes what it does without
+    // being checkable (a viewer window's Mute and Unmute).
+    void SetIconName(const QString& iconName);
+    // Draws the icon its action has in the menus (the action's theme icon,
+    // from MainWindow.ui), tinted as the header's own are, so the two can't
+    // drift apart; the icon name given at construction is the fallback.
+    void SetMenuIcon(bool menuIcon);
     // What it shows while its action is checked (Pause becomes Resume).
     void SetCheckedLook(const QString& label, const QString& iconName);
     void SetIconTint(IconTint tint);
@@ -84,6 +92,7 @@ class HeaderButton : public QToolButton
     IconTint iconTint = IconTint::Ink;
     bool highlighted = false;
     bool labelShown = true;
+    bool menuIcon = false;
 };
 
 // The header band in place of the old toolbar. It lives in the window's
@@ -116,9 +125,21 @@ class MainHeader : public QWidget
         QString resetLabel;
         // Netplay and Replays (built with netplay)
         bool showNetplay = false;
+
+        // A live replay viewer window's row instead (--stream-viewer): Stop
+        // Watching in Shutdown's place, then Mute and Screenshot, Fullscreen at
+        // the right, and status (the catch-up progress) in the space between.
+        // The other actions are left out.
+        bool viewer = false;
+        QAction* mute = nullptr;
+        QLabel* status = nullptr;
     };
 
     MainHeader(const Actions& actions, QWidget* parent);
+
+    // A viewer window's sound is off: Mute shows Unmute's icon (its label is
+    // the action's text).
+    void SetMuted(bool muted);
 
     // A game is running: Shutdown, Pause, Reset, Screenshot and save states
     // in place of Start ROM, Netplay and Replays, and no search.
@@ -200,8 +221,11 @@ class MainHeader : public QWidget
     void updateSlotLabel(void);
     bool isShown(HeaderButton* button) const;
     bool dividerAfter(HeaderButton* button) const;
+    // The search field shows with the ROM list (not in a game, not in a viewer).
+    bool showsSearch(void) const { return !this->playing && !this->viewer; }
 
     bool playing = false;
+    bool viewer = false;
     bool netplayButtons = false;
     int saveSlot = 0;
     bool brandShown = true;
@@ -223,6 +247,8 @@ class MainHeader : public QWidget
     HeaderButton* input = nullptr;
     HeaderButton* plugins = nullptr;
     HeaderButton* settings = nullptr;
+    HeaderButton* mute = nullptr;
+    QLabel* status = nullptr;
     HeaderButton* searchButton = nullptr;
     QAction* searchAction = nullptr;
     QLineEdit* searchEdit = nullptr;

@@ -2137,7 +2137,8 @@ void MainWindow::configureUI(QApplication* app, bool showUI)
     this->ui_Widgets->addWidget(this->ui_Widget_Dummy);
     this->ui_Widgets->setCurrentWidget(this->ui_Widget_RomBrowser);
 
-    // a viewer window keeps its own plain toolbar (MainWindowStreamViewer)
+    // a viewer window builds its band once its own actions exist
+    // (configureStreamViewerUI)
     if (!this->isStreamViewer())
     {
         this->configureChrome();
@@ -2151,11 +2152,12 @@ void MainWindow::configureUI(QApplication* app, bool showUI)
     this->setWindowTitle(this->ui_WindowTitle);
 }
 
-void MainWindow::configureChrome(void)
+void MainWindow::configureChromeToolBar(void)
 {
     // The header band takes the toolbar's place. It stays a QToolBar, so
     // View > Toolbar and the game window's size sums keep working; it can
-    // sit at the top or the bottom, not down a side.
+    // sit at the top or the bottom, not down a side. A viewer window's band
+    // sits in it the same way (MainWindowStreamViewer).
     this->toolBar->clear();
     this->toolBar->setMovable(false);
     this->toolBar->setFloatable(false);
@@ -2170,6 +2172,11 @@ void MainWindow::configureChrome(void)
         this->addToolBar(Qt::TopToolBarArea, this->toolBar);
         this->toolBar->setVisible(this->ui_ShowToolbar);
     }
+}
+
+void MainWindow::configureChrome(void)
+{
+    this->configureChromeToolBar();
 
     // System > Reset's title, without its mnemonic
     QString resetLabel = this->menuReset->title();
@@ -2267,7 +2274,11 @@ void MainWindow::applyChromeStyle(void)
         this->statusBar()->setStyleSheet(MainStatusBarStyleSheet());
     }
     this->ui_MainHeader->RefreshTheme();
-    this->ui_PluginLinks->update();
+    // a viewer window has no plugin links
+    if (this->ui_PluginLinks != nullptr)
+    {
+        this->ui_PluginLinks->update();
+    }
     this->ui_Widget_RomBrowser->RefreshTheme();
 }
 

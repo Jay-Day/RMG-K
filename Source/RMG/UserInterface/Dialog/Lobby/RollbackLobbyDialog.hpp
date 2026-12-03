@@ -360,6 +360,8 @@ private:
     void showPlayerMenuForName(const QString& name, const QPoint& globalPos);
     quint64 userIdForName(const QString& name) const;
     void connectChatView(ChatView* view);
+    // Who a name in a chat log is now (ChatView::setUserResolver).
+    quint64 chatUserNow(quint64 userId, const QString& name) const;
     void connectSocialSignals();
     void resetSocialState();
     bool socialEventFilter(QObject* watched, QEvent* event);

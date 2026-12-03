@@ -21,11 +21,13 @@
 #include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 using namespace UserInterface::Dialog;
 using LobbyTheme::Role;
@@ -677,9 +679,18 @@ ChatView::ChatView(QWidget* parent)
     keepChatAtBottom(this);
 }
 
-QString ChatView::userHref(quint64 userId)
+QString ChatView::userHref(quint64 userId, const QString& name)
 {
-    return kUserScheme + QString::number(userId);
+    // lobby-user:<id>/<name, percent-encoded>
+    QString href = kUserScheme + QString::number(userId);
+    if (!name.isEmpty())
+        href += QLatin1Char('/') + QString::fromLatin1(QUrl::toPercentEncoding(name));
+    return href;
+}
+
+void ChatView::setUserResolver(std::function<quint64(quint64, const QString&)> resolver)
+{
+    m_resolver = std::move(resolver);
 }
 
 void ChatView::addLine(const QString& html)
@@ -696,7 +707,17 @@ void ChatView::addLine(const QString& html)
 quint64 ChatView::userAt(const QPoint& pos) const
 {
     const QString href = anchorAt(pos);
-    return href.startsWith(kUserScheme) ? href.mid(kUserScheme.size()).toULongLong() : 0;
+    if (!href.startsWith(kUserScheme))
+        return 0;
+    const QString rest = href.mid(kUserScheme.size());
+    const qsizetype slash = rest.indexOf(QLatin1Char('/'));
+    const quint64 userId = (slash < 0 ? rest : rest.left(slash)).toULongLong();
+    if (userId == 0)
+        return 0;
+    if (!m_resolver)
+        return userId;
+    const QString name = slash < 0 ? QString() : QUrl::fromPercentEncoding(rest.mid(slash + 1).toLatin1());
+    return m_resolver(userId, name);
 }
 
 void ChatView::mousePressEvent(QMouseEvent* event)
@@ -707,6 +728,8 @@ void ChatView::mousePressEvent(QMouseEvent* event)
 
 void ChatView::mouseMoveEvent(QMouseEvent* event)
 {
+    // The pointer only over a name that opens a menu; text everywhere else,
+    // and on a name whose player has gone.
     viewport()->setCursor(userAt(event->position().toPoint()) != 0 ? Qt::PointingHandCursor : Qt::IBeamCursor);
     QTextEdit::mouseMoveEvent(event);
 }

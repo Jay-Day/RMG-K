@@ -10,6 +10,8 @@
 #include <QPointer>
 #include <QString>
 
+#include <functional>
+
 class QStackedWidget;
 class QWidget;
 
@@ -76,6 +78,9 @@ public:
                          const QString& country, bool canChallenge);
     // A player left: it ends every conversation they're at either end of.
     void markGone(quint64 userId);
+    // Who a name in a conversation is now, for every conversation's log
+    // (ChatView::setUserResolver).
+    void setUserResolver(std::function<quint64(quint64 userId, const QString& name)> resolver);
 
 signals:
     // The selected conversation changed under the message box.
@@ -111,6 +116,7 @@ private:
     // The page shown before the current one, where closing the current tab goes back to.
     QPointer<QWidget> m_currentPage;
     QPointer<QWidget> m_previousPage;
+    std::function<quint64(quint64, const QString&)> m_userResolver;
 };
 
 } // namespace Dialog
