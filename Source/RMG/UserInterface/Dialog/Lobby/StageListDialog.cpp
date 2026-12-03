@@ -486,7 +486,7 @@ class StageListDialog::Card : public QAbstractButton
             painter.setPen(Qt::NoPen);
             painter.setBrush(t.accent);
             painter.drawEllipse(badge);
-            painter.setPen(Qt::white);
+            painter.setPen(t.onAccent);
             painter.setFont(LobbyTheme::uiFont(10, QFont::Bold));
             painter.drawText(badge, Qt::AlignCenter, ordinalText(m_position));
         }
@@ -1109,17 +1109,19 @@ class StageListDialog::Preview : public QWidget
         mime->setData(kRowMime, QByteArray::number(index));
         auto* drag = new QDrag(this);
         drag->setMimeData(mime);
-        // The icon at twice its size under the pointer.
+        // The icon at its own size, see-through, held where it was picked up.
         const qreal dpr = devicePixelRatioF();
-        QPixmap picture(QSize(kIconW * 2, kIconH * 2) * dpr);
+        QPixmap picture(QSize(kIconW, kIconH) * dpr);
         picture.setDevicePixelRatio(dpr);
         picture.fill(Qt::transparent);
         {
             QPainter painter(&picture);
-            paintEntry(painter, QRectF(0, 0, kIconW * 2, kIconH * 2), index);
+            painter.setOpacity(0.7);
+            paintEntry(painter, QRectF(0, 0, kIconW, kIconH), index);
         }
         drag->setPixmap(picture);
-        drag->setHotSpot(QPoint(kIconW, kIconH));
+        const int slot = slotAt(m_pressAt);
+        drag->setHotSpot(slot >= 0 ? m_pressAt - cell(slot).topLeft() : QPoint(kIconW / 2, kIconH / 2));
         StageListDialog* dialog = m_dialog;
         dialog->setDragging(index);
         drag->exec(Qt::MoveAction);

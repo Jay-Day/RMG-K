@@ -24,25 +24,46 @@ namespace LobbyTheme
 // Famicom cream when it's light, unless the player picked one for the lobby
 // (setThemeChoice). Painted widgets read these on every paint and
 // the stylesheet is generated from them, so nothing else hard-codes a colour.
-// P2 keeps its port blue; nothing else in the theme is blue.
+// P2 keeps its port blue; the only other blue is a room's muted Waiting state.
 struct Tokens
 {
     bool dark;
 
-    QColor bg, glowA, glowB;
+    QColor bg;
     QColor panel, panelB, panel2, raise, well, tint;
     QColor line, line2;
     QColor ink, ink2, muted, faint;
     QColor port1, port2, port3, port4;
+    // The color scheme's (see ColorScheme). A primary button is accentHi over
+    // primaryFill, bordered accentLo, on an accentLip lip, labelled onAccent.
+    // accent marks focus, selection and the like; accentInk is text in it;
+    // onAccent is also the text on any other accent fill.
     QColor accent, accentHi, accentLo, accentLip, accentTint, accentInk;
+    QColor primaryFill, onAccent;
+    // A switch that's on: close in shade to the primary button, so the two
+    // read as one family (green dark's ok green, green light's accent; cream's
+    // a step off the button).
+    // switchOff is the track when it's off. The knob is switchKnob when on and
+    // panel when off; switchKnobEdge outlines it where it would fade into a
+    // pale track (transparent for none).
+    QColor switchOn, switchOff, switchKnob, switchKnobEdge;
     QColor live, liveBg, liveTint;
     QColor ok, okTint, warn, warnTint, bad;
     // Presence dots: in a room (cyan-teal, apart from online's green and
     // away's grey) and watching.
     QColor stateRoom, stateWatch, watchTint;
+    // A room waiting for its next match: informational, not a go-ahead.
+    QColor stateWaiting;
     // The grey a port colour fades toward on a seat that's out of the match.
     QColor portDim;
-    QColor secondaryA, secondaryB, secondaryLip;
+    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip;
+    // The app's own windows' buttons (the main window's header, the Replays
+    // window): a darker step than the lobby's secondary, close to a disabled
+    // button's shade, so a row of them reads as one. Same in every scheme.
+    QColor chromeA, chromeB, chromeBorder;
+    // Red for what means stop rather than "the main action" (Shutdown's power
+    // icon), whatever the color scheme.
+    QColor alertInk;
     QColor bandA, bandB;
     QColor cartA, cartB;
     QColor stat, scan;
@@ -56,6 +77,17 @@ enum class ThemeChoice { App, Dark, Light };
 void setThemeChoice(ThemeChoice choice);
 ThemeChoice themeChoice();
 
+// The color of primary buttons, selection and focus, in the lobby and the main
+// window alike: green, or cream (cream on dark, ink on light). Read from the
+// settings on first use; setColorScheme stores it and tells every window,
+// which restyle the way they do for a palette change.
+enum class ColorScheme { Green, Cream };
+void setColorScheme(ColorScheme scheme);
+ColorScheme colorScheme();
+// Changes whenever light or dark or the color scheme does: for widgets that
+// remember what they styled.
+int styleKey(bool dark);
+
 bool isDark();
 const Tokens& tokens();
 // The application's own light or dark: what the lobby follows when its
@@ -64,6 +96,7 @@ const Tokens& tokens();
 bool appIsDark();
 const Tokens& appTokens();
 const Tokens& tokensFor(bool dark);
+const Tokens& tokensFor(bool dark, ColorScheme scheme);
 QColor roleColor(Role role);
 QColor portColor(int slot);
 
@@ -102,7 +135,8 @@ QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixel
 // The lobby's raised button, drawn with a lip the face presses into. lip is 0
 // for a flat button. Returns the face, where the label goes (it moves down
 // with a press), and sets ink to the label's color.
-enum class ButtonKind { Primary, Secondary, Ghost, Danger };
+// Chrome is a secondary button in the app's own windows (chromeA and chromeB).
+enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome };
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
                    QColor* ink);

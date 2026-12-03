@@ -251,7 +251,7 @@ void PlaybackTimeline::paintEvent(QPaintEvent*)
     if (enabled)
     {
         painter.setPen(QPen(accent, 2.0));
-        painter.setBrush(t.dark ? t.ink : t.secondaryA);
+        painter.setBrush(t.dark ? t.ink : t.chromeA);
         painter.drawEllipse(QPointF(x, track.center().y()), kHandleRadius - 0.5, kHandleRadius - 0.5);
         if (hasFocus())
         {

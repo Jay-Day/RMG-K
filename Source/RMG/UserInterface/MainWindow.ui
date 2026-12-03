@@ -486,7 +486,7 @@
   </action>
   <action name="action_Netplay_Replays">
    <property name="icon">
-    <iconset theme="movie-2-line"/>
+    <iconset theme="header-play-circle"/>
    </property>
    <property name="text">
     <string>&amp;Replays</string>
@@ -683,7 +683,7 @@
   </action>
   <action name="action_Rollback_Lobby">
    <property name="icon">
-    <iconset theme="group-line"/>
+    <iconset theme="header-globe"/>
    </property>
    <property name="text">
     <string>Rollback Lobby</string>

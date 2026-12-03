@@ -722,17 +722,17 @@ ChallengeCard::ChallengeCard(QWidget* parent)
     bandLay->setContentsMargins(11, 0, 11, 0);
     bandLay->setSpacing(7);
     m_bandIcon = new IconLabel(QStringLiteral("sword-fill"), Role::Ink, 13, band);
-    m_bandIcon->setColorOverride(Qt::white);
+    m_bandIcon->setColorOverride(LobbyTheme::tokens().onAccent);
     bandLay->addWidget(m_bandIcon);
     m_bandTitle = new QLabel(band);
     m_bandTitle->setFont(LobbyTheme::pixelFont(11, 0.8));
-    m_bandTitle->setStyleSheet(QStringLiteral("color: #ffffff;"));
+    m_bandTitle->setStyleSheet(QString("color: %1;").arg(LobbyTheme::tokens().onAccent.name()));
     centerDisplayCaps(m_bandTitle);
     bandLay->addWidget(m_bandTitle);
     bandLay->addStretch(1);
     m_seconds = new QLabel(band);
     m_seconds->setFont(LobbyTheme::pixelFont(11));
-    m_seconds->setStyleSheet(QStringLiteral("color: #ffffff;"));
+    m_seconds->setStyleSheet(QString("color: %1;").arg(LobbyTheme::tokens().onAccent.name()));
     centerDisplayCaps(m_seconds);
     bandLay->addWidget(m_seconds);
     root->addWidget(band);
@@ -861,6 +861,11 @@ void ChallengeCard::setView(const ChallengeCardView& view)
     setAccessibleName((view.invite ? tr("Room invite from %1") : tr("Challenge from %1")).arg(view.fromName));
     m_bandIcon->setIconName(view.invite ? QStringLiteral("mail-send-line") : QStringLiteral("sword-fill"));
     m_bandTitle->setText((view.invite ? tr("Room invite") : tr("New challenger")).toUpper());
+    // The band is the accent: its ink follows the color scheme.
+    const QColor bandInk = LobbyTheme::tokens().onAccent;
+    m_bandIcon->setColorOverride(bandInk);
+    m_bandTitle->setStyleSheet(QString("color: %1;").arg(bandInk.name()));
+    m_seconds->setStyleSheet(QString("color: %1;").arg(bandInk.name()));
 
     m_fromTile->setPlayer(view.fromName);
     m_fromName->setText(view.fromName);

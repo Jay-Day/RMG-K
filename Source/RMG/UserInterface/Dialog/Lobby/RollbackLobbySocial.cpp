@@ -617,6 +617,20 @@ void RollbackLobbyDialog::showUserMenu()
     addTheme(QStringLiteral("computer-line"), tr("Same as the app"), LobbyTheme::ThemeChoice::App);
     addTheme(QStringLiteral("moon-line"), tr("Dark"), LobbyTheme::ThemeChoice::Dark);
     addTheme(QStringLiteral("sun-line"), tr("Light"), LobbyTheme::ThemeChoice::Light);
+    // The color of the main buttons, the selection and focus, here and in the
+    // main window; each shown by its button color in the theme as it is now.
+    menu.addSeparator();
+    auto* schemes = new QActionGroup(&menu);
+    const auto addScheme = [&](const QString& text, LobbyTheme::ColorScheme scheme) {
+        QAction* item = menu.addSwatchItem(LobbyTheme::tokensFor(LobbyTheme::isDark(), scheme).primaryFill, text,
+                                           LobbyTheme::colorScheme() == scheme, schemes);
+        connect(item, &QAction::toggled, this, [scheme](bool on) {
+            if (on)
+                LobbyTheme::setColorScheme(scheme);
+        });
+    };
+    addScheme(tr("Green"), LobbyTheme::ColorScheme::Green);
+    addScheme(tr("Cream"), LobbyTheme::ColorScheme::Cream);
 
     menu.addHeading(QStringLiteral("layout-column-line"), tr("Layout"), false);
     auto* layouts = new QActionGroup(&menu);

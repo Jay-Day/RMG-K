@@ -11,7 +11,9 @@
 #include <QPalette>
 #include <QPixmapCache>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSvgRenderer>
+#include <QWidget>
 
 #include <QTransform>
 
@@ -35,13 +37,85 @@ namespace
         return c;
     }
 
-    Tokens makeDark()
+    // The color scheme's part of the tokens: the primary button, the accent
+    // for focus and selection, and the text on it. Live, bad, ports, ok and
+    // warn are the same in every scheme.
+    void applyScheme(Tokens& t, ColorScheme scheme)
+    {
+        if (scheme == ColorScheme::Cream)
+        {
+            if (t.dark)
+            {
+                t.accentHi = QColor("#f4efe3");
+                t.primaryFill = QColor("#ddd6c6");
+                t.accent = QColor("#ddd6c6");
+                t.accentLo = QColor("#a9a294");
+                t.accentLip = QColor("#6f6a5e");
+                t.accentTint = rgba(255, 240, 210, 0.09);
+                t.accentInk = QColor("#f4efe3");
+                t.onAccent = QColor("#1d1c1f");
+                // A little lighter than the button's cream, with a knob in
+                // the button's ink: a white one would vanish on it.
+                t.switchOn = QColor("#ebe5d7");
+                t.switchKnob = t.onAccent;
+            }
+            else
+            {
+                t.accentHi = QColor("#3a352c");
+                t.primaryFill = QColor("#231f18");
+                t.accent = QColor("#231f18");
+                t.accentLo = QColor("#15120d");
+                t.accentLip = QColor("#0c0a07");
+                t.accentTint = rgba(35, 31, 24, 0.07);
+                t.accentInk = QColor("#231f18");
+                t.onAccent = QColor("#fbf8f0");
+                // A little lighter than the button's ink. The pale knob gets an
+                // ink edge, and the track a deeper beige when off, so the knob
+                // doesn't fade into it.
+                t.switchOn = QColor("#4b453a");
+                t.switchOff = QColor("#b8ae98");
+                t.switchKnobEdge = rgba(35, 31, 24, 0.45);
+            }
+            return;
+        }
+
+        t.switchOn = t.ok;
+
+        if (t.dark)
+        {
+            // Deep green with a white label.
+            t.accentHi = QColor("#1f8a45");
+            t.primaryFill = QColor("#1a7a3c");
+            t.accent = QColor("#1a7a3c");
+            t.accentLo = QColor("#125c2b");
+            t.accentLip = QColor("#0c411e");
+            t.accentTint = rgba(62, 196, 90, 0.13);
+            t.accentInk = QColor("#5fd47c");
+            t.onAccent = QColor("#ffffff");
+        }
+        else
+        {
+            // As light a green as a pure white label still reads on: 5.0:1 on
+            // the fill, about 4.6:1 at the face's middle, 4.2:1 at its top.
+            // One green for the buttons, focus, selection, checks and
+            // switches; text in it on cream takes a step deeper.
+            t.accentHi = QColor("#1c8e41");
+            t.primaryFill = QColor("#178039");
+            t.accent = QColor("#178039");
+            t.accentLo = QColor("#12692f");
+            t.accentLip = QColor("#0d5224");
+            t.accentTint = rgba(23, 128, 57, 0.11);
+            t.accentInk = QColor("#14763a");
+            t.onAccent = QColor("#ffffff");
+            t.switchOn = t.accent;
+        }
+    }
+
+    Tokens makeDark(ColorScheme scheme)
     {
         Tokens t;
         t.dark = true;
         t.bg = QColor("#131214");
-        t.glowA = rgba(229, 71, 58, 0.07);
-        t.glowB = rgba(246, 194, 45, 0.035);
         t.panel = QColor("#1d1c1f");
         t.panelB = QColor("#19181b");
         t.panel2 = QColor("#252428");
@@ -58,12 +132,6 @@ namespace
         t.port2 = QColor("#4f7ff0");
         t.port3 = QColor("#f2c81e");
         t.port4 = QColor("#3ec45a");
-        t.accent = QColor("#cf3a2d");
-        t.accentHi = QColor("#dc4535");
-        t.accentLo = QColor("#96261c");
-        t.accentLip = QColor("#6e1a12");
-        t.accentTint = rgba(229, 71, 58, 0.14);
-        t.accentInk = QColor("#f4705f");
         t.live = QColor("#ff4136");
         t.liveBg = QColor("#d6281f");
         t.liveTint = rgba(255, 65, 54, 0.15);
@@ -75,26 +143,34 @@ namespace
         t.stateRoom = QColor("#3ec6c8");
         t.stateWatch = QColor("#c08bff");
         t.watchTint = rgba(192, 139, 255, 0.14);
+        t.stateWaiting = QColor("#8eaed8");
         t.portDim = QColor("#a9a294");
-        t.secondaryA = QColor("#322f35");
-        t.secondaryB = QColor("#28262b");
+        t.secondaryA = QColor("#5c5861");
+        t.secondaryB = QColor("#4e4a53");
+        t.secondaryBorder = QColor("#706b76");
         t.secondaryLip = QColor("#0e0d0f");
+        t.chromeA = QColor("#322f35");
+        t.chromeB = QColor("#28262b");
+        t.chromeBorder = QColor("#423f46");
+        t.alertInk = QColor("#f4705f");
+        t.switchOff = t.line2;
+        t.switchKnob = QColor("#ffffff");
+        t.switchKnobEdge = rgba(0, 0, 0, 0);
         t.bandA = QColor("#211f23");
         t.bandB = QColor("#171619");
         t.cartA = QColor("#57545b");
         t.cartB = QColor("#38363b");
         t.stat = rgba(0, 0, 0, 0.24);
         t.scan = rgba(255, 255, 255, 0.03);
+        applyScheme(t, scheme);
         return t;
     }
 
-    Tokens makeLight()
+    Tokens makeLight(ColorScheme scheme)
     {
         Tokens t;
         t.dark = false;
         t.bg = QColor("#ebe6d9");
-        t.glowA = rgba(200, 40, 30, 0.05);
-        t.glowB = rgba(242, 185, 30, 0.06);
         t.panel = QColor("#fbf8f0");
         t.panelB = QColor("#f6f2e7");
         t.panel2 = QColor("#f1ece0");
@@ -111,12 +187,6 @@ namespace
         t.port2 = QColor("#2e62d4");
         t.port3 = QColor("#b98c00");
         t.port4 = QColor("#1e9444");
-        t.accent = QColor("#c8281e");
-        t.accentHi = QColor("#d23226");
-        t.accentLo = QColor("#96180f");
-        t.accentLip = QColor("#7c120b");
-        t.accentTint = rgba(200, 40, 30, 0.09);
-        t.accentInk = QColor("#c8281e");
         t.live = QColor("#d81f2d");
         t.liveBg = QColor("#d81f2d");
         t.liveTint = rgba(216, 31, 45, 0.1);
@@ -128,16 +198,26 @@ namespace
         t.stateRoom = QColor("#0b8f94");
         t.stateWatch = QColor("#7f4fc4");
         t.watchTint = rgba(127, 79, 196, 0.1);
+        t.stateWaiting = QColor("#3e6a9c");
         t.portDim = QColor("#7b7364");
-        t.secondaryA = QColor("#fffdf7");
-        t.secondaryB = QColor("#efeadc");
+        t.secondaryA = QColor("#e4ddcb");
+        t.secondaryB = QColor("#d3cbb6");
+        t.secondaryBorder = QColor("#a79d86");
         t.secondaryLip = QColor("#c7beaa");
+        t.chromeA = QColor("#fffdf7");
+        t.chromeB = QColor("#efeadc");
+        t.chromeBorder = QColor("#c7beaa");
+        t.alertInk = QColor("#c8281e");
+        t.switchOff = t.line2;
+        t.switchKnob = QColor("#ffffff");
+        t.switchKnobEdge = rgba(0, 0, 0, 0);
         t.bandA = QColor("#f9f5eb");
         t.bandB = QColor("#eee9dc");
         t.cartA = QColor("#cfcabe");
         t.cartB = QColor("#aaa597");
         t.stat = rgba(90, 60, 20, 0.06);
         t.scan = rgba(70, 50, 20, 0.035);
+        applyScheme(t, scheme);
         return t;
     }
 
@@ -182,6 +262,18 @@ namespace
 namespace
 {
     ThemeChoice s_themeChoice = ThemeChoice::App;
+
+    // Stored where the lobby keeps its theme choice.
+    const char* const kColorSchemeSetting = "RollbackLobby/ColorScheme";
+
+    ColorScheme& currentScheme()
+    {
+        static ColorScheme scheme = []() {
+            const QString stored = QSettings("RMG-K", "n02").value(kColorSchemeSetting).toString();
+            return stored == QLatin1String("cream") ? ColorScheme::Cream : ColorScheme::Green;
+        }();
+        return scheme;
+    }
 } // namespace
 
 void setThemeChoice(ThemeChoice choice)
@@ -192,6 +284,37 @@ void setThemeChoice(ThemeChoice choice)
 ThemeChoice themeChoice()
 {
     return s_themeChoice;
+}
+
+void setColorScheme(ColorScheme scheme)
+{
+    if (currentScheme() == scheme)
+        return;
+    currentScheme() = scheme;
+    QSettings("RMG-K", "n02").setValue(kColorSchemeSetting,
+        scheme == ColorScheme::Cream ? QStringLiteral("cream") : QStringLiteral("green"));
+
+    // Every window restyles as it does when the palette changes (the ones that
+    // remember what they styled compare styleKey), then repaints. A sent
+    // PaletteChange reaches changeEvent(); a sent ApplicationPaletteChange
+    // never does (QWidget::event only resolves the palette for it), which left
+    // every stylesheet in the old scheme.
+    for (QWidget* window : QApplication::topLevelWidgets())
+    {
+        QEvent changed(QEvent::PaletteChange);
+        QCoreApplication::sendEvent(window, &changed);
+        window->update();
+    }
+}
+
+ColorScheme colorScheme()
+{
+    return currentScheme();
+}
+
+int styleKey(bool dark)
+{
+    return (dark ? 1 : 0) | (static_cast<int>(colorScheme()) << 1);
 }
 
 bool isDark()
@@ -210,11 +333,20 @@ bool appIsDark()
     return QApplication::palette().window().color().value() < 128;
 }
 
+const Tokens& tokensFor(bool dark, ColorScheme scheme)
+{
+    static const Tokens greenDark = makeDark(ColorScheme::Green);
+    static const Tokens greenLight = makeLight(ColorScheme::Green);
+    static const Tokens creamDark = makeDark(ColorScheme::Cream);
+    static const Tokens creamLight = makeLight(ColorScheme::Cream);
+    if (scheme == ColorScheme::Cream)
+        return dark ? creamDark : creamLight;
+    return dark ? greenDark : greenLight;
+}
+
 const Tokens& tokensFor(bool dark)
 {
-    static const Tokens darkTokens = makeDark();
-    static const Tokens lightTokens = makeLight();
-    return dark ? darkTokens : lightTokens;
+    return tokensFor(dark, colorScheme());
 }
 
 const Tokens& tokens()
@@ -405,16 +537,24 @@ QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, Butt
         {
             case ButtonKind::Primary:
                 top = hover ? t.accentHi.lighter(108) : t.accentHi;
-                bottom = hover ? t.accent.lighter(108) : t.accent;
+                bottom = hover ? t.primaryFill.lighter(108) : t.primaryFill;
                 border = t.accentLo;
                 lipColor = t.accentLip;
-                text = Qt::white;
+                text = t.onAccent;
                 highlight = true;
                 break;
             case ButtonKind::Secondary:
                 top = hover ? t.secondaryA.lighter(t.dark ? 118 : 102) : t.secondaryA;
                 bottom = hover ? t.secondaryB.lighter(t.dark ? 118 : 102) : t.secondaryB;
-                border = t.line2;
+                border = t.secondaryBorder;
+                lipColor = t.secondaryLip;
+                text = t.ink;
+                highlight = true;
+                break;
+            case ButtonKind::Chrome:
+                top = hover ? t.chromeA.lighter(t.dark ? 118 : 102) : t.chromeA;
+                bottom = hover ? t.chromeB.lighter(t.dark ? 118 : 102) : t.chromeB;
+                border = t.chromeBorder;
                 lipColor = t.secondaryLip;
                 text = t.ink;
                 highlight = true;
@@ -641,7 +781,7 @@ QString styleSheet()
 
         QLineEdit {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 8px;
-            padding: 5px 9px; selection-background-color: @accent; selection-color: #ffffff;
+            padding: 5px 9px; selection-background-color: @accent; selection-color: @onAccent;
         }
         QLineEdit:focus { border-color: @accent; }
         QLineEdit:disabled { color: @faint; }
@@ -650,7 +790,7 @@ QString styleSheet()
         QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
 
         QTextEdit { background: transparent; border: none; color: @ink2;
-            selection-background-color: @accent; selection-color: #ffffff; }
+            selection-background-color: @accent; selection-color: @onAccent; }
 
         QFrame#SelfPlayerRow { background: @tint; border: 1px solid @line; border-radius: 7px; }
         QTreeWidget#PlayersTree { background: transparent; border: none; outline: 0; }
@@ -784,7 +924,7 @@ QString styleSheet()
 
         QMessageBox QPushButton, QInputDialog QPushButton {
             min-height: 24px; min-width: 64px; padding: 2px 12px; border-radius: 7px;
-            border: 1px solid @line2; background-color: @secondaryB; color: @ink;
+            border: 1px solid @secondaryBorder; background-color: @secondaryB; color: @ink;
         }
         QMessageBox QPushButton:hover, QInputDialog QPushButton:hover { background-color: @raise; }
         QMessageBox QPushButton:default, QInputDialog QPushButton:default { border-color: @accent; }
@@ -792,6 +932,7 @@ QString styleSheet()
 
     const std::pair<const char*, QColor> colors[] = {
         // Longest names first, so @panel2 isn't half-replaced by @panel.
+        {"@secondaryBorder", t.secondaryBorder}, {"@onAccent", t.onAccent},
         {"@secondaryB", t.secondaryB}, {"@accentTint", t.accentTint}, {"@liveBg", t.liveBg},
         {"@panel2", t.panel2}, {"@accent", t.accent}, {"@panel", t.panel}, {"@raise", t.raise},
         {"@line2", t.line2}, {"@line", t.line}, {"@well", t.well}, {"@tint", t.tint},

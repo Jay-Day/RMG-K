@@ -80,12 +80,13 @@ namespace
     // A room's or match's game settings, on a tag beside it: they decide what
     // can be played, so they show before anyone joins or watches. The preset's
     // name, the one option's, or "Custom (n)"; the tip names every option.
+    // In the color scheme's color: it describes the room, it isn't a warning.
     void applyGameOptionsTag(StatusTag* tag, const QString& text, const QString& tip)
     {
         tag->setVisible(!text.isEmpty());
         if (text.isEmpty())
             return;
-        tag->setTag(StatusTag::Kind::Amber, text);
+        tag->setTag(StatusTag::Kind::Accent, text);
         tag->setToolTip(tip);
     }
 } // namespace
@@ -247,6 +248,91 @@ private:
     QLabel* m_gaps[3] = {};
     ElidedLabel* m_fallback = nullptr;
     int m_lineHeight = 16;
+};
+
+// Tags and short words on one line that never sets its row's width. Short of
+// room for all of them, it keeps the most important ones that fit and hides
+// the rest whole, so no tag is cut and the row's buttons always show.
+class FittingLine : public QWidget
+{
+public:
+    explicit FittingLine(QWidget* parent)
+        : QWidget(parent)
+    {
+        m_layout = new QHBoxLayout(this);
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(6);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+
+    QHBoxLayout* lineLayout() const { return m_layout; }
+
+    // Who stays when there isn't room for everyone, most important first. A
+    // label that elides can be named twice: first for its minimum, then for
+    // the width setReadable() gives it, before whatever is ranked below.
+    void setRanking(const QList<QWidget*>& ranking) { m_ranking = ranking; }
+
+    // Whether an item has anything to show; fit() decides if there's room.
+    void setWanted(QWidget* item, bool wanted)
+    {
+        m_wanted.removeAll(item);
+        if (wanted)
+            m_wanted.append(item);
+    }
+
+    void setReadable(QWidget* item, int width) { m_readable.insert(item, width); }
+
+    // Shows what fits: on every resize, and again after an item's text changes.
+    void fit()
+    {
+        int room = width();
+        QHash<QWidget*, int> shown; // and the room each has taken
+        QList<QWidget*> seen;
+        for (QWidget* item : m_ranking)
+        {
+            const bool again = seen.contains(item);
+            seen.append(item);
+            if (!m_wanted.contains(item) || (again && !shown.contains(item)))
+                continue;
+            if (again)
+            {
+                // As much more of its text as there's room for, up to readable.
+                const int more = std::min(item->sizeHint().width(), m_readable.value(item)) - shown.value(item);
+                room -= std::clamp(more, 0, std::max(room, 0));
+                continue;
+            }
+            // As narrow as the layout would make it: a label that elides
+            // needs only its minimum.
+            const bool shrinks = int(item->sizePolicy().horizontalPolicy()) & QSizePolicy::ShrinkFlag;
+            const int least = std::max(item->minimumWidth(), shrinks ? item->minimumSizeHint().width()
+                                                                     : item->sizeHint().width());
+            const int need = least + (shown.isEmpty() ? 0 : m_layout->spacing());
+            if (need <= room)
+            {
+                room -= need;
+                shown.insert(item, least);
+            }
+        }
+        for (QWidget* item : m_ranking)
+        {
+            const bool show = shown.contains(item);
+            if (item->isHidden() == show)
+                item->setVisible(show);
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        fit();
+    }
+
+private:
+    QHBoxLayout* m_layout = nullptr;
+    QList<QWidget*> m_ranking;
+    QList<QWidget*> m_wanted;
+    QHash<QWidget*, int> m_readable;
 };
 
 // What a row and the featured match share: the watch button, fading out a
@@ -500,19 +586,21 @@ public:
         text->setSpacing(1);
         m_players = new PlayersLine(this);
         text->addWidget(m_players);
-        auto* sub = new QHBoxLayout;
-        sub->setSpacing(6);
-        m_watchingTag = new StatusTag(StatusTag::Kind::Purple, this);
+        // Only as wide as the buttons leave it: in a narrow list what's on it
+        // gives way, rather than the row growing past the panel's edge.
+        m_sub = new FittingLine(this);
+        QHBoxLayout* sub = m_sub->lineLayout();
+        m_watchingTag = new StatusTag(StatusTag::Kind::Purple, m_sub);
         m_watchingTag->setTag(StatusTag::Kind::Purple, tr("Watching"));
-        m_game = new ElidedLabel(Role::Muted, this);
+        m_game = new ElidedLabel(Role::Muted, m_sub);
         m_game->setFont(LobbyTheme::uiFont(11));
-        m_noReplayTag = new StatusTag(StatusTag::Kind::Neutral, this);
+        m_noReplayTag = new StatusTag(StatusTag::Kind::Neutral, m_sub);
         m_noReplayTag->setTag(StatusTag::Kind::Neutral, tr("No replay"));
-        m_seats = new ElidedLabel(Role::Ok, this);
+        m_seats = new ElidedLabel(Role::Ok, m_sub);
         m_seats->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
         // With a game options tag on the line too, the game's name gives way first.
         m_seats->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, this);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_sub);
         m_gameOptionsTag->setVisible(false);
         sub->addWidget(m_watchingTag);
         sub->addWidget(m_game);
@@ -520,7 +608,14 @@ public:
         sub->addWidget(m_noReplayTag);
         sub->addWidget(m_seats);
         sub->addStretch(1);
-        text->addLayout(sub);
+        // Short of room, the state tags stay, then the open seats (what Join
+        // is for), then the game's settings; the game's name goes first, as
+        // the badge still says which.
+        m_sub->setRanking({ m_watchingTag, m_noReplayTag, m_seats, m_gameOptionsTag, m_game });
+        m_sub->setWanted(m_game, true);
+        // As tall with nothing left on it as with the game's name.
+        m_sub->setMinimumHeight(m_game->sizeHint().height());
+        text->addWidget(m_sub);
         line->addLayout(text, 1);
 
         // How long, over how many watching, like the two lines beside the badge.
@@ -714,11 +809,13 @@ public:
         m_game->setToolTip(view.game);
 
         const bool joinable = canJoin();
-        m_watchingTag->setVisible(view.watching);
         applyGameOptionsTag(m_gameOptionsTag, view.gameOptions, view.gameOptionsTip);
-        m_noReplayTag->setVisible(view.matchId == 0 && joinable);
-        m_seats->setVisible(view.openSeats > 0);
         m_seats->setText(view.openSeats == 1 ? tr("1 seat open") : tr("%1 seats open").arg(view.openSeats));
+        m_sub->setWanted(m_watchingTag, view.watching);
+        m_sub->setWanted(m_gameOptionsTag, !view.gameOptions.isEmpty());
+        m_sub->setWanted(m_noReplayTag, view.matchId == 0 && joinable);
+        m_sub->setWanted(m_seats, view.openSeats > 0);
+        m_sub->fit();
 
         m_streaming = view.matchId != 0;
         m_viewerIcon->setVisible(m_streaming);
@@ -938,6 +1035,7 @@ private:
     bool m_streaming = false;
     GameBadge* m_badge = nullptr;
     PlayersLine* m_players = nullptr;
+    FittingLine* m_sub = nullptr;
     StatusTag* m_watchingTag = nullptr;
     ElidedLabel* m_game = nullptr;
     StatusTag* m_gameOptionsTag = nullptr;
@@ -992,13 +1090,15 @@ public:
         middle->setSpacing(5);
         auto* top = new QHBoxLayout;
         top->setSpacing(6);
-        m_markIcon = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Warn, 12, this);
-        m_mark = new ElidedLabel(Role::Warn, this);
+        // Most watched is in the color scheme's color; Watching keeps the
+        // watching purple, as it's where you are.
+        m_markIcon = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Accent, 12, this);
+        m_mark = new ElidedLabel(Role::Accent, this);
         m_mark->setFont(LobbyTheme::pixelFont(10, 1.0));
         m_game = new ElidedLabel(Role::Muted, this);
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, this);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, this);
         m_gameOptionsTag->setVisible(false);
         top->addWidget(m_markIcon);
         top->addWidget(m_mark);
@@ -1048,8 +1148,8 @@ public:
         m_badge->setGame(view.game, view.coverPath);
         m_badge->setToolTip(view.game);
         m_markIcon->setIconName(view.watching ? QStringLiteral("eye-line") : QStringLiteral("vip-crown-fill"));
-        m_markIcon->setRole(view.watching ? Role::Watch : Role::Warn);
-        m_mark->setRole(view.watching ? Role::Watch : Role::Warn);
+        m_markIcon->setRole(view.watching ? Role::Watch : Role::Accent);
+        m_mark->setRole(view.watching ? Role::Watch : Role::Accent);
         m_mark->setText((view.watching ? tr("Watching") : tr("Most watched")).toUpper());
         m_game->setText(view.roomName.isEmpty() || view.roomName == view.game
             ? view.game : view.game + QStringLiteral(" · ") + view.roomName);
@@ -1494,32 +1594,48 @@ public:
         grid->setHorizontalSpacing(8);
         grid->setVerticalSpacing(1);
 
-        auto* nameRow = new QHBoxLayout;
+        // Only as wide as Join leaves it: in a narrow list the markers give
+        // way, rather than the row growing past the panel's edge.
+        m_nameLine = new FittingLine(this);
+        QHBoxLayout* nameRow = m_nameLine->lineLayout();
         nameRow->setSpacing(5);
-        m_lock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, this);
-        m_inGame = new StatusTag(StatusTag::Kind::Red, this);
+        m_lock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_nameLine);
+        m_inGame = new StatusTag(StatusTag::Kind::Red, m_nameLine);
         m_inGame->setTag(StatusTag::Kind::Red, tr("In game"));
-        m_name = new ElidedLabel(Role::Ink, this);
+        m_name = new ElidedLabel(Role::Ink, m_nameLine);
         m_name->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
         m_name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         // The room's join limits, when it has any.
-        m_wired = new IconLabel(QStringLiteral("router-line"), Role::Muted, 13, this);
+        m_wired = new IconLabel(QStringLiteral("router-line"), Role::Muted, 13, m_nameLine);
         m_wired->setToolTip(tr("Wired only: players on Wi-Fi can't join."));
-        m_pingLimitBars = new QLabel(this);
-        m_pingLimit = new QLabel(this);
+        // The ping limit's icon and number come and go together.
+        m_pingLimitBox = new QWidget(m_nameLine);
+        auto* pingLimit = new QHBoxLayout(m_pingLimitBox);
+        pingLimit->setContentsMargins(2, 0, 0, 0);
+        pingLimit->setSpacing(5);
+        m_pingLimitBars = new QLabel(m_pingLimitBox);
+        m_pingLimit = new QLabel(m_pingLimitBox);
         m_pingLimit->setFont(LobbyTheme::uiFont(11));
         m_pingLimit->setProperty("role", "muted");
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Amber, this);
+        pingLimit->addWidget(m_pingLimitBars);
+        pingLimit->addWidget(m_pingLimit);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
         m_gameOptionsTag->setVisible(false);
         nameRow->addWidget(m_lock);
         nameRow->addWidget(m_inGame);
         nameRow->addWidget(m_name, 1);
         nameRow->addWidget(m_gameOptionsTag);
         nameRow->addWidget(m_wired);
-        nameRow->addSpacing(2);
-        nameRow->addWidget(m_pingLimitBars);
-        nameRow->addWidget(m_pingLimit);
-        grid->addLayout(nameRow, 0, 0);
+        nameRow->addWidget(m_pingLimitBox);
+        // Short of room, the room's name always stays, then In game and the
+        // lock, then a few words more of the name, then the limits (Join says
+        // so when one turns you away); the game's settings go first.
+        m_nameLine->setRanking({ m_name, m_inGame, m_lock, m_name, m_wired, m_pingLimitBox, m_gameOptionsTag });
+        m_nameLine->setReadable(m_name, kNameReadable);
+        m_nameLine->setWanted(m_name, true);
+        // Never shorter than the name, whatever gives way.
+        m_nameLine->setMinimumHeight(m_name->sizeHint().height());
+        grid->addWidget(m_nameLine, 0, 0);
 
         m_game = new ElidedLabel(Role::Muted, this);
         m_game->setFont(LobbyTheme::uiFont(11));
@@ -1648,14 +1764,9 @@ public:
     void apply(const RoomRowView& view)
     {
         m_view = view;
-        m_lock->setVisible(view.hasPassword);
-        m_inGame->setVisible(view.inGame);
         m_name->setText(view.name);
         m_name->setToolTip(view.name);
         applyGameOptionsTag(m_gameOptionsTag, view.gameOptions, view.gameOptionsTip);
-        m_wired->setVisible(view.wiredOnly);
-        m_pingLimitBars->setVisible(view.maxPing > 0);
-        m_pingLimit->setVisible(view.maxPing > 0);
         if (view.maxPing > 0)
         {
             m_pingLimitBars->setPixmap(LobbyTheme::pingLimitIcon(view.maxPing, QColor(), devicePixelRatioF()));
@@ -1664,6 +1775,12 @@ public:
             m_pingLimitBars->setToolTip(tip);
             m_pingLimit->setToolTip(tip);
         }
+        m_nameLine->setWanted(m_lock, view.hasPassword);
+        m_nameLine->setWanted(m_inGame, view.inGame);
+        m_nameLine->setWanted(m_gameOptionsTag, !view.gameOptions.isEmpty());
+        m_nameLine->setWanted(m_wired, view.wiredOnly);
+        m_nameLine->setWanted(m_pingLimitBox, view.maxPing > 0);
+        m_nameLine->fit();
         m_game->setText(view.game);
         m_game->setToolTip(view.game);
         m_flag->setCountry(view.hostCountry);
@@ -1758,9 +1875,11 @@ public:
         else
         {
             m_join->setText(tr("Join"));
-            m_join->setToolTip(view.inGame
-                ? tr("Match in progress. Join, and the host can add you to the game.")
-                : QString());
+            m_join->setToolTip(!view.inGame ? QString()
+                : view.otherBuild
+                ? tr("Match in progress on a different RMG-K version from yours, so the host can't add you to it. "
+                     "Join to play in the next match.")
+                : tr("Match in progress. Join, and the host can add you to the game."));
         }
         m_hoverJoin->setText(m_join->text());
         m_hoverJoin->setToolTip(m_join->toolTip());
@@ -1872,6 +1991,7 @@ protected:
 private:
     static constexpr int kFullHeight = 68;
     static constexpr int kCompactHeight = 32;
+    static constexpr int kNameReadable = 64; // about eight letters of a room's name
 
     void refreshSelection()
     {
@@ -1938,11 +2058,13 @@ private:
     QLabel* m_compactPing = nullptr;
     IconButton* m_more = nullptr;
     IconButton* m_less = nullptr;
+    FittingLine* m_nameLine = nullptr;
     IconLabel* m_lock = nullptr;
     StatusTag* m_inGame = nullptr;
     ElidedLabel* m_name = nullptr;
     StatusTag* m_gameOptionsTag = nullptr;
     IconLabel* m_wired = nullptr;
+    QWidget* m_pingLimitBox = nullptr;
     QLabel* m_pingLimitBars = nullptr;
     QLabel* m_pingLimit = nullptr;
     ElidedLabel* m_game = nullptr;

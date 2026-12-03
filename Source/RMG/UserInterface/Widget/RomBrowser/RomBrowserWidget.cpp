@@ -120,6 +120,8 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->listViewWidget->setSelectionBehavior(QTableView::SelectRows);
     this->listViewWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     this->listViewWidget->setVerticalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
+    // Per column, the bar jumps a whole column at a time.
+    this->listViewWidget->setHorizontalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
     this->listViewWidget->verticalHeader()->hide();
     this->listViewWidget->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     this->listViewWidget->verticalHeader()->setDefaultSectionSize(RomListDelegate::RowHeight);
@@ -521,12 +523,13 @@ void RomBrowserWidget::applyStyleSheet(void)
         return;
     }
 
-    const int dark = UserInterface::Dialog::LobbyTheme::appIsDark() ? 1 : 0;
-    if (dark == this->styledDark)
+    // light or dark, and the color scheme
+    const int key = UserInterface::Dialog::LobbyTheme::styleKey(UserInterface::Dialog::LobbyTheme::appIsDark());
+    if (key == this->styledDark)
     {
         return;
     }
-    this->styledDark = dark;
+    this->styledDark = key;
 
     const QString styleSheet = RomBrowserStyleSheet();
     this->listViewWidget->setStyleSheet(styleSheet);

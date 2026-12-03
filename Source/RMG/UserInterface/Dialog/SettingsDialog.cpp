@@ -775,11 +775,13 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     QColor line = palette().color(QPalette::Mid), accent = palette().color(QPalette::Highlight);
     QColor tint = palette().color(QPalette::AlternateBase), well = panel;
     QColor shortcutSurface = bg, stepperPressed = bg;
+    QColor onAccent = QColor(Qt::white), primary = accent;
     QString style;
 #ifdef NETPLAY
     const auto& t = LobbyTheme::tokens();
     bg = t.bg; panel = t.panel; ink = t.ink; muted = t.muted;
     line = t.line2; accent = t.accent; tint = t.accentTint; well = t.well;
+    onAccent = t.onAccent; primary = t.primaryFill;
     shortcutSurface = t.panelB;
     stepperPressed = t.raise;
     style = LobbyTheme::styleSheet();
@@ -814,11 +816,11 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
             left: 12px; padding: 3px 6px; spacing: 8px; color: @ink;
         }
         QGroupBox::indicator { width: 18px; height: 18px; border: 1px solid @line; border-radius: 4px; background: @well; }
-        QGroupBox::indicator:checked { background: @accent; border-color: @accent; image: url(:/icons/white/svg/check-line.svg); }
+        QGroupBox::indicator:checked { background: @accent; border-color: @accent; image: url(@checkIcon); }
         QGroupBox::indicator:hover { border-color: @accent; }
         QCheckBox { color: @ink; spacing: 8px; padding: 4px 0; }
         QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @line; border-radius: 4px; background: @well; }
-        QCheckBox::indicator:checked { background: @accent; border-color: @accent; image: url(:/icons/white/svg/check-line.svg); }
+        QCheckBox::indicator:checked { background: @accent; border-color: @accent; image: url(@checkIcon); }
         QCheckBox::indicator:hover { border-color: @accent; }
         QCheckBox::indicator:disabled { background: @bg; border-color: @line; }
         QCheckBox:disabled, QLabel:disabled, QGroupBox:disabled { color: @muted; }
@@ -851,7 +853,7 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         QPushButton[settingsConfigButton="true"] { background: @panel; }
         QPushButton[settingsConfigButton="true"]:hover:enabled,
         QPushButton[settingsConfigButton="true"]:pressed { background: @tint; }
-        QPushButton#SaveSettings { background: @accent; color: white; border-color: @accent; font-weight: 600; padding: 7px 22px; }
+        QPushButton#SaveSettings { background: @primary; color: @onAccent; border-color: @primary; font-weight: 600; padding: 7px 22px; }
         QPushButton#SaveSettings:focus, QPushButton#SaveSettings:hover { border-color: @ink; }
         QTabWidget#keybindingsMenuTabWidget::pane {
             top: -1px; border: none; border-radius: 9px;
@@ -876,7 +878,12 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         QTabBar#SettingsShortcutTabs QToolButton:disabled { color: @muted; }
         QPushButton[shortcutBinding="true"] { background: @well; font-weight: 600; }
     )");
+    // the check on an accent box, dark where the scheme's text on the accent is
+    style.replace(QStringLiteral("@checkIcon"), onAccent.lightness() < 128
+        ? QStringLiteral(":/icons/black/svg/check-line.svg")
+        : QStringLiteral(":/icons/white/svg/check-line.svg"));
     const std::pair<const char*, QColor> colors[] = {
+        {"@onAccent", onAccent}, {"@primary", primary},
         {"@bg", bg}, {"@panel", panel}, {"@ink", ink}, {"@muted", muted},
         {"@line", line}, {"@accent", accent}, {"@tint", tint}, {"@well", well},
         {"@shortcutSurface", shortcutSurface}, {"@stepperPressed", stepperPressed}

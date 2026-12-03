@@ -56,6 +56,7 @@
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/Version.hpp>
 #include <RMG-Core/rmgk_gekko.hpp> // request_disconnect_player (instant peer drop)
 
 #include "n02_client.h" // setRecordingStreamSink (broadcast tee)
@@ -381,7 +382,9 @@ namespace
     QString stateHex(const QString& state, bool /*dark*/)
     {
         const Tokens& t = LobbyTheme::tokens();
-        if (state == "idle" || state == "waiting")          return t.ok.name();
+        if (state == "idle")                                return t.ok.name();
+        // A room between matches: news, not a go-ahead.
+        if (state == "waiting")                             return t.stateWaiting.name();
         if (state == "hosting" || state == "in_room")       return t.stateRoom.name();
         if (state == "searching" || state == "starting" ||
             state == "connecting")                          return t.warn.name();
@@ -488,7 +491,7 @@ namespace
                     painter->setBrush(hot ? t.accent : t.tint);
                     painter->drawRoundedRect(QRectF(button), 5, 5);
                     painter->drawPixmap(button.center().x() - 6, button.center().y() - 6,
-                                        LobbyTheme::icon(icon, hot ? QColor(Qt::white) : enabled ? t.ink2 : t.faint, 13, dpr));
+                                        LobbyTheme::icon(icon, hot ? t.onAccent : enabled ? t.ink2 : t.faint, 13, dpr));
                 };
                 paintButton(challengeRect(r), QStringLiteral("sword-fill"), !index.data(kNoChallengesRole).toBool());
                 paintButton(messageRect(r), QStringLiteral("mail-line"), !index.data(kNoMessagesRole).toBool());
@@ -848,6 +851,41 @@ namespace
         label->setProperty("role", "muted");
         return label;
     }
+
+    // An icon in the header, in the challenges button's box and at its size.
+    class HeaderIconButton : public QPushButton
+    {
+      public:
+        HeaderIconButton(const QString& icon, QWidget* parent)
+            : QPushButton(parent), m_icon(icon)
+        {
+            setAutoDefault(false);
+            setCursor(Qt::PointingHandCursor);
+            setFocusPolicy(Qt::NoFocus);
+            setAttribute(Qt::WA_Hover);
+            setFixedSize(36, 36);
+        }
+
+      protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            const Tokens& t = LobbyTheme::tokens();
+            const bool hover = isEnabled() && underMouse();
+            if (!isEnabled())
+                painter.setOpacity(0.45);
+            painter.setPen(QPen(t.line2, 1.0));
+            painter.setBrush(hover || isDown() ? t.raise : t.tint);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+            constexpr int side = 18;
+            painter.drawPixmap(QPointF((width() - side) / 2.0, (height() - side) / 2.0),
+                               LobbyTheme::icon(m_icon, hover ? t.ink : t.ink2, side, devicePixelRatioF()));
+        }
+
+      private:
+        QString m_icon;
+    };
 } // namespace
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1178,10 +1216,9 @@ QWidget* RollbackLobbyDialog::buildMarquee()
 
     // Someone else playing on this PC goes in beside your own name here, which
     // keeps the players panel's width for the names (refreshLocalRoster).
-    m_rosterAdd = new LobbyButton(tr("Add local player"), LobbyButton::Kind::Ghost, m_marquee);
+    m_rosterAdd = new HeaderIconButton(QStringLiteral("user-add-line"), m_marquee);
     m_rosterAdd->setObjectName("AddLocalPlayerBtn");
-    m_rosterAdd->setButtonSize(LobbyButton::Size::Small);
-    m_rosterAdd->setIconName(QStringLiteral("user-add-line"));
+    m_rosterAdd->setAccessibleName(tr("Add local player"));
     m_rosterAdd->setVisible(false);
     connect(m_rosterAdd, &QPushButton::clicked, this, &RollbackLobbyDialog::openRosterEditor);
     corner->addWidget(m_rosterAdd, 0, Qt::AlignVCenter);
@@ -1319,7 +1356,8 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
             });
     idleLay->addWidget(picker, 1);
 
-    m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Primary, idle);
+    // Creating a room is the main way in; Quick Match is the shortcut beside it.
+    m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Secondary, idle);
     m_quickMatchBtn->setObjectName("QuickMatchBtn");
     m_quickMatchBtn->setEnabled(false);
     m_quickMatchBtn->setButtonSize(LobbyButton::Size::Large);
@@ -1329,7 +1367,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
         tr("Auto-match with another player searching for the selected game.\n"
            "Uses Auto frame delay unless remembering your last choice is enabled.\n"
            "Your frame delay can be changed during the warmup. Prediction defaults to 7 frames."));
-    m_createRoomBtn = new LobbyButton(tr("Create Room"), LobbyButton::Kind::Secondary, idle);
+    m_createRoomBtn = new LobbyButton(tr("Create Room"), LobbyButton::Kind::Primary, idle);
     m_createRoomBtn->setObjectName("CreateRoomBtn");
     m_createRoomBtn->setButtonSize(LobbyButton::Size::Large);
     m_createRoomBtn->setPixelLabel(true);
@@ -1509,7 +1547,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     bannerWords->setAlignment(Qt::AlignVCenter);
     auto* bannerHead = new QHBoxLayout;
     bannerHead->setSpacing(10);
-    m_matchTitle = new ElidedLabel(Role::Live, m_matchBanner);
+    m_matchTitle = new ElidedLabel(Role::Accent, m_matchBanner);
     m_matchTitle->setObjectName("MatchBannerTitle");
     m_matchTitle->setFont(LobbyTheme::pixelFont(14, 0.4));
     bannerHead->addWidget(m_matchTitle);
@@ -2690,7 +2728,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
 
 void RollbackLobbyDialog::applyStylesheet()
 {
-    m_appliedDarkTheme = isDarkTheme();
+    m_appliedStyleKey = LobbyTheme::styleKey(isDarkTheme());
     setStyleSheet(LobbyTheme::styleSheet());
     refreshChatTabIcons();
 }
@@ -2698,9 +2736,14 @@ void RollbackLobbyDialog::applyStylesheet()
 void RollbackLobbyDialog::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    // The theme can change in Settings while this dialog is alive. Painted
-    // widgets pick the new colours up on their next paint.
-    if (event->type() == QEvent::ApplicationPaletteChange && m_appliedDarkTheme != isDarkTheme())
+    // The theme can change in Settings while this dialog is alive, and the color
+    // scheme in its own menu (LobbyTheme::setColorScheme sends PaletteChange).
+    // Painted widgets pick the new colours up on their next paint. Only
+    // PaletteChange reaches here: ApplicationPaletteChange stops in
+    // QWidget::event. Our own setStyleSheet sends one too; the key stops that,
+    // and nothing restyles before the first stylesheet (the UI is still being built).
+    if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange) &&
+        m_appliedStyleKey >= 0 && m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
         refreshTheme();
 }
 
@@ -2723,6 +2766,11 @@ void RollbackLobbyDialog::refreshTheme()
     // The role line under the name is coloured as it's set.
     updateUserChip();
     onRoomListChanged();
+    // Icon buttons lit in the accent were given its color as they lit: chat
+    // split on, players filtered (room settings light in updateJoinLimitControls).
+    if (m_chatSplitButton)
+        m_chatSplitButton->setIconColorOverride(m_chatSplitOn ? LobbyTheme::tokens().accentInk : QColor());
+    refreshPlayerGroups();
     update();
 }
 
@@ -2733,7 +2781,7 @@ void RollbackLobbyDialog::setLobbyTheme(LobbyTheme::ThemeChoice choice)
         choice == LobbyTheme::ThemeChoice::Dark    ? QStringLiteral("dark")
         : choice == LobbyTheme::ThemeChoice::Light ? QStringLiteral("light")
                                                    : QStringLiteral("app"));
-    if (m_appliedDarkTheme != isDarkTheme())
+    if (m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
         refreshTheme();
 }
 
@@ -3404,13 +3452,28 @@ void RollbackLobbyDialog::onConnectError(const QString& msg)
 
 void RollbackLobbyDialog::updateStatusIndicator(LobbyClient::ConnectionState s)
 {
-    const QString sc = statusColor(s);
+    QString word = humanState(s);
+    QString sc = statusColor(s);
+    // Online, it's what everyone else sees by your name in their players
+    // list: the same word and the same color as your dot there.
+    if (s == LobbyClient::ConnectionState::Connected && m_client)
+    {
+        const auto self = m_client->users().constFind(m_client->selfUserId());
+        if (self != m_client->users().constEnd() && !self->state.isEmpty())
+        {
+            word = stateGlyph(self->state);
+            sc = stateHex(self->state, isDarkTheme());
+        }
+    }
     if (m_statusLed)
         m_statusLed->setColor(QColor(sc));
     if (m_statusText)
     {
-        m_statusText->setText(humanState(s).toUpper());
-        m_statusText->setStyleSheet(QString("color: %1;").arg(sc));
+        m_statusText->setText(word.toUpper());
+        // This runs whenever your own row does; a stylesheet isn't free.
+        const QString style = QString("color: %1;").arg(sc);
+        if (m_statusText->styleSheet() != style)
+            m_statusText->setStyleSheet(style);
     }
 }
 
@@ -3500,11 +3563,12 @@ void RollbackLobbyDialog::refreshPlayBar()
             if (room->maxPlayers > 0)
                 seats = tr(" · %1 of %2 seats").arg(room->players).arg(room->maxPlayers);
         }
-        setTicket(tr("You're in a room"), t.ok, name, seats);
+        // In the color scheme's color, like the match banner in the room.
+        setTicket(tr("You're in a room"), t.accentInk, name, seats);
         setValues(QString(), QString(), QString(), QString());
         m_ticketSpinner->setVisible(false);
         m_ticketBadge->setVisible(true);
-        m_ticketBadge->setIconAndColors(QStringLiteral("home-4-line"), t.ok, t.okTint);
+        m_ticketBadge->setIconAndColors(QStringLiteral("home-4-line"), t.accentInk, t.accentTint);
         m_ticketAction->setText(tr("Return to room"));
         m_ticketAction->setKind(LobbyButton::Kind::Primary);
         m_ticketAction->setIconName(QStringLiteral("arrow-right-line"));
@@ -4027,6 +4091,9 @@ void RollbackLobbyDialog::refreshPlayerRow(QTreeWidgetItem* item, const LobbyCli
     item->setToolTip(0, tipLines.join(QChar('\n')));
 
     placePlayerRow(item, u);
+    // The header's status word follows your own row.
+    if (isSelf)
+        updateStatusIndicator(m_client->state());
 }
 
 QString RollbackLobbyDialog::stateGlyph(const QString& state) const
@@ -4088,6 +4155,12 @@ void RollbackLobbyDialog::onRoomListChanged()
             selectedName.compare(r.romName, Qt::CaseInsensitive) == 0;
         const bool sameGame = sameMd5 || sameName;
         const bool hasRom = r.romMd5.isEmpty() || !localRomPathForMd5(r.romMd5).isEmpty();
+        // The lobby only adds a PC on the host's exact build to a running
+        // match, so on another build there's no seat in it for this one.
+        const QString hostBuild = lobbyClientVersion(r.hostId);
+        const QString selfBuild = lobbyClientVersion(m_client->selfUserId());
+        const bool otherBuild = r.state == "in_game" && r.id != m_currentRoomId &&
+            !hostBuild.isEmpty() && !selfBuild.isEmpty() && hostBuild != selfBuild;
 
         // A room that's playing is a live match — show it in the gallery. It
         // stays in the joinable list only while a late joiner can take a seat.
@@ -4102,7 +4175,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             match.coverPath = coverPathForMd5(r.romMd5);
             match.startedAtMs = r.startedAtMs;
             match.viewers = r.viewerCount;
-            match.openSeats = r.lateJoin ? std::max(0, r.maxPlayers - r.players) : 0;
+            match.openSeats = r.lateJoin && !otherBuild ? std::max(0, r.maxPlayers - r.players) : 0;
             match.seatsNeeded = m_client->seatsOnThisPc();
             match.hasRom = hasRom;
             match.sameGame = sameGame;
@@ -4133,6 +4206,7 @@ void RollbackLobbyDialog::onRoomListChanged()
         room.maxPlayers = r.maxPlayers;
         room.hasPassword = r.hasPassword;
         room.inGame = r.state == "in_game";
+        room.otherBuild = otherBuild;
         room.mine = r.id == m_currentRoomId;
         room.seatsNeeded = m_client->seatsOnThisPc();
         room.hasRom = hasRom;
@@ -5259,6 +5333,14 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
                     selfOutOfMatch = true;
             }
         }
+        // A refusal for another build holds only while that PC stays seated.
+        QSet<quint64> seatedPcs;
+        for (const auto& seat : m_seats)
+        {
+            if (seat.userId != 0)
+                seatedPcs.insert(seat.peerId != 0 ? seat.peerId : seat.userId);
+        }
+        m_lateJoinOtherBuild.intersect(seatedPcs);
         const bool selfPlaying = m_emulationActive || m_awaitingEmulationStart;
         if (m_roomSeatsSeen && selfPlaying && m_roomLateJoin)
         {
@@ -5267,19 +5349,37 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
                 if (m_client->isOnThisPc(uid) || m_knownSeatedUsers.contains(uid))
                     continue;
                 const QString who = lobbyUserName(uid);
-                appendChatSystemLine(CHANNEL_ROOM, iAmHost
-                    ? tr("%1 is waiting to join. Click Add to Game on their seat to bring them in.").arg(who)
-                    : tr("%1 is waiting to join. The host can add them to the game.").arg(who),
-                    QStringLiteral("user-add-line"), Role::Warn);
+                quint64 pc = uid;
+                for (const auto& seat : m_seats)
+                {
+                    if (seat.userId == uid && seat.peerId != 0)
+                        pc = seat.peerId;
+                }
+                const bool otherBuild = lateJoinOtherBuild(uid, pc);
+                if (otherBuild)
+                    appendChatSystemLine(CHANNEL_ROOM, iAmHost
+                        ? tr("%1 is waiting to join, but they're on a different RMG-K version, so they can't be "
+                             "added to this game. They can play in the next match.").arg(who)
+                        : tr("%1 is waiting to join, but they're on a different RMG-K version from the host, so "
+                             "they'll play in the next match.").arg(who),
+                        QStringLiteral("error-warning-line"), Role::Warn);
+                else
+                    appendChatSystemLine(CHANNEL_ROOM, iAmHost
+                        ? tr("%1 is waiting to join. Click Add to Game on their seat to bring them in.").arg(who)
+                        : tr("%1 is waiting to join. The host can add them to the game.").arg(who),
+                        QStringLiteral("user-add-line"), Role::Warn);
                 constexpr qint64 kWaitingNoticeGapMs = 30000;
                 const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                 const auto last = m_waitingNoticeMs.constFind(uid);
                 if (last != m_waitingNoticeMs.constEnd() && nowMs - *last < kWaitingNoticeGapMs)
                     continue;
                 m_waitingNoticeMs.insert(uid, nowMs);
-                emit overlayMessage(iAmHost
-                    ? tr("%1 is waiting to join (Add to Game in the lobby)").arg(who)
-                    : tr("%1 is waiting to join").arg(who));
+                if (otherBuild)
+                    emit overlayMessage(tr("%1 is waiting for the next match (different version)").arg(who));
+                else
+                    emit overlayMessage(iAmHost
+                        ? tr("%1 is waiting to join (Add to Game in the lobby)").arg(who)
+                        : tr("%1 is waiting to join").arg(who));
             }
         }
         if (selfOutOfMatch && m_roomLateJoin && m_lateJoin.role == LateJoinRole::None && !selfPlaying)
@@ -5288,9 +5388,22 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             if (!m_announcedWaitingSelf)
             {
                 m_announcedWaitingSelf = true;
-                appendChatSystemLine(CHANNEL_ROOM,
-                    tr("A match is in progress. The host can add you to the game; it starts on its own when they do."),
-                    QStringLiteral("time-line"));
+                if (selfOtherBuildThanHost())
+                {
+                    const QString mine = lobbyClientVersion(m_client->selfUserId());
+                    const QString theirs = lobbyClientVersion(m_currentRoomHostId);
+                    appendChatSystemLine(CHANNEL_ROOM,
+                        tr("A match is in progress. You're on a different RMG-K version from the host (you have %1, "
+                           "they have %2), so you can't be added to it. You'll play in the next match.")
+                            .arg(mine, theirs),
+                        QStringLiteral("error-warning-line"), Role::Warn);
+                }
+                else
+                {
+                    appendChatSystemLine(CHANNEL_ROOM,
+                        tr("A match is in progress. The host can add you to the game; it starts on its own when they do."),
+                        QStringLiteral("time-line"));
+                }
             }
         }
         else if (!selfOutOfMatch)
@@ -6552,29 +6665,45 @@ void RollbackLobbyDialog::refreshStartButton()
 
     if (inGame)
     {
+        // Someone the host can add comes first; one on another build can only
+        // wait for the next match.
         quint64 waitingUser = 0;
+        quint64 otherBuildUser = 0;
         for (const auto& s : m_seats)
         {
-            if (s.userId != 0 && m_outOfMatchUsers.contains(s.userId) && m_lateJoinCapableUsers.contains(s.userId))
+            if (s.userId == 0 || !m_outOfMatchUsers.contains(s.userId) || !m_lateJoinCapableUsers.contains(s.userId))
+                continue;
+            if (!lateJoinOtherBuild(s.userId, s.peerId))
             {
                 waitingUser = s.userId;
                 break;
             }
+            if (otherBuildUser == 0)
+                otherBuildUser = s.userId;
         }
         const bool selfWaiting = m_outOfMatchUsers.contains(selfId);
-        if (selfWaiting && m_roomLateJoin)
+        if (selfWaiting && m_roomLateJoin && selfOtherBuildThanHost())
+            showWhy(QStringLiteral("error-warning-line"), t.warn, t.warnTint, tr("You'll play in the next match"),
+                    tr("You're on a different RMG-K version from the host, so you can't join the game that's running."));
+        else if (selfWaiting && m_roomLateJoin)
             showWhy(QString(), t.warn, t.warnTint, tr("A match is in progress"),
                     tr("The host can add you to the game. It starts on its own when they do."));
         else if (iAmHost && playing && waitingUser != 0 && m_roomLateJoin)
             showWhy(QStringLiteral("user-add-line"), t.warn, t.warnTint,
                     tr("%1 is waiting to join").arg(lobbyUserName(waitingUser)),
                     tr("Add them and everyone pauses for a moment while they load in."));
+        else if (iAmHost && playing && otherBuildUser != 0 && m_roomLateJoin)
+            showWhy(QStringLiteral("error-warning-line"), t.warn, t.warnTint,
+                    tr("%1 can't join this game").arg(lobbyUserName(otherBuildUser)),
+                    tr("They're on a different RMG-K version. They can play in the next match."));
+        // The match being on is the banner's news, in the color scheme's
+        // color like the banner; the warnings above keep their amber.
         else if (playing)
-            showWhy(QStringLiteral("gamepad-line"), t.live, t.liveTint, tr("You're in the match"),
+            showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("You're in the match"),
                     iAmHost ? tr("Dropping ends the match for everyone in the room.")
                             : tr("Dropping takes you out. The other players keep playing."));
         else
-            showWhy(QStringLiteral("gamepad-line"), t.live, t.liveTint, tr("A match is in progress"),
+            showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("A match is in progress"),
                     tr("It's playing without you. You'll be back here when it ends."));
     }
     else if (m_currentRoomState == "starting")
@@ -6650,11 +6779,12 @@ void RollbackLobbyDialog::refreshMatchBanner()
         return;
 
     // Passed in as colors, so a theme change needs this to run again
-    // (refreshTheme does, through refreshStartButton).
+    // (refreshTheme does, through refreshStartButton). In the color scheme's
+    // color: the header's status says the match is on, in the Live red.
     const Tokens& t = LobbyTheme::tokens();
-    m_matchBanner->setBorderColor(LobbyTheme::mix(t.live, t.line, 0.7));
-    m_matchBanner->setFillTint(t.liveTint);
-    m_matchLed->setColor(t.live);
+    m_matchBanner->setBorderColor(LobbyTheme::mix(t.accent, t.line, 0.7));
+    m_matchBanner->setFillTint(t.accentTint);
+    m_matchLed->setColor(t.accentInk);
 
     const bool playing = m_emulationActive || m_awaitingEmulationStart;
     m_backToGameBtn->setVisible(playing);
@@ -6670,7 +6800,9 @@ void RollbackLobbyDialog::refreshMatchBanner()
         // the action bar's own, so the two never tell different stories.
         const bool selfWaiting = m_client && m_outOfMatchUsers.contains(m_client->selfUserId());
         m_matchTitle->setText(tr("Match in progress").toUpper());
-        m_matchSub->setText(selfWaiting && m_roomLateJoin
+        m_matchSub->setText(selfWaiting && m_roomLateJoin && selfOtherBuildThanHost()
+            ? tr("You're on a different RMG-K version from the host, so you can't join the game that's running.")
+            : selfWaiting && m_roomLateJoin
             ? tr("The host can add you to the game. It starts on its own when they do.")
             : tr("It's playing without you. You'll be back here when it ends."));
     }
@@ -7460,6 +7592,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_waitingNoticeMs.clear();
     m_lateJoinCapableUsers.clear();
     m_admitRequestedUserId = 0;
+    m_lateJoinOtherBuild.clear();
     m_announcedWaitingSelf = false;
     m_roomHasSaveDataOption = false;
     m_roomSaveDataEnabled = false;
@@ -8406,8 +8539,9 @@ void RollbackLobbyDialog::refreshLocalRoster()
     m_rosterAdd->setVisible(available && !m_rosterEditor->isVisibleTo(m_rosterBox) &&
                             m_client->seatsOnThisPc() < kMaxPlayersOnPc);
     m_rosterAdd->setEnabled(!locked);
-    m_rosterAdd->setToolTip(locked ? lockedWhy
-        : tr("Play with someone else on this PC. They join every room with you, on their own controller."));
+    // The icon has no words beside it, so the tip names it first.
+    m_rosterAdd->setToolTip(tr("Add local player") + QLatin1Char('\n') + (locked ? lockedWhy
+        : tr("Play with someone else on this PC. They join every room with you, on their own controller.")));
 
     m_rosterBox->setVisible(available);
 
@@ -9501,6 +9635,36 @@ QString RollbackLobbyDialog::lobbyUserName(quint64 userId) const
     return QString::number(userId);
 }
 
+QString RollbackLobbyDialog::lobbyClientVersion(quint64 userId) const
+{
+    if (!m_client || userId == 0)
+        return QString();
+    const auto it = m_client->users().constFind(userId);
+    if (it != m_client->users().constEnd() && !it->clientVersion.isEmpty())
+        return it->clientVersion;
+    // The lobby keeps the first 32 bytes of what HELLO said.
+    if (userId == m_client->selfUserId())
+        return QString::fromUtf8(QByteArray::fromStdString(CoreGetVersion()).left(32));
+    return QString();
+}
+
+bool RollbackLobbyDialog::lateJoinOtherBuild(quint64 userId, quint64 peerId) const
+{
+    if (m_lateJoinOtherBuild.contains(peerId != 0 ? peerId : userId))
+        return true;
+    // The lobby compares the joining PC's build with the host's, as given at
+    // HELLO. Unknown (a server that doesn't send versions) leaves it to the lobby.
+    const QString theirs = lobbyClientVersion(peerId != 0 ? peerId : userId);
+    const QString host = lobbyClientVersion(m_currentRoomHostId);
+    return !theirs.isEmpty() && !host.isEmpty() && theirs != host;
+}
+
+bool RollbackLobbyDialog::selfOtherBuildThanHost() const
+{
+    return m_client && m_currentRoomHostId != 0 && m_currentRoomHostId != m_client->selfUserId() &&
+           lateJoinOtherBuild(m_client->selfUserId(), m_client->selfUserId());
+}
+
 QString RollbackLobbyDialog::lateJoinNames() const
 {
     QStringList names;
@@ -9524,6 +9688,11 @@ void RollbackLobbyDialog::onAdmitClicked(quint64 userId)
     if (!m_client || m_currentMatchId == 0 || !m_emulationActive ||
         m_lateJoin.role != LateJoinRole::None)
         return;
+    for (const auto& seat : m_seats)
+    {
+        if (seat.userId == userId && lateJoinOtherBuild(seat.userId, seat.peerId))
+            return;
+    }
     m_admitRequestedUserId = userId;
     m_client->sendMatchAdmit(m_currentMatchId, userId);
     appendChatSystemLine(CHANNEL_ROOM, tr("Adding %1 to the game…").arg(lobbyUserName(userId)));
@@ -9537,7 +9706,17 @@ void RollbackLobbyDialog::onMatchAdmitFailed(quint64 matchId, quint64 userId, co
     const QString name = lobbyUserName(userId);
     QString why;
     if (reason == QStringLiteral("version_mismatch"))
+    {
         why = tr("they're on a different RMG-K version");
+        // That won't change while they're here, so their Add to Game stays off.
+        quint64 pc = userId;
+        for (const auto& seat : m_seats)
+        {
+            if (seat.userId == userId && seat.peerId != 0)
+                pc = seat.peerId;
+        }
+        m_lateJoinOtherBuild.insert(pc);
+    }
     else if (reason == QStringLiteral("admit_busy"))
         why = tr("another player is joining right now");
     else if (reason == QStringLiteral("late_join_unsupported"))
@@ -10136,13 +10315,31 @@ void RollbackLobbyDialog::refreshAdmitButtons()
             m_lateJoinCapableUsers.contains(seat.userId);
         const bool joiningThis = (admitRequestedPeer != 0 && admitRequestedPeer == seat.peerId) ||
             (m_lateJoin.role != LateJoinRole::None && m_lateJoin.joiner.userId == seat.peerId);
+        // The lobby would refuse them every time, so say why instead of offering it.
+        const bool otherBuild = waiting && !joiningThis && lateJoinOtherBuild(seat.userId, seat.peerId);
         LobbyButton* admit = seat.row->admitButton();
         seat.row->setAdmitVisible(canAdmit && waiting);
-        admit->setEnabled(!busy);
-        admit->setText(joiningThis ? tr("Adding…") : tr("Add to Game"));
-        admit->setToolTip(busy && !joiningThis
-            ? tr("Another player is joining right now.")
-            : tr("Add this player to the running game. Everyone pauses for a moment while they load in."));
+        admit->setEnabled(!busy && !otherBuild);
+        admit->setDashed(otherBuild);
+        admit->setIconName(otherBuild ? QString() : QStringLiteral("add-line"));
+        admit->setText(joiningThis ? tr("Adding…") : otherBuild ? tr("Different version") : tr("Add to Game"));
+        if (otherBuild)
+        {
+            const QString theirs = lobbyClientVersion(seat.peerId != 0 ? seat.peerId : seat.userId);
+            const QString mine = lobbyClientVersion(m_currentRoomHostId);
+            const QString who = seat.username.isEmpty() ? lobbyUserName(seat.userId) : seat.username;
+            admit->setToolTip(!theirs.isEmpty() && !mine.isEmpty()
+                ? tr("%1 is on a different RMG-K version (%2; you have %3), so they can't join a game that's "
+                     "running. They can play in the next match.").arg(who, theirs, mine)
+                : tr("%1 is on a different RMG-K version, so they can't join a game that's running. "
+                     "They can play in the next match.").arg(who));
+        }
+        else
+        {
+            admit->setToolTip(busy && !joiningThis
+                ? tr("Another player is joining right now.")
+                : tr("Add this player to the running game. Everyone pauses for a moment while they load in."));
+        }
     }
     refreshStartButton();
 }

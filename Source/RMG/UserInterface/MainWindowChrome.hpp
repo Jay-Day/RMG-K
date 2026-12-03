@@ -30,8 +30,8 @@ class HeaderButton : public QToolButton
   public:
     enum class Kind
     {
-        Raised,  // the lobby's secondary button: icon and label
-        Primary, // the lobby's red primary button
+        Raised,  // a raised button in the app's chrome shade: icon and label
+        Primary, // the lobby's primary button
         Flat,    // icon only, no box until hovered
         Segment, // a part of the save state group
     };
@@ -199,6 +199,7 @@ class MainHeader : public QWidget
     void centerSearchText(void);
     void updateSlotLabel(void);
     bool isShown(HeaderButton* button) const;
+    bool dividerAfter(HeaderButton* button) const;
 
     bool playing = false;
     bool netplayButtons = false;

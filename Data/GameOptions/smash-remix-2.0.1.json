@@ -48,14 +48,14 @@
     {
       "id": "remix-tournament",
       "label": "Remix Tournament",
-      "description": "Smash Remix's full roster and stage select, with tournament rules and settings. With 4 players it starts on Team Battle.",
+      "description": "Smash Remix's full roster, and its stage select on the Tournament layout, with tournament rules and settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "Remix 大会",
-          "description": "Smash Remixの全キャラクターとステージ選択で、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "Smash Remixの全キャラクターと、大会レイアウトのステージ選択で、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["tournament-rules", "skip-to-css", "tournament-profile"],
+      "options": ["tournament-rules", "skip-to-css", "tournament-profile", "tournament-layout"],
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }
@@ -1288,6 +1288,39 @@
           "expect": "0C111209",
           "bytes": "0C123469",
           "note": "Toggles.load_ (RAM 0x804604BC): call the new stage_import_guard instead of Menu.import_, so a starting save's Stage Settings block isn't loaded and the stage toggles keep this option's values (the guard is the same in every stage option) (was: jal Menu.import_)"
+        },
+        {
+          "offset": "0x02C8D1A4",
+          "expect": "3C038013246313F08C62003C27BDFFD0AFBF001C14400011AFA4003044800000",
+          "bytes": "3C01804634216ED01081000300000000081112090000000003E0000800000000",
+          "note": "New code (RAM 0x8048D1A4-0x8048D1C3, Hazards.rttf_bomb_2_, never referenced): stage_import_guard skips Menu.import_ for Toggles.head_stage_settings and imports every other block as before"
+        }
+      ]
+    },
+    {
+      "id": "tournament-layout",
+      "label": "Tournament stage layout",
+      "group": "stages",
+      "conflicts": ["vanilla-sss", "stage-list"],
+      "description": "The stage select starts on Remix's Tournament layout, as in its Tournament profile: Remix's tournament stages on 3 pages, each with its tournament hazard and movement setting, and Random picks only tournament-legal stages. Players can still switch the layout in Remix's settings.",
+      "translations": {
+        "ja": {
+          "label": "大会用ステージレイアウト",
+          "description": "Remixの大会プロファイルと同じく、ステージ選択が大会レイアウトで始まります。Remixの大会用ステージが3ページに並び、仕掛けと動きはステージごとの大会設定どおりで、ランダムは大会で使えるステージから選ばれます。レイアウトはRemixの設定で切り替えられます。"
+        }
+      },
+      "patches": [
+        {
+          "offset": "0x02C66ED4",
+          "expect": "00000000",
+          "bytes": "00000001",
+          "note": "Toggles.entry_sss_layout value (RAM 0x80466ED4): NORMAL -> TOURNAMENT, the Tournament profile's default (a default: Remix's settings can switch it back)"
+        },
+        {
+          "offset": "0x02C604BC",
+          "expect": "0C111209",
+          "bytes": "0C123469",
+          "note": "Toggles.load_ (RAM 0x804604BC): call the new stage_import_guard instead of Menu.import_, so a starting save's Stage Settings block isn't loaded and the layout keeps this option's value (the guard is the same in every stage option) (was: jal Menu.import_)"
         },
         {
           "offset": "0x02C8D1A4",

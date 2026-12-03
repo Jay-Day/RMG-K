@@ -64,7 +64,7 @@ An option can be hidden: it's never listed, counted or named, but a match that h
 - If any `expect` doesn't match, the option can't be used with that ROM. Apply all of an option's patches or none of them.
 - `note`: free text for maintainers.
 - `translations`: optional, on options, groups and presets. Keys are UI language codes.
-- `group`: optional. The id of one of the pack's `groups`; the host's list of options shows it under that group's heading. Options without one come last, under "Other".
+- `group`: optional. The id of one of the pack's `groups`; the host's list of options shows it under that group's heading, in the order the pack lists the options. Options without one come last, under "Other".
 - `requires`: optional. Ids of options that must be on whenever this one is (J variants needs Vanilla CSS). Turning this one on turns them on too, and turning one of them off turns this one off.
 - `conflicts`: optional. Ids of options that can't be on together with this one (two stage lists). It goes both ways, so naming it on one side is enough. Turning this one on turns them off.
 - `hidden`: optional (`true` or `false`, default `false`). A hidden option never shows in the Custom view, its "n on" count, "Custom (n)", the room's tag or anyone's read-only view, but it's applied and enforced like any other whenever a match has it. See "Hidden options" below for who turns them on and off.
@@ -158,7 +158,7 @@ Porting to a newer Remix: build it with `-sym`, find the same routines, check th
 
 Each option below has its source in `src/`, made and checked the same way as `vanilla-css`: assemble the `.asm` over a copy of the ROM with bass v14, without `-create`, and diff the copy against the original. Code in Remix's own space uses ROM offset = RAM address - 0x7D800000, and code in the VS character select overlay ROM = RAM - 0x80001D80, as above.
 
-Any of them can be on together, except that the two stage options (`vanilla-sss`, `stage-list`) conflict, `teams-default` and `team-battle` conflict, and `j-variants` needs `vanilla-css`. All the state they add lives in emulated RAM. A host-picked starting save loads Remix's settings over the options' defaults at boot, so the options that set Remix settings set them again right after that (`random-vanilla`, `j-gameplay`), and the stage options keep the save's Stage Settings from loading at all. `tournament-profile` is meant to be Remix's whole Tournament profile, so it needs a blank save (`"saveData": "blank"`).
+Any of them can be on together, except that the three stage options (`vanilla-sss`, `stage-list`, `tournament-layout`) conflict with each other, `teams-default` and `team-battle` conflict, and `j-variants` needs `vanilla-css`. All the state they add lives in emulated RAM. A host-picked starting save loads Remix's settings over the options' defaults at boot, so the options that set Remix settings set them again right after that (`random-vanilla`, `j-gameplay`), and the stage options keep the save's Stage Settings from loading at all. `tournament-profile` is meant to be Remix's whole Tournament profile, so it needs a blank save (`"saveData": "blank"`).
 
 Two options of the first presets release are gone: `stages-dream-land` (Dream Land only, without a stage select) and `stages-competitive` (Competitive stages). They're `stage-list`'s preset lists now, and `stage-list`'s `aliases` turn a remembered one into the Stage list on that list, with `skip-sss` for Dream Land only, since that option skipped the stage select. Their generated sources went with them.
 
@@ -249,7 +249,7 @@ Remix's settings (hold L on the character select or stage select) start on Remix
 Source: [`src/smash-remix-2.0.1-tournament-profile.asm`](src/smash-remix-2.0.1-tournament-profile.asm).
 
 - Each change is one toggle's value word (entry + 4) in Remix's `Toggles`. With no save data, netplay's default, Remix starts every toggle at that value.
-- The stage toggles the stage options own (Stage Select Layout, Hazard Mode, Random's stage list) and Skip Results Screen are left alone, so "Current Profile" reads Custom.
+- The stage toggles the stage options own (Stage Select Layout, Hazard Mode, Random's stage list) and Skip Results Screen are left alone, so "Current Profile" reads Custom. `tournament-layout` sets the Tournament profile's Stage Select Layout, and the Remix Tournament preset turns both on.
 - It needs a blank save (`"saveData": "blank"`): while it's on, the room plays with a blank save. A save with Remix settings in it would win over these values, and for "Tournament settings" to mean Remix's Tournament profile, every other Remix setting a save can change (Tripping, Game Speed and so on) has to start from Remix's defaults too.
 
 ### `random-vanilla` (Random: original 12)
@@ -295,16 +295,28 @@ Source: [`src/smash-remix-2.0.1-stage-list.asm`](src/smash-remix-2.0.1-stage-lis
 - Checked headless against the unpatched ROM for 6 lists (1 stage, a full page, 2 pages with every mode, 85 stages, variants, the Competitive stages list), from emulated RAM: every icon of every page, Random draws, stage select off, direct picks and rematch (16/16 checks each), and with a non-default Remix save (17/17).
 - A Random icon of the list is the same byte (`random`) as the unused icons a short list leaves on its page, so nothing in the ROM changes for it: the cursor, the roulette (any icon but a page's last; it doesn't look at what's under it) and A take it as Random, and Random's list only takes stage ids from the table. Every page keeps Random on its last icon, which the roulette counts on, so a page holds 17 entries. Checked headless the same way for three lists the client made (5 stages, a Random icon and 8 more; 2 pages with 7 Random icons; one stage after 16 Random icons): every icon, A on a Random icon of the list (60 draws each, listed stages only), Random, stage select off, direct picks and rematch (18-19 checks each, all pass).
 
+### `tournament-layout` (Tournament stage layout)
+
+The stage select starts on Remix's Tournament layout, the one Remix's own Tournament profile picks: Remix's tournament stages on 3 pages (main stages, more legal stages, Dream Land clones), each with Remix's tournament hazard and movement setting as it's hovered, and Random picks only stages the Tournament profile allows. It's Remix's layout as Remix has it; nothing in it is changed. It's a default: players can switch the layout back in Remix's settings (Stage Settings, Stage Select Layout).
+
+Source: [`src/smash-remix-2.0.1-tournament-layout.asm`](src/smash-remix-2.0.1-tournament-layout.asm), then the Stage Settings guard [`src/smash-remix-2.0.1-stage-save-guard.asm`](src/smash-remix-2.0.1-stage-save-guard.asm).
+
+- One word: the Stage Select Layout toggle (`Toggles.entry_sss_layout` + 4, RAM 0x80466ED4) starts on TOURNAMENT (1) instead of NORMAL (0).
+- The same guard as `vanilla-sss` keeps a starting save's Stage Settings from loading, so the layout holds with any save; the save's other settings still load.
+- It conflicts with `vanilla-sss` (the original screen, and the same guard) and `stage-list` (which fixes the layout itself and writes the same word).
+- Remix's tournament layout sets the hazard mode after a Random pick but not the stage's movement flag, so a Random stage's movement follows the stage hovered before (Remix's bug; `stage-list` fixes it for its lists). This option leaves Remix's code as it is.
+
 ## Smash Remix 2.0.1: presets
 
 | Preset | Options | With 4 players, also | Old ids (aliases) |
 |---|---|---|---|
 | Vanilla Tournament (`vanilla-tournament`) | `vanilla-css`, `vanilla-sss`, `tournament-rules`, `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-vanilla`, `teams-vanilla` |
-| Remix Tournament (`remix-tournament`) | `tournament-rules`, `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-remix`, `teams-remix` |
+| Remix Tournament (`remix-tournament`) | `tournament-rules`, `skip-to-css`, `tournament-profile`, `tournament-layout` | `teams-default` | `1v1-remix`, `teams-remix` |
 
 - Both are competitive formats, so both have the tournament rules (4 stocks, 8 minutes, no items), start at the character select, and use Remix's Tournament settings. Both play from a blank save (`tournament-profile`).
 - There's no separate teams preset: a match that starts with 4 players (players on the same PC count) starts on Team Battle, and players can still switch to free-for-all in the game's menu (`teams-default`). With 2 or 3, it starts on free-for-all. The Custom view says so under the preset's options; its Start on Team Battle switch stays off there, since the preset adds the option only at match start. Turning that switch on makes the set custom, starting on Team Battle with any number of players.
-- The Remix preset leaves the roster and the stage select as Remix has them.
+- The Remix preset leaves the roster as Remix has it, and its stage select starts on Remix's Tournament layout (`tournament-layout`), as Remix's Tournament profile does. The Vanilla preset keeps the original stage select (`vanilla-sss`): Remix's layout setting doesn't apply to that screen.
+- `tournament-layout` joined the Remix preset later. A host's remembered Remix Tournament choice gets it (presets are remembered by id), a set saved from the older preset keeps its own options, and a room an older client hosts on the preset plays without it. Clients from before it play a match that has it like any option (the manifest carries the patches) and show it by the host's label.
 - They replaced four presets (1v1 Vanilla, 1v1 Remix, Teams Vanilla, Teams Remix). A host whose last room was on one of those gets the tournament preset with the same roster.
 - `j-variants`, `j-gameplay`, `stage-list`, `skip-sss`, `random-vanilla` and `team-battle` are left for custom sets, as is `teams-default` with fewer than 4 players.
 
