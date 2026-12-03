@@ -40,6 +40,10 @@ struct ReportSchedule
     std::int64_t lastOnGridUs = 0;
     // States arrive faster than any wait could use; their interval (0 = not fast).
     double fastIntervalUs = 0;
+    // The median gap between the last 64 states (0 = too few yet). Without a
+    // grid it stands in as the interval, so a pad no grid fits still reads as
+    // fast or not (1.5-2.5 ms pads, seen through 1 ms looks, often fit neither).
+    double typicalGapUs = 0;
 
     struct Next
     {
@@ -59,7 +63,7 @@ struct ReportSchedule
         Next next;
         if (!locked)
         {
-            next.intervalUs = static_cast<std::int32_t>(std::lround(fastIntervalUs));
+            next.intervalUs = static_cast<std::int32_t>(std::lround(fastIntervalUs > 0 ? fastIntervalUs : typicalGapUs));
             return next;
         }
         // The earliest grid point whose state may still be on its way.
@@ -201,12 +205,13 @@ private:
             gaps[i - 1] = recent[i].mid() - recent[i - 1].mid();
             fast += gaps[i - 1] < FastGapUs;
         }
+        std::nth_element(gaps.begin(), gaps.begin() + (count - 1) / 2, gaps.begin() + (count - 1));
+        m_Schedule.typicalGapUs = gaps[(count - 1) / 2];
         if (fast * 4 < (count - 1) * 3)
         {
             m_Schedule.fastIntervalUs = 0;
             return false;
         }
-        std::nth_element(gaps.begin(), gaps.begin() + (count - 1) / 2, gaps.begin() + (count - 1));
         m_Schedule.fastIntervalUs = gaps[(count - 1) / 2];
         if (m_Schedule.locked)
         {
@@ -217,9 +222,10 @@ private:
 
     void unlock()
     {
-        const double fast = m_Schedule.fastIntervalUs;
+        const double fast = m_Schedule.fastIntervalUs, typical = m_Schedule.typicalGapUs;
         m_Schedule = ReportSchedule{};
         m_Schedule.fastIntervalUs = fast;
+        m_Schedule.typicalGapUs = typical;
         m_PointCount = m_PointNext = 0;
         m_OffGrid.fill(0);
         m_Late.fill(0);

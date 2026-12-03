@@ -120,6 +120,11 @@ struct RollbackLagStats
     RollbackLagTotals recent;     // the last RecentSeconds
     RollbackLagTotals match;      // since the match started
     std::vector<RollbackLagPeer> peers;
+    // This PC only (not sent to the others): the graphics driver holds each
+    // swap until the display is ready (driver-forced vsync or a frame rate cap),
+    // right now, and for how long this match.
+    bool swapBlocked = false;
+    int swapBlockedSeconds = 0;
 };
 
 // Where a late join's cut stands on this client (see rmgk_gekko::arm_admit_cut).

@@ -274,6 +274,12 @@ GEKKONET_API int gekko_confirmed_frame(GekkoSession* session);
 // Returns false when `handle` isn't a remote player of a game session.
 GEKKONET_API bool gekko_peer_stats(GekkoSession* session, int handle, GekkoPeerStats* stats);
 
+// How many frames the next update_session would re-simulate for the
+// mispredictions found in the remote inputs received so far (by
+// gekko_network_poll or an earlier update), 0 when none. Inputs that arrive
+// before that update can add to it. 0 for other sessions.
+GEKKONET_API int gekko_pending_rollback(GekkoSession* session);
+
 #ifndef GEKKONET_NO_ASIO
 
 GEKKONET_API GekkoNetAdapter* gekko_default_adapter(unsigned short port);

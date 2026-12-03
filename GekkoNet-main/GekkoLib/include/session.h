@@ -36,6 +36,7 @@ struct GekkoSession {
     virtual i32 CurrentFrame() { return -1; }
     virtual i32 ConfirmedFrame() { return -1; }
     virtual bool PeerStats(i32 handle, GekkoPeerStats* stats) { (void)handle; (void)stats; return false; }
+    virtual i32 PendingRollback() { return 0; }
     virtual ~GekkoSession() = default;
 };
 
@@ -86,6 +87,8 @@ namespace Gekko {
         i32 ConfirmedFrame() override;
 
         bool PeerStats(i32 handle, GekkoPeerStats* stats) override;
+
+        i32 PendingRollback() override;
 
 	private:
 		void Poll();

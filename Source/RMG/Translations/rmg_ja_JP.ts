@@ -6305,6 +6305,10 @@ A local replay is saved only if Save replay is on.</source>
             <translation>ロールバックは最大%1フレームでした。これはラグではなくPingによるものです。フレーム遅延を増やすと、ロールバックは少なく短くなります。</translation>
         </message>
         <message>
+            <source>Your graphics driver holds every picture until the screen is ready, which usually means vsync or a frame rate limit is forced in the NVIDIA, AMD or Intel control panel. That delays your pictures and your inputs; turn those settings off for RMG-K.</source>
+            <translation>グラフィックスドライバーが、画面の準備ができるまで毎フレームの表示を待たせています。多くの場合、NVIDIA・AMD・Intel のコントロールパネルで垂直同期またはフレームレート制限が強制されています。そのため映像と入力が遅れます。RMG-K ではこれらの設定をオフにしてください。</translation>
+        </message>
+        <message>
             <source>The game is frozen right now: it has waited %1 for %2.</source>
             <translation>現在ゲームが止まっています: %2を%1待っています。</translation>
         </message>
