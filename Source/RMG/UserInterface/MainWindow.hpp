@@ -111,6 +111,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     PluginLinks *ui_PluginLinks                    = nullptr;
     int ui_ChromeStyledDark                        = -1;
     void configureChrome(void);
+    // The toolbar the header band sits in (the main window's and a viewer's).
+    void configureChromeToolBar(void);
     void applyChromeStyle(void);
     void updatePluginLinks(bool inEmulation);
 

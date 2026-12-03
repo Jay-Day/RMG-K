@@ -515,6 +515,16 @@ void StreamViewerHost::raise(quint64 matchId)
     send(*stream, Message::Raise);
 }
 
+void StreamViewerHost::setColorScheme(int scheme)
+{
+    // A window already on this scheme (it read it as it started) does nothing.
+    if (scheme == m_colorScheme)
+        return;
+    m_colorScheme = scheme;
+    for (Stream* stream : std::as_const(m_streams))
+        send(*stream, Message::ColorScheme, fields(qint32(scheme)));
+}
+
 void StreamViewerHost::setMuted(quint64 matchId, bool muted)
 {
     Stream* stream = find(matchId);

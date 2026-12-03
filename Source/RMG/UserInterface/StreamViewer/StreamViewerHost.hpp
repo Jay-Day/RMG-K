@@ -70,6 +70,9 @@ public:
     // Brings a window to the front.
     void raise(quint64 matchId);
     void setMuted(quint64 matchId, bool muted);
+    // Tells every window the lobby's color scheme (a LobbyTheme::ColorScheme),
+    // when it's not the one they were last told.
+    void setColorScheme(int scheme);
 
 signals:
     // The list, a stream's state or its sound changed.
@@ -114,6 +117,9 @@ private:
 
     QLocalServer* m_server = nullptr;
     QList<Stream*> m_streams;
+    // The last scheme sent, -1 before any; a window started later reads it
+    // from the settings as it starts.
+    int m_colorScheme = -1;
     QHash<QLocalSocket*, StreamViewer::Reader> m_unbound; // connected, no Hello yet
 #ifdef _WIN32
     void* m_job = nullptr; // closes every window if this process dies

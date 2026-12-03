@@ -202,8 +202,24 @@ void RollbackLobbyDialog::connectSocialSignals()
     });
 }
 
+quint64 RollbackLobbyDialog::chatUserNow(quint64 userId, const QString& name) const
+{
+    // The player a chat line names, if a menu can open for them: the one it
+    // was written with, else whoever has that name now (back under a new id).
+    // Someone on this PC has no menu; someone who left has none either.
+    const auto& users = m_client->users();
+    const auto found = users.constFind(userId);
+    if (found != users.constEnd() && (name.isEmpty() || found->username.compare(name, Qt::CaseInsensitive) == 0))
+        return m_client->isOnThisPc(userId) ? 0 : userId;
+    if (name.isEmpty())
+        return 0;
+    const quint64 now = userIdForName(name);
+    return now != 0 && !m_client->isOnThisPc(now) ? now : 0;
+}
+
 void RollbackLobbyDialog::connectChatView(ChatView* view)
 {
+    view->setUserResolver([this](quint64 userId, const QString& name) { return chatUserNow(userId, name); });
     connect(view, &ChatView::userActivated, this, &RollbackLobbyDialog::showPlayerMenu);
     connect(view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) { refreshMentionJump(); });
 }
@@ -1737,7 +1753,7 @@ QString RollbackLobbyDialog::chatBodyHtml(const QString& message, bool* mentions
         out += here
             ? QString("<b style='color:%1;'>%2</b>").arg(t.warn.name(), token)
             : QString("<a href='%1' style='color:%2; text-decoration:none;'><b>%3</b></a>")
-                  .arg(ChatView::userHref(best->id), t.ink.name(), token);
+                  .arg(ChatView::userHref(best->id, best->username), t.ink.name(), token);
         copied = at + 1 + int(best->username.size());
         at = copied - 1;
     }

@@ -4,9 +4,11 @@
 
 #include <QAction>
 #include <QEnterEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QLinearGradient>
 #include <QMenu>
@@ -99,6 +101,25 @@ QRectF faceOf(const QRectF& outer)
 using LobbyTheme::snapToDevice;
 // Labels center their capitals, not their line box (see capBaseline).
 using LobbyTheme::capBaseline;
+
+// The theme icon an action shows in the menus (QIcon::fromTheme, from
+// MainWindow.ui), as a resource path for LobbyTheme::icon; empty when it has
+// none. The white and black icon themes draw the same shapes, and the header
+// tints them anyway.
+QString menuIconPath(const QAction* action)
+{
+    if (action == nullptr)
+    {
+        return QString();
+    }
+    const QString name = action->icon().name();
+    if (name.isEmpty())
+    {
+        return QString();
+    }
+    const QString path = QStringLiteral(":/icons/white/svg/%1.svg").arg(name);
+    return QFile::exists(path) ? path : QString();
+}
 
 // The lip alone: the box less the face.
 void paintLip(QPainter& painter, const QRectF& outer, const QColor& color)
@@ -217,6 +238,22 @@ void HeaderButton::SetLabel(const QString& label)
     this->update();
 }
 
+void HeaderButton::SetIconName(const QString& iconName)
+{
+    if (this->iconName == iconName)
+    {
+        return;
+    }
+    this->iconName = iconName;
+    this->update();
+}
+
+void HeaderButton::SetMenuIcon(bool menuIcon)
+{
+    this->menuIcon = menuIcon;
+    this->update();
+}
+
 void HeaderButton::SetCheckedLook(const QString& label, const QString& iconName)
 {
     this->checkedLabel = label;
@@ -297,6 +334,14 @@ QString HeaderButton::currentIconName(void) const
     if (action != nullptr && action->isCheckable() && action->isChecked() && !this->checkedIconName.isEmpty())
     {
         return this->checkedIconName;
+    }
+    if (this->menuIcon)
+    {
+        const QString path = menuIconPath(action);
+        if (!path.isEmpty())
+        {
+            return path;
+        }
     }
     return this->iconName;
 }
@@ -506,7 +551,7 @@ void HeaderButton::paintEvent(QPaintEvent*)
 //
 
 MainHeader::MainHeader(const Actions& actions, QWidget* parent)
-    : QWidget(parent), netplayButtons(actions.showNetplay)
+    : QWidget(parent), viewer(actions.viewer), netplayButtons(actions.showNetplay)
 {
     this->setObjectName("MainHeader");
     this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -525,14 +570,19 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
     // a play button, as the old toolbar's Playback had (Start ROM's is the
     // bare green triangle, so this one sits in a circle)
     this->replays = new HeaderButton(actions.replays, "header-play-circle", HeaderButton::Kind::Raised, this);
+    // Pause draws the menu's icon (its action's); paused, it's Resume with
+    // that set's play icon, as the action's own icon doesn't change
     this->pause = new HeaderButton(actions.pause, "header-pause", HeaderButton::Kind::Raised, this);
-    this->pause->SetCheckedLook(tr("Resume"), "header-play");
+    this->pause->SetMenuIcon(true);
+    this->pause->SetCheckedLook(tr("Resume"), QStringLiteral(":/icons/white/svg/play-line.svg"));
     this->reset = new HeaderButton(actions.reset, "header-reset", HeaderButton::Kind::Raised, this);
     if (!actions.resetLabel.isEmpty())
     {
         this->reset->SetLabel(actions.resetLabel);
     }
+    // the menu's framed camera, here and in a viewer window's row
     this->screenshot = new HeaderButton(actions.screenshot, "header-camera", HeaderButton::Kind::Raised, this);
+    this->screenshot->SetMenuIcon(true);
 
     this->saveGroup = new SaveGroupFrame(this);
     this->saveGroup->setObjectName("HeaderSaveGroup");
@@ -548,9 +598,21 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
     this->loadState->SetCompactIcon(QStringLiteral(":/icons/white/svg/folder-open-line.svg"));
 
     this->fullscreen = new HeaderButton(actions.fullscreen, "header-fullscreen", HeaderButton::Kind::Flat, this);
+    // Input and Settings draw their menu icons (the gamepad and the cog)
     this->input = new HeaderButton(actions.input, "header-controller", HeaderButton::Kind::Flat, this);
+    this->input->SetMenuIcon(true);
     this->plugins = new HeaderButton(actions.plugins, "header-plug", HeaderButton::Kind::Flat, this);
     this->settings = new HeaderButton(actions.settings, "header-sliders", HeaderButton::Kind::Flat, this);
+    this->settings->SetMenuIcon(true);
+    // a viewer window's: not checkable, its label and icon say what it does
+    this->mute = new HeaderButton(actions.mute, "volume-up-line", HeaderButton::Kind::Raised, this);
+    if (actions.status != nullptr)
+    {
+        this->status = actions.status;
+        this->status->setParent(this);
+        this->status->setFont(LobbyTheme::uiFont(12));
+        this->status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    }
 
     this->searchBox = new SearchBox(this);
     this->searchBox->setObjectName("HeaderSearchBox");
@@ -614,6 +676,11 @@ void MainHeader::SetPlaying(bool playing)
     this->update();
 }
 
+void MainHeader::SetMuted(bool muted)
+{
+    this->mute->SetIconName(muted ? QStringLiteral("volume-mute-line") : QStringLiteral("volume-up-line"));
+}
+
 void MainHeader::SetSaveSlot(int slot)
 {
     if (this->saveSlot == slot)
@@ -650,7 +717,7 @@ QString MainHeader::GetSearchText(void) const
 
 bool MainHeader::FocusSearch(void)
 {
-    if (this->playing || this->searchCollapsed || !this->searchEdit->isVisible())
+    if (!this->showsSearch() || this->searchCollapsed || !this->searchEdit->isVisible())
     {
         return false;
     }
@@ -704,9 +771,12 @@ bool MainHeader::dividerAfter(HeaderButton* button) const
 QList<HeaderButton*> MainHeader::leftButtons(void) const
 {
     // Shutdown only while a game runs: idle, it could only ever be disabled
-    // (Start ROM is in its place).
+    // (Start ROM is in its place). A viewer window's row is the same whether
+    // its game runs yet or not: Stop Watching works while it connects too.
     QList<HeaderButton*> buttons;
-    const QList<HeaderButton*> all = this->playing
+    const QList<HeaderButton*> all = this->viewer
+        ? QList<HeaderButton*>{ this->shutdown, this->mute, this->screenshot }
+        : this->playing
         ? QList<HeaderButton*>{ this->shutdown, this->pause, this->reset, this->screenshot }
         : QList<HeaderButton*>{ this->startRom, this->netplay, this->replays };
     for (HeaderButton* button : all)
@@ -722,7 +792,10 @@ QList<HeaderButton*> MainHeader::leftButtons(void) const
 QList<HeaderButton*> MainHeader::rightButtons(void) const
 {
     QList<HeaderButton*> buttons;
-    for (HeaderButton* button : { this->fullscreen, this->input, this->plugins, this->settings })
+    const QList<HeaderButton*> all = this->viewer
+        ? QList<HeaderButton*>{ this->fullscreen }
+        : QList<HeaderButton*>{ this->fullscreen, this->input, this->plugins, this->settings };
+    for (HeaderButton* button : all)
     {
         if (this->isShown(button))
         {
@@ -735,7 +808,7 @@ QList<HeaderButton*> MainHeader::rightButtons(void) const
 QList<HeaderButton*> MainHeader::saveGroupButtons(void) const
 {
     QList<HeaderButton*> buttons;
-    if (!this->playing)
+    if (!this->playing || this->viewer)
     {
         return buttons;
     }
@@ -764,7 +837,12 @@ QList<MainHeader::Step> MainHeader::steps(void) const
     };
 
     steps << Step{ Drop::Wordmark };
-    if (this->playing)
+    if (this->viewer)
+    {
+        label(this->screenshot);
+        label(this->mute);
+    }
+    else if (this->playing)
     {
         label(this->screenshot);
         label(this->reset);
@@ -880,7 +958,7 @@ int MainHeader::requiredWidth(const Layout& layout) const
     }
 
     int right = kPadX;
-    if (!this->playing)
+    if (this->showsSearch())
     {
         right += layout.searchCollapsed ? this->searchButton->WidthFor(false) : kSearchMin;
         right += kGap;
@@ -963,7 +1041,7 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
     }
 
     int right = this->width() - kPadX;
-    if (!this->playing)
+    if (this->showsSearch())
     {
         if (layout.searchCollapsed)
         {
@@ -995,6 +1073,17 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
         flat[i]->setGeometry(right, y, kFlatWidth, kButtonHeight);
         placed << flat[i];
         right -= kFlatSpacing;
+    }
+
+    // a viewer's status, right-aligned in the room between the two groups and
+    // level with the buttons' faces; it gets what's left, so it needs no
+    // relayout when its text changes
+    if (this->status != nullptr)
+    {
+        const int left = x + kMinSpacer;
+        const int width = std::max(0, right - kGap - left);
+        this->status->setGeometry(left, y, width, kFaceHeight);
+        this->status->setVisible(width > 0);
     }
 
     for (HeaderButton* button : all)
@@ -1047,7 +1136,7 @@ void MainHeader::relayout(void)
 
 QSize MainHeader::sizeHint(void) const
 {
-    return QSize(this->requiredWidth(this->layoutAfter(0)) + (this->playing ? 0 : kSearchMax - kSearchMin),
+    return QSize(this->requiredWidth(this->layoutAfter(0)) + (this->showsSearch() ? kSearchMax - kSearchMin : 0),
                  kBandHeight);
 }
 
@@ -1108,6 +1197,11 @@ void MainHeader::applySearchStyle(void)
     QPalette palette = this->searchEdit->palette();
     palette.setColor(QPalette::PlaceholderText, t.muted);
     this->searchEdit->setPalette(palette);
+    if (this->status != nullptr)
+    {
+        // as the status bar's words are
+        this->status->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; }").arg(LobbyTheme::css(t.muted)));
+    }
     // at the size QLineEdit draws its icons (16), so it isn't scaled up
     this->searchIconAction->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("search-line"), t.muted, kSearchIconSide, this->devicePixelRatioF())));
     this->centerSearchText();

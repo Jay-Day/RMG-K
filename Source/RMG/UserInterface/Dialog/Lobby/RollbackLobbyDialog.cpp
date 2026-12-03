@@ -2323,6 +2323,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
 
     connect(m_privateChats, &PrivateChats::currentChanged, this, &RollbackLobbyDialog::refreshChatInput);
     connect(m_privateChats, &PrivateChats::tabsChanged, this, &RollbackLobbyDialog::refreshChatSplit);
+    m_privateChats->setUserResolver([this](quint64 userId, const QString& name) { return chatUserNow(userId, name); });
     connect(m_privateChats, &PrivateChats::userActivated, this, &RollbackLobbyDialog::showPlayerMenu);
     connect(m_privateChats, &PrivateChats::menuRequested, this, &RollbackLobbyDialog::showPlayerMenu);
     connect(m_privateChats, &PrivateChats::challengeRequested, this, [this](quint64 userId) { startChallenge(userId); });
@@ -2771,6 +2772,10 @@ void RollbackLobbyDialog::refreshTheme()
     if (m_chatSplitButton)
         m_chatSplitButton->setIconColorOverride(m_chatSplitOn ? LobbyTheme::tokens().accentInk : QColor());
     refreshPlayerGroups();
+    // Live replay viewer windows are processes of their own: they hear of a
+    // new color scheme over their pipe.
+    if (m_viewerHost)
+        m_viewerHost->setColorScheme(int(LobbyTheme::colorScheme()));
     update();
 }
 
@@ -7912,7 +7917,7 @@ QString RollbackLobbyDialog::chatMessageHtml(const QString& time, quint64 userId
     // Someone else's name opens their menu. Server notices have no user behind them.
     if (userId != 0 && !m_client->isOnThisPc(userId))
         name = QString("<a href='%1' style='color:%2; text-decoration:none;'>%3</a>")
-            .arg(ChatView::userHref(userId), color, name);
+            .arg(ChatView::userHref(userId, who), color, name);
     QString shield = fromAdmin
         ? chatIconHtml(QStringLiteral("shield-star-fill"), t.accentInk, 12) + QStringLiteral("&nbsp;")
         : QString();

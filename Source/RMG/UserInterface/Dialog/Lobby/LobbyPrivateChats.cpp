@@ -247,6 +247,7 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
     m_tabs->setTabFace(tab, entry.face);
     m_tabs->showTab(tab, false);
 
+    entry.page->view()->setUserResolver(m_userResolver);
     connect(entry.page->view(), &ChatView::userActivated, this, &PrivateChats::userActivated);
     connect(entry.page->challengeButton(), &QToolButton::clicked, this, [this, remoteId]() {
         emit challengeRequested(remoteId);
@@ -387,6 +388,13 @@ void PrivateChats::setRemoteStatus(quint64 remoteId, const QString& state, const
         entry.page->setStatus(state, statusText, country, canChallenge);
         entry.page->refresh(entry.conversation);
     }
+}
+
+void PrivateChats::setUserResolver(std::function<quint64(quint64, const QString&)> resolver)
+{
+    m_userResolver = std::move(resolver);
+    for (Entry& entry : m_entries)
+        entry.page->view()->setUserResolver(m_userResolver);
 }
 
 void PrivateChats::markGone(quint64 userId)
