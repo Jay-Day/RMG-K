@@ -37,15 +37,18 @@ struct rd_record
     struct rd_entry* entries;
 };
 
+/* Every pool slot is in exactly one place: the free list, the shadow, or one
+ * record entry. Saves and loads move slots between the shadow and the records
+ * instead of copying their contents. */
 static struct
 {
     int active;
-    /* the shadow holds RDRAM as of the newest record, and the write tracking
-     * period began right there */
+    /* the shadow holds RDRAM as of the newest record, and every page that
+     * differs from it was written since the write tracking was last reset */
     int synced;
     int max_frames;
     uint32_t next_id; /* never reset: a token from an earlier history never matches */
-    unsigned char* shadow;
+    uint32_t shadow[RD_PAGES]; /* pool slot of each page's copy */
     struct rd_record records[RD_MAX_RECORDS];
     int first;
     int count;
@@ -60,6 +63,11 @@ static struct
 static unsigned char* rd_slot_data(uint32_t slot)
 {
     return l_rd.chunks[slot / RD_CHUNK_PAGES] + (size_t)(slot % RD_CHUNK_PAGES) * RD_PAGE_SIZE;
+}
+
+static unsigned char* rd_shadow(uint16_t page)
+{
+    return rd_slot_data(l_rd.shadow[page]);
 }
 
 static int rd_take_slot(uint32_t* slot)
@@ -170,6 +178,9 @@ static int rd_find(const unsigned char* token, int frame)
 
 int rollback_delta_start(int max_frames)
 {
+#if !defined(M64P_BIG_ENDIAN)
+    int i;
+#endif
     rollback_delta_stop();
 #if defined(M64P_BIG_ENDIAN)
     (void)max_frames;
@@ -177,11 +188,14 @@ int rollback_delta_start(int max_frames)
 #else
     if (!mem_base_rdram_tracked(g_mem_base))
         return 0;
-    l_rd.shadow = (unsigned char*)malloc(RDRAM_MAX_SIZE);
-    if (l_rd.shadow == NULL)
+    for (i = 0; i < RD_PAGES; ++i)
     {
-        DebugMessage(M64MSG_WARNING, "Rollback delta saves: no memory for the RDRAM copy, using full saves");
-        return 0;
+        if (!rd_take_slot(&l_rd.shadow[i]))
+        {
+            rollback_delta_stop();
+            DebugMessage(M64MSG_WARNING, "Rollback delta saves: no memory for the RDRAM copy, using full saves");
+            return 0;
+        }
     }
     if (max_frames < 1)
         max_frames = 1;
@@ -212,8 +226,6 @@ void rollback_delta_stop(void)
     free(l_rd.free_slots);
     l_rd.free_slots = NULL;
     l_rd.free_count = 0;
-    free(l_rd.shadow);
-    l_rd.shadow = NULL;
     l_rd.active = 0;
     l_rd.synced = 0;
 }
@@ -239,9 +251,11 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
     if (!l_rd.synced || l_rd.count == 0 || frame <= rd_record(l_rd.count - 1)->frame)
     {
         /* The first save, or the frames started over: the history begins here. */
+        int i;
         rd_clear();
         mem_base_rdram_reset_written(g_mem_base);
-        memcpy(l_rd.shadow, rdram, RDRAM_MAX_SIZE);
+        for (i = 0; i < RD_PAGES; ++i)
+            memcpy(rd_shadow((uint16_t)i), rdram + (size_t)i * RD_PAGE_SIZE, RD_PAGE_SIZE);
         record = rd_append(frame);
         l_rd.synced = 1;
     }
@@ -253,12 +267,13 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         int count = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
         int i;
         if (count < 0)
-            memcpy(l_rd.shadow, rdram, RDRAM_MAX_SIZE);
-        for (i = 0; i < count; ++i)
         {
-            const size_t offset = (size_t)l_rd.written[i] * RD_PAGE_SIZE;
-            memcpy(l_rd.shadow + offset, rdram + offset, RD_PAGE_SIZE);
+            for (i = 0; i < RD_PAGES; ++i)
+                l_rd.written[i] = (uint16_t)i;
+            count = RD_PAGES;
         }
+        for (i = 0; i < count; ++i)
+            memcpy(rd_shadow(l_rd.written[i]), rdram + (size_t)l_rd.written[i] * RD_PAGE_SIZE, RD_PAGE_SIZE);
         rd_clear();
         record = rd_append(frame);
     }
@@ -284,9 +299,9 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         for (i = 0; i < count; ++i)
         {
             const uint16_t page = l_rd.written[i];
-            const size_t offset = (size_t)page * RD_PAGE_SIZE;
+            const unsigned char* now = rdram + (size_t)page * RD_PAGE_SIZE;
             uint32_t slot;
-            if (memcmp(l_rd.shadow + offset, rdram + offset, RD_PAGE_SIZE) == 0)
+            if (memcmp(rd_shadow(page), now, RD_PAGE_SIZE) == 0)
                 continue;
             if (!rd_take_slot(&slot))
             {
@@ -294,11 +309,12 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
                 DebugMessage(M64MSG_ERROR, "Rollback delta save: out of memory");
                 return 0;
             }
-            memcpy(rd_slot_data(slot), l_rd.shadow + offset, RD_PAGE_SIZE);
-            memcpy(l_rd.shadow + offset, rdram + offset, RD_PAGE_SIZE);
-            record->entries[record->count].slot = slot;
+            /* The page's copy becomes the undo entry, and a new copy takes its place. */
+            memcpy(rd_slot_data(slot), now, RD_PAGE_SIZE);
+            record->entries[record->count].slot = l_rd.shadow[page];
             record->entries[record->count].page = page;
             record->count++;
+            l_rd.shadow[page] = slot;
         }
         /* no load reaches back further than max_frames */
         while (l_rd.count > 1 && rd_record(0)->frame < frame - l_rd.max_frames)
@@ -342,16 +358,20 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
     memset(changed, 0, RD_PAGES / 64 * sizeof(*changed));
     for (i = index + 1; i < l_rd.count; ++i)
     {
-        const struct rd_record* record = rd_record(i);
+        struct rd_record* record = rd_record(i);
         for (j = 0; j < record->count; ++j)
         {
-            const uint16_t page = record->entries[j].page;
-            const unsigned char* from = rd_slot_data(record->entries[j].slot);
+            struct rd_entry* entry = &record->entries[j];
+            const uint16_t page = entry->page;
+            uint32_t slot;
             if (l_rd.mark[page])
                 continue;
             l_rd.mark[page] = 1;
-            rd_restore_page(rdram, page, from, changed, &count);
-            memcpy(l_rd.shadow + (size_t)page * RD_PAGE_SIZE, from, RD_PAGE_SIZE);
+            rd_restore_page(rdram, page, rd_slot_data(entry->slot), changed, &count);
+            /* The earlier copy becomes the shadow; the newer one leaves with the record. */
+            slot = l_rd.shadow[page];
+            l_rd.shadow[page] = entry->slot;
+            entry->slot = slot;
         }
     }
     /* Pages written since the newest save still have that save's contents in
@@ -364,7 +384,7 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
             if (!l_rd.mark[page])
             {
                 l_rd.mark[page] = 1;
-                rd_restore_page(rdram, page, l_rd.shadow + (size_t)page * RD_PAGE_SIZE, changed, &count);
+                rd_restore_page(rdram, page, rd_shadow(page), changed, &count);
             }
         }
     }
@@ -373,14 +393,14 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
         DebugMessage(M64MSG_WARNING, "Rollback delta load: RDRAM write tracking failed, comparing all pages");
         for (i = 0; i < RD_PAGES; ++i)
             if (!l_rd.mark[i])
-                rd_restore_page(rdram, (uint16_t)i, l_rd.shadow + (size_t)i * RD_PAGE_SIZE, changed, &count);
+                rd_restore_page(rdram, (uint16_t)i, rd_shadow((uint16_t)i), changed, &count);
     }
     while (l_rd.count > index + 1)
     {
         rd_release(rd_record(l_rd.count - 1));
         l_rd.count--;
     }
-    /* the copies above belong to the loaded state */
-    mem_base_rdram_reset_written(g_mem_base);
+    /* RDRAM now equals the shadow. The pages copied above stay marked written,
+     * so the next save compares them once more. */
     return count;
 }

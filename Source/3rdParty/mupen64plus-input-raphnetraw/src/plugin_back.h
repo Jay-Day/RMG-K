@@ -24,6 +24,10 @@ typedef void (*pb_hint_callback)(uint64_t ticket, unsigned int buttons, unsigned
 typedef void (*pb_pad_sample_callback)(uint64_t ticket, uint32_t pad);
 void pb_armButtonHint(int channel, uint64_t ticket, unsigned int buttons, pb_hint_callback publish,
                       pb_pad_sample_callback sample);
+/* Cached polling only: the usual time between results, how long until the
+ * exchange in flight (or the next one) lands, and its usual spread. Returns 1
+ * when exchanges are steady enough to wait for, otherwise 0. */
+int pb_getSchedule(int channel, int *interval_us, int *due_in_us, int *margin_us);
 int pb_readController(int Control, unsigned char *Command);
 int pb_controllerCommand(int Control, unsigned char *Command);
 int pb_romOpen(void);

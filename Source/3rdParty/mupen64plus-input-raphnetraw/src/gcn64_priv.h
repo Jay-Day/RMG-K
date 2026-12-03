@@ -12,6 +12,10 @@ typedef struct _gcn64_hdl_t {
 	hid_device *hdev;
 	int report_size;
 	struct gcn64_adapter_caps caps;
+	/* The last exchange's steps: sending the request, then polling for the answer. */
+	int64_t last_send_us;
+	int64_t last_answer_us;
+	int last_polls;
 } *gcn64_hdl_t;
 
 #endif
