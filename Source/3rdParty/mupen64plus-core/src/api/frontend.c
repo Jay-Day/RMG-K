@@ -166,10 +166,11 @@ EXPORT m64p_error CALL CoreShutdown(void)
 
     interrupt_set_rollback_input_active(0);
 
-    /* close down some core sub-systems */
+    /* close down some core sub-systems; the work queue first, so a state or
+     * screenshot still being written finishes while the config is there */
     romdatabase_close();
-    ConfigShutdown();
     workqueue_shutdown();
+    ConfigShutdown();
     savestates_deinit();
 
     /* if the calling code is using SDL, don't shut it down */

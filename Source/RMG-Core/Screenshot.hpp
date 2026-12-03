@@ -11,6 +11,14 @@
 #define CORE_SCREENSHOT_HPP
 
 // takes a screenshot
+//
+// During a rollback match: one at a time, at most one every 2 seconds;
+// see CoreNetplayRefusedLastRequest.
 bool CoreTakeScreenshot(void);
+
+#ifdef CORE_INTERNAL
+// the core reported a screenshot written (or failed)
+void CoreScreenshotWritten(void);
+#endif // CORE_INTERNAL
 
 #endif // CORE_SCREENSHOT_HPP

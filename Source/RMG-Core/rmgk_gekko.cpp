@@ -1371,6 +1371,31 @@ bool g_GekkoKeyframeReady = false;
 int  g_GekkoKeyframeReadyFrame = -1; // krec record consumed immediately after restore
 std::vector<unsigned char> g_GekkoKeyframeReadyBuf;
 
+// --- Save states asked for during a match (rmgk_gekko::request_user_save) ---
+// Taken like a keyframe: a full state of a frame at that frame's save, written
+// into a buffer made by the asking thread, so this thread only copies. It is
+// held until every player's input through that frame has arrived
+// (gekko_confirmed_frame, checked at the end of each frame, after the update's
+// rollbacks have run), and taken again if a rollback to that frame or earlier
+// comes first, so the file is never a guess. Unlike a keyframe it doesn't need
+// the recording. Compressing and writing happen on another thread.
+enum class UserSavePhase
+{
+    Idle,
+    Armed, // has a buffer; takes the next frame saved
+    Held,  // holds that frame's state until it's confirmed
+};
+std::mutex g_UserSaveMutex; // guards the request below, shared with other threads
+std::atomic<bool> g_UserSaveRequested{false};
+std::vector<unsigned char> g_UserSaveIncoming;
+rmgk_gekko::UserSaveTaken g_UserSaveIncomingTaken = nullptr;
+// emulation thread only
+UserSavePhase g_UserSavePhase = UserSavePhase::Idle;
+std::vector<unsigned char> g_UserSaveBuf;
+rmgk_gekko::UserSaveTaken g_UserSaveTaken = nullptr;
+int g_UserSaveFrame = -1;
+int g_UserSaveLen = 0;
+
 // Spectate keyframe divergence probe (diagnostic): once a keyframe is captured, log a
 // content hash of the broadcaster's confirmed state for the keyframe frame and the next
 // kSpectateProbeWindow frames, so they can be diffed against the spectator's replayed-
@@ -1970,6 +1995,98 @@ void configure_gekko_state_storage(GekkoConfig& config)
     write_gekko_stall_log(stream.str());
 }
 
+// A save state asked for during the match goes to the asker's thread, or
+// (frame -1) its buffer goes back because the match ended first.
+void user_save_finish(int frame)
+{
+    const rmgk_gekko::UserSaveTaken taken = g_UserSaveTaken;
+    const int len = frame >= 0 ? g_UserSaveLen : 0;
+    g_UserSavePhase = UserSavePhase::Idle;
+    g_UserSaveTaken = nullptr;
+    g_UserSaveFrame = -1;
+    g_UserSaveLen = 0;
+    if (taken != nullptr)
+    {
+        taken(g_UserSaveBuf, len, frame);
+    }
+    g_UserSaveBuf.clear();
+}
+
+// At a frame's save: an asked-for save state takes this frame. It costs a
+// copy of the state into memory made beforehand (a couple of milliseconds),
+// like a keyframe; the full save only reads the machine, so it can't disturb
+// the rollback.
+void user_save_capture(int frame)
+{
+    if (g_UserSavePhase == UserSavePhase::Idle)
+    {
+        if (!g_UserSaveRequested.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_UserSaveMutex);
+        g_UserSaveBuf.swap(g_UserSaveIncoming);
+        g_UserSaveTaken = g_UserSaveIncomingTaken;
+        g_UserSaveIncomingTaken = nullptr;
+        g_UserSaveRequested.store(false, std::memory_order_relaxed);
+        g_UserSavePhase = UserSavePhase::Armed;
+    }
+    if (g_UserSavePhase != UserSavePhase::Armed || frame < 0)
+    {
+        return;
+    }
+
+    CoreRollbackState fullState{};
+    const bool captured = !g_UserSaveBuf.empty() &&
+        CoreRollbackSaveFullStateInto(fullState, g_UserSaveBuf.data(),
+            static_cast<int>(std::min<size_t>(g_UserSaveBuf.size(), INT_MAX)), frame) &&
+        fullState.buffer == g_UserSaveBuf.data() && fullState.len > 0 &&
+        static_cast<size_t>(fullState.len) <= g_UserSaveBuf.size();
+    if (!captured)
+    {
+        write_gekko_stall_log("user_save result=fail reason=capture");
+        user_save_finish(-1);
+        return;
+    }
+    g_UserSaveFrame = frame;
+    g_UserSaveLen = fullState.len;
+    g_UserSavePhase = UserSavePhase::Held;
+    if (g_GekkoLogEnabled)
+    {
+        std::ostringstream stream;
+        stream << "user_save snapshot frame=" << frame << " len=" << fullState.len;
+        write_gekko_log(stream.str());
+    }
+}
+
+// A rollback to the held frame or earlier redoes it: take it again.
+void user_save_on_load(int loadFrame)
+{
+    if (g_UserSavePhase == UserSavePhase::Held && loadFrame <= g_UserSaveFrame)
+    {
+        g_UserSavePhase = UserSavePhase::Armed;
+        write_gekko_log("user_save discarded reason=rollback");
+    }
+}
+
+// After a frame's update has run its rollbacks: once every player's input
+// through the held frame has arrived, nothing can change it.
+void user_save_check_confirmed()
+{
+    if (g_UserSavePhase == UserSavePhase::Held && g_GekkoSession != nullptr &&
+        gekko_confirmed_frame(g_GekkoSession) >= g_UserSaveFrame)
+    {
+        if (g_GekkoLogEnabled)
+        {
+            std::ostringstream stream;
+            stream << "user_save confirmed frame=" << g_UserSaveFrame
+                   << " confirmed_frame=" << gekko_confirmed_frame(g_GekkoSession);
+            write_gekko_log(stream.str());
+        }
+        user_save_finish(g_UserSaveFrame);
+    }
+}
+
 bool save_gekko_state(const PendingGekkoSave& save)
 {
     const bool timingEnabled =
@@ -2142,11 +2259,15 @@ bool save_gekko_state(const PendingGekkoSave& save)
         rmgk_gekko::write_spectate_probe(stream.str());
     }
 
+    // A save state the player asked for: the same kind of copy, of this frame.
+    user_save_capture(save.frame);
+
     return true;
 }
 
 bool load_gekko_state(const GekkoGameEvent* event)
 {
+    user_save_on_load(event->data.load.frame);
     const bool timingEnabled =
         g_GekkoLogEnabled || g_RmgkPacingTraceEnabled;
     const auto beginTime = timingEnabled
@@ -3438,6 +3559,12 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
         g_GekkoKeyframePending = false;
         g_GekkoKeyframeRequested.store(true, std::memory_order_relaxed);
     }
+    if (g_UserSavePhase == UserSavePhase::Held)
+    {
+        // Its frame number belongs to the old session; take the save again in
+        // the new one.
+        g_UserSavePhase = UserSavePhase::Armed;
+    }
     g_GekkoSpectateProbeStartFrame = -1;
 
     gekko_destroy(&g_GekkoSession);
@@ -4404,6 +4531,7 @@ int rollback_execute_end_frame(void* userData)
     {
         CoreNetplaySaveTrackEndFrame(gekko_confirmed_frame(g_GekkoSession));
     }
+    user_save_check_confirmed();
     const auto pendingSaveUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - pendingSaveBeginTime).count()
@@ -5175,6 +5303,25 @@ CORE_EXPORT void rmgk_gekko::close_session()
         g_LagStats.stalledMs = 0;
         g_LagStats.stalledOnSlot = 0;
     }
+    // A save state the match ended before: give its buffer back. Last, under
+    // the request lock, so one asked for from now on finds no match running
+    // (request_user_save) instead of waiting for a frame that never comes.
+    if (g_UserSavePhase != UserSavePhase::Idle)
+    {
+        user_save_finish(-1);
+    }
+    {
+        std::unique_lock<std::mutex> lock(g_UserSaveMutex);
+        if (g_UserSaveRequested.load(std::memory_order_relaxed))
+        {
+            g_UserSaveBuf.swap(g_UserSaveIncoming);
+            g_UserSaveTaken = g_UserSaveIncomingTaken;
+            g_UserSaveIncomingTaken = nullptr;
+            g_UserSaveRequested.store(false, std::memory_order_relaxed);
+            lock.unlock();
+            user_save_finish(-1);
+        }
+    }
 #endif
 }
 
@@ -5886,6 +6033,28 @@ CORE_EXPORT bool rmgk_gekko::take_keyframe(std::vector<unsigned char>& out, int&
     frame = g_GekkoKeyframeReadyFrame;
     g_GekkoKeyframeReady = false;
     return true;
+}
+
+CORE_EXPORT bool rmgk_gekko::request_user_save(std::vector<unsigned char>& buffer, UserSaveTaken taken)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    // Under the lock close_session flushes requests with, after its reset: a
+    // request either finds no match or is flushed back by it.
+    std::lock_guard<std::mutex> lock(g_UserSaveMutex);
+    if (taken == nullptr || buffer.empty() || !is_netplay_session_active() ||
+        g_UserSaveRequested.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    g_UserSaveIncoming.swap(buffer);
+    g_UserSaveIncomingTaken = taken;
+    g_UserSaveRequested.store(true, std::memory_order_release);
+    return true;
+#else
+    (void)buffer;
+    (void)taken;
+    return false;
+#endif
 }
 
 CORE_EXPORT void rmgk_gekko::return_keyframe_buffer(std::vector<unsigned char>& buffer)

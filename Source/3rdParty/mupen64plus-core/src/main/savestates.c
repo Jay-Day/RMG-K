@@ -332,6 +332,16 @@ static void savestates_clear_job(void)
 #define ZERODATA(buff, count) \
     do { memset(buff, 0, count); buff += count; } while(0)
 
+/* A load that reads a state file holds savestates_lock while it reads, so a state
+ * being written in the background can't be swapped in under it (see
+ * savestates_save_m64p_work). A rollback buffer load reads only memory the
+ * emulation thread owns: it takes no lock, so it never waits for a state file. */
+static void savestates_load_unlock(int locked)
+{
+    if (locked)
+        SDL_UnlockMutex(savestates_lock);
+}
+
 static int savestates_load_m64p(struct device* dev, char *filepath)
 {
     unsigned char header[44];
@@ -387,7 +397,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
 
     uint32_t* cp0_regs = r4300_cp0_regs(&dev->r4300.cp0);
 
-    SDL_LockMutex(savestates_lock);
+    const int locked = strcmp(filepath, "ROLLBACK") != 0;
+    if (locked)
+        SDL_LockMutex(savestates_lock);
 
     // Check if this is a rollback buffer load.
     if (strcmp(filepath, "ROLLBACK") == 0)
@@ -399,7 +411,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_load_buffer == NULL || rollback_load_buffer_size < (size_t)(rollback_state_header_size + 44))
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state buffer");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -410,7 +422,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             if (header_size < rollback_state_header_size || (size_t)(header_size + 44) > rollback_load_buffer_size)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state header");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
 
@@ -447,7 +459,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         {
             DebugMessage(M64MSG_ERROR, "Rollback state of frame %d refers to RDRAM history this machine no longer has", rollback_header[3]);
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state is no longer available");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -464,7 +476,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_save_count <= ROLLBACK_LOAD_FRAMES_AGO)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "No rollback state available 30 frames ago");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -475,7 +487,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_data == NULL || memory_size == 0)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state ring buffer is missing data");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -483,7 +495,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_size < 44)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state data");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
         memcpy(header, memory_data, 44);
@@ -498,7 +510,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if(f==NULL)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not open state file: %s", filepath);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -507,7 +519,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read header from state file %s", filepath);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
         curr = header;
@@ -518,7 +530,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State file: %s is not a valid Mupen64plus savestate.", filepath);
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     curr += 8;
@@ -532,7 +544,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State version (%08x) isn't compatible. Please update Mupen64Plus.", version);
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
 
@@ -541,7 +553,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State ROM MD5 does not match current ROM.");
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     curr += 32;
@@ -560,7 +572,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_sram_storage == NULL)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback SRAM storage is unavailable.");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -587,7 +599,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         (rollback_has_flashram && rollback_flashram_storage == NULL))
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback save storage is unavailable.");
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
 
@@ -615,7 +627,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_size - memory_offset < required_size)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state data is incomplete.");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -636,7 +648,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Insufficient memory to load state.");
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     if (memory_data != NULL)
@@ -676,7 +688,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 eeprom_len > ROLLBACK_EEPROM_MAX_SIZE)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback EEPROM data is incomplete.");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
             memory_offset += sizeof(eeprom_len);
@@ -689,7 +701,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             if (memory_size - memory_offset < FLASHRAM_SIZE)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback FlashRAM data is incomplete.");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
             rollback_flashram_data = memory_data + memory_offset;
@@ -704,7 +716,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.0 data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -717,7 +729,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.1 data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -731,14 +743,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.2+ data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
 
     if (f != NULL)
         gzclose(f);
-    SDL_UnlockMutex(savestates_lock);
+    savestates_load_unlock(locked);
 
     // Parse savestate
     if (memory_data != NULL && rollback_verbose_stats)
@@ -2135,41 +2147,51 @@ static void savestates_save_m64p_work(struct work_struct *work)
 {
     gzFile f;
     int gzres;
+    int saved = 0;
+    char *temppath;
     struct savestate_work *save = container_of(work, struct savestate_work, work);
 
-    SDL_LockMutex(savestates_lock);
-
-    // Write the state to a GZIP file
-    f = osal_gzopen(save->filepath, "wb");
+    // Compress into a file beside the state, then swap it in. The lock is held
+    // for the swap only: a load reading the state file waits for that at most,
+    // and a rollback load, which reads no file, never waits (see
+    // savestates_load_unlock). A reader sees the old state or the new one,
+    // never half of one.
+    temppath = formatstr("%s.tmp", save->filepath);
+    f = temppath != NULL ? osal_gzopen(temppath, "wb") : NULL;
 
     if (f==NULL)
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not open state file: %s", save->filepath);
-        free(save->data);
-        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
-        SDL_UnlockMutex(savestates_lock);
-        return;
+        goto done;
     }
 
     gzres = gzwrite(f, save->data, save->size);
-    if ((gzres < 0) || ((size_t)gzres != save->size))
+    if (gzclose(f) != Z_OK || (gzres < 0) || ((size_t)gzres != save->size))
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not write data to state file: %s", save->filepath);
-        gzclose(f);
-        free(save->data);
-        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
-        SDL_UnlockMutex(savestates_lock);
-        return;
+        unlink(temppath);
+        goto done;
     }
 
-    gzclose(f);
+    SDL_LockMutex(savestates_lock);
+    saved = osal_file_replace(temppath, save->filepath) == 0;
+    SDL_UnlockMutex(savestates_lock);
+
+    if (!saved)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not write data to state file: %s", save->filepath);
+        unlink(temppath);
+        goto done;
+    }
+
     main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Saved state to: %s", namefrompath(save->filepath));
+
+done:
+    free(temppath);
     free(save->data);
     free(save->filepath);
     free(save);
-
-    SDL_UnlockMutex(savestates_lock);
-    StateChanged(M64CORE_STATE_SAVECOMPLETE, 1);
+    StateChanged(M64CORE_STATE_SAVECOMPLETE, saved);
 }
 
 static int savestates_save_m64p(const struct device* dev, char *filepath)

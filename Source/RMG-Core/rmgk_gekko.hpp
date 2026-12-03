@@ -254,6 +254,22 @@ class rmgk_gekko
     // emulation thread. What the vector holds afterwards is unspecified.
     static void return_keyframe_buffer(std::vector<unsigned char>& buffer);
 
+    // --- Save states asked for during a match ---
+    // Called on the emulation thread with a full savestate of `frame` behind
+    // its rollback header (len bytes at the front of state), once every
+    // player's input through that frame has arrived, so no rollback can
+    // change it. The callee swaps the vector's contents out and returns
+    // quickly. frame is -1 when the match ended first; state then still
+    // holds the buffer it was given.
+    using UserSaveTaken = void (*)(std::vector<unsigned char>& state, int len, int frame);
+    // Thread-safe: take a save state of the running match the way a keyframe
+    // is taken: a full state of the next frame saved, into `buffer`, held
+    // until that frame is confirmed and taken again after a rollback to it or
+    // earlier. buffer must be sized and touched already (the emulation thread
+    // never allocates for it) and is swapped out on success. False, leaving
+    // buffer alone, when no match is running.
+    static bool request_user_save(std::vector<unsigned char>& buffer, UserSaveTaken taken);
+
     // --- Spectate keyframe divergence probe (diagnostic) ---
     // FNV-1a 64-bit content hash over raw bytes — a real fingerprint of a rollback
     // state buffer. The core's own rollback "checksum" field is a stub (always 0), so

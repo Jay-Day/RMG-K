@@ -1684,6 +1684,14 @@ CORE_EXPORT bool CoreResetEmulation(bool hard)
         return false;
     }
 
+    // every path ends here, controller hotkeys included: a reset on one
+    // player's machine desyncs the match
+    if (CoreIsSynchronizedNetplayActive())
+    {
+        CoreSetError("CoreResetEmulation Failed: cannot reset emulation during netplay!");
+        return false;
+    }
+
     if (CoreIsEmulationPaused())
     {
         error = "CoreResetEmulation Failed: ";
