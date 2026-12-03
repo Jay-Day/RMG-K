@@ -332,20 +332,6 @@ static void savestates_clear_job(void)
 #define ZERODATA(buff, count) \
     do { memset(buff, 0, count); buff += count; } while(0)
 
-/* A pif channel offset restored from a savestate is untrusted (states arrive
- * over the network as spectate keyframes and late-join states). The channel's
- * tx/rx buffers start at ram + offset + 2 and span the tx and rx lengths stored
- * in its first two bytes, so all of that must fit inside PIF RAM. */
-static int pif_channel_offset_fits(const uint8_t* ram, int offset)
-{
-    if (offset < 0 || offset + 2 > PIF_RAM_SIZE)
-        return 0;
-
-    const int tx = ram[offset] & 0x3f;
-    const int rx = ram[offset + 1] & 0x3f;
-    return offset + 2 + tx + rx <= PIF_RAM_SIZE;
-}
-
 static int savestates_load_m64p(struct device* dev, char *filepath)
 {
     unsigned char header[44];
@@ -1178,8 +1164,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         /* extra pif channels state */
         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
             int offset = GETDATA(curr, int8_t);
-            if (pif_channel_offset_fits(dev->pif.ram, offset)) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
+            if (offset >= 0 && offset < PIF_RAM_SIZE) {
+                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
+                    PIF_RAM_SIZE - offset);
             }
             else {
                 disable_pif_channel(&dev->pif.channels[i]);
@@ -1323,8 +1310,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         /* extra pif channels state */
         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
             int offset = GETDATA(curr, int8_t);
-            if (pif_channel_offset_fits(dev->pif.ram, offset)) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
+            if (offset >= 0 && offset < PIF_RAM_SIZE) {
+                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
+                    PIF_RAM_SIZE - offset);
             }
             else {
                 disable_pif_channel(&dev->pif.channels[i]);

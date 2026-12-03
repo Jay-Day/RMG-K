@@ -316,6 +316,15 @@ static bool pif_channel_has_command(const pif_channel& channel)
            channel.tx_buf != nullptr &&
            channel.rx_buf != nullptr;
 }
+
+// The game sets each command's tx/rx lengths in PIF RAM, and a netplay host can
+// patch the game's code, so check them before writing a fixed-size response
+// into rx_buf (mirrors upstream mupen64plus-core 305d57a for netplay.c).
+static bool pif_channel_has_lengths(const pif_channel& channel, uint8_t tx, uint8_t rx)
+{
+    return (*channel.tx & 0x3f) == tx &&
+           (*channel.rx & 0x3f) == rx;
+}
 #endif
 // Frame callback function
 static void FrameCallback(unsigned int frameIndex)
@@ -625,7 +634,8 @@ static void KailleraPifSyncCallback(struct pif* pif)
         // krec fully populates the buffer — reading the local controller here is what
         // drove the spectator's P1 with the viewer's joystick.
         uint32_t sync_buffer[MAX_PLAYERS] = {0};
-        if (!inPlayback) {
+        if (!inPlayback && pif_channel_has_command(pif->channels[0]) &&
+            pif_channel_has_lengths(pif->channels[0], 1, 4)) {
             uint8_t* rx = pif->channels[0].rx_buf;
             sync_buffer[0] = (rx[0] << 24) | (rx[1] << 16) | (rx[2] << 8) | rx[3];
         }
@@ -714,14 +724,14 @@ static void KailleraPifSyncCallback(struct pif* pif)
 
             if (cmd == JCMD_STATUS || cmd == JCMD_RESET) {
                 // Controller detection - force standard controller type response
-                if (pif->channels[i].rx_buf != NULL) {
+                if (pif_channel_has_lengths(pif->channels[i], 1, 3)) {
                     uint16_t type = 0x0500; // JDT_JOY_ABS_COUNTERS | JDT_JOY_PORT
                     pif->channels[i].rx_buf[0] = (uint8_t)(type >> 0);
                     pif->channels[i].rx_buf[1] = (uint8_t)(type >> 8);
                     pif->channels[i].rx_buf[2] = 0; // No pak status
                 }
             }
-            else if (cmd == JCMD_CONTROLLER_READ) {
+            else if (cmd == JCMD_CONTROLLER_READ && pif_channel_has_lengths(pif->channels[i], 1, 4)) {
                 // Write synced controller input from cache (only when populated)
                 if (s_CachedNumReceived > 0 && i < s_CachedNumReceived && pif->channels[i].rx_buf != NULL) {
                     uint8_t* rx = pif->channels[i].rx_buf;
@@ -738,11 +748,11 @@ static void KailleraPifSyncCallback(struct pif* pif)
                     rx[0] = rx[1] = rx[2] = rx[3] = 0;
                 }
             }
-            else if (cmd == JCMD_PAK_READ && pif->channels[i].rx_buf != NULL) {
+            else if (cmd == JCMD_PAK_READ && pif_channel_has_lengths(pif->channels[i], 3, 33)) {
                 // No controller pak present
                 pif->channels[i].rx_buf[32] = 255;
             }
-            else if (cmd == JCMD_PAK_WRITE && pif->channels[i].rx_buf != NULL) {
+            else if (cmd == JCMD_PAK_WRITE && pif_channel_has_lengths(pif->channels[i], 35, 1)) {
                 // No controller pak present
                 pif->channels[i].rx_buf[0] = 255;
             }
