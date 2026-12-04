@@ -9,6 +9,7 @@
  */
 #include "NetworkModule.hpp"
 #include "ScriptEngine.hpp"
+#include "../RMG-Core/Emulation.hpp"
 
 #include <quickjs.h>
 #include <curl/curl.h>
@@ -148,6 +149,11 @@ static FetchResponse DoFetch(const FetchRequest& req)
 // Blocking — use fetchAsync() inside on_frame to avoid stalling emulation.
 static JSValue JS_Fetch(JSContext* ctx, JSValue, int argc, JSValue* argv)
 {
+    // fetch blocks the emulation thread for up to its 10 s timeout, which
+    // would freeze every player in a netplay match. fetchAsync doesn't block.
+    if (CoreIsSynchronizedNetplayActive())
+        return JS_ThrowTypeError(ctx, "fetch is disabled during netplay, use fetchAsync");
+
     FetchRequest req;
     if (!ParseFetchArgs(ctx, argc, argv, req)) return JS_EXCEPTION;
 

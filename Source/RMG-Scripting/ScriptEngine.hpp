@@ -12,6 +12,8 @@
 
 #include <quickjs.h>
 
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <functional>
 #include <vector>
@@ -83,6 +85,19 @@ private:
 
     ScriptInputPromptCallbackFunc   m_inputPromptCallback;
     std::mutex                      m_inputPromptMutex;
+
+    // Time limit for one emulation-thread callback. A callback still running
+    // at the deadline is interrupted and the script's on_frame/breakpoint
+    // callbacks are turned off, so a slow or looping script can't stall
+    // emulation (or, in netplay, every player).
+    static constexpr std::chrono::milliseconds kCallbackTimeLimit{10};
+    std::chrono::steady_clock::time_point m_callbackDeadline{};
+    bool m_callbackDeadlineSet = false;
+    bool m_callbackTimedOut = false;
+    std::atomic<bool> m_emuCallbacksDisabled{false};
+    static int InterruptHandler(JSRuntime* rt, void* opaque);
+    // Runs fn under the time limit. Returns false when it timed out.
+    bool CallWithTimeLimit(JSValue fn, int argc, JSValue* argv, const char* name);
 
     void FreeCallbackRefs();
     bool ReportException(const std::string& context);
