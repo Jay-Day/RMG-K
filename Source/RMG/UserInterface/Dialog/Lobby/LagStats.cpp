@@ -648,6 +648,13 @@ LagReport LagStats::build(const QList<LagPlayer>& players, bool wholeMatch)
                               .arg(maxRollback);
     }
 
+    // Only this PC can tell (it isn't in the numbers the others send).
+    if (self->stats.swapBlocked || self->stats.swapBlockedSeconds >= 10)
+    {
+        report.details << tr("Your graphics driver holds every picture until the screen is ready, which usually means vsync or a frame rate limit is forced in the NVIDIA, AMD or Intel control panel. "
+                             "That delays your pictures and your inputs; turn those settings off for RMG-K.");
+    }
+
     if (report.active && self->stats.stalledMs >= 500)
     {
         report.notes << tr("The game is frozen right now: it has waited %1 for %2.")

@@ -46,7 +46,17 @@ enum class CoreStateCallbackType
     SaveStateLoaded,
     SaveStateSaved,
     ScreenshotCaptured,
+    // Sent by RMG-Core itself, not by mupen64plus. During a rollback match a
+    // save state or screenshot was turned down: value is the seconds until one
+    // is allowed again, or 0 while the last one is still being saved.
+    SaveStateRefused = 1000,
+    ScreenshotRefused,
 };
+
+#ifdef CORE_INTERNAL
+// sends a state callback from RMG-Core itself, from any thread
+void CoreSendStateCallback(CoreStateCallbackType type, int value);
+#endif // CORE_INTERNAL
 
 // attempts to setup callbacks with the provided functions
 bool CoreSetupCallbacks(std::function<void(enum CoreDebugMessageType, std::string, std::string)> debugCallbackFunc,

@@ -141,6 +141,11 @@ bool gekko_peer_stats(GekkoSession* session, int handle, GekkoPeerStats* stats)
     return stats != nullptr && session->PeerStats(handle, stats);
 }
 
+int gekko_pending_rollback(GekkoSession* session)
+{
+    return session->PendingRollback();
+}
+
 #ifndef GEKKONET_NO_ASIO
 
 #ifdef _WIN32

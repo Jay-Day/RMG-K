@@ -7,8 +7,10 @@
 #ifdef NETPLAY
 
 #include "MainWindow.hpp"
+#include "MainWindowChrome.hpp"
 
 #include "Dialog/Lobby/LobbyClient.hpp"
+#include "Dialog/Lobby/LobbyTheme.hpp"
 #include "StreamViewer/StreamViewerClient.hpp"
 #include "OnScreenDisplay.hpp"
 
@@ -67,31 +69,32 @@ void MainWindow::configureStreamViewerUI(void)
     menu->addSeparator();
     menu->addAction(this->action_StreamViewer_Close);
 
-    // The toolbar has the same, and the catch-up progress the main window
-    // shows in its title: a viewer's title stays put, since that's how the
-    // taskbar and window capture tell the windows apart. Stop Watching comes
-    // first, with the main window's face for it: here it closes the window,
-    // as Close in the menu does, and it works while the stream connects too.
+    // The header band has the same, in the main window's chrome (MainHeader in
+    // its viewer layout), and the catch-up progress the main window shows in
+    // its title: a viewer's title stays put, since that's how the taskbar and
+    // window capture tell the windows apart. Stop Watching comes first, with
+    // the main window's face for it (Shutdown's power button): here it closes
+    // the window, as Close in the menu does, and it works while the stream
+    // connects too.
     auto* stopWatching = new QAction(QIcon::fromTheme("shut-down-line"), tr("Stop &Watching"), this);
     stopWatching->setObjectName("action_StreamViewer_StopWatching");
     connect(stopWatching, &QAction::triggered, this, [this]() { this->closeStreamViewer(); });
-    this->toolBar->clear();
-    this->toolBar->addAction(stopWatching);
-    this->toolBar->addSeparator();
-    this->toolBar->addAction(this->action_View_Fullscreen);
-    this->toolBar->addAction(this->action_StreamViewer_Mute);
-    this->toolBar->addAction(this->action_System_Screenshot);
-    this->toolBar->setMovable(false);
-    auto* spacer = new QWidget(this->toolBar);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    this->toolBar->addWidget(spacer);
-    this->ui_StreamViewerStatus = new QLabel(this->toolBar);
-    this->ui_StreamViewerStatus->setContentsMargins(0, 0, 8, 0);
-    this->toolBar->addWidget(this->ui_StreamViewerStatus);
     this->ui_ShowToolbar = true;
     this->ui_ShowStatusbar = false;
+    this->configureChromeToolBar();
+    this->ui_StreamViewerStatus = new QLabel(this);
+    MainHeader::Actions actions;
+    actions.viewer = true;
+    actions.shutdown = stopWatching;
+    actions.mute = this->action_StreamViewer_Mute;
+    actions.screenshot = this->action_System_Screenshot;
+    actions.fullscreen = this->action_View_Fullscreen;
+    actions.status = this->ui_StreamViewerStatus;
+    this->ui_MainHeader = new MainHeader(actions, this->toolBar);
+    this->toolBar->addWidget(this->ui_MainHeader);
     this->toolBar->setVisible(true);
     this->statusBar()->setVisible(false);
+    this->applyChromeStyle();
 
     // Only these work from the keyboard, in fullscreen too (addActions).
     this->ui_Actions = {
@@ -183,6 +186,14 @@ void MainWindow::connectStreamViewer(void)
             this->setStreamViewerMuted(muted);
     });
     connect(client, &StreamViewerClient::closeRequested, this, [this]() { this->closeStreamViewer(); });
+    // The lobby's color scheme changed: restyle as the main window does. The
+    // main window stored the choice; this window keeps writing nothing.
+    connect(client, &StreamViewerClient::colorSchemeRequested, this, [](int scheme) {
+        Dialog::LobbyTheme::setColorScheme(scheme == int(Dialog::LobbyTheme::ColorScheme::Cream)
+                                               ? Dialog::LobbyTheme::ColorScheme::Cream
+                                               : Dialog::LobbyTheme::ColorScheme::Green,
+                                           false);
+    });
     // The main window quit or crashed: nothing feeds this window any more.
     connect(client, &StreamViewerClient::lost, this, [this]() { this->closeStreamViewer(); });
 
@@ -209,6 +220,9 @@ void MainWindow::updateStreamViewerTitle(void)
         const bool muted = this->ui_StreamViewerMuted;
         this->action_StreamViewer_Mute->setIcon(QIcon::fromTheme(muted ? "volume-mute-line" : "volume-up-line"));
         this->action_StreamViewer_Mute->setText(muted ? tr("Un&mute") : tr("&Mute"));
+        // the band's button: its label is the action's text, its icon this
+        if (this->ui_MainHeader != nullptr)
+            this->ui_MainHeader->SetMuted(muted);
     }
 }
 

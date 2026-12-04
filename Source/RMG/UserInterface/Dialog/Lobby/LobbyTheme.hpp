@@ -82,7 +82,9 @@ ThemeChoice themeChoice();
 // settings on first use; setColorScheme stores it and tells every window,
 // which restyle the way they do for a palette change.
 enum class ColorScheme { Green, Cream };
-void setColorScheme(ColorScheme scheme);
+// store false: only this process restyles (a live replay viewer window,
+// told by the main window, which stored the choice).
+void setColorScheme(ColorScheme scheme, bool store = true);
 ColorScheme colorScheme();
 // Changes whenever light or dark or the color scheme does: for widgets that
 // remember what they styled.

@@ -95,8 +95,8 @@ void StreamViewerClient::onReadyRead()
 
 void StreamViewerClient::handle(Message type, const QByteArray& body)
 {
-    // Nothing means anything before the stream is named.
-    if (!m_initialized && type != Message::Init && type != Message::Close)
+    // Nothing about the stream means anything before it's named.
+    if (!m_initialized && type != Message::Init && type != Message::Close && type != Message::ColorScheme)
         return;
 
     switch (type)
@@ -174,6 +174,13 @@ void StreamViewerClient::handle(Message type, const QByteArray& body)
     case Message::Close:
         emit closeRequested();
         break;
+    case Message::ColorScheme:
+    {
+        qint32 scheme = 0;
+        if (read(body, scheme))
+            emit colorSchemeRequested(scheme);
+        break;
+    }
     default:
         break;
     }

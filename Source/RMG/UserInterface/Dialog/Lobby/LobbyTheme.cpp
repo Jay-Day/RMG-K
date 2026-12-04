@@ -286,13 +286,14 @@ ThemeChoice themeChoice()
     return s_themeChoice;
 }
 
-void setColorScheme(ColorScheme scheme)
+void setColorScheme(ColorScheme scheme, bool store)
 {
     if (currentScheme() == scheme)
         return;
     currentScheme() = scheme;
-    QSettings("RMG-K", "n02").setValue(kColorSchemeSetting,
-        scheme == ColorScheme::Cream ? QStringLiteral("cream") : QStringLiteral("green"));
+    if (store)
+        QSettings("RMG-K", "n02").setValue(kColorSchemeSetting,
+            scheme == ColorScheme::Cream ? QStringLiteral("cream") : QStringLiteral("green"));
 
     // Every window restyles as it does when the palette changes (the ones that
     // remember what they styled compare styleKey), then repaints. A sent

@@ -32,6 +32,9 @@
 #include "StreamViewer/StreamViewerProtocol.hpp"
 #endif // NETPLAY
 #include "Dialog/LogDialog.hpp"
+#ifdef SCRIPTING_ENABLED
+#include "Dialog/ScriptingConsoleDialog.hpp"
+#endif
 
 #include <string>
 #ifdef UPDATER
@@ -111,6 +114,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     PluginLinks *ui_PluginLinks                    = nullptr;
     int ui_ChromeStyledDark                        = -1;
     void configureChrome(void);
+    // The toolbar the header band sits in (the main window's and a viewer's).
+    void configureChromeToolBar(void);
     void applyChromeStyle(void);
     void updatePluginLinks(bool inEmulation);
 
@@ -196,6 +201,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     QString ui_WindowTitle;
 
     Dialog::LogDialog logDialog;
+#ifdef SCRIPTING_ENABLED
+    Dialog::ScriptingConsoleDialog* scriptingConsoleDialog = nullptr;
+#endif
 #ifdef NETPLAY
     Dialog::NetplaySessionDialog* netplaySessionDialog = nullptr;
     Dialog::RollbackLobbyDialog* rollbackLobbyDialog = nullptr;
@@ -428,6 +436,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_View_RefreshRoms(void);
     void on_Action_View_ClearRomCache(void);
     void on_Action_View_Log(void);
+#ifdef SCRIPTING_ENABLED
+    void on_Action_View_ScriptingConsole(void);
+#endif
     void on_Action_View_Search(void);
 
     void on_Action_Netplay_CreateSession(void);

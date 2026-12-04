@@ -209,6 +209,15 @@ EXPORT int CALL InputGetPadSchedule(int Control, int *intervalUs, int *dueInUs, 
     return pb_getSchedule(EMU_2_ADAP_PORT(Control), intervalUs, dueInUs, marginUs);
 }
 
+/* For rollback netplay's pad_wait log: how long ago, in microseconds, the
+ * controller's newest state arrived, or -1. Same contract as RMG-Input's
+ * InputGetPadStateAgeUs; atomic reads only. */
+EXPORT int CALL InputGetPadStateAgeUs(int Control)
+{
+    if (Control < 0 || Control >= MAX_CONTROLLERS) return -1;
+    return pb_getStateAge(EMU_2_ADAP_PORT(Control));
+}
+
 EXPORT void CALL RaphnetEndSession(void)
 {
     pb_romClosed();

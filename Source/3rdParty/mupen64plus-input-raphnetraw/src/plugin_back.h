@@ -28,6 +28,7 @@ void pb_armButtonHint(int channel, uint64_t ticket, unsigned int buttons, pb_hin
  * exchange in flight (or the next one) lands, and its usual spread. Returns 1
  * when exchanges are steady enough to wait for, otherwise 0. */
 int pb_getSchedule(int channel, int *interval_us, int *due_in_us, int *margin_us);
+int pb_getStateAge(int channel);
 int pb_readController(int Control, unsigned char *Command);
 int pb_controllerCommand(int Control, unsigned char *Command);
 int pb_romOpen(void);

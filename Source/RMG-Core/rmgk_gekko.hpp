@@ -120,6 +120,11 @@ struct RollbackLagStats
     RollbackLagTotals recent;     // the last RecentSeconds
     RollbackLagTotals match;      // since the match started
     std::vector<RollbackLagPeer> peers;
+    // This PC only (not sent to the others): the graphics driver holds each
+    // swap until the display is ready (driver-forced vsync or a frame rate cap),
+    // right now, and for how long this match.
+    bool swapBlocked = false;
+    int swapBlockedSeconds = 0;
 };
 
 // Where a late join's cut stands on this client (see rmgk_gekko::arm_admit_cut).
@@ -231,6 +236,17 @@ class rmgk_gekko
     static bool debug_run_frame_with_inputs(const uint32_t* inputs, int players, int flags);
     static bool toggle_client_input_replay();
 
+    // Session state queries (safe to call any time; return 0/false when no session)
+    static int   get_local_player();
+    static int   get_num_players();
+    static int   get_local_delay();
+    static int   get_prediction_window();
+    static bool  is_rolling_back();
+    static float get_frames_ahead();
+    // Transport-layer ping (matches the value shown in the netplay UI).
+    static int   get_transport_ping();
+    // GekkoNet protocol-level stats (avg ping, jitter).
+    static bool  get_network_stats(float& avgPing, float& jitter);
     // --- Spectate keyframe capture (broadcaster side) ---
     // Ask the engine to capture a savestate "keyframe" for the broadcast/spectate
     // feature. Thread-safe; the snapshot is taken on the emulation thread for the
@@ -248,6 +264,22 @@ class rmgk_gekko
     // the vector back so the next keyframe reuses its memory instead of allocating on the
     // emulation thread. What the vector holds afterwards is unspecified.
     static void return_keyframe_buffer(std::vector<unsigned char>& buffer);
+
+    // --- Save states asked for during a match ---
+    // Called on the emulation thread with a full savestate of `frame` behind
+    // its rollback header (len bytes at the front of state), once every
+    // player's input through that frame has arrived, so no rollback can
+    // change it. The callee swaps the vector's contents out and returns
+    // quickly. frame is -1 when the match ended first; state then still
+    // holds the buffer it was given.
+    using UserSaveTaken = void (*)(std::vector<unsigned char>& state, int len, int frame);
+    // Thread-safe: take a save state of the running match the way a keyframe
+    // is taken: a full state of the next frame saved, into `buffer`, held
+    // until that frame is confirmed and taken again after a rollback to it or
+    // earlier. buffer must be sized and touched already (the emulation thread
+    // never allocates for it) and is swapped out on success. False, leaving
+    // buffer alone, when no match is running.
+    static bool request_user_save(std::vector<unsigned char>& buffer, UserSaveTaken taken);
 
     // --- Spectate keyframe divergence probe (diagnostic) ---
     // FNV-1a 64-bit content hash over raw bytes — a real fingerprint of a rollback

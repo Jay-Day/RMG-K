@@ -177,9 +177,14 @@ static std::int64_t steady_now_us(void)
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// When the newest report arrived (steady clock microseconds, 0 = none), for
+// InputGetPadStateAgeUs: every report is each port's newest state.
+static std::atomic<std::int64_t> l_LastReportUs{0};
+
 // Poll thread: one report arrived at arrivedUs.
 static void observe_report(std::int64_t arrivedUs)
 {
+    l_LastReportUs.store(arrivedUs);
     l_ReportFit.Observe(arrivedUs, arrivedUs);
     std::lock_guard lock(l_ReportScheduleMutex);
     l_ReportSchedule = l_ReportFit.Schedule();
@@ -722,6 +727,24 @@ extern "C" EXPORT int CALL InputGetPadSchedule(int control, int* intervalUs, int
     *dueInUs = static_cast<int>(std::clamp<std::int64_t>(next.dueUs - nowUs, -1'000'000, 1'000'000));
     *marginUs = next.marginUs;
     return next.trusted ? 1 : 0;
+}
+
+// For rollback netplay's pad_wait log, from the emulation thread: how long ago,
+// in microseconds, the newest report arrived, or -1 when there's none (no
+// adapter, or it stopped sending). An atomic read only.
+extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
+{
+    if (control < 0 || control >= NUM_CONTROLLERS || !l_PollThreadRunning.load(std::memory_order_relaxed))
+    {
+        return -1;
+    }
+    const std::int64_t lastUs = l_LastReportUs.load();
+    if (lastUs == 0)
+    {
+        return -1;
+    }
+    const std::int64_t ageUs = steady_now_us() - lastUs;
+    return ageUs > 1'000'000 ? -1 : static_cast<int>(std::max<std::int64_t>(ageUs, 0));
 }
 
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings)

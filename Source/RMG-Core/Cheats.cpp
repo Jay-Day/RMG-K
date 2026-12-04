@@ -13,6 +13,7 @@
 #include "RomSettings.hpp"
 #include "RomHeader.hpp"
 #include "Settings.hpp"
+#include "Emulation.hpp"
 #include "Library.hpp"
 #include "Cheats.hpp"
 #include "Error.hpp"
@@ -1369,6 +1370,14 @@ CORE_EXPORT bool CorePressGamesharkButton(bool enabled)
 
     if (!m64p::Core.IsHooked())
     {
+        return false;
+    }
+
+    // every path ends here, controller hotkeys included: the button runs
+    // cheats on one player's machine only. Letting go is always allowed.
+    if (enabled && CoreIsSynchronizedNetplayActive())
+    {
+        CoreSetError("CorePressGamesharkButton Failed: cannot press the GameShark button during netplay!");
         return false;
     }
 

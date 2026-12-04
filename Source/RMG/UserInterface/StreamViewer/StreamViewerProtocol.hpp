@@ -46,6 +46,7 @@ enum class Message : quint8
     Raise    = 39, // bring the window to the front
     SetMuted = 40, // bool
     Close    = 41, // close now (the main window quits, or a match of its own starts)
+    ColorScheme = 42, // qint32 LobbyTheme::ColorScheme: the user picked another one
 };
 
 // A stream's progress, as the lobby's Watching strip shows it.

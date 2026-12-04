@@ -74,6 +74,12 @@ bool CoreIsSynchronizedNetplayActive(void);
 // used for synchronization in netplay/Kaillera
 int CoreGetCurrentFrameCount(void);
 
+// returns controller state captured from the last PIF read for port 0-3.
+// rx receives [buttons_hi, buttons_lo, x_axis, y_axis] when valid is true.
+bool CoreGetControllerState(int port, bool& connected, bool& valid, uint8_t (&rx)[4]);
+
+// returns whether on_pc hooks are supported (interpreter modes only, not JIT/dynarec)
+bool CoreAreOnPCHooksSupported(void);
 // Playback seeking. Fast-forwards a krec playback, without the speed limiter and
 // without rendering where possible, until `record` input records were played,
 // then restores normal output on that record. Updates the target of a running seek.
