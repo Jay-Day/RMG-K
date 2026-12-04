@@ -166,9 +166,9 @@ void ScriptEngine::RegisterJSInputCallback(JSValue fn)
 
 void ScriptEngine::FireInputCallback(const std::string& text)
 {
-    if (m_inputCallbackRefs.empty()) return;
-
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx || m_inputCallbackRefs.empty()) return;
     JS_UpdateStackTop(m_rt);
 
     JSValue arg = JS_NewStringLen(m_ctx, text.c_str(), text.size());
@@ -217,9 +217,11 @@ bool ScriptEngine::CallWithTimeLimit(JSValue fn, int argc, JSValue* argv, const 
 
 void ScriptEngine::FireFrameCallbacks()
 {
-    if (m_frameCallbackRefs.empty() || m_emuCallbacksDisabled) return;
+    if (m_emuCallbacksDisabled) return;
 
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx || m_frameCallbackRefs.empty()) return;
     // Re-anchor stack limit to the calling (emulation) thread's stack.
     JS_UpdateStackTop(m_rt);
 
@@ -231,10 +233,12 @@ void ScriptEngine::FireFrameCallbacks()
 void ScriptEngine::FireBreakpointCallback(uint32_t pc)
 {
     if (m_emuCallbacksDisabled) return;
-    auto it = m_bpCallbackRefs.find(pc);
-    if (it == m_bpCallbackRefs.end()) return;
 
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx) return;
+    auto it = m_bpCallbackRefs.find(pc);
+    if (it == m_bpCallbackRefs.end()) return;
     JS_UpdateStackTop(m_rt);
 
     JSValue pcVal = JS_NewUint32(m_ctx, pc);
