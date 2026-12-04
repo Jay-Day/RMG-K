@@ -44,6 +44,12 @@
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Version.hpp>
 
+#ifdef SCRIPTING_ENABLED
+#include <RMG-Scripting/ScriptManager.hpp>
+#include <RMG-Core/ScriptingHooks.hpp>
+#include <filesystem>
+#endif
+
 #ifdef _WIN32
 // Laptops with two GPUs run apps they don't know on the integrated one: ask
 // the NVIDIA (Optimus) and AMD (PowerXpress) drivers for the discrete GPU.
@@ -284,6 +290,18 @@ int main(int argc, char **argv)
     QCoreApplication::setApplicationName("RMG-K");
     QCoreApplication::setApplicationVersion(QString::fromStdString(CoreGetVersion()));
 
+#ifdef SCRIPTING_ENABLED
+    {
+        ScriptingHooks hooks;
+        hooks.onFrameUpdate    = [](uint32_t pc) { ScriptManager::GetInstance().OnFrameUpdate(pc); };
+        hooks.onPCUpdate       = [](uint32_t pc) { ScriptManager::GetInstance().OnPCUpdate(pc); };
+        hooks.onEmulationStop  = []()            { ScriptManager::GetInstance().OnEmulationStop(); };
+        hooks.onEmulationPause = []()            { ScriptManager::GetInstance().OnEmulationPause(); };
+        hooks.onEmulationResume= []()            { ScriptManager::GetInstance().OnEmulationResume(); };
+        CoreSetScriptingHooks(hooks);
+    }
+#endif
+
     // setup commandline parser
     QCommandLineParser parser;
     // default options
@@ -306,6 +324,9 @@ int main(int argc, char **argv)
     QCommandLineOption quitAfterEmulationOption({"q", "quit-after-emulation"}, "Quits RMG when emulation has finished");
     QCommandLineOption loadStateSlot("load-state-slot", "Loads save state slot when launching the ROM", "Slot Number");
     QCommandLineOption diskOption("disk", "64DD Disk to open ROM in combination with", "64DD Disk");
+#ifdef SCRIPTING_ENABLED
+    QCommandLineOption scriptOption("script", "Loads a Lua script file at startup (can be repeated)", "path");
+#endif
     QCommandLineOption exportKrecOption("export-krec", "Internal replay export mode: input .krec file", "path");
     QCommandLineOption exportRomOption("export-rom", "Internal replay export mode: input ROM file", "path");
     QCommandLineOption exportOutputOption("export-output", "Internal replay export mode: output MP4 file", "path");
@@ -344,6 +365,9 @@ int main(int argc, char **argv)
     parser.addOption(quitAfterEmulationOption);
     parser.addOption(loadStateSlot);
     parser.addOption(diskOption);
+#ifdef SCRIPTING_ENABLED
+    parser.addOption(scriptOption);
+#endif
     parser.addOption(exportKrecOption);
     parser.addOption(exportRomOption);
     parser.addOption(exportOutputOption);
@@ -385,6 +409,17 @@ int main(int argc, char **argv)
         CoreSetSharedDataPathOverride(sharedDataPathOverride.toStdString());
     }
 #endif // PORTABLE_INSTALL
+
+#ifdef SCRIPTING_ENABLED
+    const QStringList scripts = parser.values(scriptOption);
+    for (const QString& scriptPath : scripts)
+    {
+        if (!ScriptManager::GetInstance().LoadScript(scriptPath.toStdString()))
+        {
+            std::cerr << "Failed to load Lua script: " << scriptPath.toStdString() << std::endl;
+        }
+    }
+#endif
 
     if (parser.isSet(exportKrecOption))
     {
