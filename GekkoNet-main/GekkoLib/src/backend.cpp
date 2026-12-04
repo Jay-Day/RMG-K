@@ -73,18 +73,19 @@ void Gekko::MessageSystem::NetInputQueue::TrimToAck(Frame min_ack, u32 max_size)
 {
     if (inputs.empty()) return;
 
+    // compute target size from ack
+    u32 target = (u32)inputs.size();
     if (min_ack != INT_MAX) {
         const Frame oldest = last_added_input - (Frame)inputs.size() + 1;
         const Frame acked = std::max((Frame)0, min_ack - oldest + 1);
-        const u32 target = (u32)inputs.size() - std::min((u32)acked, (u32)inputs.size());
-
-        while (inputs.size() > target) {
-            inputs.pop_front();
-        }
-        return;
+        target = (u32)inputs.size() - std::min((u32)acked, (u32)inputs.size());
     }
 
-    while (inputs.size() > max_size) {
+    // apply the safety cap on the ack path too (as upstream does): a peer that
+    // never acks would otherwise grow our local queue without limit
+    target = std::min(target, max_size);
+
+    while (inputs.size() > target) {
         inputs.pop_front();
     }
 }

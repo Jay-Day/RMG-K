@@ -623,7 +623,13 @@ void Gekko::GameSession::HandleReceivedInputs()
             const Frame last_recv = _sync.GetLastReceivedFrom(handle) + 1;
             const Frame last_added = _msg.GetLastAddedInputFrom(handle);
 
-            assert(last_added - last_recv <= 128); // more then 128 frames behind sounds incorrect.
+            // A peer can send up to 65535 frames in one packet. Release builds
+            // compile asserts out, so disconnect it instead (as upstream does)
+            // rather than leaving its inputs stuck beyond the window.
+            if (last_added - last_recv > 128) {
+                DisconnectPlayer(handle);
+                continue;
+            }
 
             auto& input_q = _msg.GetNetPlayerQueue(handle);
             const Frame min_frame = last_added - (i32)input_q.size() + 1;
