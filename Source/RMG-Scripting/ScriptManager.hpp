@@ -10,6 +10,7 @@
 #ifndef RMGK_SCRIPT_MANAGER_HPP
 #define RMGK_SCRIPT_MANAGER_HPP
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -69,19 +70,14 @@ private:
     ScriptManager(const ScriptManager&) = delete;
     ScriptManager& operator=(const ScriptManager&) = delete;
 
-    using EngineList = std::vector<std::shared_ptr<ScriptEngine>>;
-
-    // Takes a copy of the running engines so the emulation thread can run
-    // them without holding m_mutex while the UI thread loads or stops scripts.
-    std::shared_ptr<const EngineList> Snapshot() const;
-    // Rebuilds m_snapshot from m_engines. Needs m_mutex.
-    void RebuildSnapshot();
-
-    // Guards m_engines and m_snapshot. Never held while script code runs.
+    // Guards m_engines. The emulation thread holds it while it runs the
+    // scripts' frame and breakpoint callbacks.
     mutable std::mutex m_mutex;
     // filepath → engine
     std::unordered_map<std::string, std::shared_ptr<ScriptEngine>> m_engines;
-    std::shared_ptr<const EngineList> m_snapshot = std::make_shared<const EngineList>();
+    // Whether m_engines has any script, readable without m_mutex, so the
+    // per-frame and per-instruction calls skip the lock when none are loaded.
+    std::atomic<bool> m_hasEngines{false};
     std::function<void(const std::string&)>         m_outputCallback;
     std::function<std::string(const std::string&)>  m_inputPromptCallback;
 };
