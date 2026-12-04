@@ -283,7 +283,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     bool    ui_StreamViewerMuted = false;       // what the Mute button says
     bool    ui_StreamViewerClosing = false;
     QLabel* ui_StreamViewerPage = nullptr;   // what shows before the game, and after it
-    QLabel* ui_StreamViewerStatus = nullptr; // the toolbar's catch-up progress
+    QLabel* ui_StreamViewerStatus = nullptr; // the catch-up progress, at the status bar's right
     QAction* action_StreamViewer_Mute = nullptr;
     QAction* action_StreamViewer_Close = nullptr;
     void configureStreamViewerUI(void);

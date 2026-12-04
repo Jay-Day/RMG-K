@@ -560,6 +560,20 @@ QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, Butt
                 text = t.ink;
                 highlight = true;
                 break;
+            case ButtonKind::Alert:
+                // a primary button's build in red, whatever the color scheme
+                top = QColor("#d43d32");
+                bottom = QColor("#bb3027");
+                if (hover)
+                {
+                    top = top.lighter(108);
+                    bottom = bottom.lighter(108);
+                }
+                border = QColor("#8f211a");
+                lipColor = QColor("#641510");
+                text = QColor("#ffffff");
+                highlight = true;
+                break;
             case ButtonKind::Ghost:
                 top = bottom = hover ? t.tint : QColor(Qt::transparent);
                 border = t.line2;
@@ -590,7 +604,7 @@ QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, Butt
 
     if (highlight)
     {
-        QColor shine(255, 255, 255, kind == ButtonKind::Primary ? 66 : 14);
+        QColor shine(255, 255, 255, kind == ButtonKind::Primary || kind == ButtonKind::Alert ? 66 : 14);
         painter.setPen(QPen(shine, 1.0));
         painter.drawLine(QPointF(face.left() + radius, face.top() + 1.0),
                          QPointF(face.right() - radius, face.top() + 1.0));

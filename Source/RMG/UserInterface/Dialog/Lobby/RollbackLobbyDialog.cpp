@@ -46,6 +46,7 @@
 #include "LobbyWatchTracker.hpp"
 #include "UserInterface/StreamViewer/StreamViewerHost.hpp"
 #include "StageListDialog.hpp"
+#include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Emulation.hpp>
@@ -593,6 +594,42 @@ namespace
     };
 
     constexpr int kBrowseGameSearchRole = Qt::UserRole + 1;
+    // The game is one of the library's favorites (its star in the ROM list).
+    constexpr int kBrowseGameFavoriteRole = Qt::UserRole + 2;
+
+    // A game picker row: a favorite carries the ROM list's star at its right.
+    class BrowseGameDelegate : public QStyledItemDelegate
+    {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate;
+
+        void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+        {
+            QStyledItemDelegate::paint(painter, option, index);
+            if (!index.data(kBrowseGameFavoriteRole).toBool())
+                return;
+
+            constexpr int side = 14;
+            constexpr int margin = 10;
+            const QPixmap star = LobbyTheme::icon(QStringLiteral(":/icons/white/svg/star-fill.svg"),
+                LobbyTheme::tokens().port3, side, painter->device()->devicePixelRatioF());
+            const QSizeF size = star.deviceIndependentSize();
+            painter->drawPixmap(QPointF(option.rect.right() - margin - size.width() + 1,
+                                        option.rect.top() + (option.rect.height() - size.height()) / 2.0), star);
+        }
+
+    protected:
+        void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+        {
+            QStyledItemDelegate::initStyleOption(option, index);
+            // a long name elides before the star, not under it
+            if (index.data(kBrowseGameFavoriteRole).toBool())
+            {
+                const int room = option->rect.width() - 14 - 10 - 6 - 16;
+                option->text = option->fontMetrics.elidedText(option->text, Qt::ElideRight, std::max(room, 0));
+            }
+        }
+    };
 
     QString browseGameSearchText(QString text)
     {
@@ -631,6 +668,7 @@ namespace
             m_filter->setFilterCaseSensitivity(Qt::CaseInsensitive);
             m_results = new QListView(m_popup);
             m_results->setModel(m_filter);
+            m_results->setItemDelegate(new BrowseGameDelegate(m_results));
             m_results->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
             m_results->setFocusPolicy(Qt::NoFocus);
             m_results->setMouseTracking(true);
@@ -1433,6 +1471,21 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_playBarStack->addWidget(ticket);
 
     populateBrowseRoms(); // fill from whatever library we have so far
+    // A game starred or unstarred in the ROM list moves in the picker too.
+    connect(Widget::RomLibrary::Instance(), &Widget::RomLibrary::Changed, this, [this](const QString& md5)
+    {
+        for (int i = 0; i < m_browseRomCombo->count(); ++i)
+        {
+            const QVariantMap game = m_browseRomCombo->itemData(i).toMap();
+            if (game.value("md5").toString().compare(md5, Qt::CaseInsensitive) == 0 &&
+                m_browseRomCombo->itemData(i, kBrowseGameFavoriteRole).toBool() !=
+                    Widget::RomLibrary::Instance()->IsFavorite(md5))
+            {
+                populateBrowseRoms();
+                return;
+            }
+        }
+    });
     return m_playBar;
 }
 
@@ -2828,14 +2881,17 @@ void RollbackLobbyDialog::populateBrowseRoms()
     }
     m_browseRomCombo->setEnabled(true);
 
-    // Sort by display name (file path as tiebreaker), matching CreateRoomDialog
-    // so the names line up and the Create Room pre-select resolves.
-    QMap<QString, QString> sortedByName; // "<name>\x01<file>" → file
+    // The library's favorites first, then by display name (file path as
+    // tiebreaker). The names match CreateRoomDialog's, so the Create Room
+    // pre-select resolves.
+    Widget::RomLibrary* library = Widget::RomLibrary::Instance();
+    QMap<QString, QString> sortedByName; // "<0 favorite, 1 not><name>\x01<file>" → file
     for (auto it = m_roms.constBegin(); it != m_roms.constEnd(); ++it)
     {
         const QString display = CreateRoomDialog::displayGameName(
             QString::fromStdString(it.value().GoodName), it.key());
-        sortedByName.insert(display + "\x01" + it.key(), it.key());
+        const bool favorite = library->IsFavorite(QString::fromStdString(it.value().MD5));
+        sortedByName.insert(QString(favorite ? "0" : "1") + display + "\x01" + it.key(), it.key());
     }
     for (auto it = sortedByName.constBegin(); it != sortedByName.constEnd(); ++it)
     {
@@ -2853,6 +2909,8 @@ void RollbackLobbyDialog::populateBrowseRoms()
         m_browseRomCombo->setItemData(m_browseRomCombo->count() - 1,
             browseGameSearchText(display) + u'\n' + browseGameSearchText(QFileInfo(file).fileName()),
             kBrowseGameSearchRole);
+        m_browseRomCombo->setItemData(m_browseRomCombo->count() - 1,
+            library->IsFavorite(romData["md5"].toString()), kBrowseGameFavoriteRole);
     }
 
     // Restore the last-used selection (shared with Create Room via QSettings).

@@ -2215,14 +2215,6 @@ void MainWindow::configureChrome(void)
             this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SetSearchText);
     connect(this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SearchTextChanged,
             this->ui_MainHeader, &MainHeader::SetSearchText);
-    // collapsed to its icon, the search opens the bar under the list
-    connect(this->ui_MainHeader, &MainHeader::SearchRequested, this, [this]()
-    {
-        if (!this->ui_Widget_RomBrowser->IsSearchBarVisible())
-        {
-            this->ui_Widget_RomBrowser->SetToggleSearch();
-        }
-    });
 
     // the status bar: how many games, the messages, then the plugins
     this->ui_StatusBar_GameCount = new QLabel(this);
@@ -6899,7 +6891,9 @@ void MainWindow::on_VidExt_ResizeWindow(int width, int height)
         if (area == Qt::ToolBarArea::TopToolBarArea ||
             area == Qt::ToolBarArea::BottomToolBarArea)
         {
-            height += this->toolBar->height();
+            // (the header's own height: it drops its search row for a game
+            // at once, before the toolbar's layout catches up)
+            height += this->ui_MainHeader != nullptr ? this->ui_MainHeader->height() : this->toolBar->height();
         }
         else if (area == Qt::ToolBarArea::LeftToolBarArea ||
                  area == Qt::ToolBarArea::RightToolBarArea)

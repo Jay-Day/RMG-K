@@ -612,7 +612,7 @@ void RollbackLobbyDialog::showUserMenu()
     // On the settings page these two sit with the on-screen display, and are
     // off limits while it's off.
     const bool osd = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
-    addSetting("PortLabelsSwitch", QCoreApplication::translate("SettingsDialog", "Show Kaillera port labels"), QString(),
+    addSetting("PortLabelsSwitch", QCoreApplication::translate("SettingsDialog", "Show port labels"), QString(),
                SettingsID::GUI_OnScreenDisplayKailleraPortLabels, osd, true);
     addSetting("ViewerCountSwitch", QCoreApplication::translate("SettingsDialog", "Show live replay viewer count"),
                QCoreApplication::translate("SettingsDialog",
