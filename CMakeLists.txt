@@ -25,7 +25,7 @@ find_package(Git)
 if (GIT_FOUND)
     # Check if the current commit has an exact tag match
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} describe --tags --exact-match
+        COMMAND ${GIT_EXECUTABLE} describe --tags --exact-match --match "v*"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         RESULT_VARIABLE GIT_TAG_RESULT
         OUTPUT_VARIABLE GIT_TAG_VERSION
@@ -48,6 +48,18 @@ if (GIT_FOUND)
         )
         if (${GIT_RESULT} EQUAL 0)
             set(GIT_VERSION "vdev-${GIT_COMMIT_COUNT}")
+            # Append the commit so a test build can be traced back to its source
+            execute_process(
+                COMMAND ${GIT_EXECUTABLE} rev-parse --short=8 HEAD
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                RESULT_VARIABLE GIT_HASH_RESULT
+                OUTPUT_VARIABLE GIT_COMMIT_HASH
+                ERROR_QUIET
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+            )
+            if (${GIT_HASH_RESULT} EQUAL 0)
+                set(GIT_VERSION "vdev-${GIT_COMMIT_COUNT}-${GIT_COMMIT_HASH}")
+            endif()
         endif()
     endif()
 endif(GIT_FOUND)
@@ -56,6 +68,12 @@ if (NOT GIT_FOUND OR NOT ${GIT_RESULT} EQUAL 0)
         message(WARNING "git failed to retrieve the current revision, falling back to VERSION file!")
     endif()
     file(STRINGS "VERSION" GIT_VERSION)
+endif()
+
+# vdev builds default to the test lobby, tagged releases to prod.
+# Checked before the override below so faking a version doesn't change servers.
+if (GIT_VERSION MATCHES "^vdev-")
+    set(RMGK_TEST_BUILD ON)
 endif()
 
 if (KAILLERA_APP_VERSION_OVERRIDE)
@@ -132,7 +150,7 @@ if (SCRIPTING)
 endif()
 add_subdirectory(Source/RMG)
 add_subdirectory(Source/RMG-Audio)
-if (WIN32 AND NETPLAY)
+if (NETPLAY)
     add_subdirectory(Source/RMG-Audio-Capture)
 endif()
 add_subdirectory(Source/RMG-Input)
@@ -146,7 +164,7 @@ install(TARGETS RMG
 install(TARGETS RMG-Audio
     DESTINATION ${PLUGIN_INSTALL_PATH}/Audio
 )
-if (WIN32 AND NETPLAY)
+if (NETPLAY)
     install(TARGETS RMG-Audio-Capture
         DESTINATION ${PLUGIN_INSTALL_PATH}/Audio
     )
@@ -192,6 +210,11 @@ if (INSTALL_CHEATS)
         DESTINATION ${DATA_INSTALL_PATH}/Cheats
     )
 endif(INSTALL_CHEATS)
+# Netplay game options packs, with the README and patch sources beside them.
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/Data/GameOptions/
+    DESTINATION ${DATA_INSTALL_PATH}/GameOptions
+    FILES_MATCHING PATTERN "*.json" PATTERN "*.md" PATTERN "*.asm"
+)
 install(FILES ${MUPEN64PLUS_PLUGIN_RSP_CXD4}
     DESTINATION ${PLUGIN_INSTALL_PATH}/RSP
     PERMISSIONS ${LIB_PERMISSIONS}

@@ -13,7 +13,9 @@
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/Netplay.hpp>
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/Settings.hpp>
+#include <RMG-Core/rmgk_gekko.hpp>
 #include <RMG-Core/VidExt.hpp>
 #include <RMG-Core/Video.hpp>
 
@@ -26,6 +28,8 @@
 #include <QByteArray>
 #include <QThread>
 #include <QScreen>
+
+#include <chrono>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -53,6 +57,18 @@ static bool l_OpenGLInitialized                         = false;
 static bool l_OsdInitialized                            = false;
 static QSurfaceFormat l_SurfaceFormat;
 static m64p_render_mode l_RenderMode;
+
+// Names the GPU the context landed on: a PC with two GPUs can use either.
+static void VidExt_LogOpenGLInfo(const GLubyte* vendor, const GLubyte* renderer, const GLubyte* version)
+{
+    auto text = [](const GLubyte* value)
+    {
+        return value != nullptr ? std::string(reinterpret_cast<const char*>(value)) : std::string("unknown");
+    };
+
+    CoreAddCallbackMessage(CoreDebugMessageType::Info,
+        "OpenGL vendor: " + text(vendor) + ", renderer: " + text(renderer) + ", version: " + text(version));
+}
 
 #ifdef _WIN32
 static constexpr int WGL_CONTEXT_MAJOR_VERSION_ARB = 0x2091;
@@ -522,6 +538,9 @@ static bool VidExt_NativeWglSetup(void)
         return false;
     }
 
+    // the new context is current here
+    VidExt_LogOpenGLInfo(glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
+
     ShowWindow(hwnd, SW_SHOW);
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
@@ -554,6 +573,16 @@ static void VidExt_UpdateOsdDisplaySize(void)
         return;
     }
 
+    // The window's own size in pixels. The viewport a plugin leaves behind isn't
+    // always the window: Angrylion's is the size of the N64 picture, which drew
+    // the OSD tiny in the bottom left corner.
+    const QSize windowSize = (*l_OGLWidget)->size() * (*l_OGLWidget)->devicePixelRatio();
+    if (windowSize.width() > 0 && windowSize.height() > 0)
+    {
+        OnScreenDisplaySetDisplaySize(windowSize.width(), windowSize.height());
+        return;
+    }
+
     QOpenGLFunctions* functions = context->functions();
     if (functions == nullptr)
     {
@@ -566,6 +595,25 @@ static void VidExt_UpdateOsdDisplaySize(void)
     {
         OnScreenDisplaySetDisplaySize(viewport[2], viewport[3]);
     }
+}
+
+// the log line alone never reaches the error dialog
+static void VidExt_OglSetupFailed(const std::string& message)
+{
+    CoreAddCallbackMessage(CoreDebugMessageType::Error, message);
+    CoreSetEmulationStartError(message);
+}
+
+// On a PC with two GPUs, the one Windows picks for RMG-K (see the GPU exports
+// in main.cpp) can refuse OpenGL while the other works.
+static std::string VidExt_OglContextAdvice(void)
+{
+#ifdef _WIN32
+    return " Update your graphics driver. If this PC has two graphics cards, open Windows Settings > System > "
+           "Display > Graphics, add RMG-K.exe, and try the other GPU (\"Power saving\" or \"High performance\").";
+#else
+    return " Update your graphics driver.";
+#endif
 }
 
 //
@@ -596,19 +644,45 @@ static bool VidExt_OglSetup(int screenMode)
     {
         if (QSurfaceFormat::defaultFormat().renderableType() == QSurfaceFormat::OpenGLES)
         {
-            CoreAddCallbackMessage(CoreDebugMessageType::Error, "Failed to retrieve valid OpenGL ES context");
+            VidExt_OglSetupFailed("Couldn't create an OpenGL ES context." + VidExt_OglContextAdvice());
         }
         else
         {
-            CoreAddCallbackMessage(CoreDebugMessageType::Error, "Failed to retrieve valid OpenGL context");
+            VidExt_OglSetupFailed("Couldn't create an OpenGL context." + VidExt_OglContextAdvice());
         }
         return false;
     }
 
     if (!(*l_OGLWidget)->GetContext()->makeCurrent((*l_OGLWidget)))
     {
-        CoreAddCallbackMessage(CoreDebugMessageType::Error, "Failed to make OpenGL context current");
+        VidExt_OglSetupFailed("Couldn't make the OpenGL context current." + VidExt_OglContextAdvice());
         return false;
+    }
+
+    {
+        QOpenGLFunctions* functions = (*l_OGLWidget)->GetContext()->functions();
+        VidExt_LogOpenGLInfo(functions->glGetString(GL_VENDOR), functions->glGetString(GL_RENDERER),
+            functions->glGetString(GL_VERSION));
+    }
+
+    // Some drivers hand back a *valid* context at a lower version than requested
+    // (outdated AMD/Intel drivers, Microsoft Basic Render Driver, Remote Desktop,
+    // VMs). GLideN64 needs desktop OpenGL 3.3+; on a lower context it fails later
+    // with an opaque PLUGIN_FAIL, so catch it here and name the actual version.
+    {
+        const QSurfaceFormat actualFormat = (*l_OGLWidget)->GetContext()->format();
+        if (actualFormat.renderableType() != QSurfaceFormat::OpenGLES &&
+            (actualFormat.majorVersion() < 3 ||
+             (actualFormat.majorVersion() == 3 && actualFormat.minorVersion() < 3)))
+        {
+            const QString msg = QString(
+                "Your GPU/driver provides only OpenGL %1.%2, but the graphics plugin "
+                "needs OpenGL 3.3 or newer. Update your graphics driver — outdated AMD/Intel "
+                "drivers, Remote Desktop, and virtual machines commonly cause this.")
+                .arg(actualFormat.majorVersion()).arg(actualFormat.minorVersion());
+            VidExt_OglSetupFailed(msg.toStdString());
+            return false;
+        }
     }
 
     l_OpenGLInitialized = true;
@@ -725,6 +799,17 @@ static m64p_error VidExt_SetMode(int Width, int Height, int BitsPerPixel, int Sc
 
             OnScreenDisplayLoadSettings();
             l_OsdInitialized = true;
+        }
+    }
+    else if (!l_OsdInitialized)
+    {
+        // Vulkan: the plugin draws the OSD into its own frames. A plugin
+        // that can't simply goes without one.
+        if (OnScreenDisplayInit(true))
+        {
+            OnScreenDisplayLoadSettings();
+            l_OsdInitialized = true;
+            CorePluginsSetGfxVulkanOverlay(OnScreenDisplayGetVulkanHooks());
         }
     }
 
@@ -937,7 +1022,23 @@ static m64p_error VidExt_GLSwapBuf(void)
     if (VidExt_NativeWglActive())
     {
         VidExt_NativeWglPollEvents();
+
+        const auto swapBegin =
+            std::chrono::steady_clock::now();
+
         SwapBuffers(l_NativeWgl.hdc);
+
+        const auto swapUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() -
+                swapBegin).count();
+
+        rmgk_gekko::trace_swap_duration(
+            swapUs,
+            0,
+            1);
+        rmgk_gekko::pace_after_present();
+
         return M64ERR_SUCCESS;
     }
 #endif
@@ -945,8 +1046,34 @@ static m64p_error VidExt_GLSwapBuf(void)
     VidExt_UpdateOsdDisplaySize();
     OnScreenDisplayRender();
 
-    (*l_OGLWidget)->GetContext()->swapBuffers((*l_OGLWidget));
-    (*l_OGLWidget)->GetContext()->makeCurrent((*l_OGLWidget));
+    const auto swapBegin =
+        std::chrono::steady_clock::now();
+
+    (*l_OGLWidget)->GetContext()->swapBuffers(
+        (*l_OGLWidget));
+
+    const auto swapEnd =
+        std::chrono::steady_clock::now();
+
+    (*l_OGLWidget)->GetContext()->makeCurrent(
+        (*l_OGLWidget));
+
+    const auto makeCurrentEnd =
+        std::chrono::steady_clock::now();
+
+    const auto swapUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            swapEnd - swapBegin).count();
+
+    const auto makeCurrentUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            makeCurrentEnd - swapEnd).count();
+
+    rmgk_gekko::trace_swap_duration(
+        swapUs,
+        makeCurrentUs,
+        2);
+    rmgk_gekko::pace_after_present();
 
     return M64ERR_SUCCESS;
 }

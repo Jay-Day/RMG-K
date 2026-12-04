@@ -9,6 +9,7 @@
  */
 #define CORE_INTERNAL
 #include "ConvertStringEncoding.hpp"
+#include "Screenshot.hpp"
 #include "Callback.hpp"
 #include "Library.hpp"
 
@@ -71,12 +72,27 @@ void CoreDebugCallback(void* context, int level, const char* message)
 
 void CoreStateCallback(void*, m64p_core_param param, int value)
 {
+    if (param == M64CORE_SCREENSHOT_CAPTURED)
+    {
+        CoreScreenshotWritten();
+    }
+
     if (!l_SetupCallbacks)
     {
         return;
     }
 
     l_StateCallbackFunc((CoreStateCallbackType)param, value);
+}
+
+void CoreSendStateCallback(CoreStateCallbackType type, int value)
+{
+    if (!l_SetupCallbacks)
+    {
+        return;
+    }
+
+    l_StateCallbackFunc(type, value);
 }
 
 //

@@ -23,6 +23,7 @@
 #include <QWidget>
 #include <QColor>
 #include <QMutex>
+#include <QStackedWidget>
 
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/RomHeader.hpp>
@@ -69,11 +70,27 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     QColor currentBackgroundColor;
     QColor currentTextColor;
     QCheckBox* rollbackVerboseStatsCheckBox = nullptr;
+    QCheckBox* rollbackStallDiagnosticsCheckBox = nullptr;
+    QCheckBox* rollbackEmulationDiagnosticsCheckBox = nullptr;
+    QCheckBox* rollbackPacingTraceCheckBox = nullptr;
     QCheckBox* rollbackEnableLocalTestingCheckBox = nullptr;
     QCheckBox* rollbackVerbosePifInputLoggingCheckBox = nullptr;
     QCheckBox* rollbackVerboseGlideInputLoggingCheckBox = nullptr;
+    QCheckBox* rollbackPingDiagnosticsCheckBox = nullptr;
+    QCheckBox* rollbackHideLocationCheckBox = nullptr;
+    QCheckBox* rollbackRememberInputDelayCheckBox = nullptr;
 
     std::vector<CorePlugin> pluginList;
+
+    QTreeWidget* settingsNavigation = nullptr;
+    QStackedWidget* settingsPages = nullptr;
+    QLineEdit* settingsSearch = nullptr;
+    QPushButton* controllerConfigButton = nullptr;
+    QPushButton* graphicsConfigButton = nullptr;
+    void setupNavigation(QWidget* rollbackPage, QWidget* diagnosticsPage);
+    void setupSettingsFonts(QWidget* sidebar);
+    void setupShortcutsPage();
+    void selectSettingsPage(int id);
 
     int currentIndex(void);
 
@@ -104,14 +121,17 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void loadDefaultPluginSettings(void);
     void loadDefaultDirectorySettings(void);
     void loadDefault64DDSettings(void);
+    void loadDefaultRecordingSettings(void);
     void loadDefaultHotkeySettings(void);
     void loadDefaultInterfaceGeneralSettings(void);
     void loadDefaultInterfaceEmulationSettings(void);
     void loadDefaultInterfaceRomBrowserSettings(void);
     void loadDefaultInterfaceLogSettings(void);
     void loadDefaultInterfaceOSDSettings(void);
+    void loadDefaultNetplayOverlaySettings(void);
     void loadDefaultInterfaceNetplaySettings(void);
     void loadDefaultRollbackSettings(void);
+    void loadDefaultDiagnosticsSettings(void);
 
     void saveSettings(void);
     void saveCoreSettings(void);
@@ -133,10 +153,9 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void commonHotkeySettings(SettingsDialogAction);
     void commonPluginSettings(SettingsDialogAction);
 
-    QString getInputPluginDisplayName(const QString& fileName, const QString& originalName);
-
 #ifdef _WIN32
     void populateExclusiveFullscreenModes(void);
+    void setExclusiveFullscreenControlsEnabled(bool enabled);
 #endif
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
@@ -179,6 +198,7 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
 
     void ShowGameTab(void);
     void ShowPluginsTab(void);
+    void SetConfigActions(QAction* controllerAction, QAction* graphicsAction);
 };
 } // namespace Dialog
 } // namespace UserInterface

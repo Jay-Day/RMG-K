@@ -9,11 +9,10 @@
  */
 #include "KailleraPlaybackDialog.hpp"
 #include "KailleraTableStyle.hpp"
+#include "PlaybackTimeline.hpp"
 #include "UserInterface/MainWindow.hpp"
-#ifdef _WIN32
 #include "Utilities/KailleraExport/FfmpegEncoder.hpp"
 #include "Utilities/KailleraExport/KrecParser.hpp"
-#endif
 
 #ifdef NETPLAY
 
@@ -23,8 +22,13 @@
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Error.hpp>
+#include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/SpeedFactor.hpp>
 
 #include "n02_client.h"
+
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -54,6 +58,12 @@
 #include <QComboBox>
 #include <QListView>
 #include <QStringList>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QLocale>
+#include <QMenu>
+#include <QScrollBar>
+#include <QStyledItemDelegate>
 
 #include <algorithm>
 #include <climits>
@@ -62,6 +72,15 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+
+// the playback speeds offered, in percent
+static constexpr int kPlaybackSpeeds[] = {25, 50, 75, 100, 150, 200, 300, 400};
+// how far the back / forward buttons jump, in records (10 s)
+static constexpr int kPlaybackJumpRecords = 600;
+static constexpr int kBookmarkLabelMaxLength = 60;
+
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
+using UserInterface::Dialog::LobbyButton;
 
 static constexpr const char* kManagedFfmpegPackageName = "ffmpeg-8.1-essentials_build";
 static constexpr const char* kManagedFfmpegArchiveName = "ffmpeg-8.1-essentials_build.7z";
@@ -75,183 +94,226 @@ static QString getKailleraRecordsDirectory()
     return QString::fromStdString(CoreGetKailleraRecordsDirectory());
 }
 
-static QString currentThemeName()
+// The Replays window is drawn in the main window's design language: the
+// lobby's tokens, fonts and buttons, in the application's light or dark
+// (not the lobby's own theme choice, which is the lobby's alone).
+static const LobbyTheme::Tokens& playbackTokens()
 {
-    return QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
+    return LobbyTheme::appTokens();
 }
 
-static bool useModernPlaybackUi()
-{
-    return currentThemeName() == "Modern";
-}
+static constexpr int kPlaybackRowHeight = 36;
+static constexpr int kPlaybackHeaderHeight = 30;
+// a medium lobby button's face: its 34 px less the 3 px lip under it
+static constexpr int kPlaybackFaceHeight = 31;
 
-static QColor blendColors(const QColor& from, const QColor& to, qreal amount)
-{
-    const qreal clampedAmount = std::clamp(amount, 0.0, 1.0);
-    const qreal inverseAmount = 1.0 - clampedAmount;
-
-    return QColor::fromRgbF(from.redF() * inverseAmount + to.redF() * clampedAmount,
-                            from.greenF() * inverseAmount + to.greenF() * clampedAmount,
-                            from.blueF() * inverseAmount + to.blueF() * clampedAmount,
-                            from.alphaF() * inverseAmount + to.alphaF() * clampedAmount);
-}
-
-static QString cssColor(const QColor& color)
-{
-    return color.name(QColor::HexArgb);
-}
-
-static QIcon themedPlaybackIcon(const QString& iconName)
-{
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    return QIcon(QString(":/icons/%1/svg/%2.svg")
-        .arg(darkTheme ? "white" : "black", iconName));
-}
-
+// Everything that isn't painted by hand: the window, the recordings card and
+// its header, the speed box, scroll bars, menus, and the plain push buttons of
+// the export windows, which get the lobby's raised look from a bottom border.
 static QString buildPlaybackStyleSheet()
 {
-    if (!useModernPlaybackUi())
+    const LobbyTheme::Tokens& t = playbackTokens();
+    const QString icons = t.dark ? QStringLiteral(":/icons/white/svg/") : QStringLiteral(":/icons/black/svg/");
+
+    // QString::arg tops out at 9 arguments per call, so the sheet is
+    // assembled from named replacements, as the lobby's is.
+    QString qss = QStringLiteral(R"(
+        QDialog { background-color: @bg; }
+        QWidget { color: @ink; }
+        QToolTip { background-color: @panel2; color: @ink; border: 1px solid @line2; padding: 3px 6px; }
+        QMenu { background-color: @panel2; border: 1px solid @line2; padding: 4px 0; }
+        QMenu::item { padding: 6px 22px; color: @ink2; background: transparent; }
+        QMenu::item:selected { background-color: @raise; color: @ink; }
+
+        QLabel#KailleraPaneMeta { color: @muted; }
+        QLabel#PlaybackCaption { color: @heading; }
+
+        QFrame#KailleraPaneGameList { background-color: @panel; border: 1px solid @line; border-radius: 10px; }
+        QTableWidget#KailleraSurface {
+            background: transparent; border: none; outline: 0; gridline-color: transparent; color: @ink;
+            selection-background-color: transparent; selection-color: @ink;
+        }
+        QTableWidget#KailleraSurface QHeaderView { background: transparent; border: none; }
+        /* 2px of the height on top: the display font's capitals sit high in their line. */
+        QTableWidget#KailleraSurface QHeaderView::section {
+            background-color: @panel2; color: @muted; border: none; border-bottom: 1px solid @line;
+            padding: 2px 16px 0 8px;
+        }
+        QTableWidget#KailleraSurface QHeaderView::section:first { border-top-left-radius: 9px; }
+        QTableWidget#KailleraSurface QHeaderView::section:last { border-top-right-radius: 9px; }
+        QTableWidget#KailleraSurface QHeaderView::section:hover { color: @ink2; }
+        QTableWidget#KailleraSurface QHeaderView::down-arrow {
+            image: url(@iconsarrow-down-s-line.svg); width: 12px; height: 12px;
+            subcontrol-origin: padding; subcontrol-position: center right; right: 2px;
+        }
+        QTableWidget#KailleraSurface QHeaderView::up-arrow {
+            image: url(@iconsarrow-up-s-line.svg); width: 12px; height: 12px;
+            subcontrol-origin: padding; subcontrol-position: center right; right: 2px;
+        }
+
+        QScrollArea { background: transparent; border: none; }
+        QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 1px; }
+        QScrollBar:horizontal { background: transparent; height: 10px; margin: 1px 2px; }
+        QScrollBar::handle:vertical { background: @line2; border-radius: 4px; min-height: 24px; }
+        QScrollBar::handle:horizontal { background: @line2; border-radius: 4px; min-width: 24px; }
+        QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+        QComboBox {
+            background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 7px;
+            padding: 2px 6px 2px 9px;
+        }
+        QComboBox:hover { border-color: @muted; }
+        QComboBox:focus { border-color: @accent; }
+        QComboBox:disabled { color: @faint; }
+        QComboBox::drop-down { border: none; width: 18px; }
+        QComboBox::down-arrow { image: url(@iconsarrow-down-s-line.svg); width: 12px; height: 12px; }
+        QComboBox QAbstractItemView {
+            background-color: @panel2; color: @ink; border: 1px solid @line2; outline: 0; padding: 2px 0;
+            selection-background-color: @accentTint; selection-color: @ink;
+        }
+        QComboBox QAbstractItemView::item { padding: 3px 9px; min-height: 18px; }
+        QComboBox QAbstractItemView::item:selected { background-color: @accentTint; color: @ink; }
+
+        QLineEdit {
+            background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 7px;
+            padding: 4px 8px; selection-background-color: @accent; selection-color: @onAccent;
+        }
+        QLineEdit:focus { border-color: @accent; }
+
+        QPushButton#KailleraPrimaryButton, QPushButton#KailleraSecondaryButton {
+            border-radius: 8px; min-height: 22px; padding: 3px 14px 2px 14px; font-weight: 700;
+        }
+        QPushButton#KailleraPrimaryButton {
+            color: @onAccent; border: 1px solid @accentLo; border-bottom: 3px solid @accentLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @accentHi, stop:1 @primaryFill);
+        }
+        QPushButton#KailleraPrimaryButton:hover { background: @accentHi; }
+        QPushButton#KailleraSecondaryButton {
+            color: @ink; border: 1px solid @chromeBorder; border-bottom: 3px solid @secondaryLip;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @chromeA, stop:1 @chromeB);
+        }
+        QPushButton#KailleraSecondaryButton:hover { background: @chromeA; }
+        /* pressed: the face sinks into its lip */
+        QPushButton#KailleraPrimaryButton:pressed, QPushButton#KailleraSecondaryButton:pressed {
+            border-bottom-width: 1px; padding-top: 5px; padding-bottom: 2px;
+        }
+        QPushButton#KailleraPrimaryButton:disabled, QPushButton#KailleraSecondaryButton:disabled {
+            color: @faint; background: @panel2; border: 1px solid @line; border-bottom: 3px solid @line;
+        }
+        QMessageBox QPushButton, QInputDialog QPushButton {
+            min-height: 24px; min-width: 64px; padding: 2px 12px; border-radius: 7px;
+            border: 1px solid @secondaryBorder; background-color: @secondaryB; color: @ink;
+        }
+        QMessageBox QPushButton:hover, QInputDialog QPushButton:hover { background-color: @raise; }
+        QMessageBox QPushButton:default, QInputDialog QPushButton:default { border-color: @accent; }
+
+        QProgressBar#KailleraPlaybackExportBar {
+            border: 1px solid @line2; border-radius: 7px; min-height: 18px; background-color: @well;
+            color: @ink; text-align: center;
+        }
+        QProgressBar#KailleraPlaybackExportBar::chunk { border-radius: 6px; background-color: @accent; }
+    )");
+
+    const std::pair<const char*, QColor> colors[] = {
+        // Longest names first, so @panel2 isn't half-replaced by @panel.
+        {"@secondaryBorder", t.secondaryBorder}, {"@onAccent", t.onAccent}, {"@primaryFill", t.primaryFill},
+        {"@secondaryLip", t.secondaryLip}, {"@secondaryA", t.secondaryA}, {"@secondaryB", t.secondaryB},
+        {"@chromeBorder", t.chromeBorder}, {"@chromeA", t.chromeA}, {"@chromeB", t.chromeB},
+        {"@accentTint", t.accentTint}, {"@accentLip", t.accentLip}, {"@accentHi", t.accentHi},
+        {"@accentLo", t.accentLo}, {"@accent", t.accent},
+        // small display-font captions, as the lobby's: light uses full ink
+        {"@heading", t.dark ? t.ink2 : t.ink},
+        {"@panel2", t.panel2}, {"@panel", t.panel}, {"@raise", t.raise},
+        {"@line2", t.line2}, {"@line", t.line}, {"@well", t.well},
+        {"@ink2", t.ink2}, {"@ink", t.ink}, {"@muted", t.muted}, {"@faint", t.faint}, {"@bg", t.bg},
+    };
+    qss.replace(QStringLiteral("@icons"), icons);
+    for (const auto& [name, color] : colors)
     {
-        return {};
+        qss.replace(QLatin1String(name), LobbyTheme::css(color));
     }
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor shellColor = blendColors(windowColor, appPalette.base().color(), 0.74);
-    const bool darkTheme = windowColor.value() < 128;
-    const QString borderColor = darkTheme
-        ? cssColor(blendColors(windowColor, QColor(Qt::white), 0.20))
-        : "palette(mid)";
-
-    QString style = QString(
-        "QDialog#KailleraPlaybackDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QWidget#KailleraPaneGameList {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 10px;"
-        "  background-color: %1;"
-        "}"
-        "QTableWidget#KailleraSurface {"
-        "  border: none;"
-        "  background: transparent;"
-        "  gridline-color: transparent;"
-        "  alternate-background-color: palette(alternate-base);"
-        "  selection-background-color: transparent;"
-        "  selection-color: palette(text);"
-        "}"
-        "QTableWidget#KailleraSurface::item:selected {"
-        "  background: transparent;"
-        "  color: palette(text);"
-        "}"
-        "QHeaderView::section {"
-        "  background-color: palette(window);"
-        "  border: none;"
-        "  border-bottom: 1px solid palette(mid);"
-        "  border-left: 1px solid palette(mid);"
-        "  padding: 6px 8px;"
-        "  font-weight: 600;"
-        "}"
-        "QHeaderView::section:first {"
-        "  border-left: none;"
-        "}"
-        "QTableWidget#KailleraSurface[playbackList=\"true\"] QHeaderView::section:first {"
-        "  border-top-left-radius: 9px;"
-        "}"
-        "QTableWidget#KailleraSurface[playbackList=\"true\"] QHeaderView::section:last {"
-        "  border-top-right-radius: 9px;"
-        "}"
-        "QLabel#KailleraPaneMeta {"
-        "  color: palette(mid);"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraPrimaryButton {"
-        "  border: 1px solid #0066b4;"
-        "  border-radius: 7px;"
-        "  min-height: 26px;"
-        "  padding: 4px 12px;"
-        "  font-weight: 700;"
-        "  color: white;"
-        "  background-color: #0078D7;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:hover {"
-        "  background-color: #1c88dc;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:pressed {"
-        "  border-color: #004f8b;"
-        "  background-color: #005a9e;"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:disabled {"
-        "  border: 1px solid palette(mid);"
-        "  color: palette(mid);"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraSecondaryButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 26px;"
-        "  padding: 4px 12px;"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraSecondaryButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraSecondaryButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QPushButton#KailleraSecondaryButton:disabled {"
-        "  color: palette(mid);"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-width: 28px;"
-        "  max-width: 28px;"
-        "  min-height: 28px;"
-        "  max-height: 28px;"
-        "  padding: 0px;"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 1px;"
-        "}"
-        "QProgressDialog#KailleraPlaybackExportDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QLabel#KailleraPlaybackProgressLabel {"
-        "  color: palette(text);"
-        "}"
-        "QProgressBar#KailleraPlaybackExportBar {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 20px;"
-        "  background-color: palette(base);"
-        "  text-align: center;"
-        "}"
-        "QProgressBar#KailleraPlaybackExportBar::chunk {"
-        "  border-radius: 6px;"
-        "  background-color: #0078D7;"
-        "}").arg(cssColor(shellColor));
-
-    if (darkTheme)
-    {
-        style.replace("palette(mid)", borderColor);
-    }
-
-    return style;
+    return qss;
 }
 
+// The recordings list, drawn as the main window's ROM list is: rules between
+// rows, the accent's tint on the selection, the players and the game in ink
+// and the rest quieter.
+class PlaybackListDelegate final : public QStyledItemDelegate
+{
+  public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const LobbyTheme::Tokens& t = playbackTokens();
+        const QRect rect = option.rect;
+        painter->save();
+        if (option.state & QStyle::State_Selected)
+        {
+            painter->fillRect(rect, t.accentTint);
+        }
+        else if (option.state & QStyle::State_MouseOver)
+        {
+            painter->fillRect(rect, t.tint);
+        }
+        painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), t.line);
+
+        QFont font = option.font;
+        font.setPixelSize(13);
+        QColor color = t.ink2;
+        switch (index.column())
+        {
+            case 1: // players
+                font.setWeight(QFont::DemiBold);
+                color = t.ink;
+                break;
+            case 2: // game
+                color = t.ink;
+                break;
+            case 5: // file name
+                font.setPixelSize(12);
+                color = t.muted;
+                break;
+            default:
+                break;
+        }
+        const QRect area = rect.adjusted(8, 0, -8, -1);
+        painter->setFont(font);
+        painter->setPen(color);
+        painter->drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetrics(font).elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, area.width()));
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(kPlaybackRowHeight);
+        return size;
+    }
+};
+
+// running or paused (CoreIsEmulationRunning() is false while paused)
+static bool emulationAlive()
+{
+    return CoreIsEmulationRunning() || CoreIsEmulationPaused();
+}
+
+// the selected recording's row, -1 for none: the selection, which
+// accessibility tools can move without the current cell
+static int selectedPlaybackRow(const QTableWidget* table)
+{
+    if (table == nullptr)
+    {
+        return -1;
+    }
+    const QList<QTableWidgetSelectionRange> ranges = table->selectedRanges();
+    return ranges.isEmpty() ? table->currentRow() : ranges.first().topRow();
+}
+
+// A plain push button of the export windows, styled by the sheet's
+// KailleraPrimaryButton and KailleraSecondaryButton rules.
 static void configurePlaybackButton(QPushButton* button, const QString& objectName)
 {
     if (button == nullptr)
@@ -261,17 +323,45 @@ static void configurePlaybackButton(QPushButton* button, const QString& objectNa
 
     button->setAutoDefault(false);
     button->setDefault(false);
-
-    if (useModernPlaybackUi())
-    {
-        button->setObjectName(objectName);
-        button->setCursor(Qt::PointingHandCursor);
-    }
+    button->setObjectName(objectName);
+    button->setCursor(Qt::PointingHandCursor);
 }
 
+// A button of the Replays window itself: the lobby's raised button, in the
+// application's light or dark, its label centered on its icon.
+static LobbyButton* makePlaybackButton(const QString& text, LobbyButton::Kind kind, const QString& iconName,
+                                       QWidget* parent, LobbyButton::Size size = LobbyButton::Size::Medium)
+{
+    auto* button = new LobbyButton(text, kind, parent);
+    button->setAppChrome(true);
+    button->setButtonSize(size);
+    if (!iconName.isEmpty())
+    {
+        button->setIconName(iconName);
+    }
+    return button;
+}
+
+// A small display-font caption ("SPEED", "JUMP TO"), as the lobby labels its
+// fields: as tall as the buttons beside it, its capitals on their faces'
+// middle (above the lip).
+static QLabel* makePlaybackCaption(const QString& text, int buttonHeight, int lip, QWidget* parent)
+{
+    auto* label = new QLabel(text.toUpper(), parent);
+    label->setObjectName("PlaybackCaption");
+    const QFont font = LobbyTheme::pixelFont(11, 0.8);
+    label->setFont(font);
+    label->setFixedHeight(buttonHeight);
+    // the display font's capitals sit high in its line box: room on top moves
+    // the centered line down by half of it
+    label->setContentsMargins(0, static_cast<int>(std::lround(2 * LobbyTheme::pixelTextDrop(font))), 0, lip);
+    return label;
+}
+
+// The combo box's list as a plain list view, so the sheet's item rules apply.
 static void configurePlaybackComboPopup(QComboBox* combo)
 {
-    if (combo == nullptr || !useModernPlaybackUi())
+    if (combo == nullptr)
     {
         return;
     }
@@ -280,35 +370,6 @@ static void configurePlaybackComboPopup(QComboBox* combo)
     popupView->setUniformItemSizes(true);
     popupView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     popupView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor baseColor = appPalette.base().color();
-    const bool darkTheme = windowColor.value() < 128;
-    const QColor popupColor = darkTheme
-        ? baseColor.darker(106)
-        : baseColor.darker(108);
-    const QColor borderColor = darkTheme
-        ? windowColor.lighter(142)
-        : windowColor.darker(132);
-
-    popupView->setStyleSheet(QString(
-        "QListView {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  outline: none;"
-        "  padding: 2px 0px;"
-        "}"
-        "QListView::item {"
-        "  padding: 2px 8px;"
-        "  min-height: 18px;"
-        "  margin: 0px;"
-        "}"
-        "QListView::item:selected {"
-        "  background-color: palette(highlight);"
-        "  color: palette(highlighted-text);"
-        "}").arg(popupColor.name(QColor::HexRgb), borderColor.name(QColor::HexRgb)));
-
     combo->setView(popupView);
 }
 
@@ -340,7 +401,7 @@ static QString managedFfmpegExecutablePath()
 static bool isExecutableFile(const QString& path)
 {
     const QFileInfo fileInfo(path);
-    return fileInfo.exists() && fileInfo.isFile();
+    return fileInfo.exists() && fileInfo.isFile() && fileInfo.isExecutable();
 }
 
 static QString findPathFfmpeg()
@@ -351,25 +412,19 @@ static QString findPathFfmpeg()
         return executable;
     }
 
+#ifdef _WIN32
     executable = QStandardPaths::findExecutable("ffmpeg.exe");
     if (!executable.isEmpty())
     {
         return executable;
     }
+#endif
 
     return {};
 }
 
 static bool validateFfmpegPath(const QString& path, QString* errorMessage = nullptr)
 {
-#ifndef _WIN32
-    (void)path;
-    if (errorMessage != nullptr)
-    {
-        *errorMessage = "MP4 export is only supported on Windows.";
-    }
-    return false;
-#else
     std::string error;
     if (KailleraExport::CheckFfmpegExecutable(path.toStdString(), &error))
     {
@@ -381,7 +436,6 @@ static bool validateFfmpegPath(const QString& path, QString* errorMessage = null
         *errorMessage = QString::fromStdString(error);
     }
     return false;
-#endif
 }
 
 static QString formatExportDuration(double totalSeconds)
@@ -485,158 +539,177 @@ KailleraPlaybackDialog::~KailleraPlaybackDialog()
 
 void KailleraPlaybackDialog::setupUI()
 {
-    setWindowTitle("Playback");
+    setWindowTitle(tr("Replays"));
     setMinimumSize(520, 400);
-    resize(700, 450);
+    resize(780, 520);
     setObjectName("KailleraPlaybackDialog");
-
-    const bool modern = useModernPlaybackUi();
-    if (modern)
-    {
-        setStyleSheet(buildPlaybackStyleSheet());
-    }
-    else
-    {
-        setStyleSheet("QTableWidget::item:selected { background-color: rgba(0, 120, 215, 0.45); color: white; }");
-    }
+    applyPlaybackTheme();
 
     auto* mainLayout = new QVBoxLayout(this);
-    if (modern)
-    {
-        mainLayout->setContentsMargins(12, 12, 12, 12);
-        mainLayout->setSpacing(10);
-    }
+    mainLayout->setContentsMargins(14, 14, 14, 14);
+    mainLayout->setSpacing(10);
 
-    QWidget* tablePane = nullptr;
-    QVBoxLayout* tablePaneLayout = nullptr;
-    QWidget* tableParent = this;
-    if (modern)
-    {
-        tablePane = new QWidget(this);
-        tablePane->setObjectName("KailleraPaneGameList");
-        tablePaneLayout = new QVBoxLayout(tablePane);
-        tablePaneLayout->setContentsMargins(1, 1, 1, 1);
-        tablePaneLayout->setSpacing(0);
-        tableParent = tablePane;
-    }
+    // The recordings, on a card as the lobby's lists are
+    auto* tablePane = new QFrame(this);
+    tablePane->setObjectName("KailleraPaneGameList");
+    auto* tablePaneLayout = new QVBoxLayout(tablePane);
+    tablePaneLayout->setContentsMargins(1, 1, 1, 1);
+    tablePaneLayout->setSpacing(0);
 
     // Recordings table
-    m_playbackTable = new QTableWidget(0, 6, tableParent);
-    if (modern)
+    m_playbackTable = new QTableWidget(0, 6, tablePane);
+    m_playbackTable->setObjectName("KailleraSurface");
+    m_playbackTable->setProperty("playbackList", true);
+    // the column names in the display font's capitals, as the ROM list has them
+    QStringList headerLabels;
+    for (const QString& label : {tr("Date"), tr("Players"), tr("Game"), tr("Duration"), tr("Size"), tr("Filename")})
     {
-        m_playbackTable->setObjectName("KailleraSurface");
-        m_playbackTable->setProperty("playbackList", true);
-        m_playbackTable->setAlternatingRowColors(true);
+        headerLabels << label.toUpper();
     }
-    m_playbackTable->setHorizontalHeaderLabels({"Date", "Players", "Game", "Duration", "Size", "Filename"});
+    m_playbackTable->setHorizontalHeaderLabels(headerLabels);
     m_playbackTable->horizontalHeader()->setStretchLastSection(true);
+    m_playbackTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_playbackTable->horizontalHeader()->setFixedHeight(kPlaybackHeaderHeight);
+    m_playbackTable->horizontalHeader()->setFont(LobbyTheme::pixelFont(11, 1.0));
+    m_playbackTable->horizontalHeader()->setHighlightSections(false);
     m_playbackTable->verticalHeader()->setVisible(false);
+    m_playbackTable->verticalHeader()->setDefaultSectionSize(kPlaybackRowHeight);
     m_playbackTable->setShowGrid(false);
+    m_playbackTable->setWordWrap(false);
     m_playbackTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_playbackTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_playbackTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_playbackTable->setSortingEnabled(true);
     m_playbackTable->horizontalHeader()->setMinimumSectionSize(16);
-    m_playbackTable->setColumnWidth(0, 100);
+    // wide enough for the capitals of the column names
+    m_playbackTable->setColumnWidth(0, 112);
     m_playbackTable->setColumnWidth(1, 160);
-    m_playbackTable->setColumnWidth(2, 140);
-    m_playbackTable->setColumnWidth(3, 72);
-    m_playbackTable->setColumnWidth(4, 60);
+    m_playbackTable->setColumnWidth(2, 150);
+    m_playbackTable->setColumnWidth(3, 92);
+    m_playbackTable->setColumnWidth(4, 72);
     applyNoAccentStyle(m_playbackTable);
+    // the rows drawn by hand, in place of the plain no-accent delegate
+    QAbstractItemDelegate* plainDelegate = m_playbackTable->itemDelegate();
+    m_playbackTable->setItemDelegate(new PlaybackListDelegate(m_playbackTable));
+    delete plainDelegate;
+    m_playbackTable->setMouseTracking(true);
     installHeaderDoubleClickSortToggle(m_playbackTable);
     connect(m_playbackTable, &QTableWidget::cellDoubleClicked, this, &KailleraPlaybackDialog::onPlaybackDoubleClicked);
-    if (tablePaneLayout != nullptr)
-    {
-        tablePaneLayout->addWidget(m_playbackTable);
-        mainLayout->addWidget(tablePane, 1);
-    }
-    else
-    {
-        mainLayout->addWidget(m_playbackTable, 1);
-    }
+    connect(m_playbackTable, &QTableWidget::itemSelectionChanged, this, &KailleraPlaybackDialog::onPlaybackSelectionChanged);
+    tablePaneLayout->addWidget(m_playbackTable);
+    mainLayout->addWidget(tablePane, 1);
 
-    // Playback controls
+    // The selected or playing recording's timeline: click or drag to jump
+    m_timeline = new PlaybackTimeline(this);
+    m_timeline->setToolTip(tr("Click or drag to jump"));
+    m_timeline->hide();
+    connect(m_timeline, &PlaybackTimeline::seekRequested, this, &KailleraPlaybackDialog::seekTo);
+    connect(m_timeline, &PlaybackTimeline::dragPreview, this, [this](int record) {
+        m_frameLabel->setText(tr("Jump to %1").arg(PlaybackTimeText(record)));
+    });
+    mainLayout->addWidget(m_timeline);
+
+    // Playback controls: the lobby's buttons, each with its icon
     auto* btnLayout = new QHBoxLayout();
-    if (modern)
-    {
-        btnLayout->setSpacing(8);
-    }
-    m_btnPlay = new QPushButton("Play", this);
-    m_btnPause = new QPushButton("Pause", this);
-    m_btnStepForward = new QPushButton(">>", this);
-    m_btnStop = new QPushButton("Stop", this);
-    m_btnPBDelete = new QPushButton("Delete", this);
-    m_btnPBRefresh = new QPushButton("Refresh", this);
-    m_btnExport = new QPushButton("Export MP4", this);
-    m_btnOpenFolder = new QPushButton("Open Folder", this);
-#ifndef _WIN32
-    m_btnExport->hide();
-#endif
+    btnLayout->setSpacing(8);
+    m_btnPlay = makePlaybackButton(tr("Play"), LobbyButton::Kind::Primary, QStringLiteral("header-play"), this);
+    m_btnPause = makePlaybackButton(tr("Pause"), LobbyButton::Kind::Secondary, QStringLiteral("header-pause"), this);
+    m_btnBack = makePlaybackButton(tr("« 10s"), LobbyButton::Kind::Secondary, QString(), this);
+    m_btnForward = makePlaybackButton(tr("10s »"), LobbyButton::Kind::Secondary, QString(), this);
+    m_btnStepForward = makePlaybackButton(tr("Step"), LobbyButton::Kind::Secondary,
+                                          QStringLiteral(":/icons/white/svg/arrow-bar-right-line.svg"), this);
+    m_btnStop = makePlaybackButton(tr("Stop"), LobbyButton::Kind::Secondary, QStringLiteral("stop-circle-line"), this);
+    m_btnAddBookmark = makePlaybackButton(tr("Add Bookmark"), LobbyButton::Kind::Secondary, QStringLiteral("add-line"), this);
+    m_btnPBDelete = makePlaybackButton(tr("Delete"), LobbyButton::Kind::Secondary,
+                                       QStringLiteral(":/icons/white/svg/delete-bin-line.svg"), this);
+    m_btnPBRefresh = makePlaybackButton(QString(), LobbyButton::Kind::Secondary,
+                                        QStringLiteral(":/icons/white/svg/refresh-line.svg"), this);
+    m_btnExport = makePlaybackButton(tr("Export MP4"), LobbyButton::Kind::Secondary,
+                                     QStringLiteral(":/icons/white/svg/movie-2-line.svg"), this);
+    m_btnOpenFolder = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
+                                         QStringLiteral(":/icons/white/svg/folder-open-line.svg"), this);
 
-    m_btnPBRefresh->setText(QString());
-    m_btnPBRefresh->setToolTip("Refresh");
-    m_btnPBRefresh->setAccessibleName("Refresh");
-    m_btnPBRefresh->setIcon(themedPlaybackIcon("refresh-line"));
-    m_btnPBRefresh->setIconSize(QSize(18, 18));
+    m_btnBack->setToolTip(tr("Jump back 10 seconds"));
+    m_btnForward->setToolTip(tr("Jump forward 10 seconds"));
+    m_btnStepForward->setToolTip(tr("Pause, then advance one frame"));
+    m_btnAddBookmark->setToolTip(tr("Bookmark this moment of the recording"));
+
+    m_speedLabel = makePlaybackCaption(tr("Speed"), kPlaybackFaceHeight + 3, 3, this);
+    m_speedCombo = new QComboBox(this);
+    for (int speed : kPlaybackSpeeds)
+    {
+        m_speedCombo->addItem(QString("%1%").arg(speed), speed);
+    }
+    m_speedCombo->setCurrentIndex(m_speedCombo->findData(m_speed));
+    m_speedCombo->setToolTip(tr("Playback speed"));
+    m_speedCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_speedCombo->setCursor(Qt::PointingHandCursor);
+    m_speedLabel->setBuddy(m_speedCombo);
+    configurePlaybackComboPopup(m_speedCombo);
+    connect(m_speedCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            &KailleraPlaybackDialog::onPlaybackSpeedChanged);
+    // as tall as the buttons' faces and level with them (their lip hangs below)
+    m_speedCombo->setFixedHeight(kPlaybackFaceHeight);
+
+    m_btnPBRefresh->setToolTip(tr("Refresh"));
+    m_btnPBRefresh->setAccessibleName(tr("Refresh"));
 
     connect(m_btnPlay, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackPlay);
     connect(m_btnPause, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackPause);
     connect(m_btnStepForward, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackStepForward);
+    connect(m_btnBack, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackBack);
+    connect(m_btnForward, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackForward);
+    connect(m_btnAddBookmark, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackAddBookmark);
     connect(m_btnStop, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackStop);
     connect(m_btnPBDelete, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackDelete);
     connect(m_btnPBRefresh, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackRefresh);
-#ifdef _WIN32
     connect(m_btnExport, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackExport);
-#endif
     connect(m_btnOpenFolder, &QPushButton::clicked, this, &KailleraPlaybackDialog::onPlaybackOpenFolder);
-
-    if (modern)
-    {
-        configurePlaybackButton(m_btnPlay, "KailleraPrimaryButton");
-        configurePlaybackButton(m_btnPause, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnStepForward, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnStop, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnPBDelete, "KailleraSecondaryButton");
-        configurePlaybackButton(m_btnPBRefresh, "KailleraHeaderIconButton");
-#ifdef _WIN32
-        configurePlaybackButton(m_btnExport, "KailleraPrimaryButton");
-#endif
-        configurePlaybackButton(m_btnOpenFolder, "KailleraSecondaryButton");
-    }
 
     btnLayout->addWidget(m_btnPlay);
     btnLayout->addWidget(m_btnPause);
+    btnLayout->addWidget(m_btnBack);
+    btnLayout->addWidget(m_btnForward);
     btnLayout->addWidget(m_btnStepForward);
     btnLayout->addWidget(m_btnStop);
     btnLayout->addStretch();
+    btnLayout->addWidget(m_speedLabel);
+    btnLayout->addWidget(m_speedCombo, 0, Qt::AlignTop);
+    btnLayout->addWidget(m_btnAddBookmark);
     mainLayout->addLayout(btnLayout);
 
     // Frame counter
     m_frameLabel = new QLabel("", this);
-    if (modern)
-    {
-        m_frameLabel->setObjectName("KailleraPaneMeta");
-    }
+    m_frameLabel->setObjectName("KailleraPaneMeta");
     mainLayout->addWidget(m_frameLabel);
+
+    // The recording's bookmarks (ranked replays mark each game): one button
+    // each, scrolling sideways when there are many
+    m_bookmarkRow = new QWidget();
+    m_bookmarkLayout = new QHBoxLayout(m_bookmarkRow);
+    m_bookmarkLayout->setContentsMargins(0, 0, 0, 0);
+    m_bookmarkLayout->setSpacing(6);
+    m_bookmarkScroll = new QScrollArea(this);
+    m_bookmarkScroll->setWidget(m_bookmarkRow);
+    m_bookmarkScroll->setWidgetResizable(true);
+    m_bookmarkScroll->setFrameShape(QFrame::NoFrame);
+    m_bookmarkScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_bookmarkScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_bookmarkScroll->setStyleSheet("QScrollArea { background: transparent; }");
+    m_bookmarkScroll->viewport()->setAutoFillBackground(false);
+    m_bookmarkRow->setAutoFillBackground(false);
+    m_bookmarkScroll->hide();
+    mainLayout->addWidget(m_bookmarkScroll);
 
     // Bottom actions
     auto* bottomLayout = new QHBoxLayout();
-    if (modern)
-    {
-        bottomLayout->setSpacing(8);
-    }
+    bottomLayout->setSpacing(8);
     bottomLayout->addWidget(m_btnPBDelete);
-#ifdef _WIN32
     bottomLayout->addWidget(m_btnExport);
-#endif
     bottomLayout->addStretch();
     bottomLayout->addWidget(m_btnPBRefresh);
     bottomLayout->addWidget(m_btnOpenFolder);
-    auto* btnClose = new QPushButton("Close", this);
-    if (modern)
-    {
-        configurePlaybackButton(btnClose, "KailleraSecondaryButton");
-    }
+    auto* btnClose = makePlaybackButton(tr("Close"), LobbyButton::Kind::Secondary, QString(), this);
     connect(btnClose, &QPushButton::clicked, this, &QDialog::reject);
     bottomLayout->addWidget(btnClose);
     mainLayout->addLayout(bottomLayout);
@@ -644,6 +717,31 @@ void KailleraPlaybackDialog::setupUI()
     // Populate on creation
     populatePlaybackList();
     updatePlaybackControls();
+    refreshBookmarks();
+}
+
+void KailleraPlaybackDialog::applyPlaybackTheme()
+{
+    // the painted parts (buttons, rows, timeline) read the tokens as they
+    // paint; the sheet is rebuilt when the application turns light or dark,
+    // or the color scheme changes
+    const int key = LobbyTheme::styleKey(LobbyTheme::appIsDark());
+    if (key == m_styledDark)
+    {
+        return;
+    }
+    m_styledDark = key;
+    setStyleSheet(buildPlaybackStyleSheet());
+    update();
+}
+
+void KailleraPlaybackDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+    {
+        applyPlaybackTheme();
+    }
 }
 
 void KailleraPlaybackDialog::onPlaybackTimer()
@@ -653,17 +751,97 @@ void KailleraPlaybackDialog::onPlaybackTimer()
     // which ultimately starts emulation.
     n02::processStateMachineStep();
 
-    // Update frame counter display
-    if (n02::isPlaybackActive() && m_frameLabel)
+    // A jump back replays from the start once the old session is gone.
+    if (m_restartSeekTarget >= 0 && !m_playbackWasActive && !n02::isPlaybackActive() &&
+        !emulationAlive())
     {
-        int cur = n02::playbackGetCurrentFrame();
-        int total = n02::playbackGetTotalFrames();
-        m_frameLabel->setText(QString("Frame: %1 / %2").arg(cur).arg(total));
+        const int target = m_restartSeekTarget;
+        m_restartSeekTarget = -1;
+        startPlayback(m_activeRecordingPath);
+        if (m_playbackWasActive)
+        {
+            m_seekTarget = target;
+        }
+        else
+        {
+            m_seekPause = false;
+            m_activeRecordingPath.clear();
+            refreshBookmarks();
+        }
+    }
+
+    const bool running = n02::isPlaybackActive() && emulationAlive();
+
+    // the speed picked here, on each emulation (the core puts its own back
+    // when a playback stops); later changes from the main window are kept
+    if (running && !m_speedApplied)
+    {
+        m_speedApplied = true;
+        if (CoreGetSpeedFactor() != m_speed)
+        {
+            CoreSetSpeedFactor(m_speed);
+        }
+    }
+    else if (running && CoreGetSpeedFactor() != m_speed)
+    {
+        m_speed = CoreGetSpeedFactor();
+        syncSpeedCombo();
+    }
+
+    // Seeking: the core fast-forwards to the target record and stops there; a
+    // seek it no longer runs either arrived or can't start
+    if (m_seekTarget >= 0 && running && !CoreIsPlaybackSeeking() &&
+        !CoreStartPlaybackSeek(m_seekTarget, m_seekPause))
+    {
+        if (m_seekPause && !CoreIsEmulationPaused())
+        {
+            CorePauseEmulation(); // a jump to where playback already was
+        }
+        m_seekTarget = -1;
+        m_seekPause = false;
+    }
+
+    // pauses from the main window (menu, hotkey) show here too
+    if (running && !m_stepping && CoreIsEmulationPaused() != m_isPaused)
+    {
+        m_isPaused = !m_isPaused;
+        updatePlaybackControls();
+    }
+
+    if (n02::isPlaybackActive())
+    {
+        m_playbackTotal = n02::playbackGetTotalFrames();
+    }
+
+    // Update frame counter display
+    if (m_frameLabel && m_timeline != nullptr && m_timeline->isDragging())
+    {
+        // showing where the drag would jump
+    }
+    else if (n02::isPlaybackActive() && m_frameLabel)
+    {
+        const int cur = n02::playbackGetCurrentFrame();
+        const int total = n02::playbackGetTotalFrames();
+        // time first, the frames it comes from in parentheses
+        QString text = tr("%1 / %2  (frame %3 / %4)").arg(PlaybackTimeText(cur), PlaybackTimeText(total))
+            .arg(QLocale().toString(cur), QLocale().toString(total));
+        if (m_seekTarget >= 0)
+        {
+            const int span = m_seekTarget - m_seekFrom;
+            text += tr("  —  jumping (%1%)").arg(
+                span > 0 ? std::clamp((cur - m_seekFrom) * 100 / span, 0, 100) : 100);
+        }
+        m_frameLabel->setText(text);
+    }
+    else if (m_frameLabel && m_restartSeekTarget >= 0)
+    {
+        m_frameLabel->setText(tr("Jumping back to %1...").arg(PlaybackTimeText(m_restartSeekTarget)));
     }
     else if (m_frameLabel)
     {
         m_frameLabel->setText("");
     }
+    updateTimeline();
 
     if (m_exportProcess != nullptr && m_exportProgressDialog != nullptr)
     {
@@ -673,17 +851,22 @@ void KailleraPlaybackDialog::onPlaybackTimer()
     // Detect playback ending naturally (recording ran out).
     if (m_playbackWasActive && !n02::isPlaybackActive())
     {
+        finishSeek();
+        m_seekPause = false;
         m_playbackWasActive = false;
         m_isPaused = false;
+        m_activeRecordingPath.clear();
         CoreMarkKailleraGameInactive();
         CoreStopEmulation();
         updatePlaybackControls();
+        refreshBookmarks();
     }
 }
 
 void KailleraPlaybackDialog::updatePlaybackControls()
 {
-    const bool playbackSessionOpen = m_playbackWasActive || n02::isPlaybackActive();
+    // a jump back keeps the controls while the playback restarts
+    const bool playbackSessionOpen = m_playbackWasActive || n02::isPlaybackActive() || m_restartSeekTarget >= 0;
 
     if (m_btnPlay != nullptr)
     {
@@ -693,17 +876,19 @@ void KailleraPlaybackDialog::updatePlaybackControls()
     if (m_btnPause != nullptr)
     {
         m_btnPause->setVisible(playbackSessionOpen);
-        m_btnPause->setText(m_isPaused ? "Play" : "Pause");
+        m_btnPause->setText(m_isPaused ? tr("Play") : tr("Pause"));
+        if (auto* lobbyButton = qobject_cast<LobbyButton*>(m_btnPause))
+        {
+            lobbyButton->setIconName(m_isPaused ? QStringLiteral("header-play") : QStringLiteral("header-pause"));
+        }
     }
 
-    if (m_btnStepForward != nullptr)
+    for (QPushButton* button : {m_btnStepForward, m_btnBack, m_btnForward, m_btnStop, m_btnAddBookmark})
     {
-        m_btnStepForward->setVisible(playbackSessionOpen);
-    }
-
-    if (m_btnStop != nullptr)
-    {
-        m_btnStop->setVisible(playbackSessionOpen);
+        if (button != nullptr)
+        {
+            button->setVisible(playbackSessionOpen);
+        }
     }
 }
 
@@ -729,8 +914,8 @@ void KailleraPlaybackDialog::populatePlaybackList()
 
     for (const QFileInfo& fi : files)
     {
-        std::string fullPath = fi.absoluteFilePath().toStdString();
-        std::ifstream file(fullPath, std::ios::binary | std::ios::ate);
+        // a wide path: player names in file names can be in any script
+        std::ifstream file(std::filesystem::path(fi.absoluteFilePath().toStdU32String()), std::ios::binary | std::ios::ate);
         if (!file.is_open()) continue;
 
         std::streamsize len = file.tellg();
@@ -878,6 +1063,7 @@ void KailleraPlaybackDialog::populatePlaybackList()
 
         // Column 3: Duration — count 0x12 records
         int frames = 0;
+        QStringList gameOptionLabels;
         {
             char* scan = filebuf + headerSize;
             char* scanEnd = filebuf + len;
@@ -909,6 +1095,24 @@ void KailleraPlaybackDialog::populatePlaybackList()
                     while (scan < scanEnd && *scan != 0) scan++;
                     if (scan < scanEnd) scan++;
                 }
+                else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
+                         type == n02::KREC_ROM_SETTINGS_RECORD)
+                {
+                    // The match's starting save, game options and host's ROM
+                    // settings, right after the header.
+                    if (scan + 4 > scanEnd) break;
+                    unsigned int slen = *(unsigned int*)scan;
+                    scan += 4;
+                    if ((size_t)(scanEnd - scan) < slen) break;
+                    CoreNetplayGameOptions gameOptions;
+                    if (type == n02::KREC_GAME_OPTIONS_RECORD &&
+                        CoreDeserializeNetplayGameOptions(std::string(scan, slen), gameOptions))
+                    {
+                        for (const CoreNetplayGameOption& option : gameOptions.Options)
+                            gameOptionLabels << QString::fromStdString(option.Label);
+                    }
+                    scan += slen;
+                }
                 else
                 {
                     break;
@@ -937,8 +1141,18 @@ void KailleraPlaybackDialog::populatePlaybackList()
         m_playbackTable->insertRow(row);
         m_playbackTable->setItem(row, 0, new QTableWidgetItem(dateStr));
         m_playbackTable->setItem(row, 1, new QTableWidgetItem(playersStr));
-        m_playbackTable->setItem(row, 2, new QTableWidgetItem(QString::fromUtf8(gameName)));
-        m_playbackTable->setItem(row, 3, new QTableWidgetItem(durationStr));
+        // A match played with game options names them: "Smash Remix 2.0.1 (Vanilla CSS)".
+        QString gameStr = QString::fromUtf8(gameName);
+        if (!gameOptionLabels.isEmpty())
+            gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameOptionLabels.join(QStringLiteral(", ")));
+        auto* gameItem = new QTableWidgetItem(gameStr);
+        // The column is narrow: the options often only fit in the tooltip.
+        if (!gameOptionLabels.isEmpty())
+            gameItem->setToolTip(gameStr);
+        m_playbackTable->setItem(row, 2, gameItem);
+        auto* durationItem = new QTableWidgetItem(durationStr);
+        durationItem->setData(Qt::UserRole, frames);
+        m_playbackTable->setItem(row, 3, durationItem);
         m_playbackTable->setItem(row, 4, new QTableWidgetItem(sizeStr));
         m_playbackTable->setItem(row, 5, new QTableWidgetItem(fi.fileName()));
 
@@ -958,7 +1172,7 @@ QString KailleraPlaybackDialog::getSelectedRecordingPath() const
         return {};
     }
 
-    const int row = m_playbackTable->currentRow();
+    const int row = selectedPlaybackRow(m_playbackTable);
     if (row < 0)
     {
         return {};
@@ -990,9 +1204,6 @@ QString KailleraPlaybackDialog::getSelectedRecordingGameName(QString* recordingP
         return {};
     }
 
-#ifndef _WIN32
-    return {};
-#else
     KailleraExport::KrecData krecData;
     std::string errorMessage;
     if (!KailleraExport::ParseKrecFile(std::filesystem::path(selectedPath.toStdString()), krecData, &errorMessage))
@@ -1006,7 +1217,6 @@ QString KailleraPlaybackDialog::getSelectedRecordingGameName(QString* recordingP
     }
 
     return QString::fromStdString(krecData.header.gameName);
-#endif
 }
 
 bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutputPath,
@@ -1016,11 +1226,8 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
     dialog.setWindowTitle("Export MP4");
     dialog.setModal(true);
     dialog.setMinimumWidth(560);
-    if (useModernPlaybackUi())
-    {
-        dialog.setObjectName("KailleraPlaybackDialog");
-        dialog.setStyleSheet(buildPlaybackStyleSheet());
-    }
+    dialog.setObjectName("KailleraPlaybackDialog");
+    dialog.setStyleSheet(buildPlaybackStyleSheet());
 
     auto* mainLayout = new QVBoxLayout(&dialog);
     mainLayout->setContentsMargins(16, 16, 16, 16);
@@ -1054,8 +1261,9 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
     configurePlaybackComboPopup(resolutionComboBox);
     formLayout->addRow("Resolution", resolutionComboBox);
 
-    auto* includeChatCheckBox = new QCheckBox("Include Kaillera chat on-screen", &dialog);
-    includeChatCheckBox->setChecked(true);
+    auto* includeChatCheckBox = new QCheckBox(tr("Show chat"), &dialog);
+    includeChatCheckBox->setToolTip(tr("Show the recording's chat messages the way they appeared on screen"));
+    includeChatCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Kaillera_ExportShowChat));
     formLayout->addRow(QString(), includeChatCheckBox);
 
     auto* labelPortsCheckBox = new QCheckBox("Label ports", &dialog);
@@ -1126,8 +1334,9 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
         const QSize renderSize = resolutionComboBox->currentData().toSize();
         settings.renderWidth = renderSize.width();
         settings.renderHeight = renderSize.height();
-        settings.includeKailleraChat = includeChatCheckBox->isChecked();
+        settings.includeChat = includeChatCheckBox->isChecked();
         settings.labelPorts = labelPortsCheckBox->isChecked();
+        CoreSettingsSetValue(SettingsID::Kaillera_ExportShowChat, settings.includeChat);
         CoreSettingsSetValue(SettingsID::Kaillera_ExportLabelPorts, settings.labelPorts);
         CoreSettingsSave();
         dialog.accept();
@@ -1152,6 +1361,7 @@ QString KailleraPlaybackDialog::resolveExportFfmpegPath()
         return savedPath;
     }
 
+#ifdef _WIN32
     const QString applicationFfmpeg =
         QDir(QCoreApplication::applicationDirPath()).filePath("ffmpeg.exe");
     if (isExecutableFile(applicationFfmpeg) && validateFfmpegPath(applicationFfmpeg))
@@ -1166,6 +1376,7 @@ QString KailleraPlaybackDialog::resolveExportFfmpegPath()
         CoreSettingsSave();
         return managedFfmpeg;
     }
+#endif
 
     const QString pathFfmpeg = findPathFfmpeg();
     if (isExecutableFile(pathFfmpeg) && validateFfmpegPath(pathFfmpeg))
@@ -1182,19 +1393,32 @@ QString KailleraPlaybackDialog::promptForFfmpegPath()
     messageBox.setIcon(QMessageBox::Question);
     messageBox.setWindowTitle("Export MP4");
     messageBox.setText("MP4 export requires FFmpeg.");
+
+#ifdef _WIN32
     messageBox.setInformativeText(
         "RMG-K can download a GPL FFmpeg essentials build for replay export, or you can choose an existing ffmpeg.exe.");
+#else
+    messageBox.setInformativeText("Choose an existing ffmpeg executable on your system.");
+#endif
 
+#ifdef _WIN32
     QPushButton* downloadButton = messageBox.addButton("Download FFmpeg", QMessageBox::AcceptRole);
     QPushButton* chooseButton = messageBox.addButton("Choose ffmpeg.exe", QMessageBox::ActionRole);
     messageBox.addButton(QMessageBox::Cancel);
     messageBox.setDefaultButton(downloadButton);
+#else
+    QPushButton* chooseButton = messageBox.addButton("Choose ffmpeg executable", QMessageBox::ActionRole);
+    messageBox.addButton(QMessageBox::Cancel);
+    messageBox.setDefaultButton(chooseButton);
+#endif
     messageBox.exec();
 
+#ifdef _WIN32
     if (messageBox.clickedButton() == downloadButton)
     {
         return downloadManagedFfmpeg();
     }
+#endif
 
     if (messageBox.clickedButton() != chooseButton)
     {
@@ -1205,7 +1429,12 @@ QString KailleraPlaybackDialog::promptForFfmpegPath()
         this,
         "Choose FFmpeg",
         QString(),
+#ifdef _WIN32
         "FFmpeg (ffmpeg.exe);;Executables (*.exe)");
+#else
+        "All Files (*)");
+#endif
+
     if (path.isEmpty())
     {
         return {};
@@ -1336,11 +1565,8 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     dialog.setWindowTitle("Export MP4");
     dialog.setModal(true);
     dialog.setMinimumWidth(520);
-    if (useModernPlaybackUi())
-    {
-        dialog.setObjectName("KailleraPlaybackDialog");
-        dialog.setStyleSheet(buildPlaybackStyleSheet());
-    }
+    dialog.setObjectName("KailleraPlaybackDialog");
+    dialog.setStyleSheet(buildPlaybackStyleSheet());
 
     auto* mainLayout = new QVBoxLayout(&dialog);
     mainLayout->setContentsMargins(16, 16, 16, 16);
@@ -1390,7 +1616,6 @@ void KailleraPlaybackDialog::resetExportUi()
     m_exportPendingOutput.clear();
     m_exportStatusLine.clear();
     m_exportVideoEncoder.clear();
-    m_exportTargetSpeed.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = 0;
     m_exportCaptureCompleteElapsedMs = -1;
@@ -1415,7 +1640,7 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
                                                 const QString& ffmpegPath,
                                                 int renderWidth,
                                                 int renderHeight,
-                                                bool includeKailleraChat,
+                                                bool includeChat,
                                                 bool labelPorts,
                                                 int totalFrames)
 {
@@ -1429,7 +1654,6 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
     m_exportPendingOutput.clear();
     m_exportStatusLine = "Starting export...";
     m_exportVideoEncoder.clear();
-    m_exportTargetSpeed.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = std::max(0, totalFrames);
     m_exportCaptureCompleteElapsedMs = -1;
@@ -1438,7 +1662,26 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
 
     m_exportProcess = new QProcess(this);
     m_exportProcess->setProcessChannelMode(QProcess::MergedChannels);
-    m_exportProcess->setProgram(QCoreApplication::applicationFilePath());
+
+    QString program = QCoreApplication::applicationFilePath();
+
+    /* Hack for AppImages - this normally runs the RMG-K binary directly, which doesn't have the environment
+     * that would be set by AppRun and thus fails to load libRMG-Core
+     *
+     * This is also true for upstream RMG, but they don't invoke a separate process like this
+     * so it's a problem only in this case
+     *
+     * Thus if it's the AppImage, run AppRun inside the AppImage instead of the RMG-K binary
+     * The "APPIMAGE" and "APPDIR" envvars are set for app images
+     */
+    if (getenv("APPIMAGE"))
+    {
+        //APPDIR is the root directory inside the app image
+        program = QString(getenv("APPDIR")) + "/AppRun";
+    }
+
+    m_exportProcess->setProgram(program);
+
     QStringList exportArguments = {
         "--export-krec", recordingPath,
         "--export-rom", romPath,
@@ -1447,9 +1690,9 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
         "--export-width", QString::number(renderWidth),
         "--export-height", QString::number(renderHeight)
     };
-    if (!includeKailleraChat)
+    if (includeChat)
     {
-        exportArguments << "--export-no-kaillera-chat";
+        exportArguments << "--export-chat";
     }
     if (labelPorts)
     {
@@ -1471,7 +1714,6 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
     m_exportProgressDialog->setAutoReset(false);
     m_exportProgressDialog->setMinimumWidth(520);
     m_exportProgressDialog->setMaximumWidth(700);
-    if (useModernPlaybackUi())
     {
         m_exportProgressDialog->setObjectName("KailleraPlaybackExportDialog");
 
@@ -1528,34 +1770,50 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
 void KailleraPlaybackDialog::onPlaybackPlay()
 {
     if (!m_playbackTable) return;
-    if (n02::isPlaybackActive()) return;
+    if (n02::isPlaybackActive() || m_restartSeekTarget >= 0) return;
 
-    int row = m_playbackTable->currentRow();
-    if (row < 0) return;
+    const QString filename = getSelectedRecordingPath();
+    if (filename.isEmpty()) return;
 
-    QTableWidgetItem* fnItem = m_playbackTable->item(row, 5);
-    if (!fnItem) return;
+    m_seekTarget = -1;
+    m_seekPause = false;
+    startPlayback(filename);
+}
 
-    QString filename = QDir(getKailleraRecordsDirectory()).filePath(fnItem->text());
-    QByteArray pathBytes = filename.toUtf8();
+void KailleraPlaybackDialog::startPlayback(const QString& krecPath)
+{
+    QByteArray pathBytes = krecPath.toUtf8();
 
     // Ensure playback mode is active
     n02::activateMode(2);
 
     if (n02::playbackLoad(pathBytes.constData()))
     {
+        m_activeRecordingPath = krecPath;
         m_playbackWasActive = true;
         m_isPaused = false;
+        m_speedApplied = false;
+        m_playbackTotal = n02::playbackGetTotalFrames();
         updatePlaybackControls();
+        refreshBookmarks();
     }
     else
     {
-        QMessageBox::warning(this, "Playback", "Failed to load recording: " + fnItem->text());
+        QMessageBox::warning(this, tr("Replays"), tr("Failed to load recording: %1").arg(QFileInfo(krecPath).fileName()));
     }
 }
 
 void KailleraPlaybackDialog::onPlaybackStop()
 {
+    m_seekPause = false;
+    stopPlayback(false);
+}
+
+void KailleraPlaybackDialog::stopPlayback(bool restarting)
+{
+    finishSeek();
+    m_restartSeekTarget = -1;
+
     // Resume first if paused, so emulation can shut down cleanly
     if (m_isPaused)
     {
@@ -1571,7 +1829,503 @@ void KailleraPlaybackDialog::onPlaybackStop()
     m_isPaused = false;
     CoreMarkKailleraGameInactive();
     CoreStopEmulation();
+    if (!restarting)
+    {
+        m_activeRecordingPath.clear();
+        refreshBookmarks();
+    }
     updatePlaybackControls();
+}
+
+void KailleraPlaybackDialog::seekTo(int record)
+{
+    int target = std::max(0, record);
+
+    // already restarting for a jump back: just aim elsewhere
+    if (m_restartSeekTarget >= 0)
+    {
+        m_restartSeekTarget = target;
+        return;
+    }
+
+    if (!n02::isPlaybackActive())
+    {
+        if (m_playbackWasActive)
+        {
+            m_seekFrom = 0;
+            m_seekTarget = target; // still starting up
+            return;
+        }
+        // not playing yet: start the selected recording, then seek
+        onPlaybackPlay();
+        if (m_playbackWasActive && target > 0)
+        {
+            m_seekFrom = 0;
+            m_seekTarget = std::min(target, std::max(0, m_playbackTotal - 1));
+        }
+        return;
+    }
+
+    // the last record at most: playing it all ends the playback
+    const int total = n02::playbackGetTotalFrames();
+    if (total > 0)
+    {
+        target = std::min(target, total - 1);
+    }
+
+    const int current = n02::playbackGetCurrentFrame();
+    const bool seeking = m_seekTarget >= 0;
+    // a jump started while paused lands paused, frame-exact
+    if (!seeking)
+    {
+        m_seekPause = m_isPaused || CoreIsEmulationPaused();
+    }
+
+    if (target == current && !seeking)
+    {
+        return;
+    }
+
+    if (target >= current)
+    {
+        if (m_isPaused || CoreIsEmulationPaused())
+        {
+            CoreResumeEmulation();
+            m_isPaused = false;
+            updatePlaybackControls();
+        }
+        if (!seeking)
+        {
+            m_seekFrom = current;
+        }
+        m_seekTarget = target;
+        // already jumping: retarget, or stop when already there
+        if (CoreIsPlaybackSeeking() && !CoreStartPlaybackSeek(target, m_seekPause))
+        {
+            finishSeek();
+            if (m_seekPause)
+            {
+                CorePauseEmulation();
+                m_seekPause = false;
+            }
+        }
+        return;
+    }
+
+    // Inputs can only be replayed forwards: restart from the beginning and
+    // fast-forward (onPlaybackTimer starts the new session).
+    const QString path = m_activeRecordingPath;
+    stopPlayback(true);
+    m_activeRecordingPath = path;
+    m_restartSeekTarget = target;
+    m_seekFrom = 0;
+    updatePlaybackControls();
+}
+
+void KailleraPlaybackDialog::finishSeek()
+{
+    if (m_seekTarget < 0)
+    {
+        return;
+    }
+    m_seekTarget = -1;
+    CoreStopPlaybackSeek();
+}
+
+void KailleraPlaybackDialog::onPlaybackBack()
+{
+    const int from = m_restartSeekTarget >= 0 ? m_restartSeekTarget
+        : m_seekTarget >= 0 ? m_seekTarget : n02::playbackGetCurrentFrame();
+    seekTo(std::max(0, from - kPlaybackJumpRecords));
+}
+
+void KailleraPlaybackDialog::onPlaybackForward()
+{
+    const int from = m_restartSeekTarget >= 0 ? m_restartSeekTarget
+        : m_seekTarget >= 0 ? m_seekTarget : n02::playbackGetCurrentFrame();
+    seekTo(from + kPlaybackJumpRecords);
+}
+
+void KailleraPlaybackDialog::onPlaybackSpeedChanged(int index)
+{
+    if (m_speedCombo == nullptr || index < 0)
+    {
+        return;
+    }
+    m_speed = m_speedCombo->itemData(index).toInt();
+    if (n02::isPlaybackActive() && emulationAlive())
+    {
+        CoreSetSpeedFactor(m_speed);
+        m_speedApplied = true;
+    }
+}
+
+void KailleraPlaybackDialog::syncSpeedCombo()
+{
+    if (m_speedCombo == nullptr)
+    {
+        return;
+    }
+    int index = m_speedCombo->findData(m_speed);
+    const QSignalBlocker blocker(m_speedCombo);
+    if (index < 0)
+    {
+        // a speed from the main window's menu or hotkeys that isn't listed
+        index = 0;
+        while (index < m_speedCombo->count() && m_speedCombo->itemData(index).toInt() < m_speed)
+        {
+            index++;
+        }
+        m_speedCombo->insertItem(index, QString("%1%").arg(m_speed), m_speed);
+    }
+    m_speedCombo->setCurrentIndex(index);
+}
+
+bool KailleraPlaybackDialog::loadReplayMetadata(const QString& krecPath, QJsonObject& metadata)
+{
+    std::string json;
+    if (!KailleraExport::ReadKrecMetadata(std::filesystem::path(krecPath.toStdU32String()), json))
+    {
+        return false;
+    }
+    metadata = QJsonDocument::fromJson(QByteArray::fromStdString(json)).object();
+    return metadata.value("schema").toInt() == 1;
+}
+
+bool KailleraPlaybackDialog::editBookmarks(const QString& krecPath, const std::function<void(QJsonArray&)>& edit)
+{
+    const std::filesystem::path path(krecPath.toStdU32String());
+    QJsonObject metadata;
+    std::string json;
+    if (KailleraExport::ReadKrecMetadata(path, json))
+    {
+        // keep everything else in it (a ranked replay's module and journal)
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(QByteArray::fromStdString(json), &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject() ||
+            document.object().value("schema").toInt() != 1)
+        {
+            QMessageBox::warning(this, tr("Bookmarks"),
+                tr("This recording's extra data comes from a newer version of RMG-K, so its bookmarks can't be changed here."));
+            return false;
+        }
+        metadata = document.object();
+    }
+    else
+    {
+        metadata.insert("schema", 1);
+    }
+
+    QJsonArray marks = metadata.value("bookmarks").toArray();
+    edit(marks);
+    // in playback order
+    QList<QJsonValue> sorted(marks.begin(), marks.end());
+    std::stable_sort(sorted.begin(), sorted.end(), [](const QJsonValue& a, const QJsonValue& b) {
+        return a.toObject().value("record").toInt() < b.toObject().value("record").toInt();
+    });
+    marks = QJsonArray();
+    for (const QJsonValue& mark : sorted)
+    {
+        marks.append(mark);
+    }
+    metadata.insert("bookmarks", marks);
+
+    std::string error;
+    if (!KailleraExport::WriteKrecMetadata(path, QJsonDocument(metadata).toJson(QJsonDocument::Compact).toStdString(), &error))
+    {
+        QMessageBox::warning(this, tr("Bookmarks"),
+            tr("The bookmarks couldn't be saved: %1").arg(QString::fromStdString(error)));
+        return false;
+    }
+    return true;
+}
+
+void KailleraPlaybackDialog::onPlaybackAddBookmark()
+{
+    if (m_activeRecordingPath.isEmpty())
+    {
+        return;
+    }
+
+    // where a jump is heading, else where playback is
+    const int record = m_restartSeekTarget >= 0 ? m_restartSeekTarget
+        : m_seekTarget >= 0 ? m_seekTarget : n02::playbackGetCurrentFrame();
+    const QString path = m_activeRecordingPath;
+
+    int userMarks = 0;
+    for (const Bookmark& bookmark : m_bookmarks)
+    {
+        userMarks += bookmark.kind == "user" ? 1 : 0;
+    }
+    const QString suggested = tr("Bookmark %1").arg(userMarks + 1);
+
+    QInputDialog input(this);
+    input.setWindowTitle(tr("Add Bookmark"));
+    input.setLabelText(tr("Name the bookmark at %1:").arg(PlaybackTimeText(record)));
+    input.setTextValue(suggested);
+    input.setOkButtonText(tr("Add"));
+    if (auto* edit = input.findChild<QLineEdit*>())
+    {
+        edit->setMaxLength(kBookmarkLabelMaxLength);
+    }
+    if (input.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+    QString label = input.textValue().simplified();
+    if (label.isEmpty())
+    {
+        label = suggested;
+    }
+
+    if (editBookmarks(path, [record, &label](QJsonArray& marks) {
+            QJsonObject mark;
+            mark.insert("record", record);
+            mark.insert("label", label);
+            mark.insert("kind", "user");
+            marks.append(mark);
+        }))
+    {
+        refreshBookmarks();
+    }
+}
+
+// the stored bookmark still matches what the row shows (the file may have
+// changed since)
+static bool sameBookmark(const QJsonArray& marks, int index, int record, const QString& kind)
+{
+    if (index < 0 || index >= marks.size())
+    {
+        return false;
+    }
+    const QJsonObject mark = marks[index].toObject();
+    return mark.value("record").toInt(-1) == record && mark.value("kind").toString() == kind;
+}
+
+void KailleraPlaybackDialog::renameBookmark(const Bookmark& bookmark)
+{
+    QInputDialog input(this);
+    input.setWindowTitle(tr("Rename Bookmark"));
+    input.setLabelText(tr("Name the bookmark at %1:").arg(PlaybackTimeText(bookmark.record)));
+    input.setTextValue(bookmark.label);
+    if (auto* edit = input.findChild<QLineEdit*>())
+    {
+        edit->setMaxLength(kBookmarkLabelMaxLength);
+    }
+    if (input.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+    const QString label = input.textValue().simplified();
+    if (label.isEmpty() || label == bookmark.label)
+    {
+        return;
+    }
+
+    bool found = false;
+    const bool saved = editBookmarks(m_bookmarksPath, [&](QJsonArray& marks) {
+        if (sameBookmark(marks, bookmark.index, bookmark.record, bookmark.kind))
+        {
+            QJsonObject mark = marks[bookmark.index].toObject();
+            mark.insert("label", label);
+            marks[bookmark.index] = mark;
+            found = true;
+        }
+    });
+    if (saved && !found)
+    {
+        QMessageBox::information(this, tr("Bookmarks"), tr("The recording's bookmarks changed; they're shown again."));
+    }
+    refreshBookmarks();
+}
+
+void KailleraPlaybackDialog::deleteBookmark(const Bookmark& bookmark)
+{
+    if (QMessageBox::question(this, tr("Delete Bookmark"),
+            tr("Delete the bookmark \"%1\" at %2?").arg(bookmark.label, PlaybackTimeText(bookmark.record)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+    {
+        return;
+    }
+
+    editBookmarks(m_bookmarksPath, [&](QJsonArray& marks) {
+        if (sameBookmark(marks, bookmark.index, bookmark.record, bookmark.kind))
+        {
+            marks.removeAt(bookmark.index);
+        }
+    });
+    refreshBookmarks();
+}
+
+QString KailleraPlaybackDialog::timelineRecordingPath() const
+{
+    const bool playing = m_playbackWasActive || n02::isPlaybackActive() || m_restartSeekTarget >= 0;
+    return playing && !m_activeRecordingPath.isEmpty() ? m_activeRecordingPath : getSelectedRecordingPath();
+}
+
+int KailleraPlaybackDialog::selectedRecordingFrames() const
+{
+    const int row = selectedPlaybackRow(m_playbackTable);
+    if (row < 0)
+    {
+        return 0;
+    }
+    QTableWidgetItem* item = m_playbackTable->item(row, 3);
+    return item != nullptr ? item->data(Qt::UserRole).toInt() : 0;
+}
+
+void KailleraPlaybackDialog::onPlaybackSelectionChanged()
+{
+    // while playing, the bookmarks and timeline stay the playing recording's
+    if (timelineRecordingPath() != m_bookmarksPath)
+    {
+        refreshBookmarks();
+    }
+    updateTimeline();
+}
+
+void KailleraPlaybackDialog::refreshBookmarks()
+{
+    if (m_bookmarkLayout == nullptr || m_bookmarkScroll == nullptr)
+    {
+        return;
+    }
+
+    m_bookmarksPath = timelineRecordingPath();
+    m_bookmarks.clear();
+    QJsonObject metadata;
+    if (!m_bookmarksPath.isEmpty() && loadReplayMetadata(m_bookmarksPath, metadata))
+    {
+        const QJsonArray marks = metadata.value("bookmarks").toArray();
+        for (int i = 0; i < marks.size(); i++)
+        {
+            const QJsonObject mark = marks[i].toObject();
+            Bookmark bookmark;
+            bookmark.record = mark.value("record").toInt(-1);
+            bookmark.kind = mark.value("kind").toString();
+            bookmark.index = i;
+            // a game's end is the next one's start
+            if (bookmark.record < 0 || bookmark.kind == "game_end")
+            {
+                continue;
+            }
+            // game starts are labelled here (translated); other bookmarks keep their label
+            const int game = mark.value("game").toInt();
+            bookmark.label = game > 0 && bookmark.kind == "game_start"
+                ? tr("Game %1").arg(game) : mark.value("label").toString();
+            if (bookmark.label.isEmpty())
+            {
+                bookmark.label = tr("Bookmark");
+            }
+            m_bookmarks.append(bookmark);
+        }
+    }
+
+    while (QLayoutItem* item = m_bookmarkLayout->takeAt(0))
+    {
+        delete item->widget();
+        delete item;
+    }
+    auto addButton = [this](const QString& text, const QString& tip, int record) {
+        QPushButton* button = makePlaybackButton(text, LobbyButton::Kind::Secondary, QString(), m_bookmarkRow,
+                                                 LobbyButton::Size::Small);
+        button->setToolTip(tip);
+        connect(button, &QPushButton::clicked, this, [this, record]() { seekTo(record); });
+        m_bookmarkLayout->addWidget(button);
+        return button;
+    };
+
+    QVector<PlaybackTimeline::Mark> marks;
+    if (!m_bookmarks.isEmpty())
+    {
+        // level with the small buttons (28 px, a 2 px lip)
+        m_bookmarkLayout->addWidget(makePlaybackCaption(tr("Jump to:"), 28, 2, m_bookmarkRow));
+        addButton(tr("Start"), tr("Watch from the beginning"), 0);
+        for (const Bookmark& bookmark : m_bookmarks)
+        {
+            const QString time = PlaybackTimeText(bookmark.record);
+            QPushButton* button = addButton(bookmark.label + "  " + time,
+                bookmark.kind == "user"
+                    ? tr("Watch from %1 (%2). Right-click to rename or delete it.").arg(bookmark.label, time)
+                    : tr("Watch from %1 (%2)").arg(bookmark.label, time),
+                bookmark.record);
+            if (bookmark.kind == "user")
+            {
+                button->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(button, &QWidget::customContextMenuRequested, this, [this, button, bookmark](const QPoint& pos) {
+                    QMenu menu(this);
+                    QAction* rename = menu.addAction(tr("Rename..."));
+                    QAction* remove = menu.addAction(tr("Delete"));
+                    QAction* chosen = menu.exec(button->mapToGlobal(pos));
+                    // the row is rebuilt after either, deleting this button: leave the lambda first
+                    if (chosen == rename)
+                    {
+                        QTimer::singleShot(0, this, [this, bookmark]() { renameBookmark(bookmark); });
+                    }
+                    else if (chosen == remove)
+                    {
+                        QTimer::singleShot(0, this, [this, bookmark]() { deleteBookmark(bookmark); });
+                    }
+                });
+            }
+            marks.append({bookmark.record, bookmark.label});
+        }
+        m_bookmarkLayout->addStretch();
+    }
+    m_bookmarkScroll->setVisible(!m_bookmarks.isEmpty());
+    // Widgets added to a shown row stay hidden until Qt shows them later, and
+    // a layout leaves hidden widgets out of its size: show them now so the
+    // row measures them (polished, with the style sheet's size).
+    for (QWidget* widget : m_bookmarkRow->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+    {
+        widget->show();
+    }
+    m_bookmarkRow->ensurePolished();
+    m_bookmarkLayout->activate();
+    m_bookmarkScroll->setFixedHeight(m_bookmarkRow->sizeHint().height() +
+        m_bookmarkScroll->horizontalScrollBar()->sizeHint().height());
+    if (m_timeline != nullptr)
+    {
+        m_timeline->setMarks(marks);
+    }
+    updateTimeline();
+}
+
+void KailleraPlaybackDialog::updateTimeline()
+{
+    if (m_timeline == nullptr)
+    {
+        return;
+    }
+
+    const bool playing = n02::isPlaybackActive();
+    const bool restarting = m_restartSeekTarget >= 0;
+    const bool show = playing || restarting || m_playbackWasActive || !getSelectedRecordingPath().isEmpty();
+    m_timeline->setVisible(show);
+    if (!show)
+    {
+        return;
+    }
+
+    if (playing || restarting || m_playbackWasActive)
+    {
+        m_timeline->setTotal(m_playbackTotal);
+        if (!m_timeline->isDragging())
+        {
+            m_timeline->setPosition(playing ? n02::playbackGetCurrentFrame() : 0);
+        }
+        m_timeline->setSeekTarget(restarting ? m_restartSeekTarget : m_seekTarget);
+    }
+    else
+    {
+        // the selected recording: a click starts it from there
+        m_timeline->setTotal(selectedRecordingFrames());
+        if (!m_timeline->isDragging())
+        {
+            m_timeline->setPosition(0);
+        }
+        m_timeline->setSeekTarget(-1);
+    }
 }
 
 void KailleraPlaybackDialog::onPlaybackPause()
@@ -1598,7 +2352,7 @@ void KailleraPlaybackDialog::onPlaybackPause()
 
 void KailleraPlaybackDialog::onPlaybackStepForward()
 {
-    if (!n02::isPlaybackActive()) return;
+    if (!n02::isPlaybackActive() || m_stepping) return;
 
     // Pause first if running
     if (!m_isPaused)
@@ -1611,11 +2365,13 @@ void KailleraPlaybackDialog::onPlaybackStepForward()
 
     // Use M64CMD_ADVANCE_FRAME for precise single-frame stepping,
     // then nudge with resume+pause to force the display to update.
+    m_stepping = true;
     CoreAdvanceFrame();
     QTimer::singleShot(50, this, [this]() {
         CoreResumeEmulation();
         QTimer::singleShot(17, this, [this]() {
             CorePauseEmulation();
+            m_stepping = false;
         });
     });
 }
@@ -1624,7 +2380,7 @@ void KailleraPlaybackDialog::onPlaybackDelete()
 {
     if (!m_playbackTable) return;
 
-    int row = m_playbackTable->currentRow();
+    int row = selectedPlaybackRow(m_playbackTable);
     if (row < 0) return;
 
     QTableWidgetItem* fnItem = m_playbackTable->item(row, 5);
@@ -1723,7 +2479,7 @@ void KailleraPlaybackDialog::onPlaybackExport()
                        ffmpegPath,
                        exportSettings.renderWidth,
                        exportSettings.renderHeight,
-                       exportSettings.includeKailleraChat,
+                       exportSettings.includeChat,
                        exportSettings.labelPorts,
                        totalFrames);
 }
@@ -1833,12 +2589,6 @@ void KailleraPlaybackDialog::processExportOutputLine(const QString& rawLine)
     if (line.startsWith("Using FFmpeg video encoder: "))
     {
         m_exportVideoEncoder = normalizeStatusLine(line.mid(QString("Using FFmpeg video encoder: ").size()));
-        return;
-    }
-
-    if (line.startsWith("Using replay export speed target: "))
-    {
-        m_exportTargetSpeed = normalizeStatusLine(line.mid(QString("Using replay export speed target: ").size()));
         return;
     }
 
@@ -1981,11 +2731,6 @@ QString KailleraPlaybackDialog::buildExportProgressSummary() const
     if (!m_exportVideoEncoder.isEmpty())
     {
         lines << "Encoder: " + m_exportVideoEncoder;
-    }
-
-    if (!m_exportTargetSpeed.isEmpty())
-    {
-        lines << "Target emu speed: " + m_exportTargetSpeed;
     }
 
     QString statusLine = m_exportStatusLine;

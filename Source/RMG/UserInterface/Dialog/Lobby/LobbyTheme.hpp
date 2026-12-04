@@ -1,0 +1,170 @@
+#ifndef LOBBYTHEME_HPP
+#define LOBBYTHEME_HPP
+
+// Built without netplay too: the main window's header, ROM list and status
+// bar are drawn from the same tokens, fonts and icons.
+
+#include <QColor>
+#include <QFont>
+#include <QPixmap>
+#include <QRectF>
+#include <QString>
+
+class QPainter;
+class QPointF;
+
+namespace UserInterface
+{
+namespace Dialog
+{
+namespace LobbyTheme
+{
+
+// The lobby's colours: console charcoal when the application palette is dark,
+// Famicom cream when it's light, unless the player picked one for the lobby
+// (setThemeChoice). Painted widgets read these on every paint and
+// the stylesheet is generated from them, so nothing else hard-codes a colour.
+// P2 keeps its port blue; the only other blue is a room's muted Waiting state.
+struct Tokens
+{
+    bool dark;
+
+    QColor bg;
+    QColor panel, panelB, panel2, raise, well, tint;
+    QColor line, line2;
+    QColor ink, ink2, muted, faint;
+    QColor port1, port2, port3, port4;
+    // The color scheme's (see ColorScheme). A primary button is accentHi over
+    // primaryFill, bordered accentLo, on an accentLip lip, labelled onAccent.
+    // accent marks focus, selection and the like; accentInk is text in it;
+    // onAccent is also the text on any other accent fill.
+    QColor accent, accentHi, accentLo, accentLip, accentTint, accentInk;
+    QColor primaryFill, onAccent;
+    // A switch that's on: close in shade to the primary button, so the two
+    // read as one family (green dark's ok green, green light's accent; cream's
+    // a step off the button).
+    // switchOff is the track when it's off. The knob is switchKnob when on and
+    // panel when off; switchKnobEdge outlines it where it would fade into a
+    // pale track (transparent for none).
+    QColor switchOn, switchOff, switchKnob, switchKnobEdge;
+    QColor live, liveBg, liveTint;
+    QColor ok, okTint, warn, warnTint, bad;
+    // Presence dots: in a room (cyan-teal, apart from online's green and
+    // away's grey) and watching.
+    QColor stateRoom, stateWatch, watchTint;
+    // A room waiting for its next match: informational, not a go-ahead.
+    QColor stateWaiting;
+    // The grey a port colour fades toward on a seat that's out of the match.
+    QColor portDim;
+    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip;
+    // The app's own windows' buttons (the main window's header, the Replays
+    // window): a darker step than the lobby's secondary, close to a disabled
+    // button's shade, so a row of them reads as one. Same in every scheme.
+    QColor chromeA, chromeB, chromeBorder;
+    // Red for what means stop rather than "the main action" (Shutdown's power
+    // icon), whatever the color scheme.
+    QColor alertInk;
+    QColor bandA, bandB;
+    QColor cartA, cartB;
+    QColor stat, scan;
+};
+
+// Text colours a widget can follow across a theme change.
+enum class Role { Ink, Ink2, Muted, Faint, Accent, Ok, Warn, Bad, Live, Watch };
+
+// Follow the application's theme, or keep the lobby dark or light.
+enum class ThemeChoice { App, Dark, Light };
+void setThemeChoice(ThemeChoice choice);
+ThemeChoice themeChoice();
+
+// The color of primary buttons, selection and focus, in the lobby and the main
+// window alike: green, or cream (cream on dark, ink on light). Read from the
+// settings on first use; setColorScheme stores it and tells every window,
+// which restyle the way they do for a palette change.
+enum class ColorScheme { Green, Cream };
+// store false: only this process restyles (a live replay viewer window,
+// told by the main window, which stored the choice).
+void setColorScheme(ColorScheme scheme, bool store = true);
+ColorScheme colorScheme();
+// Changes whenever light or dark or the color scheme does: for widgets that
+// remember what they styled.
+int styleKey(bool dark);
+
+bool isDark();
+const Tokens& tokens();
+// The application's own light or dark: what the lobby follows when its
+// choice is App. The main window always follows this, whatever the lobby's
+// choice, since that choice is the lobby's alone.
+bool appIsDark();
+const Tokens& appTokens();
+const Tokens& tokensFor(bool dark);
+const Tokens& tokensFor(bool dark, ColorScheme scheme);
+QColor roleColor(Role role);
+QColor portColor(int slot);
+
+// amountOfA is a's share of the result. Alpha is mixed too.
+QColor mix(const QColor& a, const QColor& b, qreal amountOfA);
+QString css(const QColor& color);
+
+// Josefin Sans Bold for labels and big numbers: an outline face, so it stays
+// sharp at any display scale (the pixel font Silkscreen blurred at 125%). It
+// has no kana, so Japanese falls back to the system UI font at the same size.
+// Small labels in it take the "heading" role rather than "ink2".
+QFont pixelFont(int px, qreal letterSpacing = 0.0);
+// Josefin's capitals sit high in its line box: how far to move a line of them
+// down so AlignVCenter centers the letters themselves. 0 for any other font.
+qreal pixelTextDrop(const QFont& font);
+// Audiowide, for the RMG-K wordmark only.
+QFont brandFont(int px, qreal letterSpacing = 0.0);
+// The first character of a name, for avatars. Can be two code units.
+QString nameInitial(const QString& name);
+QFont uiFont(int px, QFont::Weight weight = QFont::Normal);
+
+// The point nearest to it on the device's pixel grid. The widget's offset in
+// the window counts (at 125% a widget at y 6 starts 7.5 device pixels down),
+// and halves always round the same way, so a layout rounds alike wherever the
+// window puts it.
+QPointF snapToDevice(const QPainter& painter, const QPointF& point);
+// The baseline that puts the middle of the font's capitals on centerY,
+// measured from the ink of a capital H rather than from the line box (whose
+// ascent and descent are uneven in both Josefin Sans and Segoe UI).
+qreal capBaseline(const QFont& font, qreal centerY);
+
+// A tinted icon from the lobby's resources, sized for the given pixel ratio.
+// A name starting with ":/" is taken as the SVG's full resource path.
+QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixelRatio);
+
+// The lobby's raised button, drawn with a lip the face presses into. lip is 0
+// for a flat button. Returns the face, where the label goes (it moves down
+// with a press), and sets ink to the label's color.
+// Chrome is a secondary button in the app's own windows (chromeA and chromeB).
+enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome };
+QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
+                   bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
+                   QColor* ink);
+
+// The bundled country flag at 15x10, or a null pixmap when there isn't one.
+QPixmap flag(const QString& country, qreal devicePixelRatio);
+
+QColor pingColor(int ms);
+// Three signal bars with their bottom-left corner at origin. ms < 0 lights none.
+void paintPingBars(QPainter& painter, const QPointF& origin, int ms, bool estimate);
+// A 16x14 icon for a ping limit: the bars that ping would light, or an
+// infinity sign in ink for no limit (0).
+QPixmap pingLimitIcon(int maxPingMs, const QColor& ink, qreal devicePixelRatio);
+
+// Horizontal scanlines over rect, clipped by the painter's current clip.
+void paintScanlines(QPainter& painter, const QRectF& rect, const QColor& color);
+
+// Initials and label colour for a game with no cover art ("SR" for Smash Remix).
+QString gameInitials(const QString& gameName);
+QColor gameHue(const QString& gameName);
+
+// The stylesheet covering everything that isn't custom painted.
+QString styleSheet();
+
+} // namespace LobbyTheme
+} // namespace Dialog
+} // namespace UserInterface
+
+#endif // LOBBYTHEME_HPP

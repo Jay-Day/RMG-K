@@ -22,11 +22,15 @@
 #include "m64p/PluginApi.hpp"
 #include "m64p/Api.hpp"
 
+#include <3rdParty/mupen64plus-input-raphnetraw/src/polling_health.h>
+
 #include <filesystem>
 #include <algorithm>
 #include <stdexcept>
 #include <cstring>
 #include <array>
+#include <atomic>
+#include <bit>
 
 //
 // Local Variables
@@ -35,6 +39,10 @@
 static m64p::PluginApi l_Plugins[4];
 static std::string     l_PluginFiles[4];
 static char l_PluginContext[4][20];
+static std::atomic<CoreLibraryHandle> l_LiveInputConfigHandle{nullptr};
+static std::atomic<int> l_RaphnetHealth{0};
+static std::atomic<int> l_RaphnetMonitorPauseDepth{0};
+static void raphnet_health_changed(int state) { l_RaphnetHealth.store(state); }
 
 //
 // Local Functions
@@ -208,6 +216,7 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
 
         if (settingValue != l_PluginFiles[i])
         {
+            if (pluginType == CorePluginType::Input) l_RaphnetHealth.store(0);
             m64p::PluginApi& plugin = l_Plugins[i];
 
             // shutdown plugin when hooked
@@ -226,6 +235,11 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
 
                 // reset plugin
                 plugin.Unhook();
+                if (pluginType == CorePluginType::Input)
+                {
+                    l_LiveInputConfigHandle.store(nullptr);
+                    l_RaphnetHealth.store(0);
+                }
             }
 
             // ensure library file exists
@@ -292,6 +306,19 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
                 return false;
             }
 
+            if (pluginType == CorePluginType::Input) {
+                if (CoreGetLibrarySymbol(handle, "RMGInputConfigureLive"))
+                    l_LiveInputConfigHandle.store(handle);
+                using SetHealthCallback = void (*)(void (*)(int));
+                auto setCallback = reinterpret_cast<SetHealthCallback>(
+                    CoreGetLibrarySymbol(handle, "RaphnetSetHealthCallback"));
+                if (l_RaphnetMonitorPauseDepth.load() > 0) {
+                    using Pause = void (*)(int);
+                    auto pause = reinterpret_cast<Pause>(CoreGetLibrarySymbol(handle, "RaphnetPauseMonitoring"));
+                    if (pause) pause(1);
+                }
+                if (setCallback) setCallback(raphnet_health_changed);
+            }
             l_PluginFiles[i] = settingValue;
 
             CoreAddCallbackMessage(CoreDebugMessageType::Info, 
@@ -485,6 +512,26 @@ CORE_EXPORT bool CoreArePluginsReady(void)
     return true;
 }
 
+CORE_EXPORT bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin)
+{
+    if (static_cast<int>(type) < 1 ||
+        static_cast<int>(type) > 4)
+    {
+        return false;
+    }
+
+    m64p::PluginApi& api = get_plugin(type);
+    const std::string& file = l_PluginFiles[static_cast<int>(type) - 1];
+    if (!api.IsHooked() || file.empty())
+    {
+        return false;
+    }
+
+    const std::string fileName = std::filesystem::path(file).filename().string();
+    plugin = {fileName, get_plugin_name(api, fileName), type};
+    return true;
+}
+
 CORE_EXPORT bool CorePluginsHasConfig(CorePluginType type)
 {
     std::string error;
@@ -558,6 +605,12 @@ CORE_EXPORT bool CoreDetachPlugins(void)
     for (int i = 0; i < static_cast<int>(CorePluginType::Count); i++)
     {
         ret = m64p::Core.DetachPlugin(static_cast<m64p_plugin_type>(i + 1));
+        if (ret == M64ERR_SUCCESS && static_cast<CorePluginType>(i + 1) == CorePluginType::Input) {
+            using EndSession = void (*)();
+            auto fn = reinterpret_cast<EndSession>(CoreGetLibrarySymbol(
+                get_plugin(CorePluginType::Input).GetHandle(), "RaphnetEndSession"));
+            if (fn) fn();
+        }
         if (ret != M64ERR_SUCCESS)
         {
             error = "CoreDetachPlugins m64p::Core.DetachPlugin(";
@@ -598,8 +651,232 @@ CORE_EXPORT bool CorePluginsShutdown(void)
 
             // reset plugin
             plugin->Unhook();
+            if (static_cast<CorePluginType>(i + 1) == CorePluginType::Input)
+            {
+                l_LiveInputConfigHandle.store(nullptr);
+                l_RaphnetHealth.store(0);
+            }
         }
     }
 
     return ret == M64ERR_SUCCESS;
+}
+
+ArmInputPadSamples CoreGetInputArmPadSamples()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<ArmInputPadSamples>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputArmPadSamples")) : nullptr;
+}
+
+InputPadScheduleFn CoreGetInputPadSchedule()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadScheduleFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadSchedule")) : nullptr;
+}
+
+InputPadStateAgeFn CoreGetInputPadStateAge()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadStateAgeFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadStateAgeUs")) : nullptr;
+}
+
+RaphnetArmHint CoreGetRaphnetArmHint()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<RaphnetArmHint>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RaphnetArmButtonHint")) : nullptr;
+}
+
+RaphnetArmPadSamples CoreGetRaphnetArmPadSamples()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<RaphnetArmPadSamples>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RaphnetArmPadSamples")) : nullptr;
+}
+
+// The UI reads a core-owned atomic, never a possibly unloading plugin handle.
+CORE_EXPORT bool CoreRaphnetAutoUsesCache(void)
+{
+    return (l_RaphnetHealth.load() & RAPHNET_HEALTH_AUTO_CACHED) != 0;
+}
+
+CORE_EXPORT bool CoreHasRaphnetLatencyWarning(void)
+{
+    return (l_RaphnetHealth.load() & RAPHNET_HEALTH_LATENCY_WARNING) != 0;
+}
+
+using ConfigureInputLive = m64p_error (CALL *)(void (*)(void*), void*);
+
+CORE_EXPORT bool CorePluginsCanConfigureInputLive(void)
+{
+    return l_LiveInputConfigHandle.load() != nullptr;
+}
+
+CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context)
+{
+    // Resolve both functions from one handle. Plugin libraries stay loaded
+    // when a ROM ends and the core restores the globally selected plugin.
+    const auto handle = l_LiveInputConfigHandle.load();
+    if (!handle || !showDialog)
+    {
+        CoreSetError("The active input plugin does not support live binding configuration.");
+        return false;
+    }
+    const auto configure = std::bit_cast<ConfigureInputLive>(CoreGetLibrarySymbol(handle, "RMGInputConfigureLive"));
+    struct DialogContext
+    {
+        ShowLiveInputDialog showDialog;
+        void* context;
+        ReadGameCubeControllerState readGameCubeState;
+    } dialog{showDialog, context, std::bit_cast<ReadGameCubeControllerState>(
+        CoreGetLibrarySymbol(handle, "RMGGameCubeReadControllerState"))};
+    const m64p_error result = configure([](void* data)
+    {
+        const auto& config = *static_cast<DialogContext*>(data);
+        config.showDialog(config.context, config.readGameCubeState);
+    }, &dialog);
+    if (result != M64ERR_SUCCESS)
+        CoreSetError("Live input configuration failed: " + std::string(m64p::Core.ErrorMessage(result)));
+    return result == M64ERR_SUCCESS;
+}
+
+using SetSkipRendering = void (CALL *)(int, unsigned int*, unsigned int*);
+
+CORE_EXPORT bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped, unsigned int* rendered)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setSkipRendering = plugin.IsHooked() ? reinterpret_cast<SetSkipRendering>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetSkipRendering")) : nullptr;
+    if (setSkipRendering == nullptr)
+    {
+        return false;
+    }
+    unsigned int skippedCount = 0;
+    unsigned int renderedCount = 0;
+    setSkipRendering(skip ? 1 : 0, &skippedCount, &renderedCount);
+    if (skipped != nullptr)
+    {
+        *skipped = skippedCount;
+    }
+    if (rendered != nullptr)
+    {
+        *rendered = renderedCount;
+    }
+    return true;
+}
+
+using SetVulkanOverlay = void (CALL *)(const RmgkVulkanOverlayHooks*);
+
+CORE_EXPORT bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setVulkanOverlay = plugin.IsHooked() ? reinterpret_cast<SetVulkanOverlay>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetVulkanOverlay")) : nullptr;
+    if (setVulkanOverlay == nullptr)
+    {
+        return false;
+    }
+    setVulkanOverlay(hooks);
+    return true;
+}
+
+using SetSkipHiddenRendering = void (CALL *)(int);
+
+CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setSkipRendering = plugin.IsHooked() ? reinterpret_cast<SetSkipHiddenRendering>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetSkipHiddenRendering")) : nullptr;
+    if (setSkipRendering == nullptr)
+    {
+        return false;
+    }
+    setSkipRendering(skip ? 1 : 0);
+    return true;
+}
+
+CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
+{
+    // GLideN64 writes RDRAM (frame buffer copies) with the CPU inside its plugin
+    // calls, and so does angrylion-rdp-plus, whose worker threads finish before
+    // its call returns. ParaLLEl-RDP hands RDRAM to Vulkan and the GPU writes it.
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    return gfxFile.find("GLideN64") != std::string::npos ||
+           gfxFile.find("angrylion") != std::string::npos;
+}
+
+CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
+{
+    auto& gfxPlugin = get_plugin(CorePluginType::Gfx);
+
+    if (synced)
+    {
+        // GLideN64 draws from display lists, which needs the HLE RSP. The other
+        // graphics plugins need the RSP emulated: cxd4 gives the same result
+        // after a rollback, ParaLLEl-RSP doesn't (it keeps state of its own
+        // across a load).
+        const std::string gfxFile = std::filesystem::path(
+            l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+        const bool hle = gfxFile.find("GLideN64") != std::string::npos;
+#ifdef _WIN32
+        const std::string extension = ".dll";
+#else
+        const std::string extension = ".so";
+#endif
+        if (!hle)
+        {
+            // cxd4 has to run the microcode itself here, with nothing that
+            // depends on host timing.
+            CoreSettingsSetValue("rsp-cxd4", "DisplayListToGraphicsPlugin", false);
+            CoreSettingsSetValue("rsp-cxd4", "AudioListToAudioPlugin", false);
+            CoreSettingsSetValue("rsp-cxd4", "WaitForCPUHost", false);
+            CoreSettingsSetValue("rsp-cxd4", "SupportCPUSemaphoreLock", false);
+        }
+        const std::array<std::string, 4> settings =
+        {
+            (hle ? "mupen64plus-rsp-hle" : "mupen64plus-rsp-cxd4") + extension,
+            std::string(), std::string(), std::string()
+        };
+        if (!apply_plugin_settings(settings))
+        {
+            return false;
+        }
+        if (!l_Plugins[static_cast<int>(CorePluginType::Rsp) - 1].IsHooked())
+        {
+            CoreSetError("CorePluginsApplyNetplayMode Failed: " + settings[0] + " is missing, netplay needs it");
+            return false;
+        }
+    }
+
+    using SetNetplayTiming = void (CALL *)(int);
+    const auto setNetplayTiming = gfxPlugin.IsHooked() ? reinterpret_cast<SetNetplayTiming>(
+        CoreGetLibrarySymbol(gfxPlugin.GetHandle(), "RmgkSetNetplayTiming")) : nullptr;
+    if (setNetplayTiming != nullptr)
+    {
+        setNetplayTiming(synced ? 1 : 0);
+    }
+    return true;
+}
+
+// Only called on the UI thread while emulation is stopped, before opening input
+// configuration. Join the worker before handing exclusive USB access to preview.
+CORE_EXPORT void CorePauseRaphnetMonitoring(bool pause)
+{
+    // Nested scans inside input setup must not resume the worker prematurely.
+    if (pause) {
+        if (l_RaphnetMonitorPauseDepth.fetch_add(1) != 0) return;
+    } else {
+        if (l_RaphnetMonitorPauseDepth.load() == 0) return;
+        if (l_RaphnetMonitorPauseDepth.fetch_sub(1) != 1) return;
+    }
+    auto& plugin = get_plugin(CorePluginType::Input);
+    if (!plugin.IsHooked()) return;
+    using PauseMonitoring = void (*)(int);
+    auto fn = reinterpret_cast<PauseMonitoring>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RaphnetPauseMonitoring"));
+    if (fn) fn(pause ? 1 : 0);
 }

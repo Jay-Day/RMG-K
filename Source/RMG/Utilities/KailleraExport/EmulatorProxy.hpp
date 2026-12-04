@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 extern "C"
 {
@@ -104,8 +106,63 @@ typedef enum
     M64CMD_PIF_OPEN,
     M64CMD_ROM_SET_SETTINGS,
     M64CMD_DISK_OPEN,
-    M64CMD_DISK_CLOSE
+    M64CMD_DISK_CLOSE,
+    // RMG-K's commands, in m64p_types.h order.
+    M64CMD_RUN_FRAMES,
+    M64CMD_ROLLBACK_SAVE_STATE,
+    M64CMD_ROLLBACK_LOAD_STATE,
+    M64CMD_ROLLBACK_FREE_STATE,
+    M64CMD_ROLLBACK_SET_INPUT_CALLBACK,
+    M64CMD_ROLLBACK_SET_INPUT_PLAYERS,
+    M64CMD_ROLLBACK_SET_DETERMINISTIC,
+    M64CMD_ROLLBACK_SAMPLE_INPUT,
+    M64CMD_ROLLBACK_EXECUTE,
+    M64CMD_ROLLBACK_RUN_FRAME,
+    M64CMD_ROLLBACK_GET_RUN_FRAME_STATS,
+    M64CMD_ROLLBACK_SET_VERBOSE_STATS,
+    M64CMD_ROLLBACK_SET_TIMESYNC_SCALE,
+    M64CMD_FRAME_OUTPUT_SET,
+    M64CMD_ROLLBACK_SET_SAVE_DATA,
+    M64CMD_ROLLBACK_GET_SAVE_DATA,
+    M64CMD_ROM_PATCH,
+    M64CMD_ROLLBACK_DELTA_SAVES
 } m64p_command;
+
+// As in m64p_types.h: the save a replay's match started from.
+enum { M64SAVEDATA_KINDS = 3 };
+typedef struct
+{
+    unsigned char* data[M64SAVEDATA_KINDS];
+    int            size[M64SAVEDATA_KINDS];
+    unsigned int   generation;
+} m64p_save_data;
+
+// As in m64p_types.h: the open ROM's settings.
+typedef struct
+{
+    char goodname[256];
+    char MD5[33];
+    unsigned char savetype;
+    unsigned char status;
+    unsigned char players;
+    unsigned char rumble;
+    unsigned char transferpak;
+    unsigned char mempak;
+    unsigned char biopak;
+    unsigned char disableextramem;
+    unsigned int countperop;
+    unsigned int sidmaduration;
+    unsigned int aidmamodifier;
+} m64p_rom_settings;
+
+// As in m64p_types.h: a game option's change to the ROM image.
+typedef struct
+{
+    unsigned int         offset;
+    unsigned int         size;
+    const unsigned char* data;
+    const unsigned char* expect;
+} m64p_rom_patch;
 
 typedef enum
 {
@@ -226,6 +283,15 @@ public:
     bool openRom(const std::string& romPath);
     bool attachPlugins();
     void applyDeterministicSettings();
+    // Starts the game from the save its match did, in memory only. Each
+    // buffer is EEPROM, SRAM, FlashRAM in turn; empty starts that one blank.
+    bool setSaveData(const std::vector<std::vector<uint8_t>>& kinds);
+    // Patches the open ROM the way the replay's game options did, before
+    // execute(): (offset, bytes) in .z64 byte order, all of them or none.
+    bool patchRom(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& patches);
+    // Runs the open ROM on the per-game settings the replay's host had, in
+    // place of the ROM database's, before execute().
+    bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);
     void configureControllersForReplay(int numPlayers);
     void setPifCallback(pif_sync_callback_t callback);
     void setFrameCallback(m64p_frame_callback callback);

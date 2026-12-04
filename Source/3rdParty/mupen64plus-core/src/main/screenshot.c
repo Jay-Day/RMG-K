@@ -43,6 +43,32 @@
 #include "osal/preproc.h"
 #include "osd/osd.h"
 #include "plugin/plugin.h"
+#include "main/workqueue.h"
+
+/* A screenshot read on the emulation thread, waiting to be written as a PNG on
+ * the work queue. Everything the writer needs is copied here, so it reads no
+ * core state that could change meanwhile. */
+struct screenshot_work {
+    struct work_struct work;
+    unsigned char *pixels;
+    int width;
+    int height;
+    int frame;
+    char *filename;     /* "<rom name>-###.png" */
+    char *directory;    /* the ScreenshotPath setting, "" for the default */
+    char *userdatapath;
+};
+
+/* Set while a screenshot is being written. */
+#ifdef USE_SDL3
+static SDL_AtomicInt l_ScreenshotBusy;
+#define SCREENSHOT_BUSY() SDL_GetAtomicInt(&l_ScreenshotBusy)
+#define SET_SCREENSHOT_BUSY(value) SDL_SetAtomicInt(&l_ScreenshotBusy, (value))
+#else
+static SDL_atomic_t l_ScreenshotBusy;
+#define SCREENSHOT_BUSY() SDL_AtomicGet(&l_ScreenshotBusy)
+#define SET_SCREENSHOT_BUSY(value) SDL_AtomicSet(&l_ScreenshotBusy, (value))
+#endif
 
 /*********************************************************************************************************
 * PNG support functions for writing screenshot files
@@ -134,9 +160,10 @@ static int SaveRGBBufferToFile(const char *filename, const unsigned char *buf, i
 
 static int CurrentShotIndex;
 
-static char *GetNextScreenshotPath(void)
+/* The screenshot's file name, with "###" where its number goes. Called on the
+ * emulation thread, while the ROM's header is the one being played. */
+static char *GetScreenshotFileName(void)
 {
-    char *ScreenshotPath;
     char ScreenshotFileName[60 + 8 + 1];
     char *pch;
 
@@ -174,14 +201,22 @@ static char *GetNextScreenshotPath(void)
     string_replace_chars(ScreenshotFileName, " :<>\"/\\|?*", '_');
 
     strcat(ScreenshotFileName, "-###.png");
-    
+
+    return strdup(ScreenshotFileName);
+}
+
+/* The first unused path for FileName in the screenshot folder. Called on the
+ * work queue: it creates the folder and looks for files on disk. */
+static char *GetNextScreenshotPath(const char *FileName, const char *SshotDir, const char *UserDataPath)
+{
+    char *ScreenshotPath;
+
     // add the base path to the screenshot file name
-    const char *SshotDir = ConfigGetParamString(g_CoreConfig, "ScreenshotPath");
     if (SshotDir == NULL || *SshotDir == '\0')
     {
         // note the trick to avoid an allocation. we add a NUL character
         // instead of the separator, call mkdir, then add the separator
-        ScreenshotPath = formatstr("%sscreenshot%c%s", ConfigGetUserDataPath(), '\0', ScreenshotFileName);
+        ScreenshotPath = formatstr("%sscreenshot%c%s", UserDataPath, '\0', FileName);
         if (ScreenshotPath == NULL)
             return NULL;
         osal_mkdirp(ScreenshotPath, 0700);
@@ -189,7 +224,7 @@ static char *GetNextScreenshotPath(void)
     }
     else
     {
-        ScreenshotPath = combinepath(SshotDir, ScreenshotFileName);
+        ScreenshotPath = combinepath(SshotDir, FileName);
         if (ScreenshotPath == NULL)
             return NULL;
     }
@@ -216,6 +251,38 @@ static char *GetNextScreenshotPath(void)
     return ScreenshotPath;
 }
 
+static void free_screenshot_work(struct screenshot_work *shot)
+{
+    free(shot->pixels);
+    free(shot->filename);
+    free(shot->directory);
+    free(shot->userdatapath);
+    free(shot);
+}
+
+static void write_screenshot_work(struct work_struct *work)
+{
+    struct screenshot_work *shot = container_of(work, struct screenshot_work, work);
+    char *path = GetNextScreenshotPath(shot->filename, shot->directory, shot->userdatapath);
+    const int frame = shot->frame;
+    int captured = 0;
+
+    if (path != NULL)
+    {
+        // write the image to a PNG
+        captured = SaveRGBBufferToFile(path, shot->pixels, shot->width, shot->height, shot->width * 3) == 0;
+        free(path);
+    }
+    free_screenshot_work(shot);
+
+    // free for the next one before telling anyone this one is done
+    SET_SCREENSHOT_BUSY(0);
+    // print message -- this allows developers to capture frames and use them in the regression test
+    if (captured)
+        main_message(M64MSG_INFO, OSD_BOTTOM_LEFT, "Captured screenshot for frame %i.", frame);
+    StateChanged(M64CORE_SCREENSHOT_CAPTURED, captured);
+}
+
 /*********************************************************************************************************
 * Global screenshot functions
 */
@@ -225,49 +292,47 @@ void ScreenshotRomOpen(void)
     CurrentShotIndex = 0;
 }
 
-void TakeScreenshot(int iFrameNumber)
+int TakeScreenshot(int iFrameNumber)
 {
-    char *filename;
-
-    // look for an unused screenshot filename
-    filename = GetNextScreenshotPath();
-    if (filename == NULL)
-    {
-        StateChanged(M64CORE_SCREENSHOT_CAPTURED, 0);
-        return;
-    }
+    // one at a time: the next is read once this one is written
+    if (SCREENSHOT_BUSY())
+        return 0;
 
     // get the width and height
     int width = 640;
     int height = 480;
     gfx.readScreen(NULL, &width, &height, 0);
 
-    // allocate memory for the image
-    unsigned char *pucFrame = (unsigned char *) malloc(width * height * 3);
-    if (pucFrame == NULL)
+    struct screenshot_work *shot = (struct screenshot_work *) calloc(1, sizeof(*shot));
+    const char *SshotDir = ConfigGetParamString(g_CoreConfig, "ScreenshotPath");
+    const char *UserDataPath = ConfigGetUserDataPath();
+    if (shot != NULL)
     {
+        // allocate memory for the image
+        shot->pixels = (unsigned char *) malloc(width * height * 3);
+        shot->filename = GetScreenshotFileName();
+        shot->directory = strdup(SshotDir != NULL ? SshotDir : "");
+        shot->userdatapath = strdup(UserDataPath != NULL ? UserDataPath : "");
+    }
+    if (shot == NULL || shot->pixels == NULL || shot->filename == NULL ||
+        shot->directory == NULL || shot->userdatapath == NULL)
+    {
+        if (shot != NULL)
+            free_screenshot_work(shot);
         StateChanged(M64CORE_SCREENSHOT_CAPTURED, 0);
-        free(filename);
-        return;
+        return 1;
     }
 
     // grab the back image from OpenGL by calling the video plugin
-    gfx.readScreen(pucFrame, &width, &height, 0);
+    gfx.readScreen(shot->pixels, &width, &height, 0);
+    shot->width = width;
+    shot->height = height;
+    shot->frame = iFrameNumber;
 
-    // write the image to a PNG
-    int rval = SaveRGBBufferToFile(filename, pucFrame, width, height, width * 3);
-    // free the memory
-    free(pucFrame);
-    free(filename);
-    // print message -- this allows developers to capture frames and use them in the regression test
-    if (rval != 0)
-    {
-        StateChanged(M64CORE_SCREENSHOT_CAPTURED, 0);
-    }
-    else
-    {
-        main_message(M64MSG_INFO, OSD_BOTTOM_LEFT, "Captured screenshot for frame %i.", iFrameNumber);
-        StateChanged(M64CORE_SCREENSHOT_CAPTURED, 1);
-    }
+    // the PNG is encoded and written on the work queue
+    SET_SCREENSHOT_BUSY(1);
+    init_work(&shot->work, write_screenshot_work);
+    queue_work(&shot->work);
+    return 1;
 }
 

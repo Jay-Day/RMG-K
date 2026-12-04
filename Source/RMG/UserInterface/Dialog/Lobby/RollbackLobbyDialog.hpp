@@ -1,0 +1,1314 @@
+/*
+ * Rosalie's Mupen GUI - https://github.com/Rosalie241/RMG
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 3.
+ */
+#ifndef ROLLBACKLOBBYDIALOG_HPP
+#define ROLLBACKLOBBYDIALOG_HPP
+
+#ifdef NETPLAY
+
+#include "LobbyChallengeTray.hpp"
+#include "LobbyClient.hpp"
+#include "LobbyTheme.hpp"
+#include "LagStats.hpp"
+#include "NetplaySaveDialogs.hpp"
+#include "UserInterface/StreamViewer/StreamViewerProtocol.hpp"
+
+#include <QDialog>
+#include <QHash>
+#include <QList>
+#include <QMap>
+#include <QPointer>
+#include <QSet>
+#include <QStringList>
+#include <QByteArray>
+#include <QMutex>
+#include <QPoint>
+#include <QPixmap>
+#include <QVariant>
+
+#include <RMG-Core/RomSettings.hpp>
+#include <RMG-Core/rmgk_gekko.hpp> // LobbyRemotePeer (late join rosters)
+
+#include <vector>
+
+class QFrame;
+class QLabel;
+class QTimer;
+class QTreeWidget;
+class QTreeWidgetItem;
+class QTextEdit;
+class QLineEdit;
+class QVBoxLayout;
+class QGridLayout;
+class QPushButton;
+class QSplitter;
+class QStackedWidget;
+class QTabBar;
+class QComboBox;
+class QButtonGroup;
+
+namespace UserInterface
+{
+class StreamViewerHost;
+
+namespace Dialog
+{
+
+class CartridgeTile;
+class ChatTabBar;
+class ChatView;
+class CountryFlag;
+class DropPanel;
+class ElidedLabel;
+class FrameStepper;
+class GameBadge;
+class GameSettingsDialog;
+class IconBadge;
+class IconButton;
+class IconLabel;
+class LedDot;
+class LiveGallery;
+class LobbyBand;
+class LobbyButton;
+class LobbyCard;
+class MentionPopup;
+class ModerationDialog;
+class PanelLayout;
+class PortCard;
+class PrivateChats;
+class RoomsColumn;
+class RoomWindow;
+class SignalBars;
+class Spinner;
+class StageScrim;
+class StatePill;
+class StatusTag;
+class ToggleSwitch;
+class UndoToast;
+class UserAvatar;
+class WatchTracker;
+
+// Top-level rollback lobby UI. Owns a LobbyClient and renders presence /
+// rooms / chat. Modeless — opened from the main window menu.
+//
+// Visual approach: its own charcoal or cream theme, picked from the application
+// palette (see LobbyTheme.hpp). Running matches share the window with the open
+// rooms, and a room opens as a window of its own over them.
+class RollbackLobbyDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    explicit RollbackLobbyDialog(QWidget* parent = nullptr);
+    ~RollbackLobbyDialog() override;
+
+    // MainWindow refreshes this on every open so the Create Room dropdown
+    // reflects the user's latest ROM library.
+    void setRomLibrary(const QMap<QString, CoreRomSettings>& roms);
+
+    // MainWindow calls these from its existing emulation-thread signal slots
+    // so the lobby server stays in sync with the actual game lifecycle.
+    void notifyEmulationStarted();
+    void notifyEmulationFinished();
+
+    // Sends a room-channel chat message — used by the in-game chat overlay so
+    // typed messages reach the room while a match is running.
+    void sendRoomChat(const QString& message);
+
+    // Sends a chat line to a live replay's chat: its viewers and, on a server that
+    // shares it, the match's players. No-op unless watching, or playing a match
+    // being broadcast.
+    void sendSpectatorChat(const QString& message);
+
+    // MainWindow calls this when a spectate playback session ends (emulation
+    // stopped) so the server can drop us from the broadcast. Idempotent.
+    void stopSpectating();
+
+    // How the main window's live replay is doing and whether it's muted, for
+    // the Watching strip.
+    void setMainStreamState(StreamViewer::State state);
+    void setMainStreamMuted(bool muted);
+
+    // A game of this PC's own is starting (a lobby match, a direct or a
+    // Kaillera session): the viewer windows close, since an emulator running
+    // behind a rollback match costs it frames. Says so in the chat.
+    void ownGameStarting();
+
+    // Lag stats for the running rollback match (or the last one), built from
+    // our own numbers and the other players' reports. /lagstat in the in-game
+    // chat shows this on the overlay and adds it to the room chat.
+    LagReport lagReport(bool wholeMatch) const;
+    // Adds the report to a chat for this player only (the room chat by default).
+    void appendLagReport(const LagReport& report, const QString& channel = QString());
+    void showLagStats();
+
+signals:
+    // Fired when the server has issued MATCH_BEGIN. Each entry in remotePeers
+    // is pre-formatted as "<slot>,<ip>,<port>" — matches the LOBBY| address
+    // peer-entry format consumed by CoreStartEmulation. romFile is the local
+    // ROM path resolved by MD5 (not by name) so ROMs absent from the database
+    // — where name matching fails — still launch; gameName is for display only.
+    void matchReady(QString gameName, QString romFile, QStringList remotePeers,
+                    int localPort, int localPlayer,
+                    int frameDelay, int predictionWindow);
+
+    // Fired when the user clicks "Close Game" mid-match or when a peer drops.
+    void closeMatchRequested();
+
+    // Back to Game in the room: MainWindow brings the running game's window
+    // to the front.
+    void gameWindowRequested();
+
+    // Non-modal in-game warning: lobby-backed services (including chat) are
+    // offline, but the established peer-to-peer match transport is intact.
+    void matchServerConnectionLost(QString message);
+
+    // Fired for every *remote* room-channel chat message (own messages are
+    // filtered out — the overlay echoes those locally). MainWindow routes this
+    // to the in-game chat overlay.
+    void roomChatReceived(QString nickname, QString message);
+
+    // Chat from viewers of the live replay being watched (own lines included —
+    // the server echoes them). MainWindow routes this to the in-game overlay.
+    void spectatorChatReceived(QString nickname, QString message);
+
+    // Spectating: ask MainWindow to launch a streaming-playback session for a
+    // broadcast match, feed it krec bytes as they arrive, and tear it down.
+    // romPath is the local ROM matching the match's MD5 (empty when unknown).
+    void spectateLaunch(quint64 matchId, QString gameName, QString romPath);
+    void spectateStreamData(QByteArray bytes, int liveFrame, qint64 offset);
+    // A savestate keyframe (raw bytes) plus the first krec record index to consume
+    // after restoring it, so catch-up is bounded regardless of match length.
+    void spectateStreamKeyframe(int frame, QByteArray savestate);
+    void spectateStreamClosed(QString reason);
+    // Persistent OSD audience badge. isSpectator selects the role-specific text.
+    void liveReplayViewerCountChanged(int viewerCount, bool isSpectator);
+    void liveReplayViewerCountCleared();
+    // The Watching strip's main-window entry: its speaker, and a click on it.
+    void mainStreamMuteToggleRequested();
+    void mainStreamWindowRequested();
+
+    // Late join notices for the running game: a line in the OSD message
+    // stack, the centered banner shown while the game holds for a joiner
+    // (empty hides it), and a refresh of the port labels from
+    // recording_player_names for a match emulating `seats` ports.
+    void overlayMessage(QString message);
+    void overlayCenterMessage(QString message);
+    void portLabelsChanged();
+
+protected:
+    void showEvent(QShowEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    // Escape closes the challenge log, then minimizes an open room, before it
+    // closes the lobby.
+    void keyPressEvent(QKeyEvent* event) override;
+    // Clears the players-list selection when the user clicks empty space in it,
+    // so a highlighted name can be dismissed by clicking off it.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private slots:
+    void onClientStateChanged(LobbyClient::ConnectionState s);
+    void onHelloFailed(const QString& reason);
+    void onConnectError(const QString& msg);
+
+    void onPresenceFull();
+    void onUserAdded(quint64 userId);
+    void onUserRemoved(quint64 userId);
+    void onUserUpdated(quint64 userId);
+
+    void onRoomListChanged();
+    void onCreateRoomClicked();
+    void onRoomJoinRequested(quint64 roomId);
+    void onMatchWatchRequested(quint64 roomId); // spectate a broadcast match
+    void onMatchWatchInWindowRequested(quint64 roomId); // ...in a viewer window of its own
+    void onRoomCreateRequested();
+    void onRoomCreated(quint64 roomId);
+    void onRoomCreateFailed(const QString& reason);
+    void onRoomJoinOk(quint64 roomId);
+    void onRoomJoinFailed(const QString& reason);
+    void onRoomLeft(const QString& reason);
+    void onRoomStateChanged(const QJsonObject& roomState);
+
+    void onQuickMatchClicked();
+    void onQuickMatchStatusChanged(bool searching, int queueSize);
+
+    void onLeaveRoomClicked();
+    void onDropGameClicked();
+    void onStartGameClicked();
+
+    void onMatchPeerLeft(quint64 matchId, quint64 userId, int slot, const QString& reason);
+    void onMatchAdmitBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
+                           const LobbyClient::LobbyMatchPeer& joiner,
+                           const QList<LobbyClient::LobbyMatchPeer>& joiners,
+                           const QList<LobbyClient::LobbyMatchPeer>& peers);
+    void onMatchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
+                          int frame, bool ok, const QString& reason);
+    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
+    void onLateJoinTick();
+
+    // Broadcaster: drain staged krec bytes to the WebSocket.
+    void onBroadcastDrainTick();
+
+    // Spectator: server stream callbacks.
+    void onSpectateBegan(quint64 matchId, const QByteArray& manifest);
+    void onSpectateData(quint64 matchId, const QByteArray& bytes, int liveFrame, qint64 offset);
+    void onSpectateKeyframe(quint64 matchId, int frame, const QByteArray& savestate);
+    void onSpectateEnded(quint64 matchId, const QString& reason);
+    void onSpectateFailed(quint64 matchId, const QString& reason);
+    void onBroadcastViewerCount(quint64 matchId, int viewerCount);
+
+    void onChatSendClicked();
+    void onChatMessageReceived(const LobbyClient::ChatMessage& msg);
+    void onMatchBegin(quint64 matchId, const QList<LobbyClient::LobbyMatchPeer>& peers);
+
+    // Moderation (server → client) responses.
+    void onAdminAuthResult(bool ok, const QString& nameOrReason);
+    void onModNotice(const QString& severity, const QString& text);
+    void onModListReceived(const QJsonArray& bans, const QJsonArray& mutes);
+
+    // Periodic probe driver: while in a room, requests a fresh ping
+    // measurement from each seated peer (skipping self). Cadence is set
+    // by m_pingProbeTimer's interval.
+    void onPingProbeTick();
+
+    // Punch progress for a seated peer, so a slow or failing NAT punch is
+    // visible in the room rather than looking like a stalled Start button.
+    void onIcePeerConnectionChanged(quint64 userId, bool connected, bool failed);
+    void onIcePeerConnectionAttemptChanged(quint64 userId, int attempt, int maxAttempts);
+    void onRoomPingMeasurementsChanged();
+    void onPingProbeRetrying(quint64 userId, int attempt, int maxAttempts);
+    void onPingProbeFailed(quint64 userId);
+    // First consecutive miss on a peer we've measured before — treat as
+    // transient: drop any retry text and let the seat fall back to the last
+    // measurement instead of flashing unreachable.
+    void onPingProbeSoftFailed(quint64 userId);
+    // Put one seat's Link stat back to its ping or connection attempt, or show
+    // a status in it (retrying, unreachable).
+    void refreshSeatLink(quint64 userId);
+    void setSeatLinkStatus(quint64 userId, const QString& text, LobbyTheme::Role role);
+    void onPingMeasured(quint64 userId, int rttMs);
+    void onPingMeasurementExpired(quint64 userId);
+    // A join's ping check (see onRoomJoinRequested) is over.
+    void onPingCheckFinished(quint64 roomId, int pingMs, bool measured);
+
+private:
+    void buildUi();
+    QWidget* buildLobbyView();
+    QWidget* buildMarquee();
+    QWidget* buildPlayBar();
+    QWidget* buildBrowseView();
+    QWidget* buildInRoomView();
+    QWidget* buildChatColumn();
+    QWidget* buildPlayersColumn();
+    void     applyStylesheet();
+    // After the lobby's colours change: restyles and repaints what holds them.
+    void     refreshTheme();
+    void     setLobbyTheme(LobbyTheme::ThemeChoice choice);
+    void     setBrowseStacked(bool stacked);
+
+    void     showUserMenu();
+    void     updateUserChip();
+    // Asks for a new name while staying connected. Only an accepted name
+    // reconnects; if the lobby then refuses it, cancelling the prompt that
+    // follows goes back to the old one instead of closing the lobby.
+    void     changeUsername();
+    void     connectAs(const QString& username, const QString& serverUrl);
+
+    // Repopulate the browse-view ROM picker from m_roms (RMG-K library).
+    void     populateBrowseRoms();
+
+    // Resolve the game selected in the (editable) browse picker to its item data
+    // {name, md5, file}. Falls back to matching the typed text to an item, so a
+    // typed-but-not-committed entry still resolves. Shared by Quick Match and
+    // Create Room. Empty map when nothing valid is selected.
+    QVariantMap selectedBrowseRom() const;
+    void refreshSameGameFilter();
+    // The local cover art for a game in the library, or empty. Cached per MD5.
+    QString coverPathForMd5(const QString& md5);
+
+    // Show the disconnected lobby behind a compact modal username prompt.
+    // No server connection is attempted until the prompt is accepted.
+    void     promptForUsername(const QString& statusMessage = QString());
+    QString  prefillUsername() const;
+    bool     matchTransportInProgress() const;
+    void     showMatchConnectionLostNotice();
+
+    void refreshPlayerRow(QTreeWidgetItem* item, const LobbyClient::LobbyUser& u);
+    void clearPlayerRows();
+    QTreeWidgetItem* playerGroupForState(const QString& state) const;
+    void placePlayerRow(QTreeWidgetItem* item, const LobbyClient::LobbyUser& u);
+    void refreshPlayerGroups();
+    // The players list keeps its state headings; sorting orders the players
+    // under each one, and the filters hide rows like the name search does.
+    enum class PlayerSort { Name, Ping, Region };
+    bool playerRowBefore(const QTreeWidgetItem* a, const QTreeWidgetItem* b) const;
+    void resortPlayers();
+    void showPlayersFilterMenu();
+    bool playersFiltered() const;
+    // Right-click menu on rooms and matches; moderator-only "closeroom".
+    void showAdminRoomMenu(quint64 roomId, const QPoint& globalPos);
+
+    // ── Social (RollbackLobbySocial.cpp) ──
+    // The menu on any player's name, everywhere a name appears.
+    void showPlayerMenu(quint64 userId, const QPoint& globalPos);
+    void showPlayerMenuForName(const QString& name, const QPoint& globalPos);
+    quint64 userIdForName(const QString& name) const;
+    void connectChatView(ChatView* view);
+    // Who a name in a chat log is now (ChatView::setUserResolver).
+    quint64 chatUserNow(quint64 userId, const QString& name) const;
+    void connectSocialSignals();
+    void resetSocialState();
+    bool socialEventFilter(QObject* watched, QEvent* event);
+    void refreshChatTabIcons();
+    // Anything that plays a sound or flashes the taskbar goes through this, so
+    // Do not disturb and the per-sender limit apply to all of it.
+    void alertFrom(quint64 userId);
+
+    // Ignoring is per name and per PC; the server isn't involved.
+    bool isIgnored(const QString& name) const;
+    void setIgnored(const QString& name, bool ignored);
+    void showIgnoredPlayers();
+
+    // Challenges. From a room, startChallenge sends an invite to it; otherwise
+    // it opens the challenge dialog with preferredMd5's game picked, if this PC
+    // has it.
+    void startChallenge(quint64 userId, const QString& preferredMd5 = QString());
+    void onChallengeSent(const LobbyClient::Challenge& challenge);
+    void onChallengeIncoming(const LobbyClient::Challenge& challenge);
+    void onChallengeEnded(quint64 challengeId, quint64 toUserId, const QString& result);
+    void onChallengeMissed(const LobbyClient::Challenge& challenge, const QString& reason);
+    void answerChallenge(quint64 challengeId, bool accept);
+    void cancelOutgoingChallenge();
+    void expireChallengeLater(quint64 challengeId, qint64 expiresAtMs);
+    void stopWatchingForRoom();
+    void positionStageOverlays();
+    // Why this PC can't challenge user now (or invite them, from a room), in
+    // the few words a disabled item shows; empty when it can. The player menu
+    // and the challenge log go by the same rules.
+    QString challengeUnavailableReason(const LobbyClient::LobbyUser& user) const;
+
+    // The challenges tray (LobbyChallengeTray.hpp) and its log.
+    void refreshChallengeTray();
+    void scheduleChallengeTrayRefresh();
+    void positionChallengeTray();
+    QList<ChallengeCardView> incomingChallengeViews();
+    OutgoingChallengeView outgoingChallengeView();
+    QList<ChallengeLogRowView> challengeLogRows() const;
+    QString challengeOutcomeText(ChallengeLogOutcome outcome, LobbyTheme::Role* role) const;
+    // Adds an entry to the log, unless it's about someone ignored.
+    void logChallenge(ChallengeLogEntry entry, ChallengeLogOutcome outcome);
+    void logIncomingChallenge(const LobbyClient::Challenge& challenge, ChallengeLogOutcome outcome);
+    int unseenChallengeCount() const;
+    void toggleChallengeLog();
+    void openChallengeLog();
+    void closeChallengeLog();
+    void onChallengeLogClosed();
+    void onChallengeLogAction(quint64 key);
+    void onChallengeLogMessage(quint64 key);
+    // This PC came out of a match: the tray says who challenged it meanwhile.
+    void noteSelfPresence();
+    void showMissedChallengesSummary();
+    void dismissMissedChallengesSummary();
+
+    // Private messages
+    void openPrivateMessage(quint64 userId);
+    void onPrivateMessage(const LobbyClient::ChatMessage& msg);
+    void onPrivateMessageFailed(quint64 toUserId, const QString& reason);
+    void refreshPrivateMessageStatus(quint64 userId);
+    void sendCurrentPrivateMessage(const QString& text);
+    // Whether this PC can write to them now: they take private messages, they
+    // wrote to us lately (so we can answer), or we moderate.
+    bool canMessage(const LobbyClient::LobbyUser& user) const;
+
+    // Mentions
+    // A message as chat HTML: escaped, with @names as links. mentionsMe says
+    // whether it names someone on this PC.
+    QString chatBodyHtml(const QString& message, bool* mentionsMe) const;
+    QString chatMentionLineHtml(const QString& line) const;
+    void    noteMention(const QString& channel, const LobbyClient::ChatMessage& msg);
+    void    startMention(const QString& name);
+    void    refreshMentionPopup();
+    void    insertMention(const QString& name);
+    void    refreshMentionJump();
+    void    positionChatOverlays();
+    // An icon inside a chat line; registers it with every chat view's document.
+    QString chatIconHtml(const QString& icon, const QColor& color, int px) const;
+
+    // Moderation
+    void openSanctionDialog(bool ban, const QString& name);
+    void showModerationDialog();
+    void onModResult(const QString& action, const QString& target, const QString& ip, qint64 untilMs);
+    // Ticks the running durations once a second.
+    void updateMatchDurations();
+
+    QString stateGlyph(const QString& state) const;
+    void    appendChatLine(const QString& channel, const QString& text);
+    void    appendChatSystemLine(const QString& channel, const QString& text,
+                                 const QString& icon = QString(),
+                                 LobbyTheme::Role role = LobbyTheme::Role::Muted);
+    QString chatSystemLineHtml(const QString& text, const QString& icon, LobbyTheme::Role role) const;
+    // One line of chat. bodyHtml is from chatBodyHtml. mine marks this PC's own
+    // lines in a private conversation.
+    QString chatMessageHtml(const QString& time, quint64 userId, const QString& who, const QString& bodyHtml,
+                            bool fromAdmin, bool mine = false, bool fromPlayer = false) const;
+    void    refreshChatInput();
+    // A channel's message box (Lobby, Room or Spectators): what it says, and
+    // whether it takes a message.
+    void    refreshChannelCompose(QLineEdit* input, int tab, bool connected);
+    void    setChatUnread(int tab, int count);
+    void    setRoomChatVisible(bool visible);
+
+    // Split chat (see the section in the .cpp): a pane under the tabs holding
+    // one channel, with its own message box.
+    void    setChatTabAvailable(int tab, bool available);
+    void    setChatSplit(bool on);
+    void    refreshChatSplit();
+    // The tab the focused message box sends to, and whether a tab's lines are
+    // on screen (selected above, or in the pane below).
+    int     activeChatTab() const;
+    bool    chatTabShown(int tab) const;
+    ChatView* chatViewFor(int tab) const;
+
+    // Parse and execute a chat slash command (/login, /kick, /mute, /timeout,
+    // /ban, /unban, /unmute, /modlist, /modhelp). Returns true if text was a
+    // recognized command and was handled (so it must NOT be sent as chat).
+    bool     handleSlashCommand(const QString& channel, const QString& text);
+
+    // Flash the taskbar entry + play the system notification sound — called when
+    // a new player takes a seat while we're in the room. No-ops the flash if the
+    // lobby is already the active window (Qt handles that).
+    void    notifyPlayerJoined();
+    // Minimizes the room window (you keep your seat), or opens it.
+    void    switchToRoomsView();
+    void    switchToInRoomView();
+    bool    roomWindowOpen() const;
+    // Lays out the room window, its scrim and the overlays over the stage.
+    void    layoutStage();
+    void    refreshRoomTitleTip();
+    // The room roster and metadata are server-owned and become invalid as soon
+    // as the WebSocket drops. Clear them without touching an active match's
+    // ICE ownership or lifecycle bookkeeping.
+    void    clearServerRoomSnapshot();
+    void    enterRoom(quint64 roomId, const QString& greetingChatLine);
+    void    updateStatusIndicator(LobbyClient::ConnectionState s);
+    // Render the in-room state as a colored pill (Waiting / Connecting /
+    // In Game / failure). A running match's pill also shows its duration.
+    void    applyRoomStateBadge(const QString& text, const QString& colorHex);
+    void    refreshRoomBadge();
+    void    updateServerMeta();
+    // The play bar's state: choosing a game, searching, watching, or in a room.
+    void    refreshPlayBar();
+    // Quick Match and Create Room take a connection and no room; they wait
+    // while a challenge is out, and Create Room while searching.
+    void    refreshPlayBarButtons();
+    void    onPlayBarActionClicked();
+
+    // Delay is local to this player. Auto resolves from this client's direct
+    // RTTs. Prediction is room-wide and may be changed only by the host.
+    // Both stay editable while this client plays the match; the running
+    // session follows the live values handed to rmgk_gekko.
+    int     worstLocalPeerPingMs() const;
+    // What Auto would pick for the seated player userId: from their worst
+    // ping to a player on another PC, as this client knows the pings. -1 when
+    // a ping it needs isn't known (with partial, only some of them).
+    int     suggestedDelayFor(quint64 userId, int* worstPing, QString* worstName, bool partial) const;
+    // The line under your delay saying what Auto would pick for this match,
+    // and every seat's Delay tooltip.
+    void    refreshDelaySuggestions();
+    void    applyLocalFrameDelay(bool force);
+    void    applyRoomPrediction(bool force);
+    bool    inLiveMatch() const;
+    void    updateRollbackSettingControls();
+    void    refreshSettingHints();
+    void    endLiveRollbackSettings();
+
+    // Broadcaster lifecycle. startBroadcast arms the n02 recording sink + drain
+    // timer and sends BROADCAST_BEGIN; stopBroadcast flushes and sends
+    // BROADCAST_END. feedBroadcastBytes is the sink target (emulation thread).
+    void startBroadcast(quint64 matchId);
+    void stopBroadcast();
+    void feedBroadcastBytes(const void* data, int len);
+
+    // Begin spectating a broadcast match: tell the server and ask MainWindow to
+    // launch a streaming-playback session with the ROM matching romMd5.
+    void beginSpectate(quint64 matchId, const QString& gameName, const QString& romMd5);
+    void launchSpectate(quint64 matchId, const QString& gameName, const QString& romPath);
+    void startPendingSpectate();
+
+    // ── Viewer windows and the Watching strip ──
+    // A watch request for a match. A match already being watched, in the
+    // main window or a window of its own, comes to the front instead.
+    void requestWatch(quint64 roomId, bool newWindow);
+    void openViewerWindow(const LobbyClient::LobbyRoomSummary& room);
+    // A viewer window is gone; failure is why, shown once in the chat.
+    void onViewerWindowClosed(quint64 matchId, const QString& failure);
+    // Closes whichever window shows that match.
+    void stopWatchingMatch(quint64 matchId);
+    void focusStream(quint64 matchId);
+    void refreshWatchTracker();
+    // Who's playing a match, for a stream's name: "Alice vs Bob".
+    QString streamTitle(quint64 matchId) const;
+    // The words for a reason watching failed; the reason itself when it
+    // isn't one this client knows (known says which).
+    QString spectateReasonText(const QString& reason, bool* known = nullptr) const;
+    bool watchingStream(quint64 matchId) const;
+    // The match this PC plays in, or holds a seat in the room of: never watched.
+    bool isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const;
+    // The local ROM for a match's game, by MD5, else by name.
+    QString romPathForMatch(const LobbyClient::LobbyRoomSummary& room) const;
+
+    // Spectator chat keeps lines per stream, so the Spectators tab can show
+    // the one picked in the Watching strip and switch without losing any.
+    // The stream the tab shows (a watched match, or this player's own).
+    quint64 chatStream() const;
+    // Shows chatStream()'s lines if the tab shows another's (or anyway, to
+    // reload them).
+    void refreshSpectateChatView(bool reload = false);
+    // Adds a line to a stream's chat, and to the tab when it's shown.
+    void appendSpectateChatLine(quint64 matchId, const QString& html);
+    void appendSpectateSystemLine(quint64 matchId, const QString& text, const QString& icon = QString());
+    void sendSpectatorChatTo(quint64 matchId, const QString& message);
+    // The tab shows while anything has a spectators' chat.
+    void refreshSpectatorChatAvailability();
+
+    // Shows the Spectators chat tab (and selects it) while watching a live
+    // replay; hiding it returns the column to lobby chat.
+    void setSpectatorChatVisible(bool visible);
+    // Opens and closes the spectators' chat for this client as a player.
+    void refreshPlayerSpectatorChat();
+    void refreshSpectatorTab();
+    void showSpectatorCommentOverGame(const LobbyClient::ChatMessage& msg);
+
+    // Seat API — 4 fixed slots rendered as port cards. Only cards 1..maxPlayers
+    // are visible (others hidden via setVisible).
+    struct SeatRow
+    {
+        PortCard* row      = nullptr;
+        bool     isHost    = false;
+        bool     isSelf    = false;
+        bool     canKick   = false;
+        QString  username;
+        quint64  userId    = 0;           // seated user, 0 when empty
+        quint64  peerId    = 0;           // the connection they play through, 0 when empty
+        int      slot      = 0;           // 1-4, drives the per-player accent color
+        int      frameDelay = -1;          // published local input delay
+        bool     delayAuto = false;          // ...and whether Auto picked it
+        int      iceAttempt = 1;            // current ICE generation, one-based
+        int      iceMaxAttempts = 20;
+    };
+    void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
+    void renderSeatEmpty(SeatRow& row);
+    void renderSeatFilled(SeatRow& row, const QString& username, bool isHost,
+                          bool isSelf, int pingMs, int frameDelay, bool canKick,
+                          const QString& connectionType);
+
+    // Seat reorder (host, waiting): dragging a seat's handle lifts a picture of
+    // its card that follows the pointer from where it was grabbed. Letting go
+    // over another seat asks the server to swap the two; Escape cancels.
+    // It's drawn inside the room window rather than as a system drag, whose
+    // image rides the cursor and lands wherever the platform puts it.
+    // Seats may be left sparse on purpose (P1 + P3 with P2 empty) — the core
+    // sizes the session by the highest occupied seat, so a swap into an empty
+    // seat is a supported move, not something to guard against.
+    void beginSeatDrag(int slot, PortCard* card, const QPoint& globalPos);
+    void moveSeatDrag(const QPoint& globalPos);
+    // drop: swap with the seat under globalPos; otherwise just put it back.
+    void endSeatDrag(const QPoint& globalPos, bool drop);
+    int  seatSlotAtPos(const QPoint& pos) const;
+
+    // Returns the local ROM path whose MD5 matches `md5` (case-insensitive), or
+    // empty if the user doesn't have that ROM. Gates joining a room and resolves
+    // the ROM at match start so both use identical matching.
+    QString localRomPathForMd5(const QString& md5) const;
+
+    // Cleanly abort a match that failed before emulation started (ROM missing or
+    // pre-match sync failed/timed out): reset await state, tell the server the
+    // match is over so the room returns to "waiting", reopen the ping anchor,
+    // and surface `reason` in room chat. Prevents the dialog from getting stuck
+    // on "Connecting…" with a half-started match.
+    void abortMatchStart(const QString& reason);
+
+    // Enable the host's Start button only once the room is startable: waiting,
+    // 2+ players seated, AND a ping measured for every seated peer. Re-run from
+    // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
+    // since pings arrive asynchronously after seats populate.
+    void refreshStartButton();
+    // Shows the match banner while the room is in game, and only then. Runs
+    // from refreshStartButton, and every second for the clock.
+    void refreshMatchBanner();
+    void updateRecordingControls();
+
+    // Join limits (host-only room option): the highest ping to the host a
+    // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
+    // without it.
+    void updateJoinLimitControls();
+    void updateRoomSizeControls();
+
+    // Save data (host-only room option): the match starts from a save the
+    // host picked, the game saves to memory, and any player can keep a copy.
+    void updateSaveDataControls();
+    // Host: pick the save the next match starts from; false when cancelled.
+    bool pickStartingSave();
+    // Host: tell the room which save that is.
+    void publishHostSaveChoice();
+    // The match's save is the starting save until the game changes it.
+    void beginMatchSave();
+    void onSaveDataTick();
+    // Match over: take the last agreed save and offer to keep it.
+    void finishMatchSave();
+    void saveMatchSaveAs();
+    bool writeMatchSave(const QString& file, QString* error = nullptr);
+
+    // Game options (host-only room option): ROM patches from the packs in
+    // Data/GameOptions, picked as a preset from the Session column's Game
+    // Settings list or one by one in its Custom view. Hidden on servers
+    // without them, in quick match, and for games without a pack.
+    void updateGameOptionControls();
+    void onGameSettingsPicked(int index);
+    void openGameSettings();
+    // Host: makes these options the room's, with the preset they make up (a
+    // pack's, else one of the host's saved sets, savedHint first), after
+    // checking them against the ROM. False, with why, when they can't be.
+    // remember: the host picked them, so the game's next room starts with them.
+    // lists: the stage lists of the options that take one, which go with
+    // them as each option's param, named when a list is one of the pack's
+    // preset lists or one the host saved.
+    bool publishGameOptions(const QStringList& ids, const QMap<QString, QString>& lists, QString* error,
+                            const QString& savedHint = QString(), bool remember = true);
+    // The room's preset is a set its host saved, not one of the packs'.
+    bool roomPresetIsHostsSavedSet() const;
+    // Whether this PC's ROM for the game takes these options, by the packs' rules too.
+    bool checkGameOptionsOnRom(const QString& romMd5, const QStringList& ids, const QMap<QString, QString>& lists,
+                               QString* error) const;
+    // The room's stage lists (its options' params), option id -> code.
+    QMap<QString, QString> roomGameOptionLists() const;
+    // Why the room can't take a stage list (a lobby server from before
+    // params), or empty.
+    QString stageListsUnavailable() const;
+    // Host: a saved set was made, renamed or deleted; a room using one hears
+    // its new name, or that it's custom now.
+    void onSavedGameSettingsChanged();
+    // Host: the server didn't take the saved set's name it was sent (its
+    // moderation filter), so the options go again as custom.
+    void onGameOptionsResyncTimeout();
+    // How many options the room can have on: this client's limit, or an older
+    // server's.
+    int gameOptionsLimit() const;
+    // Players in the room's seats, those on the same PC as another included.
+    int seatedPlayers() const;
+    // What a match with this many players is played with: the room's options,
+    // and what its preset adds for that many (Teams at 4). By id, in pack order.
+    QStringList matchGameOptionIds(int players) const;
+    // The options a match with the players seated now would be played with
+    // that need a blank save, by this client's packs; empty when none do.
+    QStringList blankSaveGameOptions() const;
+    // Host: what the next match starts from, as the room is told: the pick,
+    // or a blank save while blankSaveGameOptions() has any (the pick is kept
+    // for when it doesn't). label: what the room shows for it.
+    CoreNetplaySaveData hostStartingSave(QString* label = nullptr) const;
+    // Host: tells the room again when what it shows isn't what the next match
+    // starts from: game settings or seats changed whether it needs a blank
+    // save, or a match moved the pick on.
+    void syncHostSaveChoice();
+    // An option's name in this client's language when its own pack for the
+    // game knows the id, else the host's label. Tips add the pack's description.
+    QStringList gameOptionLabels(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options) const;
+    QString gameOptionsTip(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
+                           const LobbyClient::LobbyGameOption& preset) const;
+    // The preset a set of options makes up, in this client's language when its
+    // packs have it: the room's word for it, else this client's packs' match
+    // for the set (a server from before presets). Empty for custom options.
+    QString gameOptionsPresetName(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
+                                  const LobbyClient::LobbyGameOption& preset) const;
+    // What a room's or match's game settings are called, for a tag or the
+    // Game settings list: the preset, the one option, or "Custom (n)", then
+    // each stage list's name or how many stages it has. Hidden options aren't
+    // counted or named (unless only hidden ones are on). Empty with none on.
+    QString gameOptionsTag(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
+                           const LobbyClient::LobbyGameOption& preset) const;
+    // The preset's name, or the options' names: what a sentence about the
+    // room's game settings names.
+    QString gameOptionsNames(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
+                             const LobbyClient::LobbyGameOption& preset) const;
+
+    // A room made through Create Room: its host's choices in it are remembered
+    // for its game (CreateRoomDialog::romSettingsGroup), and the next room made
+    // for the game starts with them.
+    void rememberRoomChoices(const QVariantMap& choices);
+    void restoreRoomChoices();
+
+    LobbyClient* m_client = nullptr;
+
+    bool    m_connectPromptOpen = false;
+    QString m_connectPromptMessage;
+    bool    m_matchConnectionLostNoticeShown = false;
+
+    // ── Top bar ──
+    LobbyBand* m_marquee   = nullptr;
+    QLabel*  m_brandLabel  = nullptr;
+    LedDot*  m_statusLed   = nullptr;
+    QLabel*  m_statusText  = nullptr;
+    QLabel*  m_serverMeta  = nullptr;
+    QPushButton* m_userChip = nullptr;
+    UserAvatar*  m_userAvatar = nullptr;
+    QLabel*      m_userName = nullptr;
+    CountryFlag* m_userFlag = nullptr;
+    IconLabel*   m_userRoleIcon = nullptr;
+    QLabel*      m_userRole = nullptr;
+
+    // ── Main panels ──
+    PanelLayout* m_panelLayout   = nullptr;  // where the stage, players and chat sit
+    QSplitter*   m_browseSplitter = nullptr; // Live gallery / open rooms divider
+    QTreeWidget* m_playersTree   = nullptr;
+    QLabel*      m_playersCount  = nullptr;
+    QLineEdit*   m_playersSearch = nullptr;
+    IconButton*  m_playersFilterButton = nullptr;
+    // Kept between sessions. An empty region shows every region; 0 every ping.
+    PlayerSort   m_playerSort = PlayerSort::Name;
+    QString      m_playerRegionFilter;
+    bool         m_playerHideWifi = false;
+    int          m_playerMaxPing = 0;
+    // This client's own row, fixed above the scrolling list, then the other
+    // players on this PC. Each plays on their own controller; see
+    // LobbyClient::LocalPlayer.
+    QFrame* m_selfRowBox = nullptr;
+    QTreeWidget* m_selfRow = nullptr;
+    void buildLocalRoster();
+    void refreshLocalRoster();
+    void openRosterEditor();
+    void closeRosterEditor();
+    void submitRosterEditor();
+    void onLocalPlayerFailed(const QString& name, const QString& reason);
+    void onQuickMatchRefused(const QString& reason);
+    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
+    int nextFreeController() const;
+    QString nextRememberedLocalName() const;
+    void warnAboutLocalControllers();
+    QWidget*     m_rosterBox      = nullptr;
+    QVBoxLayout* m_rosterRows     = nullptr;
+    QWidget*     m_rosterEditor   = nullptr;
+    QLineEdit*   m_rosterName     = nullptr;
+    QComboBox*   m_rosterController = nullptr;
+    QLabel*      m_rosterError    = nullptr;
+    QPushButton* m_rosterAdd      = nullptr;
+    QString      m_rosterSubmittedName; // sent to the server, not answered yet
+    int          m_rosterSeatsShown = 1; // the room list was last drawn for this many
+    QList<QTreeWidgetItem*> m_playerGroups; // one heading per state
+    // Peers we've already posted an "couldn't reach" notice about, so the 3s
+    // seat refresh doesn't repeat it every tick. Cleared on a measurement.
+    QSet<quint64> m_probeFailureAnnounced;
+    LiveGallery* m_liveGallery   = nullptr;
+    RoomsColumn* m_roomsColumn   = nullptr;
+    QTimer*      m_matchDurationTimer = nullptr;
+    ChatView*    m_chatViewLobby = nullptr;
+    ChatView*    m_chatViewRoom  = nullptr; // room chat, the Room tab
+    ChatView*    m_chatViewSpectate = nullptr; // spectators' chat, watching or playing
+    // Above that chat for a player: how many are watching, and the overlay switch.
+    QWidget*     m_spectatorStrip = nullptr;
+    IconLabel*   m_spectatorEye   = nullptr;
+    QLabel*      m_spectatorCount = nullptr;
+    ToggleSwitch* m_spectatorOverlayToggle = nullptr;
+    ChatTabBar*  m_chatTabs      = nullptr; // Lobby | Room | Spectators | a tab per private conversation
+    QStackedWidget* m_chatStack  = nullptr; // one view per tab
+    QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
+    QLineEdit*   m_chatInput     = nullptr; // the message box in use: the tabs' or the split pane's
+    QWidget*     m_chatCard      = nullptr;
+    StatusTag*   m_composeAs     = nullptr; // who on this PC a private reply is from
+    // Room only shows while seated, Spectators only while watching. Private
+    // conversations' tabs come after these (m_privateChats).
+    enum ChatTab { kChatTabLobby, kChatTabRoom, kChatTabSpectators, kChatTabCount };
+    int          m_chatUnread[kChatTabCount] = {};
+    bool         m_chatMentioned[kChatTabCount] = {}; // an unseen line in that tab names this PC
+    // Lines naming this PC below where the reader has scrolled, as block numbers.
+    QList<int>   m_pendingMentions[kChatTabCount];
+    MentionPopup* m_mentionPopup = nullptr;
+    QPushButton* m_mentionJump   = nullptr;
+    int          m_mentionJumpTab = -1; // the tab the jump button scrolls
+    // Split chat.
+    bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
+    bool         m_chatSplitOn    = false; // the player wants it
+    int          m_chatSplitTab   = -1;    // the channel in the pane below, -1 while not split
+    QSplitter*   m_chatSplit      = nullptr;
+    QWidget*     m_chatSplitPane  = nullptr;
+    ChatTabBar*  m_chatSplitTabs  = nullptr; // one tab: the channel below
+    QVBoxLayout* m_chatSplitPage  = nullptr; // where its page goes
+    QWidget*     m_chatSplitCompose = nullptr;
+    QLineEdit*   m_chatSplitInput = nullptr;
+    QWidget*     m_chatTopCompose = nullptr;
+    IconButton*  m_chatSplitButton = nullptr;
+    QWidget*     m_chatStandIn[kChatTabCount] = {}; // holds a moved page's place in the stack
+    PrivateChats* m_privateChats = nullptr;
+    quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
+    quint64      m_lastPmRemote  = 0; // ...and theirs
+    // When each player last wrote to this PC. The lobby lets us answer for a
+    // while even if their PC has private messages off.
+    QHash<quint64, qint64> m_pmReceivedMs;
+
+    QStringList  m_ignored;
+    bool         m_doNotDisturb = false;
+    bool         m_noSounds = false;      // alerts flash, badge and show, but stay quiet
+    QHash<quint64, qint64> m_lastAlertMs; // per sender
+
+    // ── Challenges ──
+    ChallengesButton* m_challengesButton = nullptr;
+    ChallengeTray* m_challengeTray = nullptr;
+    bool         m_challengeTrayRefreshQueued = false;
+    QList<LobbyClient::Challenge> m_incomingChallenges; // oldest first, as the tray shows them
+    LobbyClient::Challenge m_outgoingChallenge;         // id 0 when there's none
+    QPointer<QDialog> m_challengeDialog;
+    QPointer<QDialog> m_sanctionDialog;
+    // Who the last challenge went to, and its game, for a refusal that names neither.
+    QString      m_challengeTargetName;
+    QString      m_challengeTargetGame;
+    QString      m_challengeTargetMd5;
+    // What this PC last said yes to, for the line in the room chat once it's in.
+    LobbyClient::Challenge m_acceptedChallenge;
+    // Log entries nobody had seen when the log opened; they stay marked until it closes.
+    QSet<quint64> m_freshLogKeys;
+    // Whether the lobby has this PC in a match, since when, and since when the
+    // summary of what it missed counts.
+    bool         m_selfPlaying = false;
+    qint64       m_playingSinceMs = 0;
+    qint64       m_missedSummarySinceMs = 0;
+
+    // ── Moderation ──
+    UndoToast*   m_toast = nullptr;
+    ModerationDialog* m_moderationDialog = nullptr;
+    QString      m_moderatorName;
+    QString      m_undoAction;
+    QString      m_undoIp;
+    // LobbyTheme::styleKey of the sheet applied: light or dark, and the color scheme.
+    int          m_appliedStyleKey = -1;
+
+    // ── The stage: the browse view, and the room window over it ──
+    QWidget*     m_stage      = nullptr;
+    StageScrim*  m_scrim      = nullptr;
+    RoomWindow*  m_roomWindow = nullptr;
+    bool         m_roomMinimized = false;
+    QString      m_renameUsername;          // reconnect under this once disconnected
+    QString      m_renameFallbackUsername;  // ...and back to this if it's refused
+
+    // ── Play bar: one fixed height whatever it's showing ──
+    LobbyCard*      m_playBar      = nullptr;
+    QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
+    CartridgeTile*  m_pickerTile   = nullptr;
+    ElidedLabel*    m_pickerName   = nullptr;
+    IconBadge*      m_ticketBadge  = nullptr;
+    Spinner*        m_ticketSpinner = nullptr;
+    QLabel*         m_ticketTitle  = nullptr;
+    ElidedLabel*    m_ticketSub    = nullptr;
+    QWidget*        m_ticketValueBoxes[2] = {};
+    QLabel*         m_ticketValues[2] = {};
+    QLabel*         m_ticketCaptions[2] = {};
+    LobbyButton*    m_ticketAction = nullptr;
+    LobbyButton*    m_ticketLeave  = nullptr;
+
+    // The room window's title bar
+    GameBadge*   m_roomBadge     = nullptr;   // the room's game
+    ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
+    StatePill*   m_roomStatePill = nullptr;   // "Waiting" / "In Game"
+    IconButton*  m_roomSettingsButton = nullptr;
+    DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
+    QString      m_roomBadgeText;
+    QString      m_roomBadgeColor;
+
+    // Delay is locally editable for every player; prediction is room-wide and
+    // host-editable. Both stay editable during this client's own match.
+    FrameStepper* m_delayStepper      = nullptr;
+    ToggleSwitch* m_delayAutoCheck    = nullptr;
+    QLabel*       m_delaySuggestion   = nullptr;
+    FrameStepper* m_predictionStepper = nullptr;
+    QLabel*       m_predictionHint    = nullptr;
+    IconLabel*    m_predictionLock    = nullptr;
+    bool       m_suppressSettingsSignal = false;  // guard against ROOM_STATE → setChecked echo
+
+    // Per-player local toggle: when checked, this client writes a .krec of the
+    // match (the player who checks it records, same as the p2p/kaillera lobbies).
+    // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
+    ToggleSwitch* m_recordCheck  = nullptr;
+    // The player's own choice. While they wait to join a running game, the
+    // switch shows off and this keeps what to restore.
+    bool          m_recordLocallyChoice = false;
+
+    // Host-only room option: the next match can take players mid-game. Those
+    // who join it mid-game don't record it (see updateRecordingControls).
+    // Hidden on servers without the option.
+    ToggleSwitch* m_lateJoinCheck = nullptr;
+
+    QWidget*      m_joinLimitsBox   = nullptr;
+    QComboBox*    m_joinPingCombo   = nullptr;
+    ToggleSwitch* m_wiredOnlyCheck  = nullptr;
+    QLabel*       m_joinLimitsHint  = nullptr;
+    bool          m_roomHasJoinLimits = false;
+    int           m_roomMaxPing = 0;
+    bool          m_roomWiredOnly = false;
+
+    // Host-only, while the room waits: how many seats it has. Hidden on
+    // servers that can't change it, and in quick match and challenge rooms.
+    QWidget*      m_roomSizeBox     = nullptr;
+    QButtonGroup* m_roomSizeGroup   = nullptr;
+    QLabel*       m_roomSizeHint    = nullptr;
+    bool          m_roomResizable   = false;
+    int           m_roomMaxPlayers  = 0;
+    int           m_roomSeatedCount = 0;
+
+    // Host-only room option: the next match starts from the host's pick of
+    // save data instead of a blank save. Hidden on servers without it.
+    ToggleSwitch* m_saveDataCheck     = nullptr;
+    QWidget*      m_saveDataRow       = nullptr;
+    QLabel*       m_saveDataNote      = nullptr;   // which save, and how the match's stands
+    LobbyButton*  m_saveDataChangeBtn = nullptr;   // host, waiting room
+    LobbyButton*  m_saveDataSaveAsBtn = nullptr;   // everyone, from match start
+    ToggleSwitch* m_saveDataKeepCheck = nullptr;   // keep the Save As file updated
+
+    // Host-only room option: game settings, under the session switches. The
+    // list holds Default, the packs' presets, the host's saved sets and, while
+    // the room has one, its custom set; the button opens the options one by
+    // one (Customize for the host, View for everyone else).
+    QWidget*             m_gameSettingsRow = nullptr;
+    QComboBox*           m_gameSettingsCombo = nullptr;
+    LobbyButton*         m_gameSettingsButton = nullptr;
+    // Open while the host edits, or anyone looks: a view follows the room.
+    QPointer<GameSettingsDialog> m_gameSettingsDialog;
+    // Puts the list back to what the room has when the server ignores a change.
+    QTimer*              m_gameOptionsResync = nullptr;
+    // The change last sent, while its ROOM_STATE hasn't come: a saved set's
+    // or saved stage list's name that doesn't come back was refused. Refused
+    // names go without a name for the rest of the session.
+    QStringList          m_sentGameOptions;
+    QMap<QString, QString> m_sentGameOptionLists;
+    LobbyClient::LobbyGameOption m_sentGameOptionsPreset;
+    // The saved stage lists' names in it (label by option id).
+    QMap<QString, QString> m_sentSavedListNames;
+    QSet<QString>        m_refusedSavedNames;
+    // Holds back a pick from the list until the host stops on one.
+    QTimer*              m_gameSettingsPick = nullptr;
+
+    // When checked, the room host streams replay bytes so others can spectate,
+    // independently of whether a local .krec file is saved. On the emulation thread,
+    // bytes are staged into m_broadcastBuf (under m_broadcastMutex) by the n02 sink
+    // and drained to the WebSocket by m_broadcastDrainTimer on the UI thread.
+    ToggleSwitch* m_broadcastCheck    = nullptr;
+    QTimer*    m_broadcastDrainTimer  = nullptr;
+    QMutex     m_broadcastMutex;
+    QByteArray m_broadcastBuf;
+    bool       m_broadcasting   = false;
+    quint64    m_broadcastMatchId = 0;
+    // Wall-clock of the last savestate-keyframe request (0 = request one now). The
+    // drain tick requests a keyframe at the lobby's interval and polls for the result.
+    qint64     m_lastKeyframeRequestMs = 0;
+    // Keyframes on demand, fixed at startBroadcast to match what BROADCAST_BEGIN
+    // told the lobby: no timer, the lobby asks with BROADCAST_KEYFRAME_REQUEST.
+    // m_keyframeWanted holds an ask until the drain tick finds no upload busy.
+    bool       m_keyframeOnDemand = false;
+    bool       m_keyframeWanted   = false;
+
+    // Non-zero while this client is spectating a broadcast match (the match id
+    // we asked the server to stream). Cleared when the spectate session ends.
+    quint64    m_spectatingMatchId = 0;
+    // The match whose spectators this client, as a player, last chatted with. It
+    // stays set after that chat closes, so the lines stay readable until the next
+    // match or leaving the room. Live means it can still be posted to.
+    quint64    m_playerChatMatchId = 0;
+    bool       m_playerChatLive = false;
+    QString    m_roomSubText; // room details for the title tooltip, before the viewer count
+    // The match to watch next, once the live replay on screen has closed.
+    struct PendingSpectate
+    {
+        quint64 matchId = 0;
+        QString gameName;
+        QString romPath;
+    };
+    PendingSpectate m_pendingSpectate;
+    // Session boundary guard. The persistent lobby socket can still deliver krec
+    // chunks from a PREVIOUS watch of the same match after we re-subscribe (same
+    // matchId, so they'd otherwise pass the filter and corrupt the new replay).
+    // The server always sends SPECTATE_BEGIN first on a fresh subscribe, after all
+    // the stale data on the wire — so we drop every keyframe/data message until we
+    // see the BEGIN for the current subscribe. Reset false in beginSpectate.
+    bool       m_spectateStreamArmed = false;
+
+    // Live replays in windows of their own, each its own process.
+    StreamViewerHost* m_viewerHost = nullptr;
+    WatchTracker*     m_watchTracker = nullptr;
+    StreamViewer::State m_mainStreamState = StreamViewer::State::Connecting;
+    bool       m_mainStreamMuted = false;
+    // The stream picked in the Watching strip for the Spectators chat, and
+    // the viewer window opened or picked last; see chatStream().
+    quint64    m_chatStreamPick = 0;
+    quint64    m_lastViewerStream = 0;
+    quint64    m_chatStreamShown = 0; // whose lines m_chatViewSpectate holds
+    QHash<quint64, QStringList> m_spectateChatLines;
+    // Each watched stream's name, kept after its room leaves the list.
+    QHash<quint64, QString> m_streamTitles;
+    // Every icon put in a chat line, so a stream's lines can be shown again
+    // after the view was cleared (clearing drops a document's images).
+    mutable QHash<QString, QPixmap> m_chatIcons;
+
+    // Seat rows (always 4 — slots beyond maxPlayers are hidden)
+    SeatRow    m_seats[4];
+    QWidget*   m_seatsBox        = nullptr; // holds the port cards
+    bool       m_canReorderSeats = false;   // host && room waiting
+    QPoint     m_seatDragStartPos;          // press point, to clear the drag threshold
+    int        m_seatDragSlot    = 0;       // slot pressed, not dragged yet (0 = none)
+    int        m_seatDraggingSlot = 0;      // slot being dragged (0 = none)
+    int        m_seatDropSlot    = 0;       // seat under the pointer, ringed (0 = none)
+    QLabel*    m_seatGhost       = nullptr; // the lifted card, over the room window
+    QPoint     m_seatGhostGrab;             // the grab point on the ghost
+    QObject*   m_seatDragTracker = nullptr; // app-wide filter while dragging
+
+    // Drives PING_PROBE_REQUEST → UDP PROBE → PROBE_REPLY refresh cycle for
+    // each peer seated in the current room. Started when a room is entered,
+    // stopped when it's left. Inactive (and unused) outside rooms.
+    QTimer*    m_pingProbeTimer = nullptr;
+
+    // In-room action bar
+    LobbyButton* m_startBtn      = nullptr;
+    LobbyButton* m_dropBtn       = nullptr;
+    LobbyButton* m_leaveBtn      = nullptr;
+    Spinner*     m_whySpinner    = nullptr;
+    IconBadge*   m_whyBadge      = nullptr;
+    ElidedLabel* m_whyTitle      = nullptr;
+    LobbyButton* m_lagStatsBtn   = nullptr;
+
+    // The banner over the seats while the room's match runs, so the start
+    // can't be missed: what's on, how long this client's game has been
+    // running, and the way back to it.
+    LobbyCard*   m_matchBanner   = nullptr;
+    LedDot*      m_matchLed      = nullptr;
+    ElidedLabel* m_matchTitle    = nullptr;
+    ElidedLabel* m_matchClock    = nullptr;
+    ElidedLabel* m_matchSub      = nullptr;
+    LobbyButton* m_backToGameBtn = nullptr;
+    // When this client's game started (notifyEmulationStarted). The clock
+    // only shows while m_emulationActive, so an old value is never read.
+    qint64       m_matchClockStartMs = 0;
+
+    // Trades lag numbers with the other players during a match, for /lagstat
+    // and the Lag Stats window.
+    LagStatsExchange* m_lagStats = nullptr;
+    class LagStatsDialog* m_lagStatsDialog = nullptr;
+    quint64 m_lagStatsRoomId = 0; // the room the last match with lag stats was played in
+
+    // Browse-view action buttons
+    LobbyButton* m_quickMatchBtn = nullptr;   // primary CTA
+    LobbyButton* m_createRoomBtn = nullptr;
+    QComboBox*   m_browseRomCombo = nullptr;   // library game picker (feeds Create Room)
+    qint64       m_searchStartedMs = 0;
+    int          m_searchQueueSize = 0;
+    QString      m_searchingGame;
+
+    QHash<quint64, QTreeWidgetItem*> m_userItems;
+
+    class CreateRoomDialog* m_createRoomDialog = nullptr;
+    // The game of the room this client made through Create Room, while in it,
+    // and whether that room got its remembered choices yet.
+    QString m_createdRoomMd5;
+    bool    m_createdRoomRestored = false;
+
+    QString  m_username;
+    QString  m_lastRoomName;
+    QString  m_serverUrl;
+    quint64  m_currentRoomId = 0;
+
+    // A join waiting on its ping check: the room takes players within a ping,
+    // and there's no measurement to its host yet. roomId 0 when none.
+    struct PendingPingCheck
+    {
+        quint64 roomId = 0;
+        quint64 hostId = 0;
+        QString password;
+        QString roomName;
+        QString hostName;
+        int maxPing = 0;
+    };
+    PendingPingCheck m_pingCheck;
+    void cancelPendingPingCheck();
+    // ROOM_JOIN with the host's measured ping (-1: none, so the estimate goes
+    // as unmeasured).
+    void sendRoomJoin(quint64 roomId, const QString& password, quint64 hostId, int measuredPingMs);
+    // The last ROOM_JOIN, so a double-click doesn't send a second.
+    quint64  m_joinSentRoomId = 0;
+    qint64   m_joinSentMs = 0;
+    // Ping for a challenge's other player: measured (once the lobby's ping
+    // check lands) or the region estimate. -1 when neither.
+    int      challengePingMs(const LobbyClient::Challenge& challenge, bool outgoing, bool* estimate) const;
+    // Repaints what shows this user's ping outside the room's seats.
+    void     refreshPingViews(quint64 userId);
+
+    QString m_currentRoomGame;
+    QString m_currentRoomMd5;
+    QString m_currentRoomRegion;
+    QString m_currentRoomState;
+    QString m_currentRoomHostName;
+    int     m_currentRoomDelay      = 2;   // this client's local input delay
+    int     m_currentRoomPrediction = 7;
+    int     m_livePrediction        = 0;   // window handed to this match's engine
+    // The server relays delay and prediction changes while the room is in game
+    // (ROOM_STATE "inGameSettings"). Older servers drop them, so the host can't
+    // change prediction mid-match there.
+    bool    m_serverAcceptsInGameSettings = false;
+    int     m_currentRoomPacing     = 0;   // 0 = aggressive, 1 = smooth
+    quint64 m_currentRoomHostId     = 0;   // seated host's user id (0 when none)
+    quint64 m_currentMatchId        = 0;
+    quint64 m_iceWaitingMatchId     = 0;
+    qint64  m_iceMatchDeadlineMs    = 0;
+    // A match that waits for the game on screen (a live replay, an offline
+    // game) to close before it starts.
+    quint64 m_gameClosingMatchId    = 0;
+    qint64  m_gameClosingDeadlineMs = 0;
+
+    // Seated user ids as of the last ROOM_STATE, used to detect when a *new*
+    // player joins (so we can flash/chime). m_roomSeatsSeen suppresses the chime
+    // on the first ROOM_STATE after entering a room (those seats aren't "joins").
+    QSet<quint64> m_knownSeatedUsers;
+
+    // ── Late join (see the section in the .cpp) ──
+    enum class LateJoinRole { None, Host, Player, Joiner };
+    struct LateJoin
+    {
+        LateJoinRole role = LateJoinRole::None;
+        quint64 matchId = 0;
+        quint64 admitId = 0;
+        int epoch = 0;
+        int seats = 0;
+        quint64 hostId = 0;
+        LobbyClient::LobbyMatchPeer joiner;       // whose client speaks for the PC joining
+        QList<LobbyClient::LobbyMatchPeer> joiners; // every player it adds, joiner first
+        QList<LobbyClient::LobbyMatchPeer> peers; // roster after the join
+        QSet<quint64> left;                       // players who left mid hand-off
+        qint64 startedMs = 0;
+        int cutFrame = -1;
+        qint64 cutSentMs = 0;
+        QSet<quint64> awaitingCut;                // host: players yet to stop
+        bool stateSent = false;                   // host
+        bool cutReported = false;                 // player
+        QByteArray manifest;                      // joiner: held until the open game closes
+        bool launched = false;                    // joiner
+        bool readySent = false;                   // joiner
+        qint64 readyMs = 0;                       // joiner, host: when it was ready
+        bool stateReceived = false;               // joiner
+        bool released = false;                    // left the cut for the new session
+        qint64 releasedMs = 0;
+    };
+    LateJoin m_lateJoin;
+    QTimer* m_lateJoinTimer = nullptr;
+    // From ROOM_STATE: the running match can take late joiners, and which
+    // seated members are outside it and able to join.
+    bool m_roomLateJoin = false;
+    // From ROOM_STATE: the host may start with nobody else seated.
+    bool m_canStartAlone = false;
+    // From ROOM_STATE "lateJoinEnabled": the host turned late join on. Older
+    // servers don't send it; their matches take late joiners whenever every
+    // player's client can.
+    bool m_roomHasLateJoinOption = false;
+    bool m_roomLateJoinEnabled = false;
+    // In a match with nobody else in it yet.
+    bool m_playingAlone = false;
+    int autoFrameDelay() const;
+    QSet<quint64> m_outOfMatchUsers;
+    QSet<quint64> m_lateJoinCapableUsers;
+
+    // From ROOM_STATE "saveData": present when the room has the option.
+    bool m_roomHasSaveDataOption = false;
+    bool m_roomSaveDataEnabled = false;
+    QString m_roomSaveDataLabel;
+    QStringList m_roomSaveDataKinds;
+    int m_roomSaveDataBytes = 0;
+    QString m_roomSaveDataHash;
+    // Seated members whose client can play with save data.
+    QSet<quint64> m_saveDataCapableUsers;
+    // Host: what the next match starts from.
+    std::optional<NetplaySaveChoice> m_hostSaveChoice;
+    // From ROOM_STATE: the room takes game options ("gameOptionsOffered"),
+    // up to how many, the ones on for the next match or the running one and
+    // the preset they make up, and how many options each seated member's
+    // client can play with (members missing can't play with any).
+    bool m_roomGameOptionsOffered = false;
+    int m_roomGameOptionsMax = CoreGameOptionsLegacyMaxOptions;
+    // The server keeps an option's param (ROOM_STATE gameOptionParams).
+    bool m_roomGameOptionParams = false;
+    QList<LobbyClient::LobbyGameOption> m_roomGameOptions;
+    LobbyClient::LobbyGameOption m_roomGameOptionsPreset;
+    QHash<quint64, int> m_gameOptionsUserMax;
+    // The match's save as every player's game agrees on it. Kept after the
+    // match, for Save As, until the next one starts.
+    std::optional<CoreNetplaySaveData> m_matchSave;
+    bool m_matchSaveActive = false;    // a match with save data is running
+    bool m_matchSaveChanged = false;   // the game wrote it this match
+    qint64 m_matchSaveChangedMs = 0;
+    QString m_keepCopyFile;            // the Save As file kept updated
+    bool m_keepCopyEnabled = false;
+    bool m_keepCopyFromPick = false;   // the file is the starting save the host picked
+    // What the kept file holds, as this client last wrote or picked it. A
+    // match only writes to the file when it started from that, or its
+    // progress would be replaced with a fresh start's (the next match on the
+    // host's pick again, or on a blank save for the game settings).
+    std::optional<CoreNetplaySaveData> m_keepCopyHolds;
+    bool m_keepCopyThisMatch = false;
+    qint64 m_keepCopyWrittenMs = 0;
+    QTimer* m_saveDataTimer = nullptr;
+    quint64 m_admitRequestedUserId = 0;   // host clicked Add; no answer yet
+    // PCs the lobby refused to add for being on another build, in case the
+    // versions this client sees didn't tell. Kept while they stay in the room.
+    QSet<quint64> m_lateJoinOtherBuild;
+    bool m_announcedWaitingSelf = false;
+    // When each member's "waiting to join" last went to the overlay, so one
+    // who keeps leaving and rejoining the room shows there once in a while.
+    QHash<quint64, qint64> m_waitingNoticeMs;
+    // Ends our game once we're no longer part of the match (see
+    // onMatchWatchTick), so we can be added back instead of playing on alone.
+    QTimer* m_matchWatchTimer = nullptr;
+    int m_matchWatchEpoch = -1;
+    QSet<int> m_matchWatchSeenSlots;   // remotes connected in that session
+    void onMatchWatchTick();
+    QString lobbyUserName(quint64 userId) const;
+    // The build a user's client gave the lobby (empty when unknown).
+    QString lobbyClientVersion(quint64 userId) const;
+    // The lobby only adds a PC to a running match when it runs the host's
+    // build, so these can't be added mid-game (peerId: the PC's own user).
+    bool lateJoinOtherBuild(quint64 userId, quint64 peerId) const;
+    bool selfOtherBuildThanHost() const;
+    // Who a late join adds: "Mira", or "Mira and Sam".
+    QString lateJoinNames() const;
+    // The banner above a running match while they're added.
+    QString lateJoinBanner() const;
+    void onAdmitClicked(quint64 userId);
+    void launchAsLateJoiner();
+    std::vector<LobbyRemotePeer> lateJoinRemotes() const;
+    void applyLateJoinRoster();
+    void armLateJoinCut();
+    bool connectedToLateJoiner() const;
+    void finishLateJoin(bool resumed);
+    void abortLateJoin(const QString& reason, bool tellOthers);
+    void refreshAdmitButtons();
+    bool          m_roomSeatsSeen = false;
+
+    // Delay Auto is local. Prediction Auto is the host-owned room selection;
+    // its Default entry resolves to 7.
+    bool    m_delayAuto = true;
+    bool    m_predictionAuto = true;
+    bool    m_localDelayPublished = false;
+    bool    m_liveReplayPreferencePublished = false;
+
+    bool m_awaitingEmulationStart = false;
+    bool m_emulationActive        = false;
+    bool m_quickMatchActive       = false;
+    // Any game open on this PC, a live replay or an offline game included.
+    bool m_localGameOpen          = false;
+
+    QMap<QString, CoreRomSettings> m_roms;
+    QHash<QString, QString> m_coverPaths; // by MD5; empty when there's no cover
+};
+
+} // namespace Dialog
+} // namespace UserInterface
+
+#endif // NETPLAY
+#endif // ROLLBACKLOBBYDIALOG_HPP

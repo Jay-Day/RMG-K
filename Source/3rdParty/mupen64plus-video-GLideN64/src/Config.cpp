@@ -86,6 +86,7 @@ void Config::resetToDefaults()
 	frameBufferEmulation.fbInfoReadColorChunk = 0;
 	frameBufferEmulation.fbInfoReadDepthChunk = 1;
 	frameBufferEmulation.copyDepthToMainDepthBuffer = 0;
+	frameBufferEmulation.enableForTransitions = 1;
 #ifndef MUPENPLUSAPI
 	frameBufferEmulation.fbInfoDisabled = 0;
 #else
@@ -143,12 +144,12 @@ void Config::resetToDefaults()
 	gammaCorrection.level = 2.0f;
 
 	onScreenDisplay.vis = 0;
-	onScreenDisplay.fps = 0;
+	onScreenDisplay.fps = 1;
 	onScreenDisplay.percent = 0;
 	onScreenDisplay.internalResolution = 0;
 	onScreenDisplay.renderingResolution = 0;
 	onScreenDisplay.statistics = 0;
-	onScreenDisplay.pos = posBottomLeft;
+	onScreenDisplay.pos = posBottomRight;
 
 	for (u32 idx = 0; idx < HotKey::hkTotal; ++idx) {
 		hotkeys.enabledKeys[idx] = 0;
@@ -257,4 +258,3 @@ const char* Config::enabledHotkeyIniName(u32 _idx)
 	}
 	return nullptr;
 }
-

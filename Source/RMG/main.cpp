@@ -8,15 +8,23 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include <UserInterface/MainWindow.hpp>
-#if defined(_WIN32) && defined(NETPLAY)
+#include <UserInterface/WheelGuard.hpp>
+#include <Utilities/Translation.hpp>
+#if defined(NETPLAY)
 #include <Utilities/KailleraExport/KrecMp4Export.hpp>
+#include <UserInterface/StreamViewer/StreamViewerProtocol.hpp>
 #endif
 
 #include <QCommandLineParser>
 #include <QApplication>
 #include <QFile>
 #include <QDir>
+#include <QHash>
+#include <QMutex>
+#include <QTranslator>
 
+#include <atomic>
+#include <cstring>
 #include <iostream>
 #include <cstdlib>
 
@@ -29,7 +37,11 @@
 #include <signal.h>
 #endif
 
+#include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Directories.hpp>
+#include <RMG-Core/Core.hpp>
+#include <RMG-Core/Error.hpp>
+#include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Version.hpp>
 
 #ifdef SCRIPTING_ENABLED
@@ -38,9 +50,74 @@
 #include <filesystem>
 #endif
 
+#ifdef _WIN32
+// Laptops with two GPUs run apps they don't know on the integrated one: ask
+// the NVIDIA (Optimus) and AMD (PowerXpress) drivers for the discrete GPU.
+extern "C"
+{
+    __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
+//
+// Local Variables
+//
+
+// Set while the log window takes messages: before it's set up, messages
+// would queue unlocked in RMG-Core.
+static std::atomic<bool> l_ForwardQtMessages = false;
+
+// A warning repeated every frame mustn't flood the log.
+static constexpr int l_MaxQtMessageRepeats = 3;
+static constexpr int l_MaxQtMessages       = 200;
+static QMutex              l_QtMessagesMutex;
+static QHash<QString, int> l_QtMessageRepeats;
+static int                 l_QtMessagesForwarded = 0;
+
 //
 // Local Functions
 //
+
+// Qt explains some failures, such as an OpenGL context it couldn't create,
+// only in its own warnings, which never reached the log window.
+static void forward_qt_message(QtMsgType type, const QMessageLogContext &context, const QString &msg)
+{
+    if ((type != QtWarningMsg && type != QtCriticalMsg) || !l_ForwardQtMessages)
+    {
+        return;
+    }
+
+    bool lastMessage = false;
+    {
+        QMutexLocker locker(&l_QtMessagesMutex);
+        if (l_QtMessagesForwarded >= l_MaxQtMessages)
+        {
+            return;
+        }
+
+        int& repeats = l_QtMessageRepeats[msg];
+        if (repeats >= l_MaxQtMessageRepeats)
+        {
+            return;
+        }
+        repeats++;
+        lastMessage = (++l_QtMessagesForwarded == l_MaxQtMessages);
+    }
+
+    std::string text = "Qt: ";
+    if (context.category != nullptr && std::strcmp(context.category, "default") != 0)
+    {
+        text = std::string("Qt (") + context.category + "): ";
+    }
+    text += msg.toStdString();
+
+    CoreAddCallbackMessage(type == QtCriticalMsg ? CoreDebugMessageType::Error : CoreDebugMessageType::Warning, text);
+    if (lastMessage)
+    {
+        CoreAddCallbackMessage(CoreDebugMessageType::Warning, "Qt: too many messages, further ones are left out of the log");
+    }
+}
 
 static void message_handler(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
@@ -54,6 +131,8 @@ static void message_handler(QtMsgType type, const QMessageLogContext &context, c
     }
 
     std::cerr << msg.toStdString() << std::endl;
+
+    forward_qt_message(type, context, msg);
 }
 
 #ifdef _WIN32
@@ -75,7 +154,7 @@ static LONG WINAPI exception_handler(_EXCEPTION_POINTERS* ExceptionInfo)
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    ptr_MiniDumpWriteDump miniDumpWriteDump = 
+    ptr_MiniDumpWriteDump miniDumpWriteDump =
         (ptr_MiniDumpWriteDump)GetProcAddress(dbgHelpModule, "MiniDumpWriteDump");
     if (miniDumpWriteDump == nullptr)
     {
@@ -90,7 +169,7 @@ static LONG WINAPI exception_handler(_EXCEPTION_POINTERS* ExceptionInfo)
         show_error("Failed to retrieve path of current process!");
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    
+
     if ((filename_len + 4) > MAX_PATH)
     { // replace .exe with .dmp
         wcscpy((dump_filename + (filename_len - 4)), L".dmp");
@@ -100,7 +179,7 @@ static LONG WINAPI exception_handler(_EXCEPTION_POINTERS* ExceptionInfo)
         wcscpy((dump_filename + filename_len), L".dmp");
     }
 
-    HANDLE hDumpFile = CreateFileW(dump_filename, GENERIC_WRITE, FILE_SHARE_WRITE, 
+    HANDLE hDumpFile = CreateFileW(dump_filename, GENERIC_WRITE, FILE_SHARE_WRITE,
                                    nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     if (hDumpFile != INVALID_HANDLE_VALUE)
@@ -110,8 +189,8 @@ static LONG WINAPI exception_handler(_EXCEPTION_POINTERS* ExceptionInfo)
         exceptionInfo.ExceptionPointers = ExceptionInfo;
         exceptionInfo.ClientPointers = FALSE;
 
-        BOOL ret = miniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), 
-                                     hDumpFile, MiniDumpNormal, &exceptionInfo, 
+        BOOL ret = miniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
+                                     hDumpFile, MiniDumpNormal, &exceptionInfo,
                                      nullptr, nullptr);
         if (!ret)
         {
@@ -157,7 +236,7 @@ int main(int argc, char **argv)
 
     // on Linux, wayland works only on some compositors,
     // it works on KDE plasma and sway (on 2023-07-26),
-    // but i.e doesn't work on GNOME wayland or labwc, 
+    // but i.e doesn't work on GNOME wayland or labwc,
     // so to compromise the situation, we'll force xwayland
     // unless RMG_ALLOW_WAYLAND is set to 1, which'll allow wayland
     // as qt platform, so users can experiment with the
@@ -195,6 +274,9 @@ int main(int argc, char **argv)
 
     QApplication app(argc, argv);
 
+    // the mouse wheel scrolls settings pages
+    // instead of changing the fields it passes over
+    UserInterface::WheelGuard::Install();
 
 #ifdef PORTABLE_INSTALL
     // only change current directory
@@ -205,7 +287,7 @@ int main(int argc, char **argv)
     }
 #endif
 
-    QCoreApplication::setApplicationName("RMG Kaillera Edition");
+    QCoreApplication::setApplicationName("RMG-K");
     QCoreApplication::setApplicationVersion(QString::fromStdString(CoreGetVersion()));
 
 #ifdef SCRIPTING_ENABLED
@@ -251,7 +333,7 @@ int main(int argc, char **argv)
     QCommandLineOption exportFfmpegOption("export-ffmpeg", "Internal replay export mode: FFmpeg executable", "path");
     QCommandLineOption exportWidthOption("export-width", "Internal replay export mode: render width", "pixels");
     QCommandLineOption exportHeightOption("export-height", "Internal replay export mode: render height", "pixels");
-    QCommandLineOption exportNoKailleraChatOption("export-no-kaillera-chat", "Internal replay export mode: hide Kaillera chat overlay");
+    QCommandLineOption exportChatOption("export-chat", "Internal replay export mode: show the recording's chat");
     QCommandLineOption exportLabelPortsOption("export-label-ports", "Internal replay export mode: label controller ports");
     QCommandLineOption exportVerboseOption("export-verbose", "Internal replay export mode: verbose export logging");
     exportKrecOption.setFlags(QCommandLineOption::HiddenFromHelp);
@@ -260,9 +342,16 @@ int main(int argc, char **argv)
     exportFfmpegOption.setFlags(QCommandLineOption::HiddenFromHelp);
     exportWidthOption.setFlags(QCommandLineOption::HiddenFromHelp);
     exportHeightOption.setFlags(QCommandLineOption::HiddenFromHelp);
-    exportNoKailleraChatOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    exportChatOption.setFlags(QCommandLineOption::HiddenFromHelp);
     exportLabelPortsOption.setFlags(QCommandLineOption::HiddenFromHelp);
     exportVerboseOption.setFlags(QCommandLineOption::HiddenFromHelp);
+#if defined(NETPLAY)
+    // A live replay viewer window, started by the main window's lobby.
+    QCommandLineOption streamViewerOption(StreamViewer::kServerOption, "Internal live replay viewer mode: local server name", "name");
+    QCommandLineOption streamTokenOption(StreamViewer::kTokenOption, "Internal live replay viewer mode: stream token", "token");
+    streamViewerOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    streamTokenOption.setFlags(QCommandLineOption::HiddenFromHelp);
+#endif
 
 #ifndef PORTABLE_INSTALL
     parser.addOption(libPathOption);
@@ -285,9 +374,13 @@ int main(int argc, char **argv)
     parser.addOption(exportFfmpegOption);
     parser.addOption(exportWidthOption);
     parser.addOption(exportHeightOption);
-    parser.addOption(exportNoKailleraChatOption);
+    parser.addOption(exportChatOption);
     parser.addOption(exportLabelPortsOption);
     parser.addOption(exportVerboseOption);
+#if defined(NETPLAY)
+    parser.addOption(streamViewerOption);
+    parser.addOption(streamTokenOption);
+#endif
     parser.addPositionalArgument("ROM", "ROM to open");
 
     // parse arguments
@@ -330,46 +423,90 @@ int main(int argc, char **argv)
 
     if (parser.isSet(exportKrecOption))
     {
-#if defined(_WIN32) && defined(NETPLAY)
+#if defined(NETPLAY)
         return KailleraExport::RunReplayExportFromCommandLine(parser);
 #else
-        std::cerr << "Replay export is only supported on Windows" << std::endl;
+        std::cerr << "Replay export is supported only when built with netplay features enabled" << std::endl;
         return 1;
 #endif
     }
 
-    UserInterface::MainWindow window;
-
-    // print debug callbacks to stdout if needed
-    CoreSetPrintDebugCallback(parser.isSet(debugMessagesOption));
-
-    // specified ROM path to launch
-    QStringList args = parser.positionalArguments();
-
-    CoreAddCallbackMessage(CoreDebugMessageType::Info, 
-            "Initializing on " + QGuiApplication::platformName().toStdString());
-
-    // initialize window
-    if (!window.Init(&app, !parser.isSet(noGuiOption), !args.empty()))
+#if defined(NETPLAY)
+    const bool streamViewer = parser.isSet(streamViewerOption);
+    if (streamViewer)
     {
+        // It shares the main window's config and caches, and writes none of
+        // them; set before the core reads (or would write) anything.
+        CoreSetUserFilesReadOnly();
+    }
+#else
+    const bool streamViewer = false;
+#endif
+
+    if (!CoreInit())
+    {
+        std::cerr << "CoreInit() Failed: " << CoreGetError() << std::endl;
         return 1;
     }
 
-    if (!args.empty())
-    {
-        bool parsedNumber = false;
-        int saveStateSlot = parser.value(loadStateSlot).toInt(&parsedNumber);
-        if (parser.value(loadStateSlot).isEmpty() || !parsedNumber ||
-            saveStateSlot < 0 || saveStateSlot > 9)
-        {
-            saveStateSlot = -1;
-        }
+    QTranslator qtTranslator;
+    QTranslator applicationTranslator;
+    Translation::Install(app, qtTranslator, applicationTranslator);
 
-        window.OpenROM(args.at(0), parser.value(diskOption), parser.isSet(fullscreenOption), parser.isSet(quitAfterEmulationOption), saveStateSlot);
+    int exitCode = 1;
+    bool windowInitialized = false;
+    {
+        UserInterface::MainWindow window;
+
+        // print debug callbacks to stdout if needed
+        CoreSetPrintDebugCallback(parser.isSet(debugMessagesOption));
+
+        // specified ROM path to launch
+        QStringList args = parser.positionalArguments();
+
+        CoreAddCallbackMessage(CoreDebugMessageType::Info,
+                "Initializing on " + QGuiApplication::platformName().toStdString());
+
+#if defined(NETPLAY)
+        if (streamViewer)
+        {
+            window.SetStreamViewer(parser.value(streamViewerOption), parser.value(streamTokenOption).toLatin1());
+            args.clear();
+        }
+#endif
+
+        // initialize window (a viewer window lists no ROMs)
+        if (window.Init(&app, !parser.isSet(noGuiOption), !args.empty() || streamViewer))
+        {
+            windowInitialized = true;
+            l_ForwardQtMessages = true;
+
+            if (!args.empty())
+            {
+                bool parsedNumber = false;
+                int saveStateSlot = parser.value(loadStateSlot).toInt(&parsedNumber);
+                if (parser.value(loadStateSlot).isEmpty() || !parsedNumber ||
+                    saveStateSlot < 0 || saveStateSlot > 9)
+                {
+                    saveStateSlot = -1;
+                }
+
+                window.OpenROM(args.at(0), parser.value(diskOption), parser.isSet(fullscreenOption), parser.isSet(quitAfterEmulationOption), saveStateSlot);
+            }
+
+            // show window
+            window.show();
+
+            exitCode = app.exec();
+            l_ForwardQtMessages = false;
+        }
     }
 
-    // show window
-    window.show();
-
-    return app.exec();
+    // A viewer window's settings were never its own to keep.
+    if (windowInitialized && !streamViewer)
+    {
+        CoreSettingsSave();
+    }
+    CoreShutdown();
+    return exitCode;
 }

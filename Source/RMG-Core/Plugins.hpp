@@ -10,6 +10,7 @@
 #ifndef CORE_PLUGINS_HPP
 #define CORE_PLUGINS_HPP
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -46,6 +47,11 @@ bool CoreApplyRomPluginSettings(void);
 // hooked and ready for emulation
 bool CoreArePluginsReady(void);
 
+// retrieves the file and name of the currently
+// loaded plugin of given type, returns false
+// when none is loaded
+bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin);
+
 // returns wether the currently used plugin
 // of given type has a config GUI
 bool CorePluginsHasConfig(CorePluginType type);
@@ -53,6 +59,14 @@ bool CorePluginsHasConfig(CorePluginType type);
 // opens the config GUI for the currently
 // used plugin of given type
 bool CorePluginsOpenConfig(CorePluginType type, void* parent = nullptr);
+
+// Runs the frontend's binding editor through the active plugin. The dialog
+// receives a raw adapter state reader when the native GameCube plugin is active.
+struct GameCubeAdapterControllerState;
+using ReadGameCubeControllerState = void (*)(int port, GameCubeAdapterControllerState& state);
+using ShowLiveInputDialog = void (*)(void* context, ReadGameCubeControllerState readGameCubeState);
+bool CorePluginsCanConfigureInputLive(void);
+bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context);
 
 // returns wether the currently used plugin
 // of the given type has a ROM config GUI
@@ -70,5 +84,60 @@ bool CoreDetachPlugins(void);
 
 // shuts down all currently used plugins
 bool CorePluginsShutdown(void);
+
+// Asks the graphics plugin to skip rendering display lists where the game can't
+// tell, while a recording fast-forwards. Returns false when the plugin can't.
+// skipped/rendered receive the display lists skipped and still rendered since the last call.
+bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped = nullptr, unsigned int* rendered = nullptr);
+
+// The same for the frames a rollback re-simulates and never shows. The plugin
+// only skips while its drawing can't change what the game sees. Returns false
+// when the plugin can't.
+bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
+
+// Hands a graphics plugin that renders with Vulkan the hooks it calls to have
+// the app's on-screen display drawn into its frames (see VulkanOverlay.h).
+// Returns false when the plugin can't.
+struct RmgkVulkanOverlayHooks;
+bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks);
+
+// Prepares the loaded plugins for a session that has to stay in sync with
+// other machines (netplay, replays), or puts them back for normal play.
+// Synced: loads the RSP plugin that matches the loaded graphics plugin
+// (HLE for GLideN64, cxd4 for the others; the user's RSP setting is left
+// alone and comes back with CoreApplyPluginSettings) and has the graphics
+// plugin use the shared interrupt timing.
+bool CorePluginsApplyNetplayMode(bool synced);
+
+// Whether the loaded graphics plugin writes RDRAM only with the CPU, inside its
+// plugin calls, so the core's RDRAM write tracking (rollback delta saves) sees
+// every write. False for plugins it doesn't know.
+bool CorePluginsGfxRdramWritesTracked(void);
+
+bool CoreRaphnetAutoUsesCache(void);
+bool CoreHasRaphnetLatencyWarning(void);
+using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);
+using RaphnetArmHint = void (*)(std::uint64_t, unsigned int, RaphnetHintCallback);
+RaphnetArmHint CoreGetRaphnetArmHint();
+// Pad samples use rollback input order (two button bytes, signed X, signed Y).
+using InputPadSample = void (*)(std::uint64_t, std::uint32_t);
+using ArmInputPadSamples = void (*)(int control, std::uint64_t ticket, InputPadSample);
+ArmInputPadSamples CoreGetInputArmPadSamples();
+// When the controller's next state is due, from the input plugin's own
+// measurements: its report interval, microseconds until the next state is due
+// (negative when due but maybe still on its way), and how long after that it
+// has usually arrived. Returns 1 when that schedule is steady enough to wait
+// for, 0 otherwise. Null when the plugin can't tell.
+using InputPadScheduleFn = int (*)(int control, int* intervalUs, int* dueInUs, int* marginUs);
+InputPadScheduleFn CoreGetInputPadSchedule();
+// How long ago, in microseconds, the input plugin saw the controller's state
+// change, or -1 when it can't tell right now. Lock-free, for rollback netplay's
+// pad_wait log. Null when the plugin doesn't measure it.
+using InputPadStateAgeFn = int (*)(int control);
+InputPadStateAgeFn CoreGetInputPadStateAge();
+using RaphnetPadSample = InputPadSample;
+using RaphnetArmPadSamples = void (*)(std::uint64_t, RaphnetPadSample);
+RaphnetArmPadSamples CoreGetRaphnetArmPadSamples();
+void CorePauseRaphnetMonitoring(bool pause);
 
 #endif // CORE_PLUGINS_HPP

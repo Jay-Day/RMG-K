@@ -60,6 +60,8 @@ void Gekko::InputBuffer::AddInput(Frame frame, u8* input)
         return;
     }
 
+    if (observer)
+        observer(frame, input);
     const Frame idx = frame % _buff_size;
     if (_input_prediction_window > 0 && _first_predicted_input == frame) {
         if (!_inputs[idx]->IsEqualTo(input)) {
@@ -76,7 +78,10 @@ void Gekko::InputBuffer::AddInput(Frame frame, u8* input)
                 const Frame diff = _last_predicted_input - _first_predicted_input;
                 for (Frame i = 0; i <= diff; i++) {
                     const Frame pred_frame = _first_predicted_input + i;
-                    _inputs[pred_frame % _buff_size]->Init(pred_frame, input, _input_size);
+                    auto& slot = _inputs[pred_frame % _buff_size];
+                    slot->Init(pred_frame, input, _input_size);
+                    if (predictor && i > 0)
+                        predictor(pred_frame, frame, slot->input.get());
                 }
 
                 // move along this frame since the previous is verified now.
@@ -109,14 +114,18 @@ void Gekko::InputBuffer::SetDelay(u8 delay)
 	}
 
 	// when our current delay is smaller then the new delay 
-	// all we have to do is expand the delay with the last input we received
+	// all we have to do is expand the delay with the last input we received.
+	// only the difference is filled: the frames up to _last_received_input
+	// already carry the old delay, and filling more would leave the next
+	// AddLocalInput out of sequence so it drops real inputs.
 	if (_input_delay < delay) {
+		const i32 added = delay - _input_delay;
 		_input_delay = delay;
 
 		Frame last_input = _last_received_input;
         u8* prev = _inputs[last_input % _buff_size]->input.get();
 
-		for (i32 i = 1; i <= _input_delay; i++) {
+		for (i32 i = 1; i <= added; i++) {
 			AddInput(last_input + i, prev);
 		}
 
@@ -219,6 +228,12 @@ std::unique_ptr<Gekko::GameInput> Gekko::InputBuffer::GetInput(Frame frame, bool
     auto inp = std::make_unique<GameInput>();
 
 	if (_last_received_input < frame) {
+		// Frame 0 is the shared starting point for every peer. Do not predict it;
+		// wait until the real input has arrived before allowing emulation to start.
+		if (frame == 0) {
+			return inp;
+		}
+
 		// no input? check if we should predict the input
 		if (prediction) {
             if (_last_predicted_input != GameInput::NULL_FRAME &&
@@ -227,7 +242,9 @@ std::unique_ptr<Gekko::GameInput> Gekko::InputBuffer::GetInput(Frame frame, bool
                 inp->Init(_inputs[frame % _buff_size].get());
 
             } else if (!_running_ahead && CanPredictInput() && HandleInputPrediction(frame)) {
-                // generate new prediction
+                // Store exactly the prediction we simulate for later verification.
+                if (predictor)
+                    predictor(frame, _last_received_input, _inputs[frame % _buff_size]->input.get());
 				inp->Init(_inputs[frame % _buff_size].get());
 
             } else if (_running_ahead) {

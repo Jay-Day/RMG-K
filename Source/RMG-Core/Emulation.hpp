@@ -22,6 +22,11 @@ enum class CoreEmulationState
 // starts emulation with given ROM
 bool CoreStartEmulation(std::filesystem::path n64rom, std::filesystem::path n64ddrom, std::string address = "", int port = -1, int player = -1);
 
+// sets why emulation can't run, for the video extension to call while
+// CoreStartEmulation runs; it's reported ahead of CoreGetError(), which
+// the GUI thread overwrites meanwhile (e.g. the render widget's resize timer)
+void CoreSetEmulationStartError(std::string error);
+
 // stops emulation
 bool CoreStopEmulation(void);
 
@@ -75,5 +80,22 @@ bool CoreGetControllerState(int port, bool& connected, bool& valid, uint8_t (&rx
 
 // returns whether on_pc hooks are supported (interpreter modes only, not JIT/dynarec)
 bool CoreAreOnPCHooksSupported(void);
+// Playback seeking. Fast-forwards a krec playback, without the speed limiter and
+// without rendering where possible, until `record` input records were played,
+// then restores normal output on that record. Updates the target of a running seek.
+// pauseOnArrival pauses emulation on that record (a seek started while paused).
+// Returns false when not playing back or already at `record`.
+bool CoreStartPlaybackSeek(int record, bool pauseOnArrival = false);
+// stops a seek, restoring normal output
+void CoreStopPlaybackSeek(void);
+// returns whether a seek is running
+bool CoreIsPlaybackSeeking(void);
+
+// Spectate keyframe restore. Stage a full in-memory savestate for the
+// spectator's emulation to load on its emulation thread before it consumes the first
+// recorded input. frame identifies the first krec record after the saved state.
+// Stage BEFORE the spectate emulation starts. Clear when not spectating.
+void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
+void CoreClearSpectateKeyframe(void);
 
 #endif // CORE_EMULATION_HPP

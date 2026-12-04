@@ -11,11 +11,12 @@ arch="$(uname -m)"
 XVFB_RUN="xvfb-run -a --"
 LIB4BIN_URL="https://raw.githubusercontent.com/VHSgunzo/sharun/refs/heads/main/lib4bin"
 APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
+RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch"
 SHARUN_URL="https://github.com/VHSgunzo/sharun/releases/latest/download/sharun-$arch"
 
 export ARCH="$arch"
 export APPIMAGE_EXTRACT_AND_RUN=1
-export VERSION="$(git describe --tags --always)"
+export VERSION="$(git describe --tags --always --match "v*")"
 export OUTPUT="$bin_dir/../RMG-K-Portable-Linux64-$VERSION.AppImage"
 export LD_LIBRARY_PATH="$toplvl_dir/Build/AppImage/Source/RMG-Core" # hack
 export SHARUN="$script_dir/sharun"
@@ -30,6 +31,12 @@ if [[ ! -f "$script_dir/appimagetool" ]]
 then
 	curl -L "$APPIMAGETOOL_URL" -o "$script_dir/appimagetool"
 	chmod +x "$script_dir/appimagetool"
+fi
+
+# appimagetool would download this itself without retrying, which can fail the build
+if [[ ! -f "$script_dir/runtime" ]]
+then
+	curl -L --fail --retry 5 --retry-all-errors "$RUNTIME_URL" -o "$script_dir/runtime"
 fi
 
 if [[ ! -f "$script_dir/sharun" ]]
@@ -50,7 +57,28 @@ fi
 
 cp "$bin_dir/usr/share/applications/com.github.Rosalie241.RMG.desktop" "$bin_dir"
 cp "$bin_dir/usr/share/icons/hicolor/scalable/apps/com.github.Rosalie241.RMG.svg" "$bin_dir"
-ln -s com.github.Rosalie241.RMG.svg "$bin_dir"/.DirIcon
+# .DirIcon must be a PNG, appimagetool rejects SVG
+cp "$toplvl_dir/Source/RMG/UserInterface/Resource/RMG.png" "$bin_dir/com.github.Rosalie241.RMG.png"
+qtpaths="$(command -v qtpaths6 || true)"
+if [[ -z "$qtpaths" && -x /usr/lib/qt6/bin/qtpaths6 ]]
+then
+	qtpaths=/usr/lib/qt6/bin/qtpaths6
+fi
+if [[ -z "$qtpaths" ]]
+then
+	echo "qtpaths6 is required to locate qtbase_ja.qm" >&2
+	exit 1
+fi
+
+qtbase_translation="$($qtpaths --query QT_INSTALL_TRANSLATIONS)/qtbase_ja.qm"
+if [[ ! -f "$qtbase_translation" ]]
+then
+	echo "qtbase_ja.qm is required to build a Japanese-localized AppImage" >&2
+	exit 1
+fi
+mkdir -p "$bin_dir/usr/share/RMG/Translations"
+cp "$qtbase_translation" "$bin_dir/usr/share/RMG/Translations/"
+ln -s com.github.Rosalie241.RMG.png "$bin_dir"/.DirIcon
 mv "$bin_dir/usr/share" "$bin_dir/share"
 mv "$bin_dir/usr" "$bin_dir/shared"
 
@@ -90,6 +118,6 @@ $XVFB_RUN "$script_dir/lib4bin" --dst-dir "$bin_dir" \
 cp "$script_dir/AppRun" "$bin_dir"
 
 # make appimage
-"$script_dir/appimagetool" --comp zstd \
+"$script_dir/appimagetool" --runtime-file "$script_dir/runtime" --comp zstd \
 	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
 	-n "$bin_dir" "$OUTPUT"

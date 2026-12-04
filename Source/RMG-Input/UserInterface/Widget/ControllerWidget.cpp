@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ControllerWidget.hpp"
+#include "DeviceIdentity.hpp"
 #include "UserInterface/OptionsDialog.hpp"
 
 #include "UserInterface/Layout/AlignCenterLayout.hpp"
@@ -357,13 +358,6 @@ void ControllerWidget::enableAllChildren()
 
 void ControllerWidget::removeDuplicates(MappingButton* button)
 {
-    std::string section = this->getCurrentSettingsSection().toStdString();
-
-    if (!this->optionsDialogSettings.RemoveDuplicateMappings)
-    {
-        return;
-    }
-
     std::vector<int> inputType = button->GetInputType();
     std::vector<int> inputData = button->GetInputData();
     std::vector<int> extraInputData = button->GetExtraInputData();
@@ -684,6 +678,11 @@ void ControllerWidget::CheckInputDeviceSettings(QString sectionQString)
     }
 
     InputDevice device = { deviceType, deviceName, devicePath, deviceSerial };
+    // Controller Config stores port enablement separately from the device.
+    if (!isPluggedIn && CoreSettingsKeyExists(section, "PluggedIn"))
+    {
+        device = { InputDeviceType::None, "None" };
+    }
 
     // do nothing when input device combobox
     // is empty
@@ -782,9 +781,9 @@ void ControllerWidget::on_deadZoneSlider_valueChanged(int value)
 
 void ControllerWidget::on_analogStickRangeSlider_valueChanged(int value)
 {
-    double actualRange = 127.0 * value / 100.0;
+    const int actualRange = static_cast<int>(GetUsbStickAxisMax(value));
     QString title = tr("Analog Stick Range: ");
-    title += QString::number(actualRange, 'f', 1);
+    title += QString::number(actualRange);
     title += " (";
     title += QString::number(value);
     title += "%)";
@@ -866,7 +865,6 @@ void ControllerWidget::on_inputDeviceComboBox_currentIndexChanged(int value)
 #else
                 CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string("mupen64plus-input-raphnetraw.so"));
 #endif
-                CoreSettingsSetValue(SettingsID::Internal_InputPluginSwitchRequested, true);
                 CoreSettingsSave();
                 emit this->RaphnetPluginSwitchRequested();
                 return;
@@ -1101,8 +1099,7 @@ void ControllerWidget::on_hotkeysButton_clicked()
 {
     HotkeysDialog dialog(this, this->hotkeySettingMappings,
                          this->currentJoystickId, this->currentGamepad,
-                         this->optionsDialogSettings.FilterEventsForButtons,
-                         this->optionsDialogSettings.RemoveDuplicateMappings);
+                         this->optionsDialogSettings.FilterEventsForButtons);
 
     // clear our UI state
     this->controllerImageWidget->ClearControllerState();
@@ -1722,8 +1719,7 @@ void ControllerWidget::updateAxisReadout()
 
     // Apply deadzone and range (same formula as main.cpp)
     double deadzone = static_cast<double>(this->deadZoneSlider->value()) / 100.0;
-    double range = static_cast<double>(this->analogStickRangeSlider->value());
-    double n64Max = 127.0 * (range / 100.0);
+    const double n64Max = GetUsbStickAxisMax(this->analogStickRangeSlider->value());
 
     auto scaleAxis = [](double input, double dz, double max) -> int {
         double absInput = std::abs(input);
@@ -1933,11 +1929,9 @@ void ControllerWidget::LoadSettings(QString sectionQString, bool loadUserProfile
     bool realN64Range = CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
     this->realN64RangeCheckBox->setChecked(realN64Range);
     this->analogStickRangeSlider->setEnabled(!realN64Range);
-    int rangeValue = CoreSettingsGetIntValue(SettingsID::Input_Range, section);
-    this->analogStickRangeSlider->setValue(rangeValue);
-    this->on_analogStickRangeSlider_valueChanged(rangeValue);
+    this->analogStickRangeSlider->setValue(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
+    this->on_analogStickRangeSlider_valueChanged(this->analogStickRangeSlider->value());
     this->deadZoneSlider->setValue(CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section));
-    this->optionsDialogSettings.RemoveDuplicateMappings = CoreSettingsGetBoolValue(SettingsID::Input_RemoveDuplicateMappings, section);
     this->optionsDialogSettings.ControllerPak = CoreSettingsGetIntValue(SettingsID::Input_Pak, section);
     this->optionsDialogSettings.GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
     this->optionsDialogSettings.GameboySave = CoreSettingsGetStringValue(SettingsID::Input_GameboySave, section);
@@ -2011,11 +2005,11 @@ void ControllerWidget::SaveDefaultSettings()
     CoreSettingsSetValue(SettingsID::Input_DeviceType, section, static_cast<int>(InputDeviceType::None));
     CoreSettingsSetValue(SettingsID::Input_DevicePath, section, std::string(""));
     CoreSettingsSetValue(SettingsID::Input_DeviceSerial, section, std::string(""));
-    CoreSettingsSetValue(SettingsID::Input_Deadzone, section, 9);
+    CoreSettingsSetValue(SettingsID::Input_DeviceGUID, section, std::string(""));
+    CoreSettingsSetValue(SettingsID::Input_Deadzone, section, CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
     CoreSettingsSetValue(SettingsID::Input_Range, section, 66);
     CoreSettingsSetValue(SettingsID::Input_RealN64Range, section, true);
     CoreSettingsSetValue(SettingsID::Input_Pak, section, 0);
-    CoreSettingsSetValue(SettingsID::Input_RemoveDuplicateMappings, section, true);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForButtons, section, true);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForAxis, section, true);
 
@@ -2123,6 +2117,12 @@ void ControllerWidget::SaveSettings(QString section)
 
     this->GetCurrentInputDevice(device, true);
 
+    const std::string guid = device.type == InputDeviceType::Joystick && device.id != 0 ? InputDeviceGuid(device.id) :
+        (device.type == InputDeviceType::Joystick &&
+         CoreSettingsGetStringValue(SettingsID::Input_DeviceName, sectionStr) == device.name &&
+         CoreSettingsGetStringValue(SettingsID::Input_DevicePath, sectionStr) == device.path ?
+            CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, sectionStr) : std::string());
+    CoreSettingsSetValue(SettingsID::Input_DeviceGUID, sectionStr, guid);
     CoreSettingsSetValue(SettingsID::Input_PluggedIn, sectionStr, this->IsPluggedIn());
     CoreSettingsSetValue(SettingsID::Input_DeviceName, sectionStr, device.name);
     CoreSettingsSetValue(SettingsID::Input_DeviceType, sectionStr, static_cast<int>(device.type));
@@ -2134,7 +2134,6 @@ void ControllerWidget::SaveSettings(QString section)
     CoreSettingsSetValue(SettingsID::Input_Pak, sectionStr, this->optionsDialogSettings.ControllerPak);
     CoreSettingsSetValue(SettingsID::Input_GameboyRom, sectionStr, this->optionsDialogSettings.GameboyRom);
     CoreSettingsSetValue(SettingsID::Input_GameboySave, sectionStr, this->optionsDialogSettings.GameboySave);
-    CoreSettingsSetValue(SettingsID::Input_RemoveDuplicateMappings, sectionStr, this->optionsDialogSettings.RemoveDuplicateMappings);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForButtons, sectionStr, this->optionsDialogSettings.FilterEventsForButtons);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForAxis, sectionStr, this->optionsDialogSettings.FilterEventsForAxis);
 

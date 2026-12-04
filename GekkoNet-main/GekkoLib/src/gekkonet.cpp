@@ -54,9 +54,20 @@ int gekko_add_actor(GekkoSession* session, GekkoPlayerType player_type, GekkoNet
     return session->AddActor(player_type, !addr ? nullptr : addr);
 }
 
+void gekko_set_input_predictor(GekkoSession* session, int player, GekkoInputPredictor predictor,
+    GekkoInputObserver observer)
+{
+    session->SetInputPredictor(player, predictor, observer);
+}
+
 void gekko_set_local_delay(GekkoSession* session, int player, unsigned char delay)
 {
     session->SetLocalDelay(player, delay);
+}
+
+bool gekko_set_prediction_window(GekkoSession* session, unsigned char window)
+{
+    return session->SetPredictionWindow(window);
 }
 
 void gekko_set_runahead(GekkoSession* session, unsigned char runahead)
@@ -92,6 +103,47 @@ void gekko_network_stats(GekkoSession* session, int player, GekkoNetworkStats* s
 void gekko_network_poll(GekkoSession* session)
 {
     session->NetworkPoll();
+}
+
+GekkoGameEvent** gekko_update_session_with_input_wait(GekkoSession* session,
+    int* count, GekkoInputWait wait, void* context)
+{
+    return session->UpdateSessionWithInputWait(count, wait, context);
+}
+
+void gekko_disconnect_player(GekkoSession* session, int handle)
+{
+    session->DisconnectPlayer(handle);
+}
+
+void gekko_set_disconnect_timeout(GekkoSession* session, unsigned int timeout_ms)
+{
+    session->SetDisconnectTimeout(timeout_ms);
+}
+
+void gekko_set_advance_limit(GekkoSession* session, int frame)
+{
+    session->SetAdvanceLimit(frame);
+}
+
+int gekko_current_frame(GekkoSession* session)
+{
+    return session->CurrentFrame();
+}
+
+int gekko_confirmed_frame(GekkoSession* session)
+{
+    return session->ConfirmedFrame();
+}
+
+bool gekko_peer_stats(GekkoSession* session, int handle, GekkoPeerStats* stats)
+{
+    return stats != nullptr && session->PeerStats(handle, stats);
+}
+
+int gekko_pending_rollback(GekkoSession* session)
+{
+    return session->PendingRollback();
 }
 
 #ifndef GEKKONET_NO_ASIO

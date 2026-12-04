@@ -15,6 +15,7 @@
 #include "Thread/HotkeysThread.hpp"
 #include "Thread/SDLThread.hpp"
 #include "common.hpp"
+#include "DeviceIdentity.hpp"
 #include "main.hpp"
 
 #define M64P_PLUGIN_PROTOTYPES 1
@@ -24,6 +25,8 @@
 #include <RMG-Core/m64p/api/m64p_types.h>
 
 #include <RMG-Core/SpeedLimiter.hpp>
+#include <RMG-Core/PreciseWait.hpp>
+#include <RMG-Core/ReportSchedule.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 #include <RMG-Core/Screenshot.hpp>
@@ -31,17 +34,27 @@
 #include <RMG-Core/SaveState.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Netplay.hpp>
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/Video.hpp>
+#include <RMG-Core/Core.hpp>
 
 #include <QGuiApplication>
 #include <QApplication>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 //
 // Local Defines
@@ -74,9 +87,10 @@ struct InputMapping
 
 struct InputProfile
 {
+    std::string SettingsSection;
     bool PluggedIn    = false;
     double DeadzoneValue = 0.0;
-    double RangeValue = 66.0;  // 0-100, default 66 to match N-Rage
+    double StickAxisMax = GetUsbStickAxisMax(66); // Default matches N-Rage.
 
     N64ControllerPak ControllerPak = N64ControllerPak::None;
 
@@ -84,6 +98,7 @@ struct InputProfile
     std::string DeviceName;
     std::string DevicePath;
     std::string DeviceSerial;
+    std::string DeviceGUID;
     InputDeviceType DeviceType = InputDeviceType::Invalid;
     std::chrono::time_point<std::chrono::high_resolution_clock> LastDeviceCheckTime = std::chrono::high_resolution_clock::now();
 
@@ -205,6 +220,61 @@ static bool l_KeyboardState[SDL_SCANCODE_COUNT];
 
 // config GUI state
 static bool l_IsConfigGuiOpen = false;
+// Serializes device/profile handoff with game reads and the paused-game hotkey
+// thread. Never held while a configuration dialog runs its event loop.
+static std::recursive_mutex l_InputMutex;
+
+// Button hints (rollback netplay). Each official input sample arms a ticket;
+// until it expires, a thread refreshes the pads about every millisecond and
+// publishes the controller's state when it changes, so the peer can predict
+// it before the official input arrives. Never changes input values.
+struct PadSampleRequest
+{
+    int Control = -1;
+    std::uint64_t Ticket = 0;
+    InputPadSample Publish = nullptr;
+    std::chrono::steady_clock::time_point Expires;
+};
+static std::mutex l_PadSampleMutex;
+static std::condition_variable l_PadSampleWake;
+static PadSampleRequest l_PadSampleRequest; // guarded by l_PadSampleMutex
+static bool l_PadSampleStop = false;        // guarded by l_PadSampleMutex
+static std::thread l_PadSampleThread;       // guarded by l_PadSampleMutex
+
+// Pad schedule (rollback netplay). While netplay keeps asking for it, the same
+// thread times when the pad's new states arrive and fits the interval they
+// arrive on, so netplay can wait for a state that's due just after its read.
+struct PadScheduleRequest
+{
+    int Control = -1;
+    std::chrono::steady_clock::time_point Expires;
+};
+static PadScheduleRequest l_PadScheduleRequest;   // guarded by l_PadSampleMutex
+static std::mutex l_PadScheduleMutex;
+static rmgk::input::ReportSchedule l_PadSchedule; // guarded by l_PadScheduleMutex
+static int l_PadScheduleControl = -1;             // guarded by l_PadScheduleMutex
+
+// Pad state age (rollback netplay's pad_wait log). The sample thread publishes
+// which controller it times, when it last looked at that controller's joystick,
+// and when its newest joystick state arrived (steady clock microseconds, 0 =
+// not known): the middle of the look gap it changed in. The netplay read stamps
+// a newer state it finds itself (GetKeys), between the thread's last look and
+// the read, so the age is right straight after the read. Atomics, so
+// InputGetPadStateAgeUs on the emulation thread never waits on the thread's SDL calls.
+static std::atomic<int> l_PadSeenControl{-1};
+static std::atomic<std::int64_t> l_PadSeenLookUs{0};
+static std::atomic<std::int64_t> l_PadSeenChangeUs{0};
+static std::atomic<std::uint64_t> l_PadSeenRaw{0}; // the joystick state l_PadSeenChangeUs is for
+
+// The sample thread and the read can both find the same new state: only the first stamps it.
+static void stamp_pad_state(std::uint64_t raw, std::int64_t arrivedUs)
+{
+    std::uint64_t seen = l_PadSeenRaw.load();
+    if (seen != raw && l_PadSeenRaw.compare_exchange_strong(seen, raw))
+    {
+        l_PadSeenChangeUs.store(arrivedUs);
+    }
+}
 
 //
 // Local Functions
@@ -329,6 +399,7 @@ static void load_settings(void)
             }
         }
 
+        profile->SettingsSection = section;
         // when the settings section doesn't exist,
         // disable profile
         if (!CoreSettingsSectionExists(section))
@@ -344,10 +415,11 @@ static void load_settings(void)
         profile->DeviceName = CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section);
         profile->DevicePath = CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section);
         profile->DeviceSerial = CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section);
+        profile->DeviceGUID = CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section);
         profile->DeviceType = static_cast<InputDeviceType>(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
         profile->GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
         profile->GameboySave = CoreSettingsGetStringValue(SettingsID::Input_GameboySave, section);
-        profile->RangeValue = static_cast<double>(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
+        profile->StickAxisMax = GetUsbStickAxisMax(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
 
 #define LOAD_INPUT_MAPPING(mapping, setting) \
         load_inputmapping_settings(&profile->mapping, section, SettingsID::setting##_Name, SettingsID::setting##_InputType, SettingsID::setting##_Data, SettingsID::setting##_ExtraData)
@@ -623,11 +695,16 @@ static void open_controller(int index, InputProfile* profile, SDL_JoystickID* jo
     std::string debugMessage;
 
     std::string deviceName;
-    std::string devicePath;
-    std::string deviceSerial;
+
+    std::vector<InputDeviceIdentity> identities;
+    for (int i = 0; i < joysticksCount; ++i)
+        identities.push_back(ReadInputDeviceIdentity(joysticks[i]));
+    const int selected = FindInputDevice(
+        {profile->DeviceName, profile->DevicePath, profile->DeviceSerial, profile->DeviceGUID}, identities);
 
     for (int i = 0; i < joysticksCount; i++)
     {
+        if (i != selected) continue;
         joystickId = joysticks[i];
 
         if (SDL_IsGamepad(joystickId))
@@ -650,8 +727,6 @@ static void open_controller(int index, InputProfile* profile, SDL_JoystickID* jo
             }
 
             deviceName = string_from_const_char(SDL_GetGamepadName(gamepad));
-            devicePath = string_from_const_char(SDL_GetGamepadPath(gamepad));
-            deviceSerial = string_from_const_char(SDL_GetGamepadSerial(gamepad));
         }
         else
         {
@@ -666,17 +741,30 @@ static void open_controller(int index, InputProfile* profile, SDL_JoystickID* jo
             }
 
             deviceName = string_from_const_char(SDL_GetJoystickName(joystick));
-            devicePath = string_from_const_char(SDL_GetJoystickPath(joystick));
-            deviceSerial = string_from_const_char(SDL_GetJoystickSerial(joystick));
         }
 
-        if (deviceName   == profile->DeviceName &&
-            devicePath   == profile->DevicePath &&
-            deviceSerial == profile->DeviceSerial)
+        if (joystick != nullptr)
         {
             profile->SDLJoystick = joystick;
             profile->SDLGamepad = gamepad;
             foundJoystick = true;
+            // Remember resolved identity/paths without replacing an absent
+            // preference. This also upgrades legacy name/slot-only profiles.
+            const auto& identity = identities[i];
+            if (profile->DeviceGUID != identity.guid || profile->DevicePath != identity.path ||
+                profile->DeviceName != identity.name ||
+                (!identity.serial.empty() && profile->DeviceSerial != identity.serial))
+            {
+                profile->DeviceGUID = identity.guid;
+                profile->DeviceName = identity.name;
+                profile->DevicePath = identity.path;
+                if (!identity.serial.empty()) profile->DeviceSerial = identity.serial;
+                CoreSettingsSetValue(SettingsID::Input_DeviceGUID, profile->SettingsSection, profile->DeviceGUID);
+                CoreSettingsSetValue(SettingsID::Input_DeviceName, profile->SettingsSection, profile->DeviceName);
+                CoreSettingsSetValue(SettingsID::Input_DevicePath, profile->SettingsSection, profile->DevicePath);
+                CoreSettingsSetValue(SettingsID::Input_DeviceSerial, profile->SettingsSection, profile->DeviceSerial);
+                CoreSettingsSave();
+            }
             debugMessage = "open_controller(" + std::to_string(index) + "): matched configured device name=\"" + deviceName + "\"";
             PluginDebugMessage(M64MSG_VERBOSE, debugMessage);
             return;
@@ -704,10 +792,9 @@ static void open_controller(int index, InputProfile* profile, SDL_JoystickID* jo
         PluginDebugMessage(M64MSG_WARNING, debugMessageBase);
 
         profile->PluggedIn = false;
-        if (l_HasControlInfo)
-        {
-            l_ControlInfo.Controls[index].Present = 0;
-        }
+        // A missing physical device supplies neutral input. Keep the emulated
+        // port configured so selecting a powered-on device mid-game works even
+        // when it was absent at game start, without changing session topology.
 
         profile->SDLGamepad = nullptr;
         profile->SDLJoystick = nullptr;
@@ -761,6 +848,36 @@ static void open_controllers(void)
     int joysticksCount = 0;
     SDL_JoystickID* joysticks = SDL_GetJoysticks(&joysticksCount);
 
+    // Leave out joysticks without inputs, such as a raphnet adapter's config
+    // interface: listed before its pad, it took Automatic's first port, and
+    // with it open every SDL_UpdateJoysticks() call is slow. Counting needs an
+    // open joystick, so each stays open until the ports have opened theirs:
+    // a port then gets the same joystick instead of opening the device again.
+    std::vector<SDL_Joystick*> counted;
+    if (std::any_of(std::begin(l_InputProfiles), std::end(l_InputProfiles), [](const InputProfile& profile)
+        { return profile.DeviceType == InputDeviceType::Automatic || profile.DeviceType == InputDeviceType::Joystick; }))
+    {
+        int usableCount = 0;
+        for (int i = 0; i < joysticksCount; i++)
+        {
+            SDL_Joystick* joystick = SDL_OpenJoystick(joysticks[i]);
+            if (joystick != nullptr)
+            {
+                counted.push_back(joystick);
+            }
+            if (InputDeviceHasInputs(joystick))
+            {
+                joysticks[usableCount++] = joysticks[i];
+            }
+            else
+            {
+                PluginDebugMessage(M64MSG_VERBOSE, "open_controllers(): left out \"" +
+                    string_from_const_char(SDL_GetJoystickName(joystick)) + "\": no axis, button or hat");
+            }
+        }
+        joysticksCount = usableCount;
+    }
+
     for (int i = 0; i < NUM_CONTROLLERS; i++)
     {
         InputProfile* profile = &l_InputProfiles[i];
@@ -778,6 +895,11 @@ static void open_controllers(void)
         {
             open_controller(i, profile, joysticks, joysticksCount);
         }
+    }
+
+    for (SDL_Joystick* joystick : counted)
+    {
+        SDL_CloseJoystick(joystick);
     }
 
     if (joysticks != nullptr)
@@ -933,13 +1055,6 @@ static double get_axis_state(InputProfile* profile, const InputMapping* inputMap
     }
 }
 
-// Calculate N64 max axis value based on range setting (0-100)
-// Linear scale: 0% = 0, 100% = 127 (same as N-Rage)
-static double get_n64_max(const double range)
-{
-    return 127.0 * (range / 100.0);
-}
-
 // Scale a single axis from normalized input to N64 output
 // Similar to USBtoN64v2 approach - independent per-axis handling
 static int scale_axis(const double input, const double deadzone, const double n64Max)
@@ -985,8 +1100,18 @@ static unsigned char data_crc(unsigned char *data, int length)
     return remainder;
 }
 
-static bool check_hotkeys(int Control)
+// Without fire, only reports whether a hotkey is held: no action runs and the
+// pressed state stays as it is (the button hint thread reads this way).
+static bool check_hotkeys(int Control, bool fire = true)
 {
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    if (l_IsConfigGuiOpen) return false;
+    // A live replay viewer window (the one kind of process that doesn't write
+    // the user's files) leaves controller hotkeys to the main window: every
+    // open window sees the same button press, and one would save a state or
+    // quit in each.
+    static const bool viewerWindow = CoreUserFilesReadOnly();
+    if (viewerWindow) return false;
     InputProfile* profile = &l_InputProfiles[Control];
 
     int state = 0;
@@ -1002,14 +1127,14 @@ static bool check_hotkeys(int Control)
     state = get_button_state(profile, &profile->mapping, true); \
     if (state) \
     { \
-        if (!profile->pressed) \
+        if (fire && !profile->pressed) \
         { \
             profile->pressed = true; \
             function; \
         } \
         return true; \
     } \
-    else if (!state && profile->pressed) \
+    else if (fire && !state && profile->pressed) \
     { \
         function2; \
         profile->pressed = false; \
@@ -1105,6 +1230,8 @@ static void sdl_quit()
     }
 }
 
+static void stop_pad_sample_thread(void); // forward declaration
+
 //
 // Basic Plugin Functions
 //
@@ -1125,7 +1252,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
     l_SDLThread = new Thread::SDLThread(nullptr);
     l_SDLThread->start();
 
-    l_HotkeysThread = new Thread::HotkeysThread(check_hotkeys, nullptr);
+    l_HotkeysThread = new Thread::HotkeysThread([](int Control) { check_hotkeys(Control); }, nullptr);
     l_HotkeysThread->start();
 
     load_settings();
@@ -1140,7 +1267,13 @@ EXPORT m64p_error CALL PluginShutdown(void)
         return M64ERR_NOT_INIT;
     }
 
-    close_controllers();
+    stop_pad_sample_thread();
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+        l_IsConfigGuiOpen = true;
+        close_controllers();
+    }
 
     l_SDLThread->StopLoop();
     l_SDLThread->deleteLater();
@@ -1150,7 +1283,9 @@ EXPORT m64p_error CALL PluginShutdown(void)
     l_HotkeysThread->deleteLater();
     l_HotkeysThread = nullptr;
 
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
     sdl_quit();
+    l_IsConfigGuiOpen = false;
 
     // clear debug callback
     l_DebugCallback    = nullptr;
@@ -1208,57 +1343,73 @@ void PluginDebugMessage(int level, std::string message)
 // Custom Plugin Functions
 //
 
-EXPORT m64p_error CALL PluginConfigWithRomConfig(void* parent, int romConfig, CoreRomHeader* romHeader, CoreRomSettings* romSettings)
+static m64p_error configure_input(void (*showDialog)(void*), void* context, bool live)
 {
-    if (l_SDLThread == nullptr)
     {
-        return M64ERR_NOT_INIT;
+        std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+        if (l_SDLThread == nullptr) return M64ERR_NOT_INIT;
+        if (l_IsConfigGuiOpen) return M64ERR_INVALID_STATE;
+        l_IsConfigGuiOpen = true;
+        close_controllers();
     }
 
-    l_IsConfigGuiOpen = true;
-    
-    // close controllers
-    close_controllers();
+    // The unified dialog updates SDL itself. The legacy editor uses SDLThread.
+    if (!live) l_SDLThread->SetAction(SDLThreadAction::SDLPumpEvents);
+    showDialog(context);
 
-    l_SDLThread->SetAction(SDLThreadAction::SDLPumpEvents);
-
-    UserInterface::MainDialog dialog(static_cast<QWidget*>(parent), l_SDLThread, romConfig, *romHeader, *romSettings);
-    dialog.exec();
-
-    // when PluginShutdown() is called during PluginConfig2(),
-    // we shouldn't do anything here anymore because
-    // l_SDLThread will be nullptr, causing a crash
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    // The game/application may have closed while the modal event loop ran.
     if (l_SDLThread == nullptr)
     {
+        l_IsConfigGuiOpen = false;
         return M64ERR_SUCCESS;
     }
 
-    l_SDLThread->SetAction(SDLThreadAction::None);
-
-    // wait until it's done pumping events
-    while (l_SDLThread->GetCurrentAction() == SDLThreadAction::SDLPumpEvents)
+    if (!live)
     {
-        QThread::msleep(5);
+        l_SDLThread->SetAction(SDLThreadAction::None);
+        while (l_SDLThread->GetCurrentAction() == SDLThreadAction::SDLPumpEvents)
+            QThread::msleep(5);
     }
 
-    // reload settings
+    // Live edits change local mappings/devices only. Preserve the emulated
+    // controller count and Pak capabilities negotiated when the game started.
+    const bool hadControlInfo = l_HasControlInfo;
+    if (live) l_HasControlInfo = false;
     load_settings();
-
-    // apply profiles when we're not in netplay
-    if (!CoreHasInitNetplay())
+    if (!live)
     {
-        apply_controller_profiles();
+        if (!CoreHasInitNetplay()) apply_controller_profiles();
+        apply_gameboy_settings();
     }
-
-    // apply gameboy settings
-    apply_gameboy_settings();
-
-    // open controllers
     open_controllers();
-
+    if (live) l_HasControlInfo = hadControlInfo;
+    std::fill(std::begin(l_KeyboardState), std::end(l_KeyboardState), false);
     l_IsConfigGuiOpen = false;
-    
     return M64ERR_SUCCESS;
+}
+
+EXPORT m64p_error CALL PluginConfigWithRomConfig(void* parent, int romConfig, CoreRomHeader* romHeader, CoreRomSettings* romSettings)
+{
+    struct ConfigContext {
+        void* parent;
+        int romConfig;
+        CoreRomHeader* header;
+        CoreRomSettings* settings;
+    } context{parent, romConfig, romHeader, romSettings};
+    return configure_input([](void* data)
+    {
+        const auto& config = *static_cast<ConfigContext*>(data);
+        UserInterface::MainDialog dialog(static_cast<QWidget*>(config.parent), l_SDLThread,
+            config.romConfig, *config.header, *config.settings);
+        dialog.exec();
+    }, &context, false);
+}
+
+extern "C" EXPORT m64p_error CALL RMGInputConfigureLive(void (*showDialog)(void*), void* context)
+{
+    if (!showDialog) return M64ERR_INPUT_ASSERT;
+    return configure_input(showDialog, context, true);
 }
 
 //
@@ -1267,6 +1418,8 @@ EXPORT m64p_error CALL PluginConfigWithRomConfig(void* parent, int romConfig, Co
 
 EXPORT void CALL ControllerCommand(int Control, unsigned char* Command)
 {
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    if (l_IsConfigGuiOpen) return;
     unsigned char* data = &Command[5];
 
     if (Control == -1)
@@ -1323,11 +1476,15 @@ EXPORT void CALL ControllerCommand(int Control, unsigned char* Command)
     }
 }
 
-EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
+// Caller holds l_InputMutex. Without fireHotkeys, a held hotkey still
+// reads as no input, but no hotkey action runs.
+static void read_keys(int Control, BUTTONS* Keys, bool fireHotkeys)
 {
+    Keys->Value = 0;
+    if (l_IsConfigGuiOpen) return;
     InputProfile* profile = &l_InputProfiles[Control];
 
-    if (!profile->PluggedIn || l_IsConfigGuiOpen)
+    if (!profile->PluggedIn)
     {
         return;
     }
@@ -1335,7 +1492,7 @@ EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
     // when we've matched a hotkey,
     // we don't need to check anything
     // else
-    if (check_hotkeys(Control))
+    if (check_hotkeys(Control, fireHotkeys))
     {
         return;
     }
@@ -1371,7 +1528,7 @@ EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
     // Scale each axis independently (like USBtoN64v2)
     // Range determines the maximum output: 100% = 127 (linear scale)
     const double deadzone = profile->DeadzoneValue;
-    const double n64Max = get_n64_max(profile->RangeValue);
+    const double n64Max = profile->StickAxisMax;
 
     Keys->X_AXIS = scale_axis(inputX, deadzone, n64Max);
     Keys->Y_AXIS = scale_axis(inputY, deadzone, n64Max);
@@ -1381,8 +1538,421 @@ EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
     // This ensures sync works with ALL input plugins including raphnet
 }
 
+static void stamp_read_state(int control);
+
+EXPORT void CALL GetKeys(int Control, BUTTONS* Keys)
+{
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    read_keys(Control, Keys, true);
+    stamp_read_state(Control);
+}
+
+// Every axis, button and hat, so each device report that changes anything
+// counts, including stick noise finer than the N64 mapping.
+static std::uint64_t raw_pad_state(SDL_Joystick* joystick)
+{
+    std::uint64_t state = 0;
+    const int axes = SDL_GetNumJoystickAxes(joystick);
+    const int buttons = SDL_GetNumJoystickButtons(joystick);
+    const int hats = SDL_GetNumJoystickHats(joystick);
+    for (int i = 0; i < axes; i++) state = state * 31 + static_cast<std::uint16_t>(SDL_GetJoystickAxis(joystick, i));
+    for (int i = 0; i < buttons; i++) state = state * 31 + SDL_GetJoystickButton(joystick, i);
+    for (int i = 0; i < hats; i++) state = state * 31 + SDL_GetJoystickHat(joystick, i);
+    return state;
+}
+
+// Caller holds l_InputMutex. A read of the controller the sample thread times
+// (rollback netplay's, after its own SDL refresh) may find a state the thread
+// hasn't looked at yet: it arrived after the thread's last look.
+static void stamp_read_state(int control)
+{
+    using namespace std::chrono;
+    if (l_PadSeenControl.load() != control)
+    {
+        return;
+    }
+    SDL_Joystick* joystick = l_InputProfiles[control].SDLJoystick;
+    const std::int64_t lookUs = l_PadSeenLookUs.load();
+    if (joystick == nullptr || lookUs == 0)
+    {
+        return;
+    }
+    const std::int64_t nowUs = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    stamp_pad_state(raw_pad_state(joystick), (lookUs + nowUs) / 2);
+}
+
+// Gaps between observed pad state changes in 1 ms buckets, the last one for
+// 20 ms and more: shows in testers' logs whether a pad reports on a fixed grid.
+// Then what the schedule fit made of them.
+static void log_pad_samples(std::array<unsigned int, 21>& gaps, unsigned int& polls, unsigned int& changes,
+                            const rmgk::input::ReportScheduleFit& fit)
+{
+    if (polls == 0)
+    {
+        return;
+    }
+
+    std::string message = "pad samples: polls=" + std::to_string(polls) + " changes=" + std::to_string(changes) + " gaps_ms";
+    for (std::size_t i = 0; i < gaps.size(); i++)
+    {
+        message += " " + std::to_string(i) + (i + 1 < gaps.size() ? ":" : "+:") + std::to_string(gaps[i]);
+    }
+    const rmgk::input::ReportSchedule& schedule = fit.Schedule();
+    const rmgk::input::ReportScheduleStats& stats = fit.Stats();
+    char fitText[600];
+    std::snprintf(fitText, sizeof(fitText),
+        " | schedule: locked=%d steady=%d interval_us=%.1f fast_interval_us=%.0f points=%d residual_us=%.0f"
+        " margin_us=%.0f arrival_us_q05/q50/q95=%.0f/%.0f/%.0f observed=%u vague=%u on_grid=%u off_grid=%u"
+        " late=%u locks=%u unlocks=%u fraction_fixes=%u unsteady_arrivals_offgrid/late/spread=%u/%u/%u",
+        schedule.locked ? 1 : 0, schedule.steady ? 1 : 0, schedule.periodUs, schedule.fastIntervalUs,
+        schedule.points, schedule.residualUs, schedule.marginUs, stats.q05Us, stats.q50Us, stats.q95Us,
+        stats.observed, stats.vague, stats.onGrid, stats.offGrid, stats.late, stats.locks, stats.unlocks,
+        stats.fractionFixes, stats.unsteadyOffGrid, stats.unsteadyLate, stats.unsteadySpread);
+    message += fitText;
+    PluginDebugMessage(M64MSG_INFO, message);
+    gaps = {};
+    polls = changes = 0;
+}
+
+static void publish_pad_schedule(const rmgk::input::ReportScheduleFit& fit, int control)
+{
+    std::lock_guard<std::mutex> lock(l_PadScheduleMutex);
+    l_PadSchedule = fit.Schedule();
+    l_PadScheduleControl = control;
+}
+
+static void pad_sample_thread(void)
+{
+    using namespace std::chrono;
+    std::array<unsigned int, 21> gaps{};
+    unsigned int polls = 0, changes = 0;
+    steady_clock::time_point lastChange;
+    std::uint64_t lastRaw = 0, ticket = 0;
+    std::uint32_t lastPad = 0, published = 0;
+    bool pollJoysticks = true;
+    rmgk::input::ReportScheduleFit fit;
+    int fitControl = -1;
+    // The last look at the measured control, 0 when there's none to compare with.
+    std::int64_t lastLookUs = 0;
+    std::uint64_t dither = 0x9E3779B97F4A7C15ull;
+    auto next = steady_clock::now();
+    const auto armed = [] { return l_PadSampleStop || l_PadSampleRequest.Publish != nullptr || l_PadScheduleRequest.Control >= 0; };
+
+    std::unique_lock<std::mutex> lock(l_PadSampleMutex);
+    while (!l_PadSampleStop)
+    {
+        const auto now = steady_clock::now();
+        if (l_PadSampleRequest.Publish != nullptr && now >= l_PadSampleRequest.Expires)
+        {
+            l_PadSampleRequest = {};
+        }
+        if (l_PadScheduleRequest.Control >= 0 && now >= l_PadScheduleRequest.Expires)
+        {
+            l_PadScheduleRequest = {};
+        }
+        if (l_PadSampleRequest.Publish == nullptr && l_PadScheduleRequest.Control < 0)
+        {
+            // A second without a request ends the armed session (the match).
+            if (!l_PadSampleWake.wait_for(lock, seconds(1), armed))
+            {
+                lock.unlock();
+                log_pad_samples(gaps, polls, changes, fit);
+                lock.lock();
+                l_PadSampleWake.wait(lock, armed);
+            }
+            next = steady_clock::now();
+            lastLookUs = 0;
+            continue;
+        }
+        const PadSampleRequest request = l_PadSampleRequest;
+        // Hints and the schedule both follow the local player's controller.
+        const int measured = l_PadScheduleRequest.Control >= 0 ? l_PadScheduleRequest.Control : request.Control;
+        lock.unlock();
+
+        if (measured != fitControl)
+        {
+            fit.Reset();
+            fitControl = measured;
+            lastLookUs = 0;
+            publish_pad_schedule(fit, measured);
+            // Nothing about the new controller yet; a reader that saw the old
+            // one re-checks the controller and gets -1.
+            l_PadSeenControl.store(-1);
+            l_PadSeenLookUs.store(0);
+            l_PadSeenChangeUs.store(0);
+            l_PadSeenControl.store(measured);
+        }
+
+        // Keyboard state needs no refresh: the key exports update it at once.
+        const auto look = steady_clock::now();
+        if (pollJoysticks)
+        {
+            SDL_UpdateJoysticks();
+        }
+
+        BUTTONS keys, hintKeys;
+        std::uint64_t raw = 0;
+        bool sampled = false, measuredJoystick = false;
+        {
+            // Skip a sample rather than make the game's GetKeys wait.
+            std::unique_lock<std::recursive_mutex> input(l_InputMutex, std::try_to_lock);
+            if (input)
+            {
+                SDL_Joystick* joystick = l_InputProfiles[measured].SDLJoystick;
+                const bool hintJoystick = request.Publish != nullptr && l_InputProfiles[request.Control].SDLJoystick != nullptr;
+                pollJoysticks = !l_IsConfigGuiOpen && (joystick != nullptr || hintJoystick);
+                if (!l_IsConfigGuiOpen)
+                {
+                    read_keys(measured, &keys, false);
+                    raw = joystick != nullptr ? raw_pad_state(joystick) : 0;
+                    measuredJoystick = joystick != nullptr;
+                    hintKeys = keys;
+                    if (request.Publish != nullptr && request.Control != measured)
+                    {
+                        read_keys(request.Control, &hintKeys, false);
+                    }
+                    sampled = true;
+                }
+            }
+        }
+
+        if (sampled)
+        {
+            // Same byte order as rollback_sample_input_value, including signed axes.
+            const auto bytes_of = [](const BUTTONS& buttons) {
+                const auto* bytes = reinterpret_cast<const unsigned char*>(&buttons.Value);
+                return (std::uint32_t(bytes[0]) << 24) | (std::uint32_t(bytes[1]) << 16)
+                    | (std::uint32_t(bytes[2]) << 8) | bytes[3];
+            };
+            const std::uint32_t pad = bytes_of(keys);
+            // Each ticket compares against its own official sample: publish
+            // its first sample, then only changes.
+            if (request.Publish != nullptr)
+            {
+                const std::uint32_t hintPad = bytes_of(hintKeys);
+                if (request.Ticket != ticket || hintPad != published)
+                {
+                    ticket = request.Ticket;
+                    published = hintPad;
+                    request.Publish(request.Ticket, hintPad);
+                }
+            }
+
+            // The new state arrived after the previous look and by this one.
+            const std::int64_t lookUs = duration_cast<microseconds>(look.time_since_epoch()).count();
+            const auto now = steady_clock::now();
+            if (polls++ > 0 && (raw != lastRaw || pad != lastPad))
+            {
+                if (changes++ > 0)
+                {
+                    ++gaps[std::min<std::size_t>(duration_cast<milliseconds>(now - lastChange).count(), gaps.size() - 1)];
+                }
+                lastChange = now;
+                if (lastLookUs != 0)
+                {
+                    fit.Observe(lastLookUs, lookUs);
+                    publish_pad_schedule(fit, measured);
+                }
+            }
+            if (measuredJoystick)
+            {
+                // Without a look before this one, when a new state arrived is unknown.
+                if (lastLookUs != 0)
+                {
+                    stamp_pad_state(raw, (lastLookUs + lookUs) / 2);
+                }
+                else if (l_PadSeenRaw.exchange(raw) != raw)
+                {
+                    l_PadSeenChangeUs.store(0);
+                }
+                l_PadSeenLookUs.store(lookUs);
+            }
+            lastRaw = raw;
+            lastPad = pad;
+            lastLookUs = lookUs;
+        }
+
+        // A deadline keeps the average period at 1 ms. Windows' sleep_for can
+        // take a whole timer tick; this waits on a high-resolution timer. The
+        // dither moves each look within its millisecond, so the looks don't
+        // stay in one phase with the pad's reports and the fit can see where
+        // between two looks a state really arrived.
+        next += milliseconds(1);
+        dither = dither * 6364136223846793005ull + 1442695040888963407ull;
+        const auto target = next + microseconds(static_cast<int>((dither >> 33) % 601) - 300);
+        const auto before = steady_clock::now();
+        if (next < before)
+        {
+            next = before;
+        }
+        if (target > before)
+        {
+            rmgk::timing::PreciseWaitFor(duration_cast<microseconds>(target - before), microseconds(0));
+        }
+        lock.lock();
+    }
+    lock.unlock();
+    log_pad_samples(gaps, polls, changes, fit);
+}
+
+static void stop_pad_sample_thread(void)
+{
+    std::thread thread;
+    {
+        std::lock_guard<std::mutex> lock(l_PadSampleMutex);
+        l_PadSampleStop = true;
+        l_PadSampleRequest = {};
+        l_PadScheduleRequest = {};
+        thread = std::move(l_PadSampleThread);
+    }
+    l_PadSampleWake.notify_one();
+    if (thread.joinable())
+    {
+        thread.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(l_PadScheduleMutex);
+        l_PadSchedule = {};
+        l_PadScheduleControl = -1;
+    }
+    l_PadSeenControl.store(-1);
+    l_PadSeenLookUs.store(0);
+    l_PadSeenChangeUs.store(0);
+    std::lock_guard<std::mutex> lock(l_PadSampleMutex);
+    l_PadSampleStop = false;
+}
+
+// Starts the thread if needed. Caller holds l_PadSampleMutex.
+static bool start_pad_sample_thread(void)
+{
+    if (l_PadSampleThread.joinable())
+    {
+        return true;
+    }
+    try
+    {
+        l_PadSampleThread = std::thread(pad_sample_thread);
+        return true;
+    }
+    catch (const std::system_error&)
+    {
+        return false; // hints and the schedule are optional
+    }
+}
+
+// Rollback netplay arms this with each official input sample, from the
+// emulation thread. Same contract as the GameCube adapter plugin: samples of
+// the controller go to publish with the ticket for the next 16 ms.
+extern "C" EXPORT void CALL InputArmPadSamples(int control, std::uint64_t ticket, InputPadSample publish)
+{
+    std::lock_guard<std::mutex> lock(l_PadSampleMutex);
+    l_PadSampleRequest = {};
+    if (l_PadSampleStop || control < 0 || control >= NUM_CONTROLLERS || publish == nullptr ||
+        !start_pad_sample_thread())
+    {
+        return;
+    }
+
+    l_PadSampleRequest = {control, ticket, publish, std::chrono::steady_clock::now() + std::chrono::milliseconds(16)};
+    l_PadSampleWake.notify_one();
+}
+
+// Rollback netplay asks this once per real frame, from the emulation thread,
+// just before its controller read: the pad's measured report interval, how
+// long until its next state is due (negative when it's due but may still be
+// on its way), and how long after that it has usually arrived. Returns 1 when
+// the schedule is steady enough to wait for that state, otherwise 0, and
+// netplay then reads at once. Asking keeps the thread timing the pad.
+extern "C" EXPORT int CALL InputGetPadSchedule(int control, int* intervalUs, int* dueInUs, int* marginUs)
+{
+    using namespace std::chrono;
+    if (intervalUs == nullptr || dueInUs == nullptr || marginUs == nullptr)
+    {
+        return 0;
+    }
+    *intervalUs = *dueInUs = *marginUs = 0;
+    if (control < 0 || control >= NUM_CONTROLLERS)
+    {
+        return 0;
+    }
+    {
+        // A keyboard has no schedule: the key exports update it at once.
+        std::lock_guard<std::recursive_mutex> input(l_InputMutex);
+        const InputProfile& profile = l_InputProfiles[control];
+        if (l_IsConfigGuiOpen || !profile.PluggedIn || profile.SDLJoystick == nullptr)
+        {
+            return 0;
+        }
+    }
+
+    const auto now = steady_clock::now();
+    rmgk::input::ReportSchedule schedule;
+    {
+        std::lock_guard<std::mutex> lock(l_PadScheduleMutex);
+        if (l_PadScheduleControl == control)
+        {
+            schedule = l_PadSchedule;
+        }
+    }
+    // A pad that reports about as often as it's looked at gains nothing from
+    // a wait. Once it's known to, stop timing it (button hints may still keep
+    // the thread running).
+    if (schedule.fastIntervalUs == 0)
+    {
+        std::lock_guard<std::mutex> lock(l_PadSampleMutex);
+        if (l_PadSampleStop || !start_pad_sample_thread())
+        {
+            return 0;
+        }
+        l_PadScheduleRequest = {control, now + seconds(1)};
+        l_PadSampleWake.notify_one();
+    }
+
+    const std::int64_t nowUs = duration_cast<microseconds>(now.time_since_epoch()).count();
+    const auto next = schedule.Predict(nowUs);
+    *intervalUs = next.intervalUs;
+    if (!schedule.locked)
+    {
+        return 0;
+    }
+    *dueInUs = static_cast<int>(std::clamp<std::int64_t>(next.dueUs - nowUs, -1'000'000, 1'000'000));
+    *marginUs = next.marginUs;
+    return next.trusted ? 1 : 0;
+}
+
+// For rollback netplay's pad_wait log, from the emulation thread: how long ago,
+// in microseconds, the sample thread saw the controller's state change (from
+// the middle of the look gap it changed in). -1 when it can't tell: the thread
+// isn't timing this controller's joystick right now (keyboard, no joystick,
+// another controller, thread idle) or hasn't seen a change yet. Reads atomics
+// only, so it never waits on the thread.
+extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
+{
+    using namespace std::chrono;
+    if (control < 0 || l_PadSeenControl.load() != control)
+    {
+        return -1;
+    }
+    const std::int64_t lookUs = l_PadSeenLookUs.load();
+    const std::int64_t changeUs = l_PadSeenChangeUs.load();
+    // The thread switched controllers meanwhile: the times may be the other one's.
+    if (l_PadSeenControl.load() != control || lookUs == 0 || changeUs == 0)
+    {
+        return -1;
+    }
+    const std::int64_t nowUs = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    // While it times this controller, the thread looks about every millisecond.
+    if (nowUs - lookUs > 50'000)
+    {
+        return -1;
+    }
+    return static_cast<int>(std::clamp<std::int64_t>(nowUs - changeUs, 0, 1'000'000'000));
+}
+
 EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 {
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
     for (int i = 0; i < SDL_SCANCODE_COUNT; i++)
     {
         l_KeyboardState[i] = 0;
@@ -1413,6 +1983,9 @@ EXPORT int CALL RomOpen(void)
 
 EXPORT void CALL RomClosed(void)
 {
+    stop_pad_sample_thread();
+
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
     l_HotkeysThread->SetState(HotkeysThreadState::RomClosed);
     l_HasControlInfo = false;
     close_controllers();
@@ -1420,10 +1993,13 @@ EXPORT void CALL RomClosed(void)
 
 EXPORT void CALL SDL_KeyDown(int keymod, int keysym)
 {
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    if (l_IsConfigGuiOpen) return;
     l_KeyboardState[keysym] = true;
 }
 
 EXPORT void CALL SDL_KeyUp(int keymod, int keysym)
 {
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
     l_KeyboardState[keysym] = false;
 }
