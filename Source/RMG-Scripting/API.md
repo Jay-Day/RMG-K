@@ -36,6 +36,8 @@ memory.write32(addr, value);
 memory.writeFloat(addr, value);
 ```
 
+Writes throw an error while a netplay session is active (rollback, Kaillera or mupen64plus netplay): a write changes only your own game, so it would desync the match. Reads always work.
+
 ---
 
 ## `emu` — emulator state and callbacks
