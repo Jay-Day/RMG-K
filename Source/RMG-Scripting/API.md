@@ -36,6 +36,8 @@ memory.write32(addr, value);
 memory.writeFloat(addr, value);
 ```
 
+Writes throw an error while a netplay session is active (rollback, Kaillera or mupen64plus netplay): a write changes only your own game, so it would desync the match. Reads always work.
+
 ---
 
 ## `emu` — emulator state and callbacks
@@ -286,6 +288,8 @@ fetchAsync("https://example.com/api", { method: "POST", body: "data" });
 
 `fetchAsync()` returns `undefined`. On network failure, a `[fetchAsync error]` line is printed to the script's output panel.
 
+`fetch()` throws while a netplay session is active, because waiting on the network would freeze every player. Use `fetchAsync()` during netplay.
+
 ---
 
 ## Standard modules
@@ -320,6 +324,7 @@ See `Data/Scripts/` for ready-to-load example scripts:
 
 - Scripts are evaluated once when loaded. Use `emu.on_frame` for per-frame logic.
 - All JS runs on the emulation thread during frame callbacks — keep callbacks fast.
+- Each `on_frame` or breakpoint callback gets 10 ms. One that runs longer is interrupted, and that script's `on_frame` and breakpoint callbacks stop until you stop and load the script again. Time spent inside native calls (`os.sleep`, blocking `fetch`) isn't interrupted, but it counts: the script is stopped as soon as the call returns.
 - `emu.on_input` callbacks fire when the user presses Enter in the input bar; they are safe to call any time (emulation running or stopped).
 - `emu.input(msg)` prints the message then waits for the next input bar submission. Subsequent submissions are delivered to `on_input` handlers as usual once the wait completes.
 - Input from the bar is broadcast to every running script that has registered an `on_input` handler, unless a script is currently blocking in `emu.input()`.

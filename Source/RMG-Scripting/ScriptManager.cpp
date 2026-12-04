@@ -19,13 +19,15 @@ ScriptManager& ScriptManager::GetInstance() {
 }
 
 bool ScriptManager::LoadScript(const std::string& filepath) {
-    if (m_engines.count(filepath)) {
+    if (IsScriptRunning(filepath)) {
         if (m_outputCallback)
             m_outputCallback("[already running] " + filepath);
         return false;
     }
 
-    auto engine = std::make_unique<ScriptEngine>();
+    // Built and evaluated without m_mutex: the script's top level can take a
+    // while, and emulation keeps running the other scripts meanwhile.
+    auto engine = std::make_shared<ScriptEngine>();
     if (!engine->Initialize()) {
         std::cerr << "ScriptManager: failed to initialize engine for " << filepath << std::endl;
         return false;
@@ -40,39 +42,62 @@ bool ScriptManager::LoadScript(const std::string& filepath) {
     engine->SetInputPromptCallback(m_inputPromptCallback);
 
     if (!engine->LoadScript(filepath)) {
+        engine->Shutdown();
         return false;
     }
 
-    m_engines[filepath] = std::move(engine);
-
     // If the script registered no persistent callbacks it has fully run — clean up immediately.
-    if (!m_engines[filepath]->HasCallbacks()) {
-        m_engines[filepath]->Shutdown();
-        m_engines.erase(filepath);
+    if (!engine->HasCallbacks()) {
+        engine->Shutdown();
         if (m_outputCallback) {
             std::string name = std::filesystem::path(filepath).filename().string();
             m_outputCallback("[done] " + name);
         }
+        return true;
     }
 
-    return true;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_engines.count(filepath) == 0) {
+            m_engines[filepath] = engine;
+            m_hasEngines = true;
+            return true;
+        }
+    }
+
+    // Loaded twice at once: keep the first.
+    engine->Shutdown();
+    return false;
 }
 
 bool ScriptManager::StopScript(const std::string& filepath) {
-    auto it = m_engines.find(filepath);
-    if (it == m_engines.end()) return false;
-    it->second->Shutdown();
-    m_engines.erase(it);
+    std::shared_ptr<ScriptEngine> engine;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_engines.find(filepath);
+        if (it == m_engines.end()) return false;
+        engine = std::move(it->second);
+        m_engines.erase(it);
+        m_hasEngines = !m_engines.empty();
+    }
+    // After unlocking: Shutdown waits for any callback still running in it.
+    engine->Shutdown();
     return true;
 }
 
 void ScriptManager::StopAll() {
-    for (auto& [fp, engine] : m_engines)
+    std::unordered_map<std::string, std::shared_ptr<ScriptEngine>> engines;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        engines.swap(m_engines);
+        m_hasEngines = false;
+    }
+    for (auto& [fp, engine] : engines)
         engine->Shutdown();
-    m_engines.clear();
 }
 
 std::vector<std::string> ScriptManager::GetRunningScripts() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<std::string> result;
     result.reserve(m_engines.size());
     for (const auto& [fp, _] : m_engines)
@@ -81,6 +106,7 @@ std::vector<std::string> ScriptManager::GetRunningScripts() const {
 }
 
 bool ScriptManager::IsScriptRunning(const std::string& filepath) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_engines.count(filepath) > 0;
 }
 
@@ -88,12 +114,15 @@ void ScriptManager::SetOutputCallback(std::function<void(const std::string&)> ca
     m_outputCallback = std::move(callback);
     // Update all already-running engines.
     std::function<void(const std::string&)> cb = m_outputCallback;
+    std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [fp, engine] : m_engines) {
         engine->SetOutputCallback(cb);
     }
 }
 
 void ScriptManager::OnFrameUpdate(uint32_t pc) {
+    if (!m_hasEngines) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [fp, engine] : m_engines) {
         engine->FireFrameCallbacks();
         if (pc != 0)
@@ -102,14 +131,16 @@ void ScriptManager::OnFrameUpdate(uint32_t pc) {
 }
 
 void ScriptManager::OnPCUpdate(uint32_t pc) {
+    if (!m_hasEngines) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [fp, engine] : m_engines) {
         engine->FireBreakpointCallback(pc);
     }
 }
 
 void ScriptManager::OnEmulationStop() {
-    for (auto& [fp, engine] : m_engines) {
-        if (m_outputCallback) {
+    if (m_outputCallback) {
+        for (const std::string& fp : GetRunningScripts()) {
             std::string name = std::filesystem::path(fp).filename().string();
             m_outputCallback("[stopped] " + name);
         }
@@ -118,12 +149,21 @@ void ScriptManager::OnEmulationStop() {
 }
 
 void ScriptManager::SubmitInput(const std::string& text) {
-    for (auto& [fp, engine] : m_engines)
+    // Delivered without m_mutex: an on_input handler can wait in emu.input()
+    // for the next line typed, and holding the lock would freeze emulation.
+    std::vector<std::shared_ptr<ScriptEngine>> engines;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& [fp, engine] : m_engines)
+            engines.push_back(engine);
+    }
+    for (auto& engine : engines)
         engine->FireInputCallback(text);
 }
 
 void ScriptManager::SetInputPromptCallback(std::function<std::string(const std::string&)> callback) {
     m_inputPromptCallback = std::move(callback);
+    std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& [fp, engine] : m_engines)
         engine->SetInputPromptCallback(m_inputPromptCallback);
 }

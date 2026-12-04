@@ -78,6 +78,7 @@ bool ScriptEngine::Initialize()
     }
 
     JS_SetContextOpaque(m_ctx, this);
+    JS_SetInterruptHandler(m_rt, &ScriptEngine::InterruptHandler, this);
 
     // Register quickjs-libc std/os modules and their module loader.
     js_std_init_handlers(m_rt);
@@ -165,9 +166,9 @@ void ScriptEngine::RegisterJSInputCallback(JSValue fn)
 
 void ScriptEngine::FireInputCallback(const std::string& text)
 {
-    if (m_inputCallbackRefs.empty()) return;
-
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx || m_inputCallbackRefs.empty()) return;
     JS_UpdateStackTop(m_rt);
 
     JSValue arg = JS_NewStringLen(m_ctx, text.c_str(), text.size());
@@ -179,34 +180,70 @@ void ScriptEngine::FireInputCallback(const std::string& text)
     JS_FreeValue(m_ctx, arg);
 }
 
+int ScriptEngine::InterruptHandler(JSRuntime*, void* opaque)
+{
+    // QuickJS polls this every few thousand operations while JS runs.
+    ScriptEngine* engine = static_cast<ScriptEngine*>(opaque);
+    if (!engine->m_callbackDeadlineSet ||
+        std::chrono::steady_clock::now() < engine->m_callbackDeadline)
+        return 0;
+    engine->m_callbackTimedOut = true;
+    return 1; // throws an uncatchable "interrupted" error in the script
+}
+
+// Needs m_jsMutex.
+bool ScriptEngine::CallWithTimeLimit(JSValue fn, int argc, JSValue* argv, const char* name)
+{
+    m_callbackTimedOut = false;
+    m_callbackDeadline = std::chrono::steady_clock::now() + kCallbackTimeLimit;
+    m_callbackDeadlineSet = true;
+    JSValue ret = JS_Call(m_ctx, fn, JS_UNDEFINED, argc, argv);
+    m_callbackDeadlineSet = false;
+
+    if (m_callbackTimedOut) {
+        JS_FreeValue(m_ctx, JS_GetException(m_ctx));
+        JS_FreeValue(m_ctx, ret);
+        m_emuCallbacksDisabled = true;
+        EmitOutput(std::string("[stopped] ") + name + " ran longer than " +
+                   std::to_string(kCallbackTimeLimit.count()) +
+                   " ms; its on_frame and breakpoint callbacks are off until you stop and load the script again");
+        return false;
+    }
+
+    if (JS_IsException(ret)) ReportException(name);
+    JS_FreeValue(m_ctx, ret);
+    return true;
+}
+
 void ScriptEngine::FireFrameCallbacks()
 {
-    if (m_frameCallbackRefs.empty()) return;
+    if (m_emuCallbacksDisabled) return;
 
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx || m_frameCallbackRefs.empty()) return;
     // Re-anchor stack limit to the calling (emulation) thread's stack.
     JS_UpdateStackTop(m_rt);
 
     for (JSValue fn : m_frameCallbackRefs) {
-        JSValue ret = JS_Call(m_ctx, fn, JS_UNDEFINED, 0, nullptr);
-        if (JS_IsException(ret)) ReportException("on_frame");
-        JS_FreeValue(m_ctx, ret);
+        if (!CallWithTimeLimit(fn, 0, nullptr, "on_frame")) break;
     }
 }
 
 void ScriptEngine::FireBreakpointCallback(uint32_t pc)
 {
-    auto it = m_bpCallbackRefs.find(pc);
-    if (it == m_bpCallbackRefs.end()) return;
+    if (m_emuCallbacksDisabled) return;
 
     std::lock_guard<std::mutex> lock(m_jsMutex);
+    // Checked under the lock: Shutdown can run on another thread.
+    if (!m_ctx) return;
+    auto it = m_bpCallbackRefs.find(pc);
+    if (it == m_bpCallbackRefs.end()) return;
     JS_UpdateStackTop(m_rt);
 
     JSValue pcVal = JS_NewUint32(m_ctx, pc);
     for (JSValue fn : it->second) {
-        JSValue ret = JS_Call(m_ctx, fn, JS_UNDEFINED, 1, &pcVal);
-        if (JS_IsException(ret)) ReportException("on_breakpoint");
-        JS_FreeValue(m_ctx, ret);
+        if (!CallWithTimeLimit(fn, 1, &pcVal, "on_breakpoint")) break;
     }
     JS_FreeValue(m_ctx, pcVal);
 }

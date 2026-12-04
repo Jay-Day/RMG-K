@@ -10,7 +10,9 @@
 #ifndef RMGK_SCRIPT_MANAGER_HPP
 #define RMGK_SCRIPT_MANAGER_HPP
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -68,8 +70,14 @@ private:
     ScriptManager(const ScriptManager&) = delete;
     ScriptManager& operator=(const ScriptManager&) = delete;
 
+    // Guards m_engines. The emulation thread holds it while it runs the
+    // scripts' frame and breakpoint callbacks.
+    mutable std::mutex m_mutex;
     // filepath → engine
-    std::unordered_map<std::string, std::unique_ptr<ScriptEngine>> m_engines;
+    std::unordered_map<std::string, std::shared_ptr<ScriptEngine>> m_engines;
+    // Whether m_engines has any script, readable without m_mutex, so the
+    // per-frame and per-instruction calls skip the lock when none are loaded.
+    std::atomic<bool> m_hasEngines{false};
     std::function<void(const std::string&)>         m_outputCallback;
     std::function<std::string(const std::string&)>  m_inputPromptCallback;
 };

@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "MemoryModule.hpp"
+#include "../RMG-Core/Emulation.hpp"
 #include "../RMG-Core/Library.hpp"
 #include "../RMG-Core/m64p/Handle.hpp"
 #include "../RMG-Core/m64p/api/m64p_types.h"
@@ -114,6 +115,18 @@ static uint8_t* RequireRDRAM(JSContext* ctx)
     return rdram;
 }
 
+// Returns false and throws a JS exception while netplay is active: a write lands
+// only on this player's machine, so it would desync the match.
+static bool RequireWritesAllowed(JSContext* ctx)
+{
+    if (CoreIsSynchronizedNetplayActive())
+    {
+        JS_ThrowTypeError(ctx, "memory writes are disabled during netplay");
+        return false;
+    }
+    return true;
+}
+
 // Reads the first argument as a uint32_t address.
 static bool GetAddress(JSContext* ctx, JSValue arg, uint32_t* out)
 {
@@ -187,6 +200,7 @@ static JSValue Mem_ReadFloat(JSContext* ctx, JSValue, int argc, JSValue* argv)
 static JSValue Mem_Write8(JSContext* ctx, JSValue, int argc, JSValue* argv)
 {
     if (argc < 2) return JS_ThrowTypeError(ctx, "write8(addr, val)");
+    if (!RequireWritesAllowed(ctx)) return JS_EXCEPTION;
     uint32_t off; if (!GetAddress(ctx, argv[0], &off)) return JS_EXCEPTION;
     uint32_t v; if (JS_ToUint32(ctx, &v, argv[1]) != 0) return JS_EXCEPTION;
     uint8_t* rdram = RequireRDRAM(ctx); if (!rdram) return JS_EXCEPTION;
@@ -197,6 +211,7 @@ static JSValue Mem_Write8(JSContext* ctx, JSValue, int argc, JSValue* argv)
 static JSValue Mem_Write16(JSContext* ctx, JSValue, int argc, JSValue* argv)
 {
     if (argc < 2) return JS_ThrowTypeError(ctx, "write16(addr, val)");
+    if (!RequireWritesAllowed(ctx)) return JS_EXCEPTION;
     uint32_t off; if (!GetAddress(ctx, argv[0], &off)) return JS_EXCEPTION;
     uint32_t v; if (JS_ToUint32(ctx, &v, argv[1]) != 0) return JS_EXCEPTION;
     uint8_t* rdram = RequireRDRAM(ctx); if (!rdram) return JS_EXCEPTION;
@@ -207,6 +222,7 @@ static JSValue Mem_Write16(JSContext* ctx, JSValue, int argc, JSValue* argv)
 static JSValue Mem_Write32(JSContext* ctx, JSValue, int argc, JSValue* argv)
 {
     if (argc < 2) return JS_ThrowTypeError(ctx, "write32(addr, val)");
+    if (!RequireWritesAllowed(ctx)) return JS_EXCEPTION;
     uint32_t off; if (!GetAddress(ctx, argv[0], &off)) return JS_EXCEPTION;
     uint32_t v; if (JS_ToUint32(ctx, &v, argv[1]) != 0) return JS_EXCEPTION;
     uint8_t* rdram = RequireRDRAM(ctx); if (!rdram) return JS_EXCEPTION;
@@ -217,6 +233,7 @@ static JSValue Mem_Write32(JSContext* ctx, JSValue, int argc, JSValue* argv)
 static JSValue Mem_WriteFloat(JSContext* ctx, JSValue, int argc, JSValue* argv)
 {
     if (argc < 2) return JS_ThrowTypeError(ctx, "writeFloat(addr, val)");
+    if (!RequireWritesAllowed(ctx)) return JS_EXCEPTION;
     uint32_t off; if (!GetAddress(ctx, argv[0], &off)) return JS_EXCEPTION;
     double d; if (JS_ToFloat64(ctx, &d, argv[1]) != 0) return JS_EXCEPTION;
     uint8_t* rdram = RequireRDRAM(ctx); if (!rdram) return JS_EXCEPTION;
