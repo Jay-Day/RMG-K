@@ -325,8 +325,9 @@ static void pb_recordExchange(int control, int valid, int64_t start, int64_t end
     atomic_store(&g_exchange_steady[control], s->count >= 32 && gaps >= 16 && s->late_count * 5 <= s->count);
 }
 
-/* ROM close, with the worker stopped: how steady the cached exchanges were.
- * A tester on a slow USB port can send this line. */
+/* ROM close, with the worker stopped: how steady the cached exchanges were and
+ * how the wait before the first poll did. A tester on a slow USB port can send
+ * these lines. */
 static void pb_logExchangeTiming(void)
 {
     for (int i = 0; i < MAX_CHANNELS; ++i) {
@@ -347,6 +348,17 @@ static void pb_logExchangeTiming(void)
             pb_histQuantile(s->hist_answer, PB_HIST_BUCKETS, s->exchanges, 0.50, 100),
             pb_histQuantile(s->hist_answer, PB_HIST_BUCKETS, s->exchanges, 0.95, 100),
             pb_histQuantile(s->hist_polls, PB_HIST_POLLS, s->exchanges, 0.50, 2) / 2, polls_max);
+    }
+    /* Every status/read exchange, direct or cached: how often the wait before
+     * the first poll was used, and how often that poll still found no answer. */
+    for (int i = 0; i < g_n_adapters; ++i) {
+        unsigned int requests, waited, empty;
+        int wait_us;
+        if (!g_adapters[i].handle) continue;
+        gcn64_answerWaitStats(g_adapters[i].handle, &requests, &waited, &empty, &wait_us, 1);
+        if (!requests) continue;
+        DebugMessage(PB_MSG_INFO, "Raphnet adapter %d answer wait: exchanges=%u waited=%u first_get_empty=%u (%.1f%%) wait_us=%d",
+            i + 1, requests, waited, empty, 100.0 * empty / requests, wait_us);
     }
 }
 
