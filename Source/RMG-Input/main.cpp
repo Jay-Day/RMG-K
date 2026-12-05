@@ -16,6 +16,7 @@
 #include "Thread/SDLThread.hpp"
 #include "common.hpp"
 #include "DeviceIdentity.hpp"
+#include "UsbStickRange.hpp"
 #include "main.hpp"
 
 #define M64P_PLUGIN_PROTOTYPES 1
@@ -90,7 +91,7 @@ struct InputProfile
     std::string SettingsSection;
     bool PluggedIn    = false;
     double DeadzoneValue = 0.0;
-    double StickAxisMax = GetUsbStickAxisMax(66); // Default matches N-Rage.
+    int StickAxisMax = USB_STICK_REAL_N64_RANGE;
 
     N64ControllerPak ControllerPak = N64ControllerPak::None;
 
@@ -419,7 +420,7 @@ static void load_settings(void)
         profile->DeviceType = static_cast<InputDeviceType>(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
         profile->GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
         profile->GameboySave = CoreSettingsGetStringValue(SettingsID::Input_GameboySave, section);
-        profile->StickAxisMax = GetUsbStickAxisMax(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
+        profile->StickAxisMax = LoadUsbStickRange(section);
 
 #define LOAD_INPUT_MAPPING(mapping, setting) \
         load_inputmapping_settings(&profile->mapping, section, SettingsID::setting##_Name, SettingsID::setting##_InputType, SettingsID::setting##_Data, SettingsID::setting##_ExtraData)
@@ -1055,27 +1056,6 @@ static double get_axis_state(InputProfile* profile, const InputMapping* inputMap
     }
 }
 
-// Scale a single axis from normalized input to N64 output
-// Similar to USBtoN64v2 approach - independent per-axis handling
-static int scale_axis(const double input, const double deadzone, const double n64Max)
-{
-    const double inputAbs = std::abs(input);
-
-    if (inputAbs <= deadzone)
-    {
-        return 0;
-    }
-
-    // Scale: (input - deadzone) / (1 - deadzone) gives 0-1 range after deadzone
-    // Then multiply by N64 max
-    const double deadzoneRelation = 1.0 / (1.0 - deadzone);
-    const double scaled = (inputAbs - deadzone) * deadzoneRelation * n64Max;
-
-    // Clamp to max and apply sign
-    const int result = static_cast<int>(std::min(scaled, n64Max));
-    return (input >= 0) ? result : -result;
-}
-
 static unsigned char data_crc(unsigned char *data, int length)
 {
     unsigned char remainder = data[0];
@@ -1528,10 +1508,10 @@ static void read_keys(int Control, BUTTONS* Keys, bool fireHotkeys)
     // Scale each axis independently (like USBtoN64v2)
     // Range determines the maximum output: 100% = 127 (linear scale)
     const double deadzone = profile->DeadzoneValue;
-    const double n64Max = profile->StickAxisMax;
+    const int n64Max = profile->StickAxisMax;
 
-    Keys->X_AXIS = scale_axis(inputX, deadzone, n64Max);
-    Keys->Y_AXIS = scale_axis(inputY, deadzone, n64Max);
+    Keys->X_AXIS = ScaleUsbStickAxis(inputX, deadzone, n64Max);
+    Keys->Y_AXIS = ScaleUsbStickAxis(inputY, deadzone, n64Max);
 
     // NOTE: Kaillera netplay synchronization moved to PIF RAM level
     // (See kaillera_update_input() in mupen64plus-core/src/main/kaillera.c)

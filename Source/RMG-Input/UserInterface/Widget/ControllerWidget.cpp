@@ -9,6 +9,7 @@
  */
 #include "ControllerWidget.hpp"
 #include "DeviceIdentity.hpp"
+#include "UsbStickRange.hpp"
 #include "UserInterface/OptionsDialog.hpp"
 
 #include "UserInterface/Layout/AlignCenterLayout.hpp"
@@ -477,7 +478,7 @@ bool ControllerWidget::hasAnySettingChanged(QString sectionQString)
     // retrieve data from settings
     bool settingsIsPluggedIn        = CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
     int settingsDeadZone            = CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section);
-    int settingsAnalogRange         = CoreSettingsGetIntValue(SettingsID::Input_Range, section);
+    int settingsAnalogRange         = LoadUsbStickRange(section);
     bool settingsRealN64Range       = CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
     int settingsPak                 = CoreSettingsGetIntValue(SettingsID::Input_Pak, section);
     std::string settingsGameboyRom  = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
@@ -781,11 +782,10 @@ void ControllerWidget::on_deadZoneSlider_valueChanged(int value)
 
 void ControllerWidget::on_analogStickRangeSlider_valueChanged(int value)
 {
-    const int actualRange = static_cast<int>(GetUsbStickAxisMax(value));
     QString title = tr("Analog Stick Range: ");
-    title += QString::number(actualRange);
-    title += " (";
     title += QString::number(value);
+    title += " (";
+    title += QString::number(GetUsbStickRangePercent(value));
     title += "%)";
 
     this->analogStickRangeGroupBox->setTitle(title);
@@ -798,7 +798,7 @@ void ControllerWidget::on_realN64RangeCheckBox_toggled(bool checked)
     this->analogStickRangeSlider->setEnabled(!checked);
     if (checked)
     {
-        this->analogStickRangeSlider->setValue(66);
+        this->analogStickRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
     }
 }
 
@@ -1719,18 +1719,10 @@ void ControllerWidget::updateAxisReadout()
 
     // Apply deadzone and range (same formula as main.cpp)
     double deadzone = static_cast<double>(this->deadZoneSlider->value()) / 100.0;
-    const double n64Max = GetUsbStickAxisMax(this->analogStickRangeSlider->value());
+    const int n64Max = this->analogStickRangeSlider->value();
 
-    auto scaleAxis = [](double input, double dz, double max) -> int {
-        double absInput = std::abs(input);
-        if (absInput <= dz) return 0;
-        double scaled = (absInput - dz) / (1.0 - dz) * max;
-        int result = static_cast<int>(std::min(scaled, max));
-        return (input >= 0) ? result : -result;
-    };
-
-    int xVal = scaleAxis(inputX, deadzone, n64Max);
-    int yVal = scaleAxis(inputY, deadzone, n64Max);
+    int xVal = ScaleUsbStickAxis(inputX, deadzone, n64Max);
+    int yVal = ScaleUsbStickAxis(inputY, deadzone, n64Max);
 
     this->axisReadoutXValue->setText(QString::number(xVal));
     this->axisReadoutYValue->setText(QString::number(yVal));
@@ -1929,7 +1921,7 @@ void ControllerWidget::LoadSettings(QString sectionQString, bool loadUserProfile
     bool realN64Range = CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
     this->realN64RangeCheckBox->setChecked(realN64Range);
     this->analogStickRangeSlider->setEnabled(!realN64Range);
-    this->analogStickRangeSlider->setValue(CoreSettingsGetIntValue(SettingsID::Input_Range, section));
+    this->analogStickRangeSlider->setValue(LoadUsbStickRange(section));
     this->on_analogStickRangeSlider_valueChanged(this->analogStickRangeSlider->value());
     this->deadZoneSlider->setValue(CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section));
     this->optionsDialogSettings.ControllerPak = CoreSettingsGetIntValue(SettingsID::Input_Pak, section);
@@ -2007,7 +1999,7 @@ void ControllerWidget::SaveDefaultSettings()
     CoreSettingsSetValue(SettingsID::Input_DeviceSerial, section, std::string(""));
     CoreSettingsSetValue(SettingsID::Input_DeviceGUID, section, std::string(""));
     CoreSettingsSetValue(SettingsID::Input_Deadzone, section, CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
-    CoreSettingsSetValue(SettingsID::Input_Range, section, 66);
+    CoreSettingsSetValue(SettingsID::Input_AxisRange, section, USB_STICK_REAL_N64_RANGE);
     CoreSettingsSetValue(SettingsID::Input_RealN64Range, section, true);
     CoreSettingsSetValue(SettingsID::Input_Pak, section, 0);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForButtons, section, true);
@@ -2129,7 +2121,7 @@ void ControllerWidget::SaveSettings(QString section)
     CoreSettingsSetValue(SettingsID::Input_DevicePath, sectionStr, device.path);
     CoreSettingsSetValue(SettingsID::Input_DeviceSerial, sectionStr, device.serial);
     CoreSettingsSetValue(SettingsID::Input_Deadzone, sectionStr, this->deadZoneSlider->value());
-    CoreSettingsSetValue(SettingsID::Input_Range, sectionStr, this->analogStickRangeSlider->value());
+    CoreSettingsSetValue(SettingsID::Input_AxisRange, sectionStr, this->analogStickRangeSlider->value());
     CoreSettingsSetValue(SettingsID::Input_RealN64Range, sectionStr, this->realN64RangeCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Input_Pak, sectionStr, this->optionsDialogSettings.ControllerPak);
     CoreSettingsSetValue(SettingsID::Input_GameboyRom, sectionStr, this->optionsDialogSettings.GameboyRom);

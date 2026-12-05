@@ -891,6 +891,9 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::Input_Range:
         setting = {"", "Range"};
         break;
+    case SettingsID::Input_AxisRange:
+        setting = {"", "AxisRange"};
+        break;
     case SettingsID::Input_RealN64Range:
         setting = {"", "RealN64Range"};
         break;

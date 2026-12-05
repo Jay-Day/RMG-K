@@ -592,7 +592,7 @@
        <item>
         <widget class="QGroupBox" name="analogStickRangeGroupBox">
          <property name="title">
-          <string>Analog Stick Range: 66%</string>
+          <string>Analog Stick Range: 83 (65%)</string>
          </property>
          <layout class="QVBoxLayout" name="verticalLayout_15">
           <item>
@@ -607,10 +607,10 @@
              <number>0</number>
             </property>
             <property name="maximum">
-             <number>100</number>
+             <number>127</number>
             </property>
             <property name="value">
-             <number>66</number>
+             <number>83</number>
             </property>
             <property name="orientation">
              <enum>Qt::Orientation::Horizontal</enum>
