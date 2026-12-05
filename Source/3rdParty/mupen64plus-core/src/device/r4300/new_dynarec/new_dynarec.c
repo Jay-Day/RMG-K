@@ -1934,6 +1934,14 @@ static void TLBWI_new(int pcaddr, int count)
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr;
 
+  /* Entries 32-63 don't exist and the interpreter ignores the write (see
+     TLBWrite), so there is nothing to unmap or map. */
+  if ((state->cp0_regs[CP0_INDEX_REG]&0x3F) >= 32) {
+    cached_interp_TLBWI();
+    UPDATE_COUNT_OUT
+    return;
+  }
+
   /* Remove old entries */
   unsigned int old_start_even=r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_even;
   unsigned int old_end_even=r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_even;
@@ -2012,7 +2020,18 @@ static void TLBWR_new(int pcaddr, int count)
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr;
   cp0_update_count(r4300);
-  state->cp0_regs[CP0_RANDOM_REG] = (state->cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - state->cp0_regs[CP0_WIRED_REG])) + state->cp0_regs[CP0_WIRED_REG];
+  if (state->cp0_regs[CP0_WIRED_REG] >= 32) {
+    state->cp0_regs[CP0_RANDOM_REG] = state->cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % 64;
+  } else {
+    state->cp0_regs[CP0_RANDOM_REG] = (state->cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - state->cp0_regs[CP0_WIRED_REG])) + state->cp0_regs[CP0_WIRED_REG];
+  }
+  /* Entries 32-63 don't exist and the interpreter ignores the write (see
+     TLBWrite), so there is nothing to unmap or map. */
+  if ((state->cp0_regs[CP0_RANDOM_REG]&0x3F) >= 32) {
+    cached_interp_TLBWR();
+    UPDATE_COUNT_OUT
+    return;
+  }
   /* Remove old entries */
   unsigned int old_start_even=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].start_even;
   unsigned int old_end_even=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].end_even;

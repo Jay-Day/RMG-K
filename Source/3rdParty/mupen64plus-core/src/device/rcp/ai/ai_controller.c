@@ -308,10 +308,17 @@ void ai_end_of_dma_event(void* opaque)
 
     if (ai->last_read != 0)
     {
-        unsigned int diff = ai->fifo[0].length - ai->last_read;
-        unsigned char *p = (unsigned char*)&ai->ri->rdram->dram[ai->fifo[0].address/4];
-        if (main_frame_audio_enabled())
+        /* Same bounds as the AI_LEN_REG read path: the address, length and
+         * last_read can come from a savestate received over the network, so
+         * only push samples that lie inside RDRAM. */
+        const size_t dram_size = ai->ri->rdram->dram_size;
+        const uint32_t start = ai->fifo[0].address & ~UINT32_C(3);
+        const uint32_t length = ai->fifo[0].length;
+        if (ai->last_read <= length && start <= dram_size && length <= dram_size - start
+            && main_frame_audio_enabled())
         {
+            unsigned int diff = length - ai->last_read;
+            unsigned char *p = (unsigned char*)&ai->ri->rdram->dram[start/4];
             uint64_t begin = l_AiRollbackStatsEnabled ? ai_rollback_now_us() : 0;
             ai->iaout->push_samples(ai->aout, p + diff, ai->last_read);
             if (l_AiRollbackStatsEnabled)

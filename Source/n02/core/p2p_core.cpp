@@ -497,6 +497,9 @@ void p2p_send_chat(char * xxx){
 	if (xxx == NULL)
 		xxx = (char*)"";
 
+	if (p2p_chat_cache.length >= P2P_CHAT_BUFFER_LEN)
+		return;
+
 	p2p_chatstruct * ps = &p2p_chat_cache.items[p2p_chat_cache.length];
 	ps->crframeno = P2PCORE.frameno + P2PCORE.throughput + 2;
 	
@@ -535,6 +538,11 @@ inline void p2p_handle_chat_instruction(p2p_instruction * ki){
 		p2p_chat_callback(P2PCORE.PEERNAME, msg);
 		return;
 	}
+
+	// the peer controls how many CHAT instructions arrive and when the cache
+	// drains (via crframeno), so drop messages once the fixed cache is full.
+	if (p2p_chat_cache.length >= P2P_CHAT_BUFFER_LEN)
+		return;
 
 	p2p_chatstruct * pc = &p2p_chat_cache.items[p2p_chat_cache.length];
 	pc->crframeno = crframeno;
@@ -1072,7 +1080,7 @@ void p2p_step(){
 		if (P2PCORE.connection && P2PCORE.connection->has_ssrv()){
 			char xxx[2000];
 			sockaddr_in saddr;
-			p2p_ssrv_packet_recv_callback(xxx, P2PCORE.connection->receive_ssrv(xxx, &saddr), &saddr);
+			p2p_ssrv_packet_recv_callback(xxx, P2PCORE.connection->receive_ssrv(xxx, (int)sizeof(xxx), &saddr), &saddr);
 		}
 		if (p2p_chat_cache.length > 0){
 			do {

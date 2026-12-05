@@ -591,6 +591,17 @@ bool combine_cheat_code_and_option(const CoreCheatCode& code, const CoreCheatOpt
     }
 
     codeValueString   = std::format("{:04X}", code.Value);
+
+    // cheats can come from the netplay host, so validate the option fields
+    // before they reach std::format / std::string::replace (which throw on a
+    // negative width or an out-of-range index)
+    if (option.Size <= 0 || option.Size > 8 ||
+        code.OptionIndex < 0 ||
+        (size_t)code.OptionIndex + (size_t)code.OptionSize > codeValueString.size())
+    {
+        return false;
+    }
+
     optionValueString = std::format("{:0{}X}", option.Value, option.Size);
 
     // insert option

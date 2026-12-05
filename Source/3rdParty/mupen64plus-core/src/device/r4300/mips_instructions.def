@@ -1090,7 +1090,13 @@ DECLARE_INSTRUCTION(TLBR)
     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
 
     int index;
-    index = cp0_regs[CP0_INDEX_REG] & UINT32_C(0x1F);
+    index = cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
+    /* entries 32-63 don't exist: the read is ignored, as ares does */
+    if (index >= 32)
+    {
+        ADD_TO_PC(1);
+        return;
+    }
     cp0_regs[CP0_PAGEMASK_REG] = r4300->cp0.tlb.entries[index].mask << 13;
     cp0_regs[CP0_ENTRYHI_REG] = ((r4300->cp0.tlb.entries[index].vpn2 << 13) | r4300->cp0.tlb.entries[index].asid);
     cp0_regs[CP0_ENTRYLO0_REG] = (r4300->cp0.tlb.entries[index].pfn_even << 6) | (r4300->cp0.tlb.entries[index].c_even << 3)
@@ -1106,6 +1112,12 @@ static void TLBWrite(struct r4300_core* r4300, unsigned int idx)
 {
     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
     uint32_t pc_addr = *r4300_pc(r4300);
+
+    /* Index and Random are 6 bits wide but there are only 32 entries. A write
+     * to entries 32-63 is ignored, as ares does: without this, guest code (or
+     * a savestate) could write past tlb.entries into host memory. */
+    if (idx >= 32)
+        return;
 
     if (pc_addr >= r4300->cp0.tlb.entries[idx].start_even && pc_addr < r4300->cp0.tlb.entries[idx].end_even && r4300->cp0.tlb.entries[idx].v_even)
         return;
@@ -1220,8 +1232,12 @@ DECLARE_INSTRUCTION(TLBWR)
     DECLARE_R4300
     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
     cp0_update_count(r4300);
-    cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
-        + cp0_regs[CP0_WIRED_REG];
+    if (cp0_regs[CP0_WIRED_REG] >= 32) {
+        cp0_regs[CP0_RANDOM_REG] = cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % 64;
+    } else {
+        cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
+            + cp0_regs[CP0_WIRED_REG];
+    }
     TLBWrite(r4300, cp0_regs[CP0_RANDOM_REG]);
     ADD_TO_PC(1);
 }
@@ -1247,8 +1263,12 @@ DECLARE_INSTRUCTION(MFC0)
     {
     case CP0_RANDOM_REG:
         cp0_update_count(r4300);
-        cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
-            + cp0_regs[CP0_WIRED_REG];
+        if (cp0_regs[CP0_WIRED_REG] >= 32) {
+            cp0_regs[CP0_RANDOM_REG] = cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % 64;
+        } else {
+            cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
+                + cp0_regs[CP0_WIRED_REG];
+        }
         rrt = SE32(cp0_regs[rfs]);
         break;
     case CP0_COUNT_REG:
@@ -1282,8 +1302,12 @@ DECLARE_INSTRUCTION(DMFC0)
     {
     case CP0_RANDOM_REG:
         cp0_update_count(r4300);
-        cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
-            + cp0_regs[CP0_WIRED_REG];
+        if (cp0_regs[CP0_WIRED_REG] >= 32) {
+            cp0_regs[CP0_RANDOM_REG] = cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % 64;
+        } else {
+            cp0_regs[CP0_RANDOM_REG] = (cp0_regs[CP0_COUNT_REG]/r4300->cp0.count_per_op % (32 - cp0_regs[CP0_WIRED_REG]))
+                + cp0_regs[CP0_WIRED_REG];
+        }
         rrt = cp0_regs[rfs];
         break;
     case CP0_COUNT_REG:

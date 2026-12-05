@@ -229,9 +229,13 @@ public:
 			if (p_buffer_len < 0)
 				p_buffer_len = 0;
 			
-	        ensure_sized((unsigned int)p_buffer_len);
+			// +1 for a terminator that is not part of buffer_pos: chat/MOTD
+			// handlers pass buffer straight to string APIs, and the server's
+			// payload is not guaranteed to be NUL-terminated.
+	        ensure_sized((unsigned int)p_buffer_len + 1);
 	        if (p_buffer_len > 0)
 	            memcpy(buffer, p_buffer, p_buffer_len);
+			buffer[p_buffer_len] = 0;
 			buffer_pos = p_buffer_len;
 	    }
 	};
