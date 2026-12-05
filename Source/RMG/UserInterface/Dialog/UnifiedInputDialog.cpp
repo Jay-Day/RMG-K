@@ -12,6 +12,7 @@
 #include <RMG-Input-GCA/GCInput.hpp>
 #include <RMG-Input-GCA/PlayerSettings.hpp>
 #include <RMG-Input/DeviceIdentity.hpp>
+#include <RMG-Input/UsbStickRange.hpp>
 #include <3rdParty/mupen64plus-input-raphnetraw/src/polling_mode.h>
 
 #include <SDL3/SDL.h>
@@ -41,6 +42,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
+#include <QStyleOptionSlider>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -851,6 +853,28 @@ QPushButton* add_mapping_row(QGridLayout* layout, ControllerPage* page, int row,
     return button;
 }
 
+class UsbRangeSlider : public QSlider
+{
+  public:
+    using QSlider::QSlider;
+
+  protected:
+    void initStyleOption(QStyleOptionSlider* option) const override
+    {
+        QSlider::initStyleOption(option);
+        // Give the style ten equal tick intervals even though 127 isn't divisible by ten.
+        // Scaling the handle position with the endpoints preserves each selectable axis unit.
+        constexpr int divisions = 10;
+        option->tickInterval = option->maximum - option->minimum;
+        option->minimum *= divisions;
+        option->maximum *= divisions;
+        option->sliderPosition *= divisions;
+        option->sliderValue *= divisions;
+        option->singleStep *= divisions;
+        option->pageStep *= divisions;
+    }
+};
+
 QWidget* create_slider_value_row(QWidget* parent, QSlider* slider, QLabel* valueLabel)
 {
     auto* row = new QWidget(parent);
@@ -1314,28 +1338,41 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
 
     page->usbStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
     page->usbStickGroupBox->setMaximumWidth(560);
-    auto* usbStickLayout = new QFormLayout(page->usbStickGroupBox);
+    auto* usbStickLayout = new QGridLayout(page->usbStickGroupBox);
     usbStickLayout->setContentsMargins(6, 6, 6, 6);
+    usbStickLayout->setHorizontalSpacing(8);
     usbStickLayout->setVerticalSpacing(4);
+    usbStickLayout->setColumnStretch(1, 1);
     page->usbDeadzoneSlider = new QSlider(Qt::Horizontal, page->usbStickGroupBox);
     page->usbDeadzoneSlider->setObjectName(QStringLiteral("deadzone%1").arg(playerIndex));
     page->usbDeadzoneSlider->setRange(0, 100);
     page->usbDeadzoneSlider->setTickInterval(10);
     page->usbDeadzoneSlider->setTickPosition(QSlider::TicksBelow);
-    page->usbRangeSlider = new QSlider(Qt::Horizontal, page->usbStickGroupBox);
+    page->usbRangeSlider = new UsbRangeSlider(Qt::Horizontal, page->usbStickGroupBox);
     page->usbRangeSlider->setObjectName(QStringLiteral("range%1").arg(playerIndex));
     page->usbRangeSlider->setRange(0, USB_STICK_RANGE_MAX);
-    page->usbRangeSlider->setTickInterval(10);
     page->usbRangeSlider->setTickPosition(QSlider::TicksBelow);
     page->realN64RangeCheckBox = new QCheckBox(tr("Use real N64 stick range"), page->usbStickGroupBox);
     page->realN64RangeCheckBox->setObjectName(QStringLiteral("n64Range%1").arg(playerIndex));
     page->usbDeadzoneValueLabel = new QLabel(page->usbStickGroupBox);
     page->usbRangeValueLabel = new QLabel(page->usbStickGroupBox);
-    usbStickLayout->addRow(tr("Deadzone:"), create_slider_value_row(page->usbStickGroupBox,
-        page->usbDeadzoneSlider, page->usbDeadzoneValueLabel));
-    usbStickLayout->addRow(tr("Range:"), create_slider_value_row(page->usbStickGroupBox,
-        page->usbRangeSlider, page->usbRangeValueLabel));
-    usbStickLayout->addRow(QString(), page->realN64RangeCheckBox);
+    // Leave enough travel for every axis unit and reserve the full readout width on both rows.
+    const int handleWidth = page->usbRangeSlider->style()->pixelMetric(QStyle::PM_SliderLength, nullptr, page->usbRangeSlider);
+    usbStickLayout->setColumnMinimumWidth(1, USB_STICK_RANGE_MAX + handleWidth);
+    const auto maxReadout = tr("%1 %2").arg(QString::number(USB_STICK_RANGE_MAX), tr("(%1%)").arg(100));
+    usbStickLayout->setColumnMinimumWidth(2, page->usbRangeValueLabel->fontMetrics().horizontalAdvance(maxReadout) + 4);
+    for (auto* label : {page->usbDeadzoneValueLabel, page->usbRangeValueLabel})
+    {
+        label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    }
+    usbStickLayout->addWidget(new QLabel(tr("Deadzone:"), page->usbStickGroupBox), 0, 0);
+    usbStickLayout->addWidget(page->usbDeadzoneSlider, 0, 1);
+    usbStickLayout->addWidget(page->usbDeadzoneValueLabel, 0, 2);
+    usbStickLayout->addWidget(new QLabel(tr("Range:"), page->usbStickGroupBox), 1, 0);
+    usbStickLayout->addWidget(page->usbRangeSlider, 1, 1);
+    usbStickLayout->addWidget(page->usbRangeValueLabel, 1, 2);
+    usbStickLayout->addWidget(page->realN64RangeCheckBox, 2, 1, 1, 2);
     leftColumn->insertWidget(2, page->usbStickGroupBox, 0, Qt::AlignLeft);
 
     page->gamecubeStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
@@ -1435,7 +1472,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         ControllerPage* page = this->controllerPages[playerIndex];
         page->usbRangeSlider->setEnabled(!checked);
         if (this->settingsLoaded) page->usbDirty = true;
-        if (checked) page->usbRangeSlider->setValue(66);
+        if (checked) page->usbRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
         this->updateSliderLabels(playerIndex);
     });
     connect(page->gamecubeDeadzoneSlider, &QSlider::valueChanged, this, updateSliders);
@@ -1880,9 +1917,8 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
     if (page->usbDeadzoneValueLabel != nullptr && page->usbRangeValueLabel != nullptr)
     {
         page->usbDeadzoneValueLabel->setText(tr("%1%").arg(page->usbDeadzoneSlider->value()));
-        const int rangePercent = page->usbRangeSlider->value();
-        const QString range = QString::number(static_cast<int>(GetUsbStickAxisMax(rangePercent)));
-        QString percentage = tr("(%1%)").arg(rangePercent);
+        const int range = page->usbRangeSlider->value();
+        QString percentage = tr("(%1%)").arg(GetUsbStickRangePercent(range));
         QString format = tr("%1 %2");
         auto* rangeLabel = page->usbRangeValueLabel;
         const bool enabled = rangeLabel->isEnabled();
@@ -1895,7 +1931,7 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
                 .arg(muted.name(), percentage.toHtmlEscaped());
             format = format.toHtmlEscaped();
         }
-        rangeLabel->setText(format.arg(range, percentage));
+        rangeLabel->setText(format.arg(QString::number(range), percentage));
     }
 
     if (page->gamecubeDeadzoneValueLabel != nullptr &&
@@ -1937,7 +1973,7 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::readProfile(bool usb, const
         state.enabled = player == 0 || (exists && CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section));
         state.deadzone = exists ? CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section) :
             CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone);
-        state.range = exists ? CoreSettingsGetIntValue(SettingsID::Input_Range, section) : 66;
+        state.range = exists ? LoadUsbStickRange(section) : USB_STICK_REAL_N64_RANGE;
         state.n64Range = !exists || CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
         state.options.ControllerPak = exists ? CoreSettingsGetIntValue(SettingsID::Input_Pak, section) : int(N64ControllerPak::MemoryPak);
         state.options.GameboyRom = exists ? CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section) : "";
@@ -2034,7 +2070,7 @@ void UnifiedInputDialog::applyProfile(int player, bool usb, const ProfileState& 
         page->usbDevice = state.device;
         page->usbEnabled = player == 0 || state.enabled;
         page->usbDeadzoneSlider->setValue(state.deadzone);
-        page->usbRangeSlider->setValue(state.n64Range ? 66 : state.range);
+        page->usbRangeSlider->setValue(state.n64Range ? USB_STICK_REAL_N64_RANGE : state.range);
         page->realN64RangeCheckBox->setChecked(state.n64Range);
         page->usbRangeSlider->setEnabled(!state.n64Range);
         page->usbOptions = state.options;
@@ -2069,7 +2105,7 @@ void UnifiedInputDialog::writeProfile(bool usb, const std::string& section, cons
         CoreSettingsSetValue(SettingsID::Input_DeviceSerial, section, state.device.serial.toStdString());
         CoreSettingsSetValue(SettingsID::Input_DeviceGUID, section, state.device.guid.toStdString());
         CoreSettingsSetValue(SettingsID::Input_Deadzone, section, state.deadzone);
-        CoreSettingsSetValue(SettingsID::Input_Range, section, state.n64Range ? 66 : state.range);
+        CoreSettingsSetValue(SettingsID::Input_AxisRange, section, state.n64Range ? USB_STICK_REAL_N64_RANGE : state.range);
         CoreSettingsSetValue(SettingsID::Input_RealN64Range, section, state.n64Range);
         CoreSettingsSetValue(SettingsID::Input_Pak, section, state.options.ControllerPak);
         CoreSettingsSetValue(SettingsID::Input_GameboyRom, section, state.options.GameboyRom);
@@ -2453,7 +2489,7 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
         page->usbDirty = true;
         page->pluggedInCheckBox->setChecked(pageIndex == 0);
         page->usbDeadzoneSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
-        page->usbRangeSlider->setValue(66);
+        page->usbRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
         page->realN64RangeCheckBox->setChecked(true);
         for (BindingValue& binding : page->usbBindings)
         {
@@ -3604,9 +3640,9 @@ bool UnifiedInputDialog::pollUsbPreview(void)
     }
 
     const double deadzone = static_cast<double>(page->usbDeadzoneSlider->value()) / 100.0;
-    const double n64Max = GetUsbStickAxisMax(page->usbRangeSlider->value());
-    const int xValue = scale_axis(inputX, deadzone, n64Max);
-    const int yValue = scale_axis(inputY, deadzone, n64Max);
+    const int n64Max = page->usbRangeSlider->value();
+    const int xValue = ScaleUsbStickAxis(inputX, deadzone, n64Max);
+    const int yValue = ScaleUsbStickAxis(inputY, deadzone, n64Max);
 
     page->controllerImageWidget->SetXAxisState(n64Max > 0 ? static_cast<int>(-xValue * 100.0 / 127.0) : 0);
     page->controllerImageWidget->SetYAxisState(n64Max > 0 ? static_cast<int>(yValue * 100.0 / 127.0) : 0);
