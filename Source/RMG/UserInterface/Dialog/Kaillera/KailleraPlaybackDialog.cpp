@@ -29,6 +29,7 @@
 
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
+#include "UserInterface/Widget/RomBrowser/RomBrowserItems.hpp"
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -140,10 +141,12 @@ static QString buildPlaybackStyleSheet()
         }
         QTableWidget#KailleraSurface QHeaderView { background: transparent; border: none; }
         /* Under the card's heading: quiet column names on the card itself.
-           2px of the height on top: the display font's capitals sit high in their line. */
+           2px of the height on top: the display font's capitals sit high in their line.
+           A name runs to 4px short of its column's edge, where it's elided, as a
+           cell's text ends; Qt keeps the sort arrow's room off the sorted one. */
         QTableWidget#KailleraSurface QHeaderView::section {
             background-color: transparent; color: @muted; border: none; border-bottom: 1px solid @line;
-            padding: 2px 16px 0 8px;
+            padding: 2px 4px 0 8px;
         }
         QTableWidget#KailleraSurface QHeaderView::section:hover { color: @ink2; }
         QTableWidget#KailleraSurface QHeaderView::down-arrow {
@@ -613,6 +616,8 @@ void KailleraPlaybackDialog::setupUI()
     m_playbackTable = new QTableWidget(0, 6, tablePane);
     m_playbackTable->setObjectName("KailleraSurface");
     m_playbackTable->setProperty("playbackList", true);
+    // the column names end in an ellipsis where a column is too narrow, as the ROM list's do
+    m_playbackTable->setHorizontalHeader(new UserInterface::Widget::LobbyListHeader(m_playbackTable));
     // the column names in the display font's capitals, as the ROM list has them
     QStringList headerLabels;
     for (const QString& label : {tr("Date"), tr("Players"), tr("Game"), tr("Duration"), tr("Size"), tr("Filename")})
@@ -1814,6 +1819,8 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     pathField->setToolTip(QDir::toNativeSeparators(outputPath));
     body->addWidget(pathField);
     mainLayout->addLayout(body);
+    // a taller window keeps the band and the path together, the buttons at the bottom
+    mainLayout->addStretch(1);
     mainLayout->addWidget(makePlaybackRule(&dialog));
 
     auto* buttonLayout = new QHBoxLayout();

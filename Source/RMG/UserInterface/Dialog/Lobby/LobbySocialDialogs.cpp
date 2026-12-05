@@ -227,6 +227,8 @@ ChallengeDialog::ChallengeDialog(const ChallengeDialogPlayer& self, const Challe
     m_liveReplay->setChecked(QSettings("RMG-K", "n02").value("RollbackLobby/LiveReplayEnabled", true).toBool());
     body->addWidget(m_liveReplay);
     root->addLayout(body);
+    // a taller window keeps the form together, its buttons at the bottom
+    root->addStretch(1);
 
     root->addWidget(rule(this));
 
@@ -468,6 +470,8 @@ SanctionDialog::SanctionDialog(Kind kind, const QString& target, QWidget* parent
     body->addWidget(noteBox);
     root->addLayout(body);
     setOthers({});
+    // a taller window keeps the form together, its buttons at the bottom
+    root->addStretch(1);
 
     root->addWidget(rule(this));
 

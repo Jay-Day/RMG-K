@@ -9,7 +9,9 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <QStyleOption>
 
+#include <algorithm>
 #include <utility>
 
 using namespace UserInterface::Widget;
@@ -190,22 +192,88 @@ bool RomBrowserSortProxy::lessThan(const QModelIndex& left, const QModelIndex& r
 }
 
 //
-// RomListHeader
+// LobbyListHeader
 //
 
-RomListHeader::RomListHeader(QWidget* parent) : QHeaderView(Qt::Horizontal, parent)
+LobbyListHeader::LobbyListHeader(QWidget* parent) : QHeaderView(Qt::Horizontal, parent)
 {
     // what QTableView sets on the header it makes itself (clicks sort)
     this->setSectionsClickable(true);
+}
+
+void LobbyListHeader::initStyleOptionForIndex(QStyleOptionHeader* option, int logicalIndex) const
+{
+    QHeaderView::initStyleOptionForIndex(option, logicalIndex);
+    // the style paints the section without its label: paintSection draws it
+    if (this->paintingSection)
+    {
+        option->text.clear();
+    }
+}
+
+void LobbyListHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const
+{
+    // the section as the style sheet draws it: its face and the sort arrow
+    painter->save();
+    this->paintingSection = true;
+    QHeaderView::paintSection(painter, rect, logicalIndex);
+    this->paintingSection = false;
+    painter->restore();
+    if (!rect.isValid() || this->model() == nullptr)
+    {
+        return;
+    }
+    const QString text = this->model()->headerData(logicalIndex, this->orientation(), Qt::DisplayRole).toString();
+    if (text.isEmpty())
+    {
+        return;
+    }
+
+    // where the style would put it: inside the section's padding, short of
+    // the sort arrow on the sorted column
+    QStyleOptionHeader option;
+    this->initStyleOption(&option);
+    QHeaderView::initStyleOptionForIndex(&option, logicalIndex);
+    option.rect = rect;
+    const QRect label = this->style()->subElementRect(QStyle::SE_HeaderLabel, &option, this);
+    const int flags = static_cast<int>(option.textAlignment);
+
+    const Tokens& t = LobbyTheme::appTokens();
+    const bool hover = this->underMouse() &&
+                       this->logicalIndexAt(this->viewport()->mapFromGlobal(QCursor::pos())) == logicalIndex;
+    painter->save();
+    painter->setFont(this->font());
+    painter->setPen(!this->isEnabled() ? t.faint : (hover ? t.ink2 : t.muted));
+    painter->drawText(label, flags, this->fontMetrics().elidedText(text, Qt::ElideRight, std::max(0, label.width())));
+    painter->restore();
+}
+
+//
+// RomListHeader
+//
+
+RomListHeader::RomListHeader(QWidget* parent) : LobbyListHeader(parent)
+{
+}
+
+QSize RomListHeader::sectionSizeFromContents(int logicalIndex) const
+{
+    // The style sheet's padding only keeps LabelPaddingRight at a label's
+    // right; a column fitted to its label gets the arrow's whole room, as
+    // it did when every label kept it, so sorting by it doesn't cut it short.
+    QSize size = QHeaderView::sectionSizeFromContents(logicalIndex);
+    if (logicalIndex != RomBrowserColumn::Favorite)
+    {
+        size.rwidth() += PaddingRight - LabelPaddingRight;
+    }
+    return size;
 }
 
 void RomListHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const
 {
     // the section as the stylesheet draws it: its face, its label (none for
     // the star) and the sort arrow at its right
-    painter->save();
-    QHeaderView::paintSection(painter, rect, logicalIndex);
-    painter->restore();
+    LobbyListHeader::paintSection(painter, rect, logicalIndex);
     if (logicalIndex != RomBrowserColumn::Favorite || !rect.isValid())
     {
         return;
@@ -398,7 +466,8 @@ QString UserInterface::Widget::RomBrowserStyleSheet(void)
         }
         QTableView#RomBrowserList QHeaderView { background-color: @panelB; border: none; }
         /* room on top: the display font's capitals sit high in their line;
-           room at the right for the sort arrow (RomListHeader's padding) */
+           a label ends where a cell's text does (the sorted column's also
+           leaves the sort arrow its room: RomListHeader's padding) */
         QTableView#RomBrowserList QHeaderView::section {
             background-color: @panelB; color: @muted; border: none; border-bottom: 1px solid @line;
             padding: @padTop 0 @padLeft;
@@ -437,7 +506,7 @@ QString UserInterface::Widget::RomBrowserStyleSheet(void)
     )");
 
     qss.replace(QStringLiteral("@arrows"), arrows);
-    qss.replace(QStringLiteral("@padTop"), QStringLiteral("%1px %2px").arg(RomListHeader::PaddingTop).arg(RomListHeader::PaddingRight));
+    qss.replace(QStringLiteral("@padTop"), QStringLiteral("%1px %2px").arg(RomListHeader::PaddingTop).arg(RomListHeader::LabelPaddingRight));
     qss.replace(QStringLiteral("@padLeft"), QStringLiteral("%1px").arg(RomListHeader::PaddingLeft));
     const std::pair<const char*, QColor> colors[] = {
         // Longest names first, so @line2 isn't half-replaced by @line.

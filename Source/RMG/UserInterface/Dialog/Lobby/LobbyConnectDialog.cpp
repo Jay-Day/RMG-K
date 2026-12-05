@@ -141,6 +141,9 @@ void LobbyConnectDialog::buildUi()
     m_validationLbl->setWordWrap(true);
     body->addWidget(m_validationLbl);
     root->addLayout(body);
+    // A taller window (a window manager can make it one) keeps the header and
+    // the field together, its buttons at the bottom.
+    root->addStretch(1);
 
     auto* footer = new QHBoxLayout;
     footer->setContentsMargins(22, 12, 22, 18);
