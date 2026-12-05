@@ -6,12 +6,13 @@
 #include <QMargins>
 #include <QPointer>
 #include <QRect>
+#include <QSplitter>
 #include <QWidget>
 
 #include <memory>
 
 class QLayout;
-class QSplitter;
+class QSettings;
 class QVBoxLayout;
 
 namespace UserInterface
@@ -21,6 +22,27 @@ namespace Dialog
 
 class LobbyMenu;
 class PanelDropOverlay;
+
+// A divider between the lobby's panels. As cards, its handle is the gap
+// between them, drawn by the style sheet. Docked, the handle is a 1 px rule
+// that still grabs a few pixels either side of it, over the panels' edges.
+class PanelSplitter : public QSplitter
+{
+    Q_OBJECT
+
+public:
+    explicit PanelSplitter(Qt::Orientation orientation, QWidget* parent = nullptr);
+
+    // cardsGap: the handle's width as cards.
+    void setDocked(bool docked, int cardsGap);
+    bool isDocked() const { return m_docked; }
+
+protected:
+    QSplitterHandle* createHandle() override;
+
+private:
+    bool m_docked = false;
+};
 
 // The lobby's panels, which the player arranges by dragging them by their
 // headers. Two groups of them:
@@ -74,6 +96,12 @@ public:
     bool browseStacked() const;
     void setBrowseStacked(bool stacked);
 
+    // The account menu's "Cards" / "Docked": the panels float as cards with
+    // gaps around them, or meet each other and the window's edges with a 1 px
+    // divider between them. Either way keeps the arrangement and its sizes.
+    bool docked() const { return m_docked; }
+    void setDocked(bool docked);
+
     // Where the stage's cards sit inside it, for the room window.
     QMargins stageMargins() const { return m_stageMargins; }
 
@@ -121,6 +149,7 @@ private:
     void finishChange();
 
     void restoreBrowseSplit();
+    void saveBrowseSplit(QSettings& settings) const;
     void applyBrowseOrder();
 
     // Which movable panel's header is at pos in widget, or -1. A press on a
@@ -152,7 +181,9 @@ private:
     QPointer<QWidget> m_stage;
     QLayout* m_stagePadding = nullptr;
     QMargins m_stageMargins;
+    bool m_docked = false;
     QPointer<QSplitter> m_browse;
+    int m_browseGap = 0; // the browse divider's width as cards
     QPointer<QWidget> m_live;
     QPointer<QWidget> m_rooms;
     QPointer<QWidget> m_players;

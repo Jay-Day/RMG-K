@@ -490,11 +490,41 @@ void LobbyCard::setFillTint(const QColor& color)
     update();
 }
 
+void LobbyCard::setDocked(bool docked, Qt::Edges rules)
+{
+    if (docked == m_docked && rules == m_rules)
+        return;
+    m_docked = docked;
+    m_rules = rules;
+    update();
+}
+
 void LobbyCard::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
+    if (m_docked)
+    {
+        // Square and flat: the same fill, edge to edge.
+        const QRectF all(rect());
+        painter.fillRect(all, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
+        if (m_fillTint.isValid())
+            painter.fillRect(all, m_fillTint);
+        if (m_scanlines)
+            LobbyTheme::paintScanlines(painter, all, t.scan);
+        const QColor rule = m_borderColor.isValid() ? m_borderColor : t.line;
+        if (m_rules & Qt::TopEdge)
+            painter.fillRect(QRect(0, 0, width(), 1), rule);
+        if (m_rules & Qt::BottomEdge)
+            painter.fillRect(QRect(0, height() - 1, width(), 1), rule);
+        if (m_rules & Qt::LeftEdge)
+            painter.fillRect(QRect(0, 0, 1, height()), rule);
+        if (m_rules & Qt::RightEdge)
+            painter.fillRect(QRect(width() - 1, 0, 1, height()), rule);
+        return;
+    }
+
+    painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     const QPainterPath path = roundedPath(box, 12);
 
