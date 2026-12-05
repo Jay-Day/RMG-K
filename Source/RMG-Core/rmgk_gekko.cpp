@@ -3334,10 +3334,8 @@ void process_pending_disconnects()
         }
         gekko_disconnect_player(g_GekkoSession, handle);
 #ifdef NETPLAY
-        if (g_GekkoUsingIceAdapter && g_GekkoActors == 2) {
-            if (g_GekkoLogEnabled) write_gekko_log(LobbyButtonHints::summary());
-            LobbyButtonHints::reset(0, 0, 0);
-        }
+        if (g_GekkoUsingIceAdapter)
+            LobbyButtonHints::drop(slot);
 #endif
         std::ostringstream stream;
         stream << "force_disconnect slot=" << slot << " handle=" << handle
@@ -3458,12 +3456,21 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
         return false;
     }
 #ifdef NETPLAY
-    const auto peer = g_GekkoUsingIceAdapter && g_GekkoActors == 2 && numRemotes == 1
-        ? remotes[0].userId : 0;
-    LobbyButtonHints::reset(g_LobbyMatchId, epoch, peer);
-    if (peer)
-        gekko_set_input_predictor(g_GekkoSession, g_GekkoRemoteHandle,
-            LobbyButtonHints::predict, LobbyButtonHints::confirm);
+    // Every remote seat can be predicted from its PC's button hints.
+    std::vector<LobbyButtonHints::RemoteSeat> hintSeats;
+    if (g_GekkoUsingIceAdapter)
+    {
+        for (int i = 0; i < numRemotes; i++)
+            hintSeats.push_back({remotes[i].slot, remotes[i].userId});
+    }
+    LobbyButtonHints::reset(g_LobbyMatchId, epoch, g_GekkoLocalPlayer, hintSeats);
+    for (const auto& remote : hintSeats)
+    {
+        const size_t seat = static_cast<size_t>(remote.seat - 1);
+        if (seat < g_GekkoPlayerHandles.size() && g_GekkoPlayerHandles[seat] >= 0)
+            gekko_set_input_predictor(g_GekkoSession, g_GekkoPlayerHandles[seat],
+                LobbyButtonHints::predictor(remote.seat), LobbyButtonHints::observer(remote.seat));
+    }
 #else
     (void)epoch;
 #endif
@@ -3568,6 +3575,8 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
         g_UserSavePhase = UserSavePhase::Armed;
     }
     g_GekkoSpectateProbeStartFrame = -1;
+    if (g_LobbyMatchId && g_GekkoLogEnabled)
+        write_gekko_log(LobbyButtonHints::summary());
 
     gekko_destroy(&g_GekkoSession);
     g_GekkoSession = nullptr;
@@ -5219,7 +5228,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #ifdef NETPLAY
     if (g_LobbyMatchId && g_GekkoLogEnabled)
         write_gekko_log(LobbyButtonHints::summary());
-    LobbyButtonHints::reset(0, 0, 0);
+    LobbyButtonHints::reset(0, 0, 0, {});
     g_LobbyMatchId = 0;
     g_GekkoIceResults.clear();
     LobbyIce::take_packets(g_GekkoIceChannel);
