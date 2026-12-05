@@ -41,6 +41,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
+#include <QStyleOptionSlider>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -818,6 +819,28 @@ QPushButton* add_mapping_row(QGridLayout* layout, ControllerPage* page, int row,
     return button;
 }
 
+class UsbRangeSlider : public QSlider
+{
+  public:
+    using QSlider::QSlider;
+
+  protected:
+    void initStyleOption(QStyleOptionSlider* option) const override
+    {
+        QSlider::initStyleOption(option);
+        // Give the style ten equal tick intervals even though 127 isn't divisible by ten.
+        // Scaling the handle position with the endpoints preserves each selectable axis unit.
+        constexpr int divisions = 10;
+        option->tickInterval = option->maximum - option->minimum;
+        option->minimum *= divisions;
+        option->maximum *= divisions;
+        option->sliderPosition *= divisions;
+        option->sliderValue *= divisions;
+        option->singleStep *= divisions;
+        option->pageStep *= divisions;
+    }
+};
+
 QWidget* create_slider_value_row(QWidget* parent, QSlider* slider, QLabel* valueLabel)
 {
     auto* row = new QWidget(parent);
@@ -1277,28 +1300,41 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
 
     page->usbStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
     page->usbStickGroupBox->setMaximumWidth(560);
-    auto* usbStickLayout = new QFormLayout(page->usbStickGroupBox);
+    auto* usbStickLayout = new QGridLayout(page->usbStickGroupBox);
     usbStickLayout->setContentsMargins(6, 6, 6, 6);
+    usbStickLayout->setHorizontalSpacing(8);
     usbStickLayout->setVerticalSpacing(4);
+    usbStickLayout->setColumnStretch(1, 1);
     page->usbDeadzoneSlider = new QSlider(Qt::Horizontal, page->usbStickGroupBox);
     page->usbDeadzoneSlider->setObjectName(QStringLiteral("deadzone%1").arg(playerIndex));
     page->usbDeadzoneSlider->setRange(0, 100);
     page->usbDeadzoneSlider->setTickInterval(10);
     page->usbDeadzoneSlider->setTickPosition(QSlider::TicksBelow);
-    page->usbRangeSlider = new QSlider(Qt::Horizontal, page->usbStickGroupBox);
+    page->usbRangeSlider = new UsbRangeSlider(Qt::Horizontal, page->usbStickGroupBox);
     page->usbRangeSlider->setObjectName(QStringLiteral("range%1").arg(playerIndex));
     page->usbRangeSlider->setRange(0, USB_STICK_RANGE_MAX);
-    page->usbRangeSlider->setTickInterval(10);
     page->usbRangeSlider->setTickPosition(QSlider::TicksBelow);
     page->realN64RangeCheckBox = new QCheckBox(tr("Use real N64 stick range"), page->usbStickGroupBox);
     page->realN64RangeCheckBox->setObjectName(QStringLiteral("n64Range%1").arg(playerIndex));
     page->usbDeadzoneValueLabel = new QLabel(page->usbStickGroupBox);
     page->usbRangeValueLabel = new QLabel(page->usbStickGroupBox);
-    usbStickLayout->addRow(tr("Deadzone:"), create_slider_value_row(page->usbStickGroupBox,
-        page->usbDeadzoneSlider, page->usbDeadzoneValueLabel));
-    usbStickLayout->addRow(tr("Range:"), create_slider_value_row(page->usbStickGroupBox,
-        page->usbRangeSlider, page->usbRangeValueLabel));
-    usbStickLayout->addRow(QString(), page->realN64RangeCheckBox);
+    // Leave enough travel for every axis unit and reserve the full readout width on both rows.
+    const int handleWidth = page->usbRangeSlider->style()->pixelMetric(QStyle::PM_SliderLength, nullptr, page->usbRangeSlider);
+    usbStickLayout->setColumnMinimumWidth(1, USB_STICK_RANGE_MAX + handleWidth);
+    const auto maxReadout = tr("%1 %2").arg(QString::number(USB_STICK_RANGE_MAX), tr("(%1%)").arg(100));
+    usbStickLayout->setColumnMinimumWidth(2, page->usbRangeValueLabel->fontMetrics().horizontalAdvance(maxReadout) + 4);
+    for (auto* label : {page->usbDeadzoneValueLabel, page->usbRangeValueLabel})
+    {
+        label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    }
+    usbStickLayout->addWidget(new QLabel(tr("Deadzone:"), page->usbStickGroupBox), 0, 0);
+    usbStickLayout->addWidget(page->usbDeadzoneSlider, 0, 1);
+    usbStickLayout->addWidget(page->usbDeadzoneValueLabel, 0, 2);
+    usbStickLayout->addWidget(new QLabel(tr("Range:"), page->usbStickGroupBox), 1, 0);
+    usbStickLayout->addWidget(page->usbRangeSlider, 1, 1);
+    usbStickLayout->addWidget(page->usbRangeValueLabel, 1, 2);
+    usbStickLayout->addWidget(page->realN64RangeCheckBox, 2, 1, 1, 2);
     leftColumn->insertWidget(2, page->usbStickGroupBox, 0, Qt::AlignLeft);
 
     page->gamecubeStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
