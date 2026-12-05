@@ -35,6 +35,7 @@ public:
 
 protected:
     void reject() override;
+    void changeEvent(QEvent* event) override;
 
 private slots:
     // Lobby mode handlers
@@ -87,6 +88,9 @@ private slots:
 
 private:
     void setupUI();
+    void applyBrowserTheme();
+    // LobbyTheme::styleKey of the theme the window was last styled in
+    int m_appliedStyleKey = -1;
     QWidget* createGameListWidget();
     QWidget* createGameRoomWidget();
     void connectSignals();

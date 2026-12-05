@@ -6,18 +6,49 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>343</width>
-    <height>406</height>
+    <width>360</width>
+    <height>440</height>
    </rect>
   </property>
   <property name="windowTitle">
    <string>Choose Cheat Option</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
+   <property name="spacing">
+    <number>10</number>
+   </property>
+   <property name="leftMargin">
+    <number>16</number>
+   </property>
+   <property name="topMargin">
+    <number>16</number>
+   </property>
+   <property name="rightMargin">
+    <number>16</number>
+   </property>
+   <property name="bottomMargin">
+    <number>12</number>
+   </property>
+   <item>
+    <widget class="QLabel" name="cheatNameLabel">
+     <property name="text">
+      <string notr="true"/>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="role" stdset="0">
+      <string notr="true">section</string>
+     </property>
+    </widget>
+   </item>
    <item>
     <widget class="QTreeWidget" name="cheatOptionsTreeWidget">
      <property name="headerHidden">
       <bool>true</bool>
+     </property>
+     <property name="rootIsDecorated">
+      <bool>false</bool>
      </property>
      <column>
       <property name="text">

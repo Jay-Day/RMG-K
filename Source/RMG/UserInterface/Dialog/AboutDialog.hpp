@@ -10,7 +10,9 @@
 #ifndef ABOUTDIALOG_HPP
 #define ABOUTDIALOG_HPP
 
+#include <QColor>
 #include <QDialog>
+#include <QString>
 
 #include "ui_AboutDialog.h"
 
@@ -24,8 +26,18 @@ class AboutDialog : public QDialog, private Ui::AboutDialog
 
   public:
     AboutDialog(QWidget* parent);
+
+  protected:
+    void changeEvent(QEvent* event) override;
+
+  private:
+    // the text, with the version filled in and the links still in the .ui's color
+    QString html;
+    QColor linkColor;
+
+    void applyLinkColor(void);
 };
 } // namespace Dialog
 } // namespace UserInterface
 
-#endif // ABOUTDIALOG_HPP 
+#endif // ABOUTDIALOG_HPP

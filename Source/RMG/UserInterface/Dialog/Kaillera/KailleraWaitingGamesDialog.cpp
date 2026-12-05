@@ -22,63 +22,12 @@
 
 static const char* kPlistUrl = "http://p2plist.smash64.net:27887/plist.txt";
 
+// Colors, the table's well, its header and the buttons are the application
+// theme's (the buttons say which they are with "kind"); only what the theme
+// has no rule for is set here, so a theme change needs nothing from us.
 static QString buildWaitingGamesStyleSheet()
 {
-    return QString(
-        "QDialog#KailleraWaitingGamesDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QTableWidget#KailleraSurface {"
-        "  border: 1px solid palette(mid);"
-        "  gridline-color: transparent;"
-        "  background-color: palette(base);"
-        "  alternate-background-color: palette(alternate-base);"
-        "}"
-        "QHeaderView::section {"
-        "  background-color: palette(window);"
-        "  border: none;"
-        "  border-bottom: 1px solid palette(mid);"
-        "  border-left: 1px solid palette(mid);"
-        "  padding: 6px 8px;"
-        "  font-weight: 500;"
-        "}"
-        "QHeaderView::section:first {"
-        "  border-left: none;"
-        "}"
-        "QPushButton#KailleraPrimaryButton {"
-        "  border: 1px solid #0066b4;"
-        "  border-radius: 7px;"
-        "  padding: 4px 12px;"
-        "  font-weight: 700;"
-        "  color: white;"
-        "  background-color: #0078D7;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:hover {"
-        "  background-color: #1584dd;"
-        "}"
-        "QPushButton#KailleraPrimaryButton:pressed {"
-        "  background-color: #0063b1;"
-        "}"
-        "QPushButton#KailleraSecondaryButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  padding: 4px 10px;"
-        "  background-color: palette(window);"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraSecondaryButton:hover {"
-        "  border-color: palette(dark);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraSecondaryButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QLabel#KailleraStatusLabel {"
-        "  color: palette(text);"
-        "}");
+    return QStringLiteral("QTableWidget#KailleraSurface { gridline-color: transparent; }");
 }
 
 // Extract traversal code from emulator string.
@@ -109,18 +58,16 @@ KailleraWaitingGamesDialog::KailleraWaitingGamesDialog(QWidget* parent)
     setMinimumSize(640, 400);
     resize(700, 450);
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (theme == "Modern")
-    {
-        setObjectName("KailleraWaitingGamesDialog");
-        setStyleSheet(buildWaitingGamesStyleSheet());
-    }
+    setObjectName("KailleraWaitingGamesDialog");
+    setStyleSheet(buildWaitingGamesStyleSheet());
 
     m_netManager = new QNetworkAccessManager(this);
     connect(m_netManager, &QNetworkAccessManager::finished,
             this, &KailleraWaitingGamesDialog::onFetchFinished);
 
     auto* mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(16, 16, 16, 12);
+    mainLayout->setSpacing(10);
 
     // Table: Game, Emulator, User, Ping
     m_table = new QTableWidget(0, 4, this);
@@ -144,37 +91,29 @@ KailleraWaitingGamesDialog::KailleraWaitingGamesDialog(QWidget* parent)
 
     // Status label
     m_statusLabel = new QLabel("Downloading...", this);
-    if (theme == "Modern")
-    {
-        m_statusLabel->setObjectName("KailleraStatusLabel");
-    }
+    m_statusLabel->setObjectName("KailleraStatusLabel");
+    m_statusLabel->setProperty("role", "muted");
     mainLayout->addWidget(m_statusLabel);
 
     // Buttons
     auto* btnLayout = new QHBoxLayout();
     m_btnConnect = new QPushButton("Connect", this);
-    if (theme == "Modern")
-    {
-        m_btnConnect->setObjectName("KailleraPrimaryButton");
-    }
+    m_btnConnect->setObjectName("KailleraPrimaryButton");
+    m_btnConnect->setProperty("kind", "primary");
     connect(m_btnConnect, &QPushButton::clicked, this, &KailleraWaitingGamesDialog::onConnect);
     btnLayout->addWidget(m_btnConnect);
 
     m_btnRefresh = new QPushButton("Refresh", this);
-    if (theme == "Modern")
-    {
-        m_btnRefresh->setObjectName("KailleraSecondaryButton");
-    }
+    m_btnRefresh->setObjectName("KailleraSecondaryButton");
+    m_btnRefresh->setProperty("kind", "secondary");
     connect(m_btnRefresh, &QPushButton::clicked, this, &KailleraWaitingGamesDialog::onRefresh);
     btnLayout->addWidget(m_btnRefresh);
 
     btnLayout->addStretch();
 
     m_btnClose = new QPushButton("Close", this);
-    if (theme == "Modern")
-    {
-        m_btnClose->setObjectName("KailleraSecondaryButton");
-    }
+    m_btnClose->setObjectName("KailleraSecondaryButton");
+    m_btnClose->setProperty("kind", "secondary");
     connect(m_btnClose, &QPushButton::clicked, this, &QDialog::reject);
     btnLayout->addWidget(m_btnClose);
     mainLayout->addLayout(btnLayout);

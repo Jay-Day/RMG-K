@@ -25,7 +25,10 @@ LogDialog::LogDialog(QWidget *parent) : QDialog(parent)
     { // for some reason on Windows 10 for some users, 
       // ->setFont() will crash in DwriteCreateFactory,
       // so catch the exception and do nothing
+        // a current monospace face where there is one (Consolas reads
+        // better than "monospace", which is Courier New on Windows)
         QFont font("monospace");
+        font.setFamilies({ "Cascadia Mono", "Consolas", "monospace" });
 #ifdef _WIN32
         font.setStyleHint(QFont::TypeWriter);
 #endif

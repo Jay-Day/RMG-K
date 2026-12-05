@@ -28,6 +28,8 @@ using namespace Utilities;
 NetplaySessionDialog::NetplaySessionDialog(QWidget *parent, QWebSocket* webSocket, QJsonObject json, QString sessionFile) : QDialog(parent)
 {
     this->setupUi(this);
+    // the app's dialog margins (the lobby's and Settings')
+    this->layout()->setContentsMargins(16, 16, 16, 12);
     this->setWindowIcon(QIcon(":Resource/RMG.png"));
     this->setWindowFlags(this->windowFlags() | Qt::WindowMinimizeButtonHint);
 

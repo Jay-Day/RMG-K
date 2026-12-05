@@ -45,24 +45,33 @@
 #include <QProxyStyle>
 #include <QStyle>
 
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
+
 namespace
 {
+// server notices: the theme's link color, which reads on the chat in every theme
 QString infoMessageColor()
 {
-    return (QApplication::palette().window().color().value() < 128) ? "cornflowerblue" : "darkblue";
+    return LobbyTheme::tokens().accentInk.name();
 }
 
+// the icon theme's (white or black, whichever reads on the background), so it
+// follows a theme change by itself
 QIcon themedLineIcon(const QString& iconName)
 {
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    const QString iconPath = QString(":/icons/%1/svg/%2.svg")
-        .arg(darkTheme ? "white" : "black", iconName);
-    return QIcon(iconPath);
+    return QIcon::fromTheme(iconName);
 }
 
-QIcon whiteLineIcon(const QString& iconName)
+// a line icon on the primary fill: the scheme's text color on its accent, and
+// faint while the button is disabled
+QIcon onAccentLineIcon(const QString& iconName, int px, qreal dpr)
 {
-    return QIcon(QString(":/icons/white/svg/%1.svg").arg(iconName));
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    const QString path = QString(":/icons/white/svg/%1.svg").arg(iconName);
+    QIcon icon;
+    icon.addPixmap(LobbyTheme::icon(path, t.onAccent, px, dpr), QIcon::Normal);
+    icon.addPixmap(LobbyTheme::icon(path, t.faint, px, dpr), QIcon::Disabled);
+    return icon;
 }
 
 QColor blendColors(const QColor& fg, const QColor& bg, int fgWeight)
@@ -73,57 +82,6 @@ QColor blendColors(const QColor& fg, const QColor& bg, int fgWeight)
         (fg.red() * clampedWeight + bg.red() * bgWeight) / 100,
         (fg.green() * clampedWeight + bg.green() * bgWeight) / 100,
         (fg.blue() * clampedWeight + bg.blue() * bgWeight) / 100);
-}
-
-bool isFusionFamilyTheme(const QString& theme)
-{
-    return theme == "Fusion" || theme == "Fusion Warm" || theme == "Fusion Dark";
-}
-
-void setPaletteRoleForAllGroups(QPalette& palette, QPalette::ColorRole role, const QColor& color)
-{
-    palette.setColor(QPalette::Active, role, color);
-    palette.setColor(QPalette::Inactive, role, color);
-    palette.setColor(QPalette::Disabled, role, color);
-}
-
-void configureServerAccentPalette(QPushButton* button, bool enabled = true)
-{
-    if (button == nullptr)
-    {
-        return;
-    }
-
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (!isFusionFamilyTheme(theme))
-    {
-        return;
-    }
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor accent = appPalette.color(QPalette::Highlight);
-    const QColor accentText = appPalette.color(QPalette::HighlightedText);
-    const QColor disabledText = appPalette.color(QPalette::Disabled, QPalette::ButtonText);
-
-    QPalette palette = button->palette();
-    setPaletteRoleForAllGroups(palette, QPalette::Button, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Window, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Base, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Light, accent.lighter(130));
-    setPaletteRoleForAllGroups(palette, QPalette::Midlight, accent.lighter(115));
-    setPaletteRoleForAllGroups(palette, QPalette::Mid, accent.darker(115));
-    setPaletteRoleForAllGroups(palette, QPalette::Dark, accent.darker(140));
-    setPaletteRoleForAllGroups(palette, QPalette::Shadow, accent.darker(180));
-    setPaletteRoleForAllGroups(palette, QPalette::ButtonText, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::WindowText, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::Text, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::BrightText, accentText);
-    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
-    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
-    palette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
-    button->setForegroundRole(QPalette::ButtonText);
-    button->setPalette(palette);
-    button->setEnabled(enabled);
 }
 
 void configureServerFabMetrics(QPushButton* button)
@@ -173,16 +131,14 @@ void configureServerStartButtonMetrics(QWidget* button)
     button->setMinimumHeight(41);
 }
 
+// the lobby's port colors (P1 red, P2 blue, P3 yellow, P4 green), grey past four
 QColor playerPortColor(int portIndex)
 {
-    switch (portIndex)
+    if (portIndex >= 0 && portIndex < 4)
     {
-    case 0: return QColor("#D55C5C"); // P1 red
-    case 1: return QColor("#4C86E8"); // P2 blue
-    case 2: return QColor("#E0B24D"); // P3 yellow
-    case 3: return QColor("#5AAE63"); // P4 green
-    default: return QColor("#8A8F98"); // Extra players
+        return LobbyTheme::portColor(portIndex + 1);
     }
+    return LobbyTheme::tokens().portDim;
 }
 
 constexpr int PlayerIdRole = Qt::UserRole;
@@ -468,6 +424,97 @@ public:
     }
 };
 
+// The joined server's own rules over the application's theme (LobbyTheme's
+// tokens, filled in by kailleraThemedSheet): its panes as the lobby's cards
+// with their title rows, the tables and chats flush inside them, the player
+// cards, the composer and the small buttons' shapes. Button colors come from
+// the application's sheet through "kind"; headers, inputs and menus are its.
+static QString buildBrowserStyleSheet()
+{
+    return kailleraThemedSheet(QStringLiteral(R"(
+        QWidget#KailleraPane, QWidget#KailleraPaneGameList {
+            border: 1px solid @line; border-radius: 10px; background-color: @panel;
+        }
+        QWidget#KailleraPaneLeftJoined {
+            border: 1px solid @line; border-right: none; background-color: @panel;
+            border-top-left-radius: 10px; border-bottom-left-radius: 10px;
+            border-top-right-radius: 0px; border-bottom-right-radius: 0px;
+        }
+        QWidget#KailleraPaneRightJoined {
+            border: 1px solid @line; border-left: none; background-color: @panel;
+            border-top-left-radius: 0px; border-bottom-left-radius: 0px;
+            border-top-right-radius: 10px; border-bottom-right-radius: 10px;
+        }
+        QWidget#KailleraPaneHeader {
+            border: none; border-bottom: 1px solid @line; min-height: 30px; background-color: transparent;
+        }
+        QSplitter#KailleraJoinedSplitter::handle { background-color: @line; margin: 0px; padding: 0px; }
+        QSplitter#KailleraJoinedSplitter::handle:horizontal { width: 1px; border: none; }
+        /* the lobby's panel titles: its heading face, spaced capitals */
+        QLabel#KailleraPaneTitle { color: @heading; font-family: @display; font-size: 13px; font-weight: bold; letter-spacing: 1px; }
+        QLabel#KailleraPaneMeta { color: @muted; font-weight: 600; }
+        QTextBrowser#KailleraSurface, QTableWidget#KailleraSurface { border: none; border-radius: 0px; background: transparent; }
+        QTableWidget#KailleraSurface {
+            gridline-color: transparent; alternate-background-color: @panelB;
+            selection-background-color: transparent; selection-color: @ink;
+        }
+        QTableWidget#KailleraSurface::item:selected { background: transparent; color: @ink; }
+        QTableWidget#KailleraSurface QHeaderView { background: transparent; }
+        QTableWidget#KailleraSurface[mainGameList="true"] QHeaderView::section:first { border-top-left-radius: 9px; }
+        QTableWidget#KailleraSurface[mainGameList="true"] QHeaderView::section:last { border-top-right-radius: 9px; border-right: none; }
+        QListWidget#KailleraPlayerList { border: none; background: transparent; outline: none; }
+        QListWidget#KailleraPlayerList::item { border: none; padding: 0px; margin: 0px 0px 6px 0px; }
+        QListWidget#KailleraPlayerList::item:selected { background: transparent; }
+        QWidget#KailleraPlayerCard { border: none; border-radius: 8px; }
+        QPushButton#KailleraPlayerKickButton {
+            border-radius: 6px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
+            padding: 0px; font-weight: 800;
+        }
+        QLabel#KailleraPlayerName { font-weight: 600; font-size: 14px; }
+        QLabel#KailleraPlayerStats { color: @muted; }
+
+        /* the chat line: a well like the lobby's message box */
+        QWidget#KailleraChatComposer { border: 1px solid @line2; border-radius: 7px; background-color: @well; }
+        QLineEdit#KailleraChatComposerInput {
+            border: none; border-radius: 0px; background: transparent; padding: 1px 0px; min-height: 16px;
+        }
+        QLineEdit#KailleraChatComposerInput:focus { border: none; }
+        QPushButton#KailleraChatComposerSendButton {
+            border-radius: 6px; min-width: 20px; min-height: 20px; max-width: 20px; max-height: 20px; padding: 0px;
+        }
+        QWidget#KailleraSidebar { border: 1px solid @line; border-radius: 10px; background-color: @panel; }
+        QPushButton#KailleraHeaderIconButton {
+            border-radius: 5px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; padding: 0px;
+        }
+        QLabel#KailleraStatValue { font-weight: 600; }
+
+        /* shapes only: the colors are the application's kinds */
+        QPushButton#KailleraFabButton { border: 1px solid @accentLo; border-radius: 23px; padding: 0px; }
+        QPushButton#KailleraStartButton { padding: 6px 14px 4px 14px; font-size: 15px; font-weight: 700; }
+        QPushButton#KailleraHeaderActionButton { padding: 1px 8px 0px 8px; font-weight: 600; }
+        QPushButton#KailleraTinyButton {
+            border-bottom-width: 1px; border-radius: 6px; max-height: 20px; max-width: 102px;
+            padding: 0px 6px; font-weight: 600;
+        }
+        QPushButton#KailleraTinyButton:pressed { padding-top: 1px; }
+        QPushButton#KailleraSecondarySplitMain {
+            border-top-right-radius: 0px; border-bottom-right-radius: 0px; padding: 4px 10px 3px 10px;
+        }
+        /* the split button's arrow half: the raised button's face and lip */
+        QToolButton#KailleraSecondarySplitMenu {
+            color: @ink; border: 1px solid @chromeBorder; border-left: none; border-bottom: 3px solid @secondaryLip;
+            border-top-left-radius: 0px; border-bottom-left-radius: 0px;
+            border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+            min-width: 24px; max-width: 24px; padding: 0px;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @chromeA, stop:1 @chromeB);
+        }
+        QToolButton#KailleraSecondarySplitMenu:hover { background: @chromeHover; }
+        QToolButton#KailleraSecondarySplitMenu:pressed, QToolButton#KailleraSecondarySplitMenu:open {
+            border-bottom-width: 1px; background: @raise;
+        }
+        QToolButton#KailleraSecondarySplitMenu::menu-indicator { image: none; width: 0px; }
+    )"));
+}
 KailleraServerBrowserDialog::KailleraServerBrowserDialog(const QString& serverName, QWidget* parent)
     : QDialog(parent, Qt::Window)
     , m_serverName(serverName)
@@ -556,391 +603,8 @@ void KailleraServerBrowserDialog::setupUI()
     setMinimumSize(700, 500);
     resize(800, 600);
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool modern = (theme == "Modern");
-    const QString paneRadius = modern ? "10px" : "2px";
-    const QString splitOuterRadius = modern ? "10px" : "2px";
-    const QString playerCardRadius = modern ? "8px" : "2px";
-    const QString kickButtonRadius = modern ? "6px" : "2px";
-    const QString tableShellRadius = modern ? "9px" : "2px";
-    const QString composerRadius = modern ? "7px" : "2px";
-    const QString sidebarRadius = modern ? "10px" : "2px";
-    const QString headerIconRadius = modern ? "5px" : "2px";
-    const QColor windowColor = QApplication::palette().window().color();
-    const bool darkTheme = windowColor.value() < 128;
-
-    // Style the joined-server UI surfaces and keep list/table selection visually neutral.
-    QString style = QString(
-        "QWidget#KailleraPane {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %1;"
-        "  background-color: palette(base);"
-        "}"
-        "QWidget#KailleraPaneGameList {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %1;"
-        "  background-color: palette(base);"
-        "}"
-        "QWidget#KailleraPaneLeftJoined {"
-        "  border: 1px solid palette(mid);"
-        "  border-right: none;"
-        "  border-top-left-radius: %2;"
-        "  border-bottom-left-radius: %2;"
-        "  border-top-right-radius: 0px;"
-        "  border-bottom-right-radius: 0px;"
-        "  background-color: palette(base);"
-        "}"
-        "QWidget#KailleraPaneRightJoined {"
-        "  border: 1px solid palette(mid);"
-        "  border-left: none;"
-        "  border-top-left-radius: 0px;"
-        "  border-bottom-left-radius: 0px;"
-        "  border-top-right-radius: %2;"
-        "  border-bottom-right-radius: %2;"
-        "  background-color: palette(base);"
-        "}"
-        "QWidget#KailleraPaneHeader {"
-        "  border: none;"
-        "  border-bottom: 1px solid palette(mid);"
-        "  min-height: 30px;"
-        "  background-color: transparent;"
-        "}"
-        "QSplitter#KailleraJoinedSplitter::handle {"
-        "  background-color: palette(mid);"
-        "  margin: 0px;"
-        "  padding: 0px;"
-        "}"
-        "QSplitter#KailleraJoinedSplitter::handle:horizontal {"
-        "  width: 1px;"
-        "  border: none;"
-        "}"
-        "QLabel#KailleraPaneTitle {"
-        "  font-weight: 400;"
-        "  font-size: 13px;"
-        "  letter-spacing: 0.6px;"
-        "}"
-        "QLabel#KailleraPaneMeta {"
-        "  color: palette(mid);"
-        "  font-weight: 600;"
-        "}"
-        "QTextBrowser#KailleraSurface, QTableWidget#KailleraSurface {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-        "QTableWidget#KailleraSurface {"
-        "  gridline-color: transparent;"
-        "  alternate-background-color: palette(alternate-base);"
-        "  selection-background-color: transparent;"
-        "  selection-color: palette(text);"
-        "}"
-        "QTableWidget#KailleraSurface::item:selected {"
-        "  background: transparent;"
-        "  color: palette(text);"
-        "}"
-        "QListWidget#KailleraPlayerList {"
-        "  border: none;"
-        "  background: transparent;"
-        "  outline: none;"
-        "}"
-        "QListWidget#KailleraPlayerList::item {"
-        "  border: none;"
-        "  padding: 0px;"
-        "  margin: 0px 0px 6px 0px;"
-        "}"
-        "QListWidget#KailleraPlayerList::item:selected {"
-        "  background: transparent;"
-        "}"
-        "QWidget#KailleraPlayerCard {"
-        "  border: none;"
-        "  border-radius: %3;"
-        "}"
-        "QPushButton#KailleraPlayerKickButton {"
-        "  border: 1px solid transparent;"
-        "  border-radius: %4;"
-        "  min-width: 20px;"
-        "  max-width: 20px;"
-        "  min-height: 20px;"
-        "  max-height: 20px;"
-        "  padding: 0px;"
-        "  color: #c03a3a;"
-        "  background-color: transparent;"
-        "  font-weight: 800;"
-        "}"
-        "QPushButton#KailleraPlayerKickButton:hover {"
-        "  border-color: #d77a7a;"
-        "  background-color: rgba(208, 72, 72, 0.10);"
-        "}"
-        "QPushButton#KailleraPlayerKickButton:pressed {"
-        "  border-color: #b55a5a;"
-        "  background-color: rgba(208, 72, 72, 0.18);"
-        "}"
-        "QLabel#KailleraPlayerName {"
-        "  font-weight: 600;"
-        "  font-size: 14px;"
-        "}"
-        "QLabel#KailleraPlayerStats {"
-        "  color: palette(mid);"
-        "}"
-        "QTableWidget#KailleraSurface[tableShell=\"true\"] {"
-        "  border-top-left-radius: %5;"
-        "  border-top-right-radius: %5;"
-        "}"
-        "QWidget#KailleraChatComposer {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %6;"
-        "  background-color: palette(base);"
-        "}"
-        "QLineEdit#KailleraChatComposerInput {"
-        "  border: none;"
-        "  background: transparent;"
-        "  padding: 1px 0px;"
-        "  min-height: 16px;"
-        "}"
-        "QLineEdit#KailleraChatComposerInput:focus {"
-        "  border: none;"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton {"
-        "  border: none;"
-        "  border-radius: 6px;"
-        "  min-width: 20px;"
-        "  min-height: 20px;"
-        "  max-width: 20px;"
-        "  max-height: 20px;"
-        "  padding: 0px;"
-        "  background-color: transparent;"
-        "  color: palette(text);"
-        "  font-size: 15px;"
-        "  font-weight: 900;"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton:hover {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton:pressed {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(midlight);"
-        "}"
-        "QWidget#KailleraSidebar {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %7;"
-        "  background-color: palette(base);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton {"
-        "  border: 1px solid transparent;"
-        "  border-radius: %8;"
-        "  min-width: 20px;"
-        "  max-width: 20px;"
-        "  min-height: 20px;"
-        "  max-height: 20px;"
-        "  padding: 0px;"
-        "  background-color: transparent;"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:hover {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraHeaderIconButton:pressed {"
-        "  border: 1px solid palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 1px;"
-        "}"
-        "QLabel#KailleraStatValue {"
-        "  font-weight: 600;"
-        "}").arg(
-            paneRadius,
-            splitOuterRadius,
-            playerCardRadius,
-            kickButtonRadius,
-            tableShellRadius,
-            composerRadius,
-            sidebarRadius,
-            headerIconRadius);
-
-    if (modern)
-    {
-        style +=
-            "QHeaderView::section {"
-            "  background-color: palette(window);"
-            "  border: none;"
-            "  border-bottom: 1px solid palette(mid);"
-            "  border-left: 1px solid palette(mid);"
-            "  padding: 6px 8px;"
-            "  font-weight: 600;"
-            "}"
-            "QHeaderView::section:first {"
-            "  border-left: none;"
-            "}"
-            "QTableWidget#KailleraSurface[roomLobbySnapshot=\"true\"] QHeaderView::section:first {"
-            "  border-left: 1px solid palette(mid);"
-            "}"
-            "QTableWidget#KailleraSurface[mainGameList=\"true\"] QHeaderView::section:first {"
-            "  border-top-left-radius: 9px;"
-            "}"
-            "QTableWidget#KailleraSurface[mainGameList=\"true\"] QHeaderView::section:last {"
-            "  border-top-right-radius: 9px;"
-            "}"
-            "QPushButton#KailleraPrimaryButton {"
-            "  border: 1px solid #0066b4;"
-            "  border-radius: 7px;"
-            "  padding: 4px 12px;"
-            "  font-weight: 700;"
-            "  color: white;"
-            "  background-color: #0078D7;"
-            "}"
-            "QPushButton#KailleraPrimaryButton:hover {"
-            "  background-color: #1c88dc;"
-            "}"
-            "QPushButton#KailleraPrimaryButton:pressed {"
-            "  border-color: #004f8b;"
-            "  background-color: #005a9e;"
-            "  padding-top: 5px;"
-            "  padding-bottom: 3px;"
-            "}"
-            "QPushButton#KailleraFabButton {"
-            "  border: 1px solid #005a9e;"
-            "  border-radius: 23px;"
-            "  padding: 0px;"
-            "  background-color: #0078D7;"
-            "}"
-            "QPushButton#KailleraFabButton:hover {"
-            "  background-color: #1c88dc;"
-            "}"
-            "QPushButton#KailleraFabButton:pressed {"
-            "  border-color: #004f8b;"
-            "  background-color: #005a9e;"
-            "}"
-            "QPushButton#KailleraSecondaryButton {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: 7px;"
-            "  padding: 4px 10px;"
-            "  background-color: palette(window);"
-            "}"
-            "QPushButton#KailleraSecondaryButton:hover {"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraSecondaryButton:pressed {"
-            "  border-color: palette(shadow);"
-            "  background-color: palette(mid);"
-            "  padding-top: 5px;"
-            "  padding-bottom: 3px;"
-            "}"
-            "QPushButton#KailleraSecondarySplitMain {"
-            "  border: 1px solid palette(mid);"
-            "  border-right: none;"
-            "  border-top-left-radius: 7px;"
-            "  border-bottom-left-radius: 7px;"
-            "  border-top-right-radius: 0px;"
-            "  border-bottom-right-radius: 0px;"
-            "  padding: 4px 10px;"
-            "  background-color: palette(window);"
-            "}"
-            "QPushButton#KailleraSecondarySplitMain:hover {"
-            "  border-right: none;"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraSecondarySplitMain:pressed {"
-            "  border-color: palette(shadow);"
-            "  border-right: none;"
-            "  background-color: palette(mid);"
-            "  padding-top: 5px;"
-            "  padding-bottom: 3px;"
-            "}"
-            "QPushButton#KailleraSecondarySplitMenu,"
-            "QToolButton#KailleraSecondarySplitMenu {"
-            "  border: 1px solid palette(mid);"
-            "  border-top-left-radius: 0px;"
-            "  border-bottom-left-radius: 0px;"
-            "  border-top-right-radius: 7px;"
-            "  border-bottom-right-radius: 7px;"
-            "  min-width: 24px;"
-            "  max-width: 24px;"
-            "  padding: 0px;"
-            "  background-color: palette(window);"
-            "}"
-            "QPushButton#KailleraSecondarySplitMenu:hover,"
-            "QToolButton#KailleraSecondarySplitMenu:hover {"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraSecondarySplitMenu:pressed,"
-            "QPushButton#KailleraSecondarySplitMenu:checked,"
-            "QToolButton#KailleraSecondarySplitMenu:pressed,"
-            "QToolButton#KailleraSecondarySplitMenu:checked,"
-            "QToolButton#KailleraSecondarySplitMenu:open {"
-            "  border-color: palette(shadow);"
-            "  background-color: palette(mid);"
-            "  padding-top: 1px;"
-            "}"
-            "QToolButton#KailleraSecondarySplitMenu::menu-indicator {"
-            "  image: none;"
-            "  width: 0px;"
-            "}"
-            "QPushButton#KailleraTinyButton {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: 7px;"
-            "  max-height: 20px;"
-            "  max-width: 102px;"
-            "  padding: 0px 6px;"
-            "  background-color: palette(window);"
-            "  font-weight: 600;"
-            "}"
-            "QPushButton#KailleraTinyButton:hover {"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraTinyButton:pressed {"
-            "  border-color: palette(shadow);"
-            "  background-color: palette(mid);"
-            "  padding-top: 1px;"
-            "}"
-            "QPushButton#KailleraHeaderActionButton {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: 7px;"
-            "  padding: 0px 8px;"
-            "  background-color: palette(window);"
-            "  font-weight: 600;"
-            "}"
-            "QPushButton#KailleraHeaderActionButton:hover {"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraHeaderActionButton:pressed {"
-            "  border-color: palette(shadow);"
-            "  background-color: palette(mid);"
-            "  padding-top: 1px;"
-            "}"
-            "QPushButton#KailleraStartButton {"
-            "  border: 1px solid #005a9e;"
-            "  border-radius: 7px;"
-            "  padding: 6px 14px;"
-            "  color: white;"
-            "  background-color: #0078D7;"
-            "  font-size: 15px;"
-            "  font-weight: 700;"
-            "}"
-            "QPushButton#KailleraStartButton:hover {"
-            "  background-color: #1c88dc;"
-            "}"
-            "QPushButton#KailleraStartButton:pressed {"
-            "  border-color: #004f8b;"
-            "  background-color: #005a9e;"
-            "  padding-top: 7px;"
-            "  padding-bottom: 5px;"
-            "}"
-            "QPushButton#KailleraStartButton:disabled {"
-            "  border: 1px solid palette(mid);"
-            "  color: palette(mid);"
-            "  background-color: palette(window);"
-            "}";
-    }
-
-    if (darkTheme)
-    {
-        const QString borderColor = blendColors(QColor(Qt::white), windowColor, 20).name(QColor::HexRgb);
-        style.replace("palette(mid)", borderColor);
-    }
-
-    setStyleSheet(style);
-
     auto* mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(10, 10, 10, 10);
+    mainLayout->setContentsMargins(12, 12, 12, 12);
     mainLayout->setSpacing(10);
 
     // === TOP SECTION (always visible) ===
@@ -961,7 +625,7 @@ void KailleraServerBrowserDialog::setupUI()
     lobbyHeaderLayout->setContentsMargins(10, 4, 10, 4);
     lobbyHeaderLayout->setSpacing(6);
     auto* lobbyHeaderIcon = new QLabel(lobbyHeader);
-    lobbyHeaderIcon->setPixmap(themedLineIcon("server-line").pixmap(14, 14));
+    lobbyHeaderIcon->setProperty("kailleraIcon", "server-line");
     auto* lobbyHeaderTitle = new QLabel("SERVER CHAT", lobbyHeader);
     lobbyHeaderTitle->setObjectName("KailleraPaneTitle");
     lobbyHeaderLayout->addWidget(lobbyHeaderIcon);
@@ -969,6 +633,7 @@ void KailleraServerBrowserDialog::setupUI()
     lobbyHeaderLayout->addStretch();
     auto* leaveServerButton = new QPushButton("Leave Server", lobbyHeader);
     leaveServerButton->setObjectName("KailleraHeaderActionButton");
+    leaveServerButton->setProperty("kind", "secondary");
     leaveServerButton->setIcon(themedLineIcon("door-open-line"));
     leaveServerButton->setIconSize(QSize(14, 14));
     configureServerHeaderActionMetrics(leaveServerButton);
@@ -1005,6 +670,7 @@ void KailleraServerBrowserDialog::setupUI()
 
     m_btnSendLobby = new QPushButton(lobbyComposer);
     m_btnSendLobby->setObjectName("KailleraChatComposerSendButton");
+    m_btnSendLobby->setProperty("kind", "ghost");
     m_btnSendLobby->setToolTip("Send lobby chat message");
     m_btnSendLobby->setText("");
     m_btnSendLobby->setIcon(themedLineIcon("play-line"));
@@ -1032,19 +698,12 @@ void KailleraServerBrowserDialog::setupUI()
 
     auto* usersHeader = new QWidget(usersPane);
     usersHeader->setObjectName("KailleraPaneHeader");
-    if (!modern)
-    {
-        usersHeader->setFixedHeight(32);
-    }
-    else
-    {
-        usersHeader->setMinimumHeight(31);
-    }
+    usersHeader->setMinimumHeight(31);
     auto* usersHeaderLayout = new QHBoxLayout(usersHeader);
     usersHeaderLayout->setContentsMargins(10, 4, 10, 4);
     usersHeaderLayout->setSpacing(6);
     auto* usersHeaderIcon = new QLabel(usersHeader);
-    usersHeaderIcon->setPixmap(themedLineIcon("list-check").pixmap(14, 14));
+    usersHeaderIcon->setProperty("kailleraIcon", "list-check");
     auto* usersHeaderTitle = new QLabel("PLAYERS", usersHeader);
     usersHeaderTitle->setObjectName("KailleraPaneTitle");
     usersHeaderLayout->addWidget(usersHeaderIcon);
@@ -1053,15 +712,6 @@ void KailleraServerBrowserDialog::setupUI()
     m_connectedPlayersCountLabel = new QLabel("(0)", usersHeader);
     m_connectedPlayersCountLabel->setObjectName("KailleraPaneMeta");
     usersHeaderLayout->addWidget(m_connectedPlayersCountLabel);
-    if (!modern)
-    {
-        QTimer::singleShot(0, this, [lobbyHeader, usersHeader]() {
-            if (lobbyHeader != nullptr && usersHeader != nullptr)
-            {
-                usersHeader->setFixedHeight(lobbyHeader->height());
-            }
-        });
-    }
 
     auto* usersBody = new QWidget(usersPane);
     auto* usersBodyLayout = new QVBoxLayout(usersBody);
@@ -1088,8 +738,8 @@ void KailleraServerBrowserDialog::setupUI()
     m_userTable->setSortingEnabled(true);
     m_userTable->horizontalHeader()->setMinimumSectionSize(16);
     m_userTable->setColumnWidth(0, 130);
-    m_userTable->setColumnWidth(1, 64);
-    m_userTable->setColumnWidth(2, 64);
+    m_userTable->setColumnWidth(1, 72);
+    m_userTable->setColumnWidth(2, 56);
     applyNoAccentStyle(m_userTable);
     installHeaderDoubleClickSortToggle(m_userTable);
     m_userTable->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1128,35 +778,63 @@ void KailleraServerBrowserDialog::setupUI()
     m_bottomStack->setCurrentIndex(0);
     mainLayout->addWidget(m_bottomStack, 2);
 
-    if (!modern && m_userTable != nullptr)
-    {
-        const int normalizedHeaderHeight = qMax(
-            m_userTable->horizontalHeader()->sizeHint().height(),
-            qMax(
-                m_gameTable != nullptr ? m_gameTable->horizontalHeader()->sizeHint().height() : 0,
-                m_roomLobbyTable != nullptr ? m_roomLobbyTable->horizontalHeader()->sizeHint().height() : 0));
-        m_userTable->horizontalHeader()->setFixedHeight(normalizedHeaderHeight);
-        if (m_gameTable != nullptr)
-        {
-            m_gameTable->horizontalHeader()->setFixedHeight(normalizedHeaderHeight);
-        }
-        if (m_roomLobbyTable != nullptr)
-        {
-            m_roomLobbyTable->horizontalHeader()->setFixedHeight(normalizedHeaderHeight);
-        }
-    }
-
     // Build game list context menu for Create Game
     m_gameListMenu = new QMenu(this);
     buildGameListMenu();
     updateHeaderCounts();
+
+    applyBrowserTheme();
+}
+
+// The style sheet, the icons drawn in the theme's colors and the player cards;
+// again whenever the appearance or the color scheme changes.
+void KailleraServerBrowserDialog::applyBrowserTheme()
+{
+    m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+    setStyleSheet(buildBrowserStyleSheet());
+
+    const qreal dpr = devicePixelRatioF();
+    if (m_btnCreateSwap != nullptr)
+    {
+        m_btnCreateSwap->setIcon(onAccentLineIcon("add-line", 22, dpr));
+    }
+    if (m_btnStart != nullptr)
+    {
+        m_btnStart->setIcon(onAccentLineIcon("play-line", 16, dpr));
+    }
+    for (QLabel* label : findChildren<QLabel*>())
+    {
+        const QString iconName = label->property("kailleraIcon").toString();
+        if (!iconName.isEmpty())
+        {
+            label->setPixmap(QIcon::fromTheme(iconName).pixmap(14, 14));
+        }
+    }
+    if (m_fpsLabel != nullptr && m_fpsLabel->text().contains(QLatin1String("<span style='color:")))
+    {
+        static const QRegularExpression firstColor(QStringLiteral("^<span style='color:[^;]*;'>"));
+        m_fpsLabel->setText(m_fpsLabel->text().replace(firstColor,
+            QStringLiteral("<span style='color:%1;'>").arg(LobbyTheme::tokens().muted.name())));
+    }
+    refreshPlayerCards();
+}
+
+void KailleraServerBrowserDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // our own setStyleSheet sends a PaletteChange too; the key stops that.
+    // Restyled once the theme change is done: the icon theme switches after
+    // the palette (AppTheme::apply), and the icons are looked up in it.
+    if (event->type() == QEvent::PaletteChange && m_appliedStyleKey >= 0 &&
+        m_appliedStyleKey != LobbyTheme::styleKey(LobbyTheme::isDark()))
+    {
+        m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+        QTimer::singleShot(0, this, [this]() { applyBrowserTheme(); });
+    }
 }
 
 QWidget* KailleraServerBrowserDialog::createGameListWidget()
 {
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool modern = (theme == "Modern");
-
     auto* widget = new QWidget();
     auto* layout = new QVBoxLayout(widget);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -1210,18 +888,11 @@ QWidget* KailleraServerBrowserDialog::createGameListWidget()
 
     m_btnCreateSwap = new QPushButton(pane);
     m_btnCreateSwap->setObjectName("KailleraFabButton");
+    m_btnCreateSwap->setProperty("kind", "primary");
     m_btnCreateSwap->setToolTip("Create a game");
     m_btnCreateSwap->setText("");
     configureServerFabMetrics(m_btnCreateSwap);
-    if (modern)
-    {
-        m_btnCreateSwap->setIcon(whiteLineIcon("add-line"));
-    }
-    else
-    {
-        m_btnCreateSwap->setIcon(themedLineIcon("add-line"));
-        configureServerAccentPalette(m_btnCreateSwap);
-    }
+    // its icon is applyBrowserTheme()'s, on the primary fill
     m_btnCreateSwap->setIconSize(QSize(22, 22));
     m_btnCreateSwap->setCursor(Qt::PointingHandCursor);
     m_btnCreateSwap->setAutoDefault(false);
@@ -1237,9 +908,6 @@ QWidget* KailleraServerBrowserDialog::createGameListWidget()
 
 QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 {
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool modern = (theme == "Modern");
-
     auto* widget = new QWidget();
     auto* layout = new QVBoxLayout(widget);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -1264,7 +932,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     chatHeaderLayout->setContentsMargins(10, 4, 10, 4);
     chatHeaderLayout->setSpacing(6);
     auto* chatHeaderIcon = new QLabel(chatHeader);
-    chatHeaderIcon->setPixmap(themedLineIcon("file-list-line").pixmap(14, 14));
+    chatHeaderIcon->setProperty("kailleraIcon", "file-list-line");
     auto* chatHeaderTitle = new QLabel("LOBBY CHAT", chatHeader);
     chatHeaderTitle->setObjectName("KailleraPaneTitle");
     chatHeaderLayout->addWidget(chatHeaderIcon);
@@ -1272,6 +940,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     chatHeaderLayout->addStretch();
     m_btnSwapChat = new QPushButton("Show lobbies", chatHeader);
     m_btnSwapChat->setObjectName("KailleraTinyButton");
+    m_btnSwapChat->setProperty("kind", "secondary");
     m_btnSwapChat->setIcon(themedLineIcon("swap-line"));
     configureServerTinyButtonMetrics(m_btnSwapChat);
     m_btnSwapChat->setToolTip("Show open lobbies");
@@ -1313,6 +982,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_btnSendGame = new QPushButton(gameComposer);
     m_btnSendGame->setObjectName("KailleraChatComposerSendButton");
+    m_btnSendGame->setProperty("kind", "ghost");
     m_btnSendGame->setToolTip("Send game chat message");
     m_btnSendGame->setText("");
     m_btnSendGame->setIcon(themedLineIcon("play-line"));
@@ -1404,7 +1074,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     playersHeaderLayout->setContentsMargins(10, 4, 10, 4);
     playersHeaderLayout->setSpacing(6);
     auto* playersHeaderIcon = new QLabel(playersHeader);
-    playersHeaderIcon->setPixmap(themedLineIcon("gamepad-line").pixmap(14, 14));
+    playersHeaderIcon->setProperty("kailleraIcon", "gamepad-line");
     auto* playersHeaderTitle = new QLabel("LOBBY", playersHeader);
     playersHeaderTitle->setObjectName("KailleraPaneTitle");
     playersHeaderLayout->addWidget(playersHeaderIcon);
@@ -1416,6 +1086,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     playersHeaderLayout->addWidget(m_playersInGameCountLabel, 0, Qt::AlignVCenter);
     m_btnOptions = new QPushButton(playersHeader);
     m_btnOptions->setObjectName("KailleraHeaderIconButton");
+    m_btnOptions->setProperty("kind", "ghost");
     m_btnOptions->setToolTip("Lobby options");
     m_btnOptions->setText("");
     m_btnOptions->setIcon(themedLineIcon("settings-3-line"));
@@ -1451,16 +1122,9 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_btnStart = new QPushButton("Start", rightWidget);
     m_btnStart->setObjectName("KailleraStartButton");
+    m_btnStart->setProperty("kind", "primary");
     configureServerStartButtonMetrics(m_btnStart);
-    if (modern)
-    {
-        m_btnStart->setIcon(whiteLineIcon("play-line"));
-    }
-    else
-    {
-        m_btnStart->setIcon(themedLineIcon("play-line"));
-        configureServerAccentPalette(m_btnStart);
-    }
+    // its icon is applyBrowserTheme()'s, on the primary fill
     m_btnStart->setIconSize(QSize(16, 16));
     m_btnStart->setAutoDefault(false);
     m_btnStart->setDefault(false);
@@ -1475,7 +1139,8 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     lagControl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     m_btnLagStat = new QPushButton("Lagstat", lagControl);
-    m_btnLagStat->setObjectName(modern ? "KailleraSecondarySplitMain" : "KailleraSecondaryButton");
+    m_btnLagStat->setObjectName("KailleraSecondarySplitMain");
+    m_btnLagStat->setProperty("kind", "secondary");
     configureServerButtonMetrics(m_btnLagStat);
     m_btnLagStat->setIcon(themedLineIcon("search-line"));
     m_btnLagStat->setIconSize(QSize(16, 16));
@@ -1484,17 +1149,13 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     m_btnLagStat->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     auto* btnLagMenu = new QToolButton(lagControl);
-    btnLagMenu->setObjectName(modern ? "KailleraSecondarySplitMenu" : "KailleraSecondaryButton");
+    btnLagMenu->setObjectName("KailleraSecondarySplitMenu");
     configureServerButtonMetrics(btnLagMenu);
     btnLagMenu->setIcon(themedLineIcon("arrow-down-s-line"));
     btnLagMenu->setIconSize(QSize(14, 14));
     btnLagMenu->setToolTip("More lag tools");
     btnLagMenu->setFixedWidth(24);
-    btnLagMenu->setStyleSheet(
-        "QToolButton::menu-indicator {"
-        "  image: none;"
-        "  width: 0px;"
-        "}");
+    // no menu arrow of its own: the window's sheet hides it
 
     auto* lagMenu = new QMenu(btnLagMenu);
     QAction* lagResetAction = lagMenu->addAction("Lagreset");
@@ -1506,6 +1167,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_btnAdvertise = new QPushButton("Advertise", rightWidget);
     m_btnAdvertise->setObjectName("KailleraSecondaryButton");
+    m_btnAdvertise->setProperty("kind", "secondary");
     configureServerButtonMetrics(m_btnAdvertise);
     m_btnAdvertise->setIcon(themedLineIcon("volume-up-line"));
     m_btnAdvertise->setIconSize(QSize(16, 16));
@@ -1518,6 +1180,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_btnDrop = new QPushButton("Close Game", rightWidget);
     m_btnDrop->setObjectName("KailleraSecondaryButton");
+    m_btnDrop->setProperty("kind", "secondary");
     configureServerButtonMetrics(m_btnDrop);
     m_btnDrop->setIcon(themedLineIcon("shut-down-line"));
     m_btnDrop->setIconSize(QSize(16, 16));
@@ -1527,6 +1190,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_btnLeave = new QPushButton("Leave Lobby", rightWidget);
     m_btnLeave->setObjectName("KailleraSecondaryButton");
+    m_btnLeave->setProperty("kind", "secondary");
     configureServerButtonMetrics(m_btnLeave);
     m_btnLeave->setIcon(themedLineIcon("door-open-line"));
     m_btnLeave->setIconSize(QSize(16, 16));
@@ -1537,7 +1201,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     m_recordCheck = new QCheckBox("Record game", rightWidget);
     rightVBox->addWidget(m_recordCheck);
 
-    m_fpsLabel = new QLabel("<span style='color:#8b8b8b;'>Rate</span> <span style='font-weight:600;'>0 fps / 0 pps</span>", rightWidget);
+    m_fpsLabel = new QLabel("<span style='color:" + LobbyTheme::tokens().muted.name() + ";'>Rate</span> <span style='font-weight:600;'>0 fps / 0 pps</span>", rightWidget);
     m_fpsLabel->setObjectName("KailleraStatValue");
     m_fpsLabel->setTextFormat(Qt::RichText);
     rightVBox->addWidget(m_fpsLabel);
@@ -2002,16 +1666,9 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         return;
     }
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool modern = (theme == "Modern");
-    const QColor frameColor = palette().text().color();
-    const bool darkTheme = palette().base().color().value() < 128;
-    const QColor msColor = darkTheme ? QColor(255, 255, 255, 180) : QColor(0, 0, 0, 140);
-    const QString msColorCss = QString("rgba(%1, %2, %3, %4)")
-        .arg(msColor.red())
-        .arg(msColor.green())
-        .arg(msColor.blue())
-        .arg(msColor.alpha());
+    const LobbyTheme::Tokens& tokens = LobbyTheme::tokens();
+    const QColor frameColor = tokens.ink;
+    const QString msColorCss = tokens.muted.name();
 
     for (int row = 0; row < m_playerList->count(); ++row)
     {
@@ -2029,22 +1686,11 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         auto* card = new QWidget(m_playerList);
         card->setObjectName("KailleraPlayerCard");
         const QColor portColor = playerPortColor(row);
-        if (modern)
-        {
-            const QColor cardTint = blendColors(portColor, palette().base().color(), 16);
-            card->setStyleSheet(QString(
-                "QWidget#KailleraPlayerCard { border: none; border-radius: 8px; background-color: %1; }")
-                .arg(cardTint.name()));
-        }
-        else
-        {
-            card->setStyleSheet(
-                "QWidget#KailleraPlayerCard {"
-                "  border: 1px solid palette(mid);"
-                "  border-radius: 2px;"
-                "  background-color: palette(base);"
-                "}");
-        }
+        // a tint of the port's color over the pane
+        const QColor cardTint = blendColors(portColor, tokens.panel, 16);
+        card->setStyleSheet(QString(
+            "QWidget#KailleraPlayerCard { border: none; border-radius: 8px; background-color: %1; }")
+            .arg(cardTint.name()));
         auto* cardLayout = new QHBoxLayout(card);
         cardLayout->setContentsMargins(8, 6, 8, 6);
         cardLayout->setSpacing(8);
@@ -2052,10 +1698,13 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         auto* portBadge = new QLabel(QString::number(row + 1), card);
         portBadge->setFixedSize(22, 22);
         portBadge->setAlignment(Qt::AlignCenter);
+        // the number in whichever of near-black or white reads on the port's color
+        const QColor badgeInk = portColor.lightness() > 150 ? QColor(26, 26, 26) : QColor(Qt::white);
         portBadge->setStyleSheet(QString(
-            "QLabel { border-radius: %2px; background-color: %1; color: white; font-weight: 700; }")
+            "QLabel { border-radius: %2px; background-color: %1; color: %3; font-weight: 700; }")
             .arg(portColor.name())
-            .arg(modern ? 11 : 4));
+            .arg(11)
+            .arg(badgeInk.name()));
 
         auto* textColumn = new QVBoxLayout();
         textColumn->setContentsMargins(0, 0, 0, 0);
@@ -2086,6 +1735,7 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         {
             auto* kickButton = new QPushButton("X", card);
             kickButton->setObjectName("KailleraPlayerKickButton");
+            kickButton->setProperty("kind", "danger");
             kickButton->setCursor(Qt::PointingHandCursor);
             kickButton->setToolTip("Kick player");
             connect(kickButton, &QPushButton::clicked, this, [this, playerId]() {
@@ -2111,18 +1761,17 @@ QString KailleraServerBrowserDialog::timestamp(const QString& baseColor)
     QColor messageColor;
     if (!baseColor.isEmpty())
     {
-        messageColor = QColor(baseColor);
+        // a named color is the theme's state color for it, as the message's
+        messageColor = QColor(kailleraTextColor(baseColor));
     }
     if (!messageColor.isValid())
     {
         messageColor = palette().text().color();
     }
 
-    const QColor backgroundColor = palette().base().color();
-    const bool darkTheme = backgroundColor.value() < 128;
-    QColor tsColor = darkTheme
-        ? blendColors(messageColor, QColor(255, 255, 255), 72)
-        : blendColors(messageColor, backgroundColor, 42);
+    // the theme's muted grey with a little of the message's color: quiet, and
+    // still readable when the appearance changes under the chat's history
+    const QColor tsColor = blendColors(messageColor, LobbyTheme::tokens().muted, 30);
 
     return QString("<span style='color:%1;'>[%2] </span>")
         .arg(tsColor.name(QColor::HexRgb), QTime::currentTime().toString("h:mm AP"));
@@ -2595,7 +2244,7 @@ void KailleraServerBrowserDialog::onChatReceived(QString name, QString message)
     if (isPM)
     {
         constexpr const char* pmColor = "lime";
-        m_lobbyChat->append("<span style='color:lime;'>" + timestamp(pmColor)
+        m_lobbyChat->append("<span style='color:" + kailleraTextColor("lime") + ";'>" + timestamp(pmColor)
             + "&lt;" + name.toHtmlEscaped() + "&gt; " + linkify(message) + "</span>");
     }
     else
@@ -2608,19 +2257,19 @@ void KailleraServerBrowserDialog::onMotdReceived(QString name, QString message)
 {
     (void)name;
     constexpr const char* motdColor = "green";
-    m_lobbyChat->append("<span style='color:green;'>" + timestamp(motdColor) + "- " + linkify(message) + "</span>");
+    m_lobbyChat->append("<span style='color:" + kailleraTextColor("green") + ";'>" + timestamp(motdColor) + "- " + linkify(message) + "</span>");
 }
 
 void KailleraServerBrowserDialog::onLoginStatus(QString message)
 {
     constexpr const char* errorColor = "red";
-    m_lobbyChat->append("<span style='color:red;'>" + timestamp(errorColor) + message.toHtmlEscaped() + "</span>");
+    m_lobbyChat->append("<span style='color:" + kailleraTextColor("red") + ";'>" + timestamp(errorColor) + message.toHtmlEscaped() + "</span>");
 }
 
 void KailleraServerBrowserDialog::onError(QString message)
 {
     constexpr const char* errorColor = "red";
-    m_lobbyChat->append("<span style='color:red;'>" + timestamp(errorColor) + "Error: " + message.toHtmlEscaped() + "</span>");
+    m_lobbyChat->append("<span style='color:" + kailleraTextColor("red") + ";'>" + timestamp(errorColor) + "Error: " + message.toHtmlEscaped() + "</span>");
 }
 
 // ---- Game room handlers ----
@@ -2659,7 +2308,7 @@ void KailleraServerBrowserDialog::onUserGameClosed()
     }
 
     constexpr const char* errorColor = "red";
-    m_gameChat->append("<span style='color:red;'>" + timestamp(errorColor) + "Game has been closed.</span>");
+    m_gameChat->append("<span style='color:" + kailleraTextColor("red") + ";'>" + timestamp(errorColor) + "Game has been closed.</span>");
     switchToLobby();
 }
 
@@ -2794,7 +2443,7 @@ void KailleraServerBrowserDialog::onPlayerDropped(QString name, int player)
     }
 
     constexpr const char* warnColor = "orange";
-    m_gameChat->append("<span style='color:orange;'>" + timestamp(warnColor)
+    m_gameChat->append("<span style='color:" + kailleraTextColor("orange") + ";'>" + timestamp(warnColor)
         + "* " + name.toHtmlEscaped() + " (player " + QString::number(player) + ") has dropped</span>");
 
     // Host (player 1) dropping forces everyone else to drop too.
@@ -2855,7 +2504,7 @@ void KailleraServerBrowserDialog::onNetsyncWait(int tx)
 {
     int secs = tx / 1000;
     int tenths = (tx % 1000) / 100;
-    m_fpsLabel->setText(QString("<span style='color:#8b8b8b;'>Sync wait</span> <span style='font-weight:600;'>%1.%2s</span>")
+    m_fpsLabel->setText(QString("<span style='color:" + LobbyTheme::tokens().muted.name() + ";'>Sync wait</span> <span style='font-weight:600;'>%1.%2s</span>")
         .arg(secs, 3, 10, QChar('0'))
         .arg(tenths));
 }
@@ -3136,14 +2785,14 @@ void KailleraServerBrowserDialog::onSendLobbyChat()
     {
         if (text == "/pcs")
         {
-            m_lobbyChat->append("<span style='color:gray;'>============= Core status begin ===============</span>");
+            m_lobbyChat->append("<span style='color:" + kailleraTextColor("gray") + ";'>============= Core status begin ===============</span>");
             kaillera_print_core_status();
             unsigned int sta = KSSDFA.state;
             unsigned int inp = KSSDFA.input;
-            m_lobbyChat->append(QString("<span style='color:gray;'>KSSDFA { state: %1, input: %2 }</span>").arg(sta).arg(inp));
-            m_lobbyChat->append(QString("<span style='color:gray;'>PACKETLOSSCOUNT=%1</span>").arg(PACKETLOSSCOUNT));
-            m_lobbyChat->append(QString("<span style='color:gray;'>PACKETMISOTDERCOUNT=%1</span>").arg(PACKETMISOTDERCOUNT));
-            m_lobbyChat->append("<span style='color:gray;'>============ Core status end =================</span>");
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>KSSDFA { state: %1, input: %2 }</span>").arg(sta).arg(inp));
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>PACKETLOSSCOUNT=%1</span>").arg(PACKETLOSSCOUNT));
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>PACKETMISOTDERCOUNT=%1</span>").arg(PACKETMISOTDERCOUNT));
+            m_lobbyChat->append("<span style='color:" + kailleraTextColor("gray") + ";'>============ Core status end =================</span>");
             m_lobbyChatInput->clear();
             return;
         }
@@ -3165,12 +2814,12 @@ void KailleraServerBrowserDialog::onSendLobbyChat()
         }
         else if (text == "/stats")
         {
-            m_lobbyChat->append("<span style='color:gray;'>--- Network Statistics ---</span>");
-            m_lobbyChat->append(QString("<span style='color:gray;'>Recv: %1 packets, %2 bytes, %3 retransmits</span>")
+            m_lobbyChat->append("<span style='color:" + kailleraTextColor("gray") + ";'>--- Network Statistics ---</span>");
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>Recv: %1 packets, %2 bytes, %3 retransmits</span>")
                 .arg(SOCK_RECV_PACKETS).arg(SOCK_RECV_BYTES).arg(SOCK_RECV_RETR));
-            m_lobbyChat->append(QString("<span style='color:gray;'>Send: %1 packets, %2 bytes, %3 retransmits</span>")
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>Send: %1 packets, %2 bytes, %3 retransmits</span>")
                 .arg(SOCK_SEND_PACKETS).arg(SOCK_SEND_BYTES).arg(SOCK_SEND_RETR));
-            m_lobbyChat->append(QString("<span style='color:gray;'>Packet loss: %1, Misordered: %2</span>")
+            m_lobbyChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>Packet loss: %1, Misordered: %2</span>")
                 .arg(PACKETLOSSCOUNT).arg(PACKETMISOTDERCOUNT));
             m_lobbyChatInput->clear();
             return;
@@ -3191,7 +2840,7 @@ void KailleraServerBrowserDialog::onSendGameChat()
     if (text == "/halfdelay")
     {
         kaillera_30fps_mode = !kaillera_30fps_mode;
-        m_gameChat->append(QString("<span style='color:gray;'>Half delay mode %1 (for 30fps games: Mario Kart, 1080, THPS)</span>")
+        m_gameChat->append(QString("<span style='color:" + kailleraTextColor("gray") + ";'>Half delay mode %1 (for 30fps games: Mario Kart, 1080, THPS)</span>")
             .arg(kaillera_30fps_mode ? "ENABLED" : "DISABLED"));
         m_gameChatInput->clear();
         return;
@@ -3224,7 +2873,7 @@ void KailleraServerBrowserDialog::onStatsTimer()
     int pps = currentPPS - m_lastPPS;
     m_lastPPS = currentPPS;
 
-    m_fpsLabel->setText(QString("<span style='color:#8b8b8b;'>Rate</span> <span style='font-weight:600;'>%1 fps / %2 pps</span>")
+    m_fpsLabel->setText(QString("<span style='color:" + LobbyTheme::tokens().muted.name() + ";'>Rate</span> <span style='font-weight:600;'>%1 fps / %2 pps</span>")
         .arg(fps)
         .arg(pps));
 

@@ -21,6 +21,7 @@
 #include "LobbyWidgets.hpp"
 #include "OnScreenDisplay.hpp"
 #include "UserInterface/StreamViewer/StreamViewerHost.hpp"
+#include "UserInterface/AppTheme.hpp"
 
 #include <RMG-Core/Settings.hpp>
 
@@ -619,22 +620,24 @@ void RollbackLobbyDialog::showUserMenu()
                    "Show the live replay viewer count in the top-left corner while playing or watching a match."),
                SettingsID::GUI_OnScreenDisplayLiveReplayStatus, osd, true);
 
-    // How the lobby looks on this PC. Picking one leaves the menu open, so the
-    // change shows straight away.
+    // How the whole app looks on this PC (the same choice as Settings >
+    // Display). Picking one leaves the menu open, so the change shows straight
+    // away.
     menu.addHeading(QStringLiteral("palette-line"), tr("Theme"), false);
     auto* themes = new QActionGroup(&menu);
-    const auto addTheme = [&](const QString& iconName, const QString& text, LobbyTheme::ThemeChoice choice) {
-        QAction* item = menu.addCheckItem(iconName, text, LobbyTheme::themeChoice() == choice, themes);
-        connect(item, &QAction::toggled, this, [this, choice](bool on) {
+    using Appearance = UserInterface::AppTheme::Appearance;
+    const auto addTheme = [&](const QString& iconName, const QString& text, Appearance appearance) {
+        QAction* item = menu.addCheckItem(iconName, text, UserInterface::AppTheme::appearance() == appearance, themes);
+        connect(item, &QAction::toggled, this, [appearance](bool on) {
             if (on)
-                setLobbyTheme(choice);
+                UserInterface::AppTheme::setAppearance(appearance);
         });
     };
-    addTheme(QStringLiteral("computer-line"), tr("Same as the app"), LobbyTheme::ThemeChoice::App);
-    addTheme(QStringLiteral("moon-line"), tr("Dark"), LobbyTheme::ThemeChoice::Dark);
-    addTheme(QStringLiteral("sun-line"), tr("Light"), LobbyTheme::ThemeChoice::Light);
-    // The color of the main buttons, the selection and focus, here and in the
-    // main window; each shown by its button color in the theme as it is now.
+    addTheme(QStringLiteral("computer-line"), tr("System"), Appearance::System);
+    addTheme(QStringLiteral("moon-line"), tr("Dark"), Appearance::Dark);
+    addTheme(QStringLiteral("sun-line"), tr("Light"), Appearance::Light);
+    // The color of the main buttons, the selection and focus, in every
+    // window; each shown by its button color in the theme as it is now.
     menu.addSeparator();
     auto* schemes = new QActionGroup(&menu);
     const auto addScheme = [&](const QString& text, LobbyTheme::ColorScheme scheme) {

@@ -45,6 +45,7 @@
 #include "GameSettingsDialog.hpp"
 #include "LobbyWatchTracker.hpp"
 #include "UserInterface/StreamViewer/StreamViewerHost.hpp"
+#include "UserInterface/AppTheme.hpp"
 #include "StageListDialog.hpp"
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 
@@ -189,8 +190,6 @@ namespace
         return LobbyTheme::isDark();
     }
 
-    // The account menu's look choices: "app", "dark" or "light"; "side" or "stacked".
-    const char* const kLobbyThemeSetting = "RollbackLobby/Theme";
     // Split chat: on or off, and its divider. Reset layout clears both.
     const char* const kChatSplitSetting = "RollbackLobby/ChatSplit";
     const char* const kChatSplitSizesSetting = "RollbackLobby/ChatSplitSizes";
@@ -969,14 +968,6 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_viewerHost, &StreamViewerHost::streamsChanged, this, &RollbackLobbyDialog::refreshWatchTracker);
     connect(m_viewerHost, &StreamViewerHost::streamClosed, this, &RollbackLobbyDialog::onViewerWindowClosed);
     connect(m_viewerHost, &StreamViewerHost::chatSendRequested, this, &RollbackLobbyDialog::sendSpectatorChatTo);
-
-    // Before anything is built: some widgets take their colours once.
-    {
-        const QString theme = QSettings("RMG-K", "n02").value(kLobbyThemeSetting).toString();
-        LobbyTheme::setThemeChoice(theme == QLatin1String("dark")    ? LobbyTheme::ThemeChoice::Dark
-                                   : theme == QLatin1String("light") ? LobbyTheme::ThemeChoice::Light
-                                                                     : LobbyTheme::ThemeChoice::App);
-    }
 
     buildUi();
     applyStylesheet();
@@ -2790,15 +2781,22 @@ void RollbackLobbyDialog::applyStylesheet()
 void RollbackLobbyDialog::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    // The theme can change in Settings while this dialog is alive, and the color
-    // scheme in its own menu (LobbyTheme::setColorScheme sends PaletteChange).
-    // Painted widgets pick the new colours up on their next paint. Only
-    // PaletteChange reaches here: ApplicationPaletteChange stops in
+    // The appearance and the color scheme can change while this dialog is
+    // alive, in Settings or in its own menu (AppTheme sends every window a
+    // PaletteChange). Painted widgets pick the new colours up on their next
+    // paint. Only PaletteChange reaches here: ApplicationPaletteChange stops in
     // QWidget::event. Our own setStyleSheet sends one too; the key stops that,
     // and nothing restyles before the first stylesheet (the UI is still being built).
-    if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange) &&
-        m_appliedStyleKey >= 0 && m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
-        refreshTheme();
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+    {
+        // Live replay viewer windows are processes of their own: they hear of
+        // the appearance over their pipe (System and Dark can look the same
+        // here and still differ there later).
+        if (m_viewerHost)
+            m_viewerHost->setAppearance(int(AppTheme::appearance()));
+        if (m_appliedStyleKey >= 0 && m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
+            refreshTheme();
+    }
 }
 
 void RollbackLobbyDialog::refreshTheme()
@@ -2830,17 +2828,6 @@ void RollbackLobbyDialog::refreshTheme()
     if (m_viewerHost)
         m_viewerHost->setColorScheme(int(LobbyTheme::colorScheme()));
     update();
-}
-
-void RollbackLobbyDialog::setLobbyTheme(LobbyTheme::ThemeChoice choice)
-{
-    LobbyTheme::setThemeChoice(choice);
-    QSettings("RMG-K", "n02").setValue(kLobbyThemeSetting,
-        choice == LobbyTheme::ThemeChoice::Dark    ? QStringLiteral("dark")
-        : choice == LobbyTheme::ThemeChoice::Light ? QStringLiteral("light")
-                                                   : QStringLiteral("app"));
-    if (m_appliedStyleKey != LobbyTheme::styleKey(isDarkTheme()))
-        refreshTheme();
 }
 
 // Live beside the open rooms, or one above the other. Each way keeps its own

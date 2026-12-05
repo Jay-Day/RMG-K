@@ -57,6 +57,9 @@ signals:
     void rollbackSessionPreparing();
     void rollbackSessionRequested(QString gameName, QString remoteAddress, int localPort, int remotePort, int localPlayer, int frameDelay, int predictionWindow);
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private slots:
     void onStateMachineTimer();
 
@@ -85,6 +88,7 @@ private slots:
 
 private:
     void setupUI();
+    void applyLauncherTheme();
     QWidget* createServerTab();
     QWidget* createP2PTab();
 
@@ -136,6 +140,9 @@ private:
 
     // State machine timer (replaces blocking KSSDFA loop)
     QTimer* m_stateMachineTimer = nullptr;
+
+    // LobbyTheme::styleKey of the theme the window was last styled in
+    int m_appliedStyleKey = -1;
 
     // Mode tabs
     QTabWidget* m_tabWidget = nullptr;

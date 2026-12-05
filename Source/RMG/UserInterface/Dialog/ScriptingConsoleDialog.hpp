@@ -39,6 +39,9 @@ class ScriptingConsoleDialog : public QDialog
     // Refresh the visual state of all script items (called when a script stops externally).
     void RefreshRunningList();
 
+  protected:
+    void changeEvent(QEvent* event) override;
+
   private:
     QSplitter*      splitter         = nullptr;
     QListWidget*    scriptListWidget = nullptr;
@@ -61,6 +64,7 @@ class ScriptingConsoleDialog : public QDialog
 
     static QIcon makePlayIcon();
 
+    void applyTheme();
     void refreshList();
     void updateItemState(QListWidgetItem* item);
     void appendOutputLine(const QString& line);

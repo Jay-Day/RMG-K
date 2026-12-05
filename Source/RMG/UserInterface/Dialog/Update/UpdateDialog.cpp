@@ -33,7 +33,8 @@ UpdateDialog::UpdateDialog(QWidget *parent, QJsonObject jsonObject, bool forced)
     this->jsonObject = jsonObject;
 
     this->label->setText(jsonObject.value("tag_name").toString() + " Available");
-    this->textEdit->setText(jsonObject.value("body").toString());
+    // the release notes are GitHub markdown: show them formatted
+    this->textEdit->setMarkdown(jsonObject.value("body").toString());
 
     // change ok button text to 'Update'
     QPushButton* button = this->buttonBox->button(QDialogButtonBox::Ok);

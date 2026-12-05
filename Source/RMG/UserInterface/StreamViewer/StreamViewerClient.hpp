@@ -49,6 +49,8 @@ signals:
     void closeRequested();
     // The lobby's color scheme (a LobbyTheme::ColorScheme) changed.
     void colorSchemeRequested(int scheme);
+    // The appearance (an AppTheme::Appearance) changed.
+    void appearanceRequested(int appearance);
     // The main window is gone (it quit or crashed), or never answered.
     void lost();
 

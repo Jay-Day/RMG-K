@@ -1,4 +1,5 @@
 #include "LobbyTheme.hpp"
+#include "UserInterface/AppTheme.hpp"
 
 #include <QApplication>
 #include <QFile>
@@ -261,9 +262,7 @@ namespace
 
 namespace
 {
-    ThemeChoice s_themeChoice = ThemeChoice::App;
-
-    // Stored where the lobby keeps its theme choice.
+    // Stored where the lobby kept it when the scheme was the lobby's.
     const char* const kColorSchemeSetting = "RollbackLobby/ColorScheme";
 
     ColorScheme& currentScheme()
@@ -276,36 +275,19 @@ namespace
     }
 } // namespace
 
-void setThemeChoice(ThemeChoice choice)
-{
-    s_themeChoice = choice;
-}
-
-ThemeChoice themeChoice()
-{
-    return s_themeChoice;
-}
-
 void setColorScheme(ColorScheme scheme, bool store)
 {
-    if (currentScheme() == scheme)
-        return;
-    currentScheme() = scheme;
     if (store)
         QSettings("RMG-K", "n02").setValue(kColorSchemeSetting,
             scheme == ColorScheme::Cream ? QStringLiteral("cream") : QStringLiteral("green"));
+    if (currentScheme() == scheme)
+        return;
+    currentScheme() = scheme;
 
-    // Every window restyles as it does when the palette changes (the ones that
-    // remember what they styled compare styleKey), then repaints. A sent
-    // PaletteChange reaches changeEvent(); a sent ApplicationPaletteChange
-    // never does (QWidget::event only resolves the palette for it), which left
-    // every stylesheet in the old scheme.
-    for (QWidget* window : QApplication::topLevelWidgets())
-    {
-        QEvent changed(QEvent::PaletteChange);
-        QCoreApplication::sendEvent(window, &changed);
-        window->update();
-    }
+    // The application's palette and style sheet follow, and every window is
+    // told (a PaletteChange, which the ones that remember what they styled
+    // compare against styleKey).
+    AppTheme::refresh();
 }
 
 ColorScheme colorScheme()
@@ -320,18 +302,12 @@ int styleKey(bool dark)
 
 bool isDark()
 {
-    switch (s_themeChoice)
-    {
-        case ThemeChoice::Dark:  return true;
-        case ThemeChoice::Light: return false;
-        case ThemeChoice::App:   break;
-    }
-    return appIsDark();
+    return AppTheme::isDark();
 }
 
 bool appIsDark()
 {
-    return QApplication::palette().window().color().value() < 128;
+    return AppTheme::isDark();
 }
 
 const Tokens& tokensFor(bool dark, ColorScheme scheme)
@@ -849,9 +825,8 @@ QString styleSheet()
         QFrame#SanctionNote { background-color: @warnTint; border: 1px solid @warnEdge; border-radius: 8px; }
         QFrame#ModerationRow { background: transparent; border: none; border-bottom: 1px solid @line; }
 
-        /* Every other combo box in the lobby: drawn from the tokens rather than
-           left to the platform style, which follows the app's theme and not a
-           theme picked for the lobby. */
+        /* Every other combo box in the lobby: the lobby's own metrics (the
+           application's sheet has a generic combo box too). */
         QComboBox {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 6px;
             padding: 2px 6px 2px 8px;

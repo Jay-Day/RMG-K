@@ -30,6 +30,16 @@
 #include <functional>
 
 class PlaybackTimeline;
+class QAbstractButton;
+
+namespace UserInterface
+{
+namespace Dialog
+{
+class ElidedLabel;
+class GameBadge;
+} // namespace Dialog
+} // namespace UserInterface
 
 class KailleraPlaybackDialog : public QDialog
 {
@@ -108,10 +118,20 @@ private:
     void updateTimeline();
     void syncSpeedCombo();
     void updatePlaybackControls();
+    // the player card's heading: the recording the timeline is for, or what
+    // to do when there's none
+    void updateNowShowing();
+    // the list's count and its empty note, and the buttons that need a
+    // recording selected
+    void updateListState();
+    // the list's row for a recording's file, -1 for none
+    int rowForRecording(const QString& krecPath) const;
     void populatePlaybackList();
     QString getSelectedRecordingPath() const;
     QString getSelectedRecordingGameName(QString* recordingPath = nullptr, int* totalFrames = nullptr) const;
-    bool promptForExportSettings(const QString& defaultOutputPath, ExportSettings& settings);
+    // recordingTitle: the players and the game, for the window's heading
+    bool promptForExportSettings(const QString& defaultOutputPath, const QString& recordingTitle,
+                                 const QString& gameName, ExportSettings& settings);
     QString resolveExportFfmpegPath();
     QString promptForFfmpegPath();
     QString downloadManagedFfmpeg();
@@ -162,10 +182,15 @@ private:
     int m_playbackTotal = 0;         // records in the recording being played
     bool m_stepping = false;         // a frame step's resume/pause is running
     QPushButton* m_btnPBDelete = nullptr;
-    QPushButton* m_btnPBRefresh = nullptr;
+    QAbstractButton* m_btnPBRefresh = nullptr;
     QPushButton* m_btnExport = nullptr;
     QPushButton* m_btnOpenFolder = nullptr;
     QLabel* m_frameLabel = nullptr;
+    QLabel* m_countLabel = nullptr;        // the list heading's count
+    QWidget* m_emptyNote = nullptr;        // over the list while it has no rows
+    UserInterface::Dialog::GameBadge* m_gameBadge = nullptr;
+    UserInterface::Dialog::ElidedLabel* m_titleLabel = nullptr;     // the players
+    UserInterface::Dialog::ElidedLabel* m_subtitleLabel = nullptr;  // the game
     bool m_playbackWasActive = false;
     bool m_isPaused = false;
     bool m_exportCanceled = false;

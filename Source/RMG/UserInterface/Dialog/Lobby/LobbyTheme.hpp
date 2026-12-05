@@ -20,10 +20,10 @@ namespace Dialog
 namespace LobbyTheme
 {
 
-// The lobby's colours: console charcoal when the application palette is dark,
-// Famicom cream when it's light, unless the player picked one for the lobby
-// (setThemeChoice). Painted widgets read these on every paint and
-// the stylesheet is generated from them, so nothing else hard-codes a colour.
+// The application's colours (the lobby's first): console charcoal when the
+// appearance is dark, Famicom cream when it's light (AppTheme picks, from the
+// Settings or the lobby's menu). Painted widgets read these on every paint and
+// the style sheets are generated from them, so nothing else hard-codes a colour.
 // P2 keeps its port blue; the only other blue is a room's muted Waiting state.
 struct Tokens
 {
@@ -72,29 +72,24 @@ struct Tokens
 // Text colours a widget can follow across a theme change.
 enum class Role { Ink, Ink2, Muted, Faint, Accent, Ok, Warn, Bad, Live, Watch };
 
-// Follow the application's theme, or keep the lobby dark or light.
-enum class ThemeChoice { App, Dark, Light };
-void setThemeChoice(ThemeChoice choice);
-ThemeChoice themeChoice();
-
-// The color of primary buttons, selection and focus, in the lobby and the main
-// window alike: green, or cream (cream on dark, ink on light). Read from the
-// settings on first use; setColorScheme stores it and tells every window,
-// which restyle the way they do for a palette change.
+// The color of primary buttons, selection and focus, in every window: green,
+// or cream (cream on dark, ink on light). Read from the settings on first use;
+// setColorScheme stores it and restyles the whole application
+// (AppTheme::refresh), every window the way it does for a palette change.
 enum class ColorScheme { Green, Cream };
-// store false: only this process restyles (a live replay viewer window,
-// told by the main window, which stored the choice).
+// store false: only this process restyles (a preview in Settings, or a live
+// replay viewer window told by the main window, which stored the choice).
 void setColorScheme(ColorScheme scheme, bool store = true);
 ColorScheme colorScheme();
 // Changes whenever light or dark or the color scheme does: for widgets that
 // remember what they styled.
 int styleKey(bool dark);
 
+// The application's light or dark (AppTheme::isDark) and its tokens. There is
+// one appearance for every window: isDark() and appIsDark() are the same, as
+// are tokens() and appTokens(); both names stay for the code that reads them.
 bool isDark();
 const Tokens& tokens();
-// The application's own light or dark: what the lobby follows when its
-// choice is App. The main window always follows this, whatever the lobby's
-// choice, since that choice is the lobby's alone.
 bool appIsDark();
 const Tokens& appTokens();
 const Tokens& tokensFor(bool dark);

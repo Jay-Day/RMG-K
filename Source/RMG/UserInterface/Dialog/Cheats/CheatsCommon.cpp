@@ -322,6 +322,9 @@ QString CheatsCommon::GetCheatTreeWidgetItemName(bool netplay, QJsonArray& json,
 bool CheatsCommon::AddCheatsToTreeWidget(bool netplay, QJsonArray& json, QString file, const std::vector<CoreCheat>& cheats, QTreeWidget* cheatsTreeWidget, bool readonly)
 {
     cheatsTreeWidget->setItemsExpandable(!readonly);
+    // the sections as tall as the cheats' rows with their check boxes
+    // (AppTheme's dynamic-property contract)
+    cheatsTreeWidget->setProperty("checkRows", true);
     cheatsTreeWidget->clear();
 
     for (const CoreCheat& cheat : cheats)

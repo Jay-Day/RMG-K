@@ -12,6 +12,7 @@
 #include "KailleraP2PDialog.hpp"
 #include "KailleraTraversalConfig.hpp"
 #include "KailleraTableStyle.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 
 #ifdef NETPLAY
 
@@ -77,6 +78,8 @@
 #include <future>
 #include <memory>
 #include <algorithm>
+
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 
 static constexpr int kMaxP2PRecentEntries = 12;
 
@@ -270,12 +273,11 @@ static QString getKailleraRecordsDirectory()
     return QString::fromStdString(CoreGetKailleraRecordsDirectory());
 }
 
+// the icon theme's (white or black, whichever reads on the background), so it
+// follows a theme change by itself
 static QIcon themedLineIcon(const QString& iconName)
 {
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    const QString iconPath = QString(":/icons/%1/svg/%2.svg")
-        .arg(darkTheme ? "white" : "black", iconName);
-    return QIcon(iconPath);
+    return QIcon::fromTheme(iconName);
 }
 
 static QIcon tintedLineIcon(const QString& iconName, const QColor& color)
@@ -305,12 +307,6 @@ static QIcon themedFavoriteIcon(const QString& iconName)
     if (iconName == "star-fill")
     {
         return tintedLineIcon(iconName, QColor(245, 179, 1));
-    }
-
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (theme == "Fusion Dark")
-    {
-        return QIcon(QString(":/icons/white/svg/%1.svg").arg(iconName));
     }
 
     return themedLineIcon(iconName);
@@ -367,6 +363,9 @@ static QIcon drawnP2PWaitingStatusIcon(P2PWaitingStatus status)
 
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    // the theme's warn and ok colors (drawn when the list fills, which it
+    // does again every few seconds)
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
 
     if (status == P2PWaitingStatus::Warning)
     {
@@ -376,8 +375,8 @@ static QIcon drawnP2PWaitingStatusIcon(P2PWaitingStatus status)
         triangle.lineTo(4.0, iconExtent - 4.0);
         triangle.closeSubpath();
 
-        painter.setPen(QPen(QColor(168, 92, 0), 2));
-        painter.setBrush(QColor(245, 145, 0));
+        painter.setPen(QPen(t.warn.darker(140), 2));
+        painter.setBrush(t.warn);
         painter.drawPath(triangle);
 
         painter.setPen(QPen(QColor(32, 32, 32), 3, Qt::SolidLine, Qt::RoundCap));
@@ -388,8 +387,8 @@ static QIcon drawnP2PWaitingStatusIcon(P2PWaitingStatus status)
     }
     else if (status == P2PWaitingStatus::Available)
     {
-        painter.setPen(QPen(QColor(24, 116, 50), 2));
-        painter.setBrush(QColor(38, 166, 76));
+        painter.setPen(QPen(t.ok.darker(140), 2));
+        painter.setBrush(t.ok);
         painter.drawEllipse(QRectF(7.0, 7.0, 18.0, 18.0));
     }
 
@@ -603,31 +602,6 @@ public:
             m_popup = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
             m_popup->setObjectName("KailleraSearchPopup");
             m_popup->installEventFilter(this);
-            m_popup->setStyleSheet(
-                "QFrame#KailleraSearchPopup {"
-                "  border: 1px solid palette(mid);"
-                "  border-radius: 8px;"
-                "  background-color: palette(base);"
-                "}"
-                "QLineEdit {"
-                "  border: 1px solid palette(mid);"
-                "  border-radius: 6px;"
-                "  background-color: palette(base);"
-                "  padding: 4px 8px;"
-                "}"
-                "QListWidget {"
-                "  border: none;"
-                "  background: transparent;"
-                "  outline: none;"
-                "}"
-                "QListWidget::item {"
-                "  padding: 2px 8px;"
-                "  min-height: 18px;"
-                "}"
-                "QListWidget::item:selected {"
-                "  background-color: palette(highlight);"
-                "  color: palette(highlighted-text);"
-                "}");
             auto* popupLayout = new QVBoxLayout(m_popup);
             popupLayout->setContentsMargins(8, 8, 8, 8);
             popupLayout->setSpacing(6);
@@ -665,6 +639,13 @@ public:
             });
         }
 
+        // a menu's panel, in the theme of the moment it opens
+        m_popup->setStyleSheet(kailleraThemedSheet(QStringLiteral(R"(
+            QFrame#KailleraSearchPopup { border: 1px solid @line2; border-radius: 8px; background-color: @panel2; }
+            QListWidget { border: none; background: transparent; outline: none; }
+            QListWidget::item { padding: 2px 8px; min-height: 18px; color: @ink; }
+            QListWidget::item:selected { background-color: @accentTint; color: @ink; }
+        )")));
         refreshPopupItems(QString());
         m_searchEdit->clear();
         const int popupWidth = qMax(width(), 340);
@@ -820,13 +801,14 @@ public:
         QStyleOptionViewItem viewOption(option);
         viewOption.state &= ~(QStyle::State_HasFocus | QStyle::State_Selected | QStyle::State_MouseOver);
 
+        // the application's row tints, as NoAccentDelegate's
         if (option.state & QStyle::State_Selected)
         {
-            painter->fillRect(option.rect, QColor(100, 149, 237, 60));
+            painter->fillRect(option.rect, LobbyTheme::tokens().accentTint);
         }
         else if (option.state & QStyle::State_MouseOver)
         {
-            painter->fillRect(option.rect, QColor(100, 149, 237, 30));
+            painter->fillRect(option.rect, LobbyTheme::tokens().tint);
         }
 
         const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::UserRole));
@@ -859,14 +841,11 @@ enum P2PStoredCardRoles {
     P2PStoredFavoriteRole = Qt::UserRole + 2
 };
 
-static QColor blendColors(const QColor& from, const QColor& to, qreal amount);
-
 class P2PStoredCardDelegate final : public QStyledItemDelegate
 {
 public:
-    explicit P2PStoredCardDelegate(bool modern, std::function<void(int)> toggleFavorite, QObject* parent = nullptr)
+    explicit P2PStoredCardDelegate(std::function<void(int)> toggleFavorite, QObject* parent = nullptr)
         : QStyledItemDelegate(parent)
-        , m_modern(modern)
         , m_toggleFavorite(std::move(toggleFavorite))
     {
     }
@@ -891,25 +870,13 @@ public:
         const bool selected = option.state & QStyle::State_Selected;
         const bool hovered = option.state & QStyle::State_MouseOver;
 
-        const QPalette palette = QApplication::palette();
-        const QColor highlightColor = palette.highlight().color().isValid()
-            ? palette.highlight().color()
-            : QColor(39, 128, 227);
-        const QColor neutralFill = m_modern ? QColor(248, 250, 253) : QColor(246, 246, 246);
-        const QColor fillColor = selected
-            ? blendColors(neutralFill, highlightColor, m_modern ? 0.16 : 0.11)
-            : hovered
-                ? blendColors(neutralFill, highlightColor, m_modern ? 0.07 : 0.04)
-                : neutralFill;
-        const QColor borderColor = selected
-            ? blendColors(highlightColor, QColor(255, 255, 255), 0.20)
-            : (m_modern ? QColor(207, 215, 225) : QColor(186, 186, 186));
-        const QColor nameColor = selected
-            ? QColor(21, 52, 97)
-            : QColor(28, 34, 43);
-        const QColor hostColor = selected
-            ? QColor(52, 86, 136)
-            : QColor(88, 98, 112);
+        // a small card of the lobby's: raised on hover, the accent's tint and
+        // edge when picked, read from the theme on every paint
+        const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+        const QColor fillColor = hovered && !selected ? t.raise : t.panel2;
+        const QColor borderColor = selected ? t.accent : t.line2;
+        const QColor nameColor = t.ink;
+        const QColor hostColor = t.muted;
 
         const QRect cardRect = option.rect.adjusted(2, 2, -2, -2);
         const QRect starRect = favoriteIconRect(cardRect);
@@ -920,8 +887,12 @@ public:
         painter->setRenderHint(QPainter::Antialiasing, true);
 
         QPainterPath cardPath;
-        cardPath.addRoundedRect(cardRect, m_modern ? 12.0 : 8.0, m_modern ? 12.0 : 8.0);
+        cardPath.addRoundedRect(cardRect, 12.0, 12.0);
         painter->fillPath(cardPath, fillColor);
+        if (selected)
+        {
+            painter->fillPath(cardPath, t.accentTint);
+        }
         painter->setPen(QPen(borderColor, selected ? 1.4 : 1.0));
         painter->drawPath(cardPath);
 
@@ -975,7 +946,6 @@ private:
         return QRect(cardRect.right() - 22, cardRect.top() + 8, 14, 14);
     }
 
-    bool m_modern = false;
     std::function<void(int)> m_toggleFavorite;
 };
 
@@ -1066,159 +1036,37 @@ static void configureLauncherComboMetrics(QComboBox* combo)
     combo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 }
 
-static void configureLauncherComboPopup(QComboBox* combo, const QString& theme)
+static void configureLauncherComboPopup(QComboBox* combo)
 {
-    if (combo == nullptr || theme != "Modern")
+    if (combo == nullptr)
     {
         return;
     }
 
+    // the application's combo box popup (panel2, the accent's tint on the
+    // current row) styles it; only its rows' spacing is the launcher's
     auto* popupView = new QListView(combo);
     popupView->setUniformItemSizes(true);
     popupView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     popupView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor baseColor = appPalette.base().color();
-    const bool darkTheme = windowColor.value() < 128;
-    const QColor popupColor = darkTheme
-        ? baseColor.darker(106)
-        : baseColor.darker(108);
-    const QColor borderColor = darkTheme
-        ? windowColor.lighter(142)
-        : windowColor.darker(132);
-
-    popupView->setStyleSheet(QString(
-        "QListView {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  outline: none;"
-        "  padding: 2px 0px;"
-        "}"
-        "QListView::item {"
-        "  padding: 2px 8px;"
-        "  min-height: 18px;"
-        "  margin: 0px;"
-        "}"
-        "QListView::item:selected {"
-        "  background-color: palette(highlight);"
-        "  color: palette(highlighted-text);"
-        "}").arg(popupColor.name(QColor::HexRgb), borderColor.name(QColor::HexRgb)));
+    popupView->setStyleSheet(QStringLiteral("QListView::item { padding: 2px 8px; min-height: 18px; margin: 0px; }"));
 
     combo->setView(popupView);
 }
 
-static bool isFusionFamilyTheme(const QString& theme)
+static QWidget* createLauncherSectionPane(QWidget* parent, const QString& title, QVBoxLayout** outLayout)
 {
-    return theme == "Fusion" || theme == "Fusion Warm" || theme == "Fusion Dark";
-}
-
-static void configureLauncherLineEditMetrics(QLineEdit* edit, const QString& theme)
-{
-    if (edit == nullptr)
-    {
-        return;
-    }
-
-    if (isFusionFamilyTheme(theme))
-    {
-        edit->setFixedHeight(32);
-    }
-}
-
-static QWidget* createLauncherSectionPane(
-    const QString& theme, QWidget* parent, const QString& title, QVBoxLayout** outLayout)
-{
-    const bool useTitledGroup = (theme == "Modern");
-    QWidget* pane = nullptr;
-    QVBoxLayout* layout = nullptr;
-
-    if (useTitledGroup)
-    {
-        auto* group = new QGroupBox(title, parent);
-        group->setObjectName("KailleraPane");
-        layout = new QVBoxLayout(group);
-        layout->setContentsMargins(12, 12, 12, 12);
-        layout->setSpacing(0);
-        pane = group;
-    }
-    else
-    {
-        auto* widget = new QWidget(parent);
-        layout = new QVBoxLayout(widget);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(10);
-        auto* titleLabel = new QLabel(title, widget);
-        titleLabel->setObjectName("KailleraSectionCaption");
-        layout->addWidget(titleLabel, 0, Qt::AlignLeft);
-        pane = widget;
-    }
+    auto* group = new QGroupBox(title, parent);
+    group->setObjectName("KailleraPane");
+    auto* layout = new QVBoxLayout(group);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(0);
 
     if (outLayout != nullptr)
     {
         *outLayout = layout;
     }
-    return pane;
-}
-
-static void setPaletteRoleForAllGroups(QPalette& palette, QPalette::ColorRole role, const QColor& color)
-{
-    palette.setColor(QPalette::Active, role, color);
-    palette.setColor(QPalette::Inactive, role, color);
-    palette.setColor(QPalette::Disabled, role, color);
-}
-
-static QColor blendColors(const QColor& from, const QColor& to, qreal amount)
-{
-    const qreal clamped = std::clamp(amount, 0.0, 1.0);
-    return QColor(
-        static_cast<int>(from.red() + ((to.red() - from.red()) * clamped)),
-        static_cast<int>(from.green() + ((to.green() - from.green()) * clamped)),
-        static_cast<int>(from.blue() + ((to.blue() - from.blue()) * clamped)));
-}
-
-static QString cssColor(const QColor& color)
-{
-    return color.name(QColor::HexRgb);
-}
-
-static void configureLauncherAccentPalette(QPushButton* button)
-{
-    if (button == nullptr)
-    {
-        return;
-    }
-
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (!isFusionFamilyTheme(theme))
-    {
-        return;
-    }
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor accent = appPalette.color(QPalette::Highlight);
-    const QColor accentText = appPalette.color(QPalette::HighlightedText);
-    const QColor disabledText = appPalette.color(QPalette::Disabled, QPalette::ButtonText);
-
-    QPalette palette = button->palette();
-    setPaletteRoleForAllGroups(palette, QPalette::Button, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Window, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Base, accent);
-    setPaletteRoleForAllGroups(palette, QPalette::Light, accent.lighter(130));
-    setPaletteRoleForAllGroups(palette, QPalette::Midlight, accent.lighter(115));
-    setPaletteRoleForAllGroups(palette, QPalette::Mid, accent.darker(115));
-    setPaletteRoleForAllGroups(palette, QPalette::Dark, accent.darker(140));
-    setPaletteRoleForAllGroups(palette, QPalette::Shadow, accent.darker(180));
-    setPaletteRoleForAllGroups(palette, QPalette::ButtonText, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::WindowText, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::Text, accentText);
-    setPaletteRoleForAllGroups(palette, QPalette::BrightText, accentText);
-    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
-    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
-    palette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
-    button->setForegroundRole(QPalette::ButtonText);
-    button->setPalette(palette);
+    return group;
 }
 
 class LauncherTabBar final : public QTabBar
@@ -1228,11 +1076,7 @@ public:
         : QTabBar(parent)
     {
         setElideMode(Qt::ElideNone);
-    }
-
-    void setModernMode(bool modern)
-    {
-        setDrawBase(!modern);
+        setDrawBase(false);
     }
 
     QSize tabSizeHint(int index) const override
@@ -1282,312 +1126,60 @@ protected:
     }
 };
 
-static QString buildLauncherStyleSheet(const QString& theme)
+// The launcher's own rules over the application's theme (LobbyTheme's tokens,
+// filled in by kailleraThemedSheet): its panes as the lobby's cards, the tables
+// flush inside them, the mode tabs across the top. Buttons, inputs, combo boxes,
+// group boxes and table headers are the application's; buttons say which they
+// are with the "kind" property. Built again when the theme changes.
+static QString buildLauncherStyleSheet()
 {
-    const bool modern = (theme == "Modern");
-    const bool fusionLike = (theme == "Fusion" || theme == "Fusion Warm" || theme == "Fusion Dark");
-    if (!modern && !fusionLike)
+    return kailleraThemedSheet(QStringLiteral(R"(
+        QDialog#KailleraLauncherDialog { background-color: @bg; }
+        QGroupBox#KailleraPane { background-color: @panel; border-color: @line; border-radius: 10px; }
+        QGroupBox#KailleraPane::title { color: @heading; font-weight: 600; background: transparent; }
+        QWidget#KailleraPaneGameList {
+            border: 1px solid @line; border-radius: 10px; background-color: @panel;
+        }
+        QWidget#KailleraPaneGameList QHeaderView { background: transparent; border: none; }
+        QWidget#KailleraPaneGameList QHeaderView::section:first { border-top-left-radius: 9px; }
+        QWidget#KailleraPaneGameList QHeaderView::section:last { border-top-right-radius: 9px; border-right: none; }
+        QLabel#KailleraSectionCaption { color: @muted; font-weight: 600; font-size: 15px; }
+        QPushButton#KailleraP2PReloadButton { padding: 2px; }
+        QTextBrowser#KailleraSurface, QTableWidget#KailleraSurface { border: none; background: transparent; }
+        QTableWidget#KailleraSurface { gridline-color: transparent; }
+        QTableWidget#KailleraSurface[launcherWaitingGamesTable="true"] {
+            border: 1px solid @line2; border-radius: 6px; background-color: @well;
+        }
+        QFrame#KailleraDivider { background-color: @line; max-height: 1px; }
+        QListWidget#KailleraP2PCardList { border: none; background: transparent; outline: none; padding: 2px; }
+        QListWidget#KailleraP2PCardList::item { border: none; margin: 0px; padding: 0px; background: transparent; }
+        QListWidget#KailleraP2PCardList::item:selected { background: transparent; }
+
+        /* the two modes: the lobby chat's tabs, the chosen one joined to the window */
+        QTabWidget#KailleraLauncherTabs::pane {
+            border: none; border-top: 1px solid @line; border-radius: 0px; background-color: @bg; top: -1px;
+        }
+        QTabWidget#KailleraLauncherTabs::tab-bar { left: 8px; }
+        QTabWidget#KailleraLauncherTabs QTabBar::tab { padding: 7px 14px; margin-right: 2px; }
+        QTabWidget#KailleraLauncherTabs QTabBar::tab:selected { background-color: @bg; }
+
+        QLineEdit#KailleraDisplayInput { font-weight: 600; }
+        /* the round "add a server" button: a primary button's colors, no lip */
+        QPushButton#KailleraFabButton { border: 1px solid @accentLo; border-radius: 23px; padding: 0px; }
+        QPushButton#KailleraP2PIconButton { padding: 0px; }
+    )"));
+}
+
+// The status line under the P2P code: the theme's state color for what the
+// message means (ok or bad), whatever color a caller named.
+static QColor launcherStatusColor(const QColor& requested)
+{
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    if (!requested.isValid())
     {
-        return QString();
+        return t.ink;
     }
-
-    const QString paneRadius = modern ? "10px" : "2px";
-    const QString controlRadius = modern ? "7px" : "2px";
-    const QString fabRadius = modern ? "23px" : "6px";
-    const QString dividerColor = modern ? "palette(mid)" : "palette(midlight)";
-    const QString comboDropWidth = modern ? "24px" : "32px";
-    const QString comboDropRadius = modern ? controlRadius : "0px";
-    const QString comboDropBackground = modern ? "transparent" : "palette(button)";
-    const QString lineEditVerticalPadding = modern ? "5px" : "1px";
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor shellColor = modern
-        ? appPalette.base().color()
-        : blendColors(windowColor, appPalette.base().color(), 0.75);
-    const QString shellBackground = cssColor(shellColor);
-    const bool darkTheme = windowColor.value() < 128;
-    const QString borderColor = darkTheme
-        ? cssColor(blendColors(windowColor, QColor(Qt::white), 0.20))
-        : "palette(mid)";
-    const QString comboArrowIcon = QString(":/icons/%1/svg/arrow-down-s-line.svg")
-        .arg(darkTheme ? "white" : "black");
-
-    QString style = QString(
-        "QDialog#KailleraLauncherDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QWidget#KailleraPane, QGroupBox#KailleraPane, QWidget#KailleraPaneGameList {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %1;"
-        "  background-color: %10;"
-        "}"
-        "QLabel#KailleraFieldLabel {"
-        "  color: palette(text);"
-        "  font-weight: 600;"
-        "}"
-        "QLabel#KailleraSectionCaption {"
-        "  color: palette(mid);"
-        "  font-weight: 600;"
-        "  font-size: 15px;"
-        "}"
-        "QLabel#KailleraP2PPanelTitle {"
-        "  color: palette(text);"
-        "  font-weight: 600;"
-        "  font-size: 15px;"
-        "}"
-        "QPushButton#KailleraP2PReloadButton {"
-        "  color: palette(mid);"
-        "  border: 1px solid transparent;"
-        "  border-radius: %2;"
-        "  background-color: transparent;"
-        "  padding: 2px;"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraP2PReloadButton:hover {"
-        "  border-color: palette(mid);"
-        "  background-color: palette(alternate-base);"
-        "}"
-        "QPushButton#KailleraP2PReloadButton:disabled {"
-        "  color: palette(mid);"
-        "  border-color: transparent;"
-        "  background-color: transparent;"
-        "}"
-        "QLineEdit#KailleraInput {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %2;"
-        "  background-color: palette(base);"
-        "  padding: %9 8px;"
-        "}"
-        "QLineEdit#KailleraInput:focus {"
-        "  border-color: palette(highlight);"
-        "}"
-        "QFrame#KailleraSearchPopup {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: %1;"
-        "  background-color: palette(base);"
-        "}"
-        "QTextBrowser#KailleraSurface, QTableWidget#KailleraSurface {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-        "QTableWidget#KailleraSurface {"
-        "  gridline-color: transparent;"
-        "  alternate-background-color: palette(alternate-base);"
-        "}"
-        "QFrame#KailleraDivider {"
-        "  background-color: %8;"
-        "  max-height: 1px;"
-        "}").arg(
-            paneRadius,
-            controlRadius,
-            comboDropWidth,
-            comboDropRadius,
-            comboDropBackground,
-            comboArrowIcon,
-            fabRadius,
-            dividerColor,
-            lineEditVerticalPadding,
-            shellBackground);
-
-    style += QString(
-        "QTableWidget#KailleraSurface[launcherServerTable=\"true\"] {"
-        "  border-top: 1px solid palette(mid);"
-        "  border-left: 1px solid palette(mid);"
-        "}"
-        "QTableWidget#KailleraSurface[launcherWaitingGamesTable=\"true\"] {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(base);"
-        "}"
-        "QListWidget#KailleraP2PCardList {"
-        "  border: none;"
-        "  background: transparent;"
-        "  outline: none;"
-        "  padding: 2px;"
-        "}"
-        "QListWidget#KailleraP2PCardList::item {"
-        "  border: none;"
-        "  margin: 0px;"
-        "  padding: 0px;"
-        "  background: transparent;"
-        "}"
-        "QListWidget#KailleraP2PCardList::item:selected {"
-        "  background: transparent;"
-        "}");
-
-    if (modern)
-    {
-        style += QString(
-            "QTabWidget#KailleraLauncherTabs::pane {"
-            "  border-top: 1px solid palette(mid);"
-            "  border-left: none;"
-            "  border-right: none;"
-            "  border-bottom: none;"
-            "  border-radius: 0px;"
-            "  background-color: %3;"
-            "  top: -1px;"
-            "}"
-            "QTabWidget#KailleraLauncherTabs::tab-bar {"
-            "  left: 8px;"
-            "}"
-            "QTabWidget#KailleraLauncherTabs QTabBar::tab {"
-            "  border: 1px solid palette(mid);"
-            "  border-top-left-radius: 8px;"
-            "  border-top-right-radius: 8px;"
-            "  padding: 7px 14px;"
-            "  margin-right: 0px;"
-            "}"
-            "QTabWidget#KailleraLauncherTabs QTabBar::tab:selected {"
-            "  background-color: palette(base);"
-            "  border-bottom: none;"
-            "  font-weight: 500;"
-            "}"
-            "QTabWidget#KailleraLauncherTabs QTabBar::tab:!selected {"
-            "  background-color: %4;"
-            "}"
-            "QWidget#KailleraPaneGameList {"
-            "  border-radius: 0px;"
-            "}"
-            "QHeaderView::section {"
-            "  background-color: palette(window);"
-            "  border: none;"
-            "  border-bottom: 1px solid palette(mid);"
-            "  border-left: 1px solid palette(mid);"
-            "  padding: 6px 8px;"
-            "  font-weight: 600;"
-            "}"
-            "QHeaderView::section:first {"
-            "  border-left: none;"
-            "}"
-            "QGroupBox#KailleraPane {"
-            "  margin-top: 10px;"
-            "  padding-top: 6px;"
-            "}"
-            "QGroupBox#KailleraPane::title {"
-            "  subcontrol-origin: margin;"
-            "  left: 10px;"
-            "  padding: 0 4px;"
-            "  font-weight: 600;"
-            "}"
-            "QComboBox#KailleraInputCombo {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: %1;"
-            "  background-color: palette(base);"
-            "  padding: 5px 8px;"
-            "  min-height: 24px;"
-            "}"
-            "QComboBox#KailleraInputCombo:focus {"
-            "  border-color: palette(highlight);"
-            "}"
-            "QComboBox#KailleraInputCombo::drop-down {"
-            "  subcontrol-origin: padding;"
-            "  subcontrol-position: top right;"
-            "  width: %2;"
-            "  border: none;"
-            "  border-left: 1px solid palette(mid);"
-            "  border-top-right-radius: %1;"
-            "  border-bottom-right-radius: %1;"
-            "  background-color: transparent;"
-            "  margin: 1px;"
-            "}"
-            "QComboBox#KailleraInputCombo::down-arrow {"
-            "  image: url(%5);"
-            "  width: 12px;"
-            "  height: 12px;"
-            "}"
-            "QComboBox#KailleraInputCombo QAbstractItemView {"
-            "  border: 1px solid palette(mid);"
-            "  background-color: palette(base);"
-            "  selection-background-color: palette(highlight);"
-            "  selection-color: palette(highlighted-text);"
-            "  outline: none;"
-            "  padding: 0px;"
-            "  margin: 0px;"
-            "}"
-            "QComboBox#KailleraInputCombo QAbstractItemView::item {"
-            "  padding: 0px 8px;"
-            "  min-height: 18px;"
-            "  margin: 0px;"
-            "}"
-            "QPushButton#KailleraPrimaryButton {"
-            "  border: 1px solid #0066b4;"
-            "  border-radius: %1;"
-            "  padding: 4px 12px;"
-            "  font-weight: 700;"
-            "  color: white;"
-            "  background-color: #0078D7;"
-            "}"
-            "QPushButton#KailleraPrimaryButton:hover {"
-            "  background-color: #1584dd;"
-            "}"
-            "QPushButton#KailleraPrimaryButton:pressed {"
-            "  background-color: #0063b1;"
-            "}"
-            "QPushButton#KailleraSecondaryButton {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: %1;"
-            "  padding: 4px 12px;"
-            "  background-color: palette(window);"
-            "  font-weight: 600;"
-            "}"
-            "QPushButton#KailleraSecondaryButton:hover {"
-            "  border-color: palette(dark);"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraSecondaryButton:pressed {"
-            "  border-color: palette(shadow);"
-            "  background-color: palette(mid);"
-            "  padding-top: 5px;"
-            "  padding-bottom: 3px;"
-            "}"
-            "QPushButton#KailleraP2PIconButton {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: %1;"
-            "  padding: 0px;"
-            "  background-color: palette(button);"
-            "}"
-            "QPushButton#KailleraP2PIconButton:hover {"
-            "  background-color: palette(light);"
-            "}"
-            "QPushButton#KailleraP2PIconButton:pressed {"
-            "  background-color: palette(midlight);"
-            "}"
-            "QLineEdit#KailleraDisplayInput {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: %1;"
-            "  background-color: palette(window);"
-            "  color: palette(text);"
-            "  padding: 5px 8px;"
-            "  font-weight: 600;"
-            "}"
-            "QPushButton#KailleraFabButton {"
-            "  border: 1px solid #005a9e;"
-            "  border-radius: %2;"
-            "  padding: 0px;"
-            "  background-color: #0078D7;"
-            "  color: white;"
-            "}"
-            "QPushButton#KailleraFabButton:hover {"
-            "  background-color: #1c88dc;"
-            "}"
-            "QPushButton#KailleraFabButton:pressed {"
-            "  border-color: #004f8b;"
-            "  background-color: #005a9e;"
-            "}").arg(
-                controlRadius,
-                fabRadius,
-                shellBackground,
-                cssColor(darkTheme
-                    ? blendColors(windowColor, QColor(Qt::white), 0.18)
-                    : blendColors(windowColor, QColor(Qt::white), 0.48)),
-                comboArrowIcon);
-    }
-
-    if (darkTheme)
-    {
-        style.replace("palette(mid)", borderColor);
-    }
-
-    return style;
+    return requested.green() > requested.red() ? t.ok : t.bad;
 }
 
 KailleraNetplayDialog::KailleraNetplayDialog(QWidget* parent)
@@ -1655,17 +1247,14 @@ void KailleraNetplayDialog::setupUI()
     setMinimumSize(520, 480);
     resize(580, 530);
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    setStyleSheet(buildLauncherStyleSheet(theme));
-
     auto* mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(0, 12, 0, 0);
+    mainLayout->setContentsMargins(0, 16, 0, 0);
     mainLayout->setSpacing(12);
 
     auto* profilePane = new QWidget(this);
     auto* profileWrapper = new QWidget(this);
     auto* profileWrapperLayout = new QVBoxLayout(profileWrapper);
-    profileWrapperLayout->setContentsMargins(12, 0, 12, 0);
+    profileWrapperLayout->setContentsMargins(16, 0, 16, 0);
     profileWrapperLayout->setSpacing(0);
     auto* settingsLayout = new QHBoxLayout(profilePane);
     settingsLayout->setContentsMargins(0, 0, 0, 0);
@@ -1676,7 +1265,6 @@ void KailleraNetplayDialog::setupUI()
     m_usernameEdit = new QLineEdit(profilePane);
     m_usernameEdit->setObjectName("KailleraInput");
     m_usernameEdit->setMaxLength(31);
-    configureLauncherLineEditMetrics(m_usernameEdit, theme);
     settingsLayout->addWidget(m_usernameEdit);
     profileWrapperLayout->addWidget(profilePane);
     mainLayout->addWidget(profileWrapper);
@@ -1684,23 +1272,58 @@ void KailleraNetplayDialog::setupUI()
     // Mode tabs
     m_tabWidget = new LauncherTabWidget(this);
     m_tabWidget->setObjectName("KailleraLauncherTabs");
-    if (auto* launcherTabBar = static_cast<LauncherTabBar*>(m_tabWidget->tabBar()))
-    {
-        launcherTabBar->setModernMode(theme == "Modern");
-    }
     m_tabWidget->addTab(createServerTab(), "Server (delay)");
     m_tabWidget->addTab(createP2PTab(), "Peer to Peer (rollback)");
     connect(m_tabWidget, &QTabWidget::currentChanged, this, &KailleraNetplayDialog::onTabChanged);
     mainLayout->addWidget(m_tabWidget, 1);
+
+    applyLauncherTheme();
+}
+
+// The style sheet and the icons drawn in the theme's colors; again whenever
+// the appearance or the color scheme changes.
+void KailleraNetplayDialog::applyLauncherTheme()
+{
+    m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+    setStyleSheet(buildLauncherStyleSheet());
+
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    const qreal dpr = devicePixelRatioF();
+    if (m_btnAdd != nullptr)
+    {
+        // on the primary fill: the scheme's text color on its accent
+        m_btnAdd->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("add-line"), t.onAccent, 22, dpr)));
+    }
+    if (m_btnP2PWaitingGamesReload != nullptr)
+    {
+        m_btnP2PWaitingGamesReload->setIcon(tintedLineIcon("refresh-line", t.muted));
+    }
+    if (m_p2pCopyAction != nullptr)
+    {
+        m_p2pCopyAction->setIcon(themedLineIcon("copy-line"));
+    }
+}
+
+void KailleraNetplayDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // our own setStyleSheet sends a PaletteChange too; the key stops that.
+    // Restyled once the theme change is done: the icon theme switches after
+    // the palette (AppTheme::apply), and the icons are looked up in it.
+    if (event->type() == QEvent::PaletteChange && m_appliedStyleKey >= 0 &&
+        m_appliedStyleKey != LobbyTheme::styleKey(LobbyTheme::isDark()))
+    {
+        m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+        QTimer::singleShot(0, this, [this]() { applyLauncherTheme(); });
+    }
 }
 
 QWidget* KailleraNetplayDialog::createServerTab()
 {
     auto* tab = new QWidget();
     auto* layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(10);
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
 
     // Server list table
     auto* tablePane = new QWidget(tab);
@@ -1737,15 +1360,10 @@ QWidget* KailleraNetplayDialog::createServerTab()
     m_serverTable->setColumnWidth(1, 170);
     m_serverTable->setColumnWidth(2, 114);
     m_serverTable->setColumnWidth(3, 70);
-    m_serverTable->setColumnWidth(4, 60);
+    m_serverTable->setColumnWidth(4, 72);
     m_serverTable->setContextMenuPolicy(Qt::CustomContextMenu);
     applyNoAccentStyle(m_serverTable);
     m_serverTable->setItemDelegateForColumn(0, new CenteredIconDelegate(m_serverTable));
-    if (theme != "Modern" && !isFusionFamilyTheme(theme))
-    {
-        m_serverTable->setStyleSheet(
-            "QTableWidget { border-top: 1px solid palette(mid); border-left: 1px solid palette(mid); }");
-    }
     connect(m_serverTable, &QTableWidget::cellDoubleClicked, this, &KailleraNetplayDialog::onServerDoubleClicked);
     connect(m_serverTable, &QWidget::customContextMenuRequested, this, &KailleraNetplayDialog::onServerRightClicked);
     connect(m_serverTable, &QTableWidget::cellClicked, this, [this](int row, int column) {
@@ -1790,33 +1408,13 @@ QWidget* KailleraNetplayDialog::createServerTab()
 
     m_btnAdd = new QPushButton(tablePane);
     m_btnAdd->setObjectName("KailleraFabButton");
+    m_btnAdd->setProperty("kind", "primary");
     m_btnAdd->setToolTip("Add a custom server");
-    const bool useLauncherSkin =
-        (theme == "Modern" || theme == "Fusion" || theme == "Fusion Warm" || theme == "Fusion Dark");
     m_btnAdd->setText("");
-    m_btnAdd->setIcon(QIcon(":/icons/white/svg/add-line.svg"));
+    // its icon is applyLauncherTheme()'s, in the primary fill's text color
     m_btnAdd->setIconSize(QSize(22, 22));
     m_btnAdd->setCursor(Qt::PointingHandCursor);
     m_btnAdd->setFixedSize(46, 46);
-    if (!useLauncherSkin)
-    {
-        m_btnAdd->setStyleSheet(
-            "QPushButton {"
-            "  border: 1px solid #005a9e;"
-            "  border-radius: 6px;"
-            "  padding: 0px;"
-            "  background-color: #0078D7;"
-            "  color: white;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: #1c88dc;"
-            "}"
-            "QPushButton:pressed {"
-            "  border-color: #004f8b;"
-            "  background-color: #005a9e;"
-            "}");
-    }
-    configureLauncherAccentPalette(m_btnAdd);
     connect(m_btnAdd, &QPushButton::clicked, this, &KailleraNetplayDialog::onAddServer);
     attachFloatingCornerButton(tablePane, m_btnAdd, 20, 14);
 
@@ -1829,17 +1427,18 @@ QWidget* KailleraNetplayDialog::createServerTab()
     btnLayout->setSpacing(10);
     m_btnWaitingGames = new QPushButton("Waiting Games", tab);
     m_btnWaitingGames->setObjectName("KailleraSecondaryButton");
+    m_btnWaitingGames->setProperty("kind", "secondary");
     configureLauncherButtonMetrics(m_btnWaitingGames);
     m_btnConnect = new QPushButton("Connect", tab);
     m_btnConnect->setObjectName("KailleraPrimaryButton");
+    m_btnConnect->setProperty("kind", "primary");
     configureLauncherButtonMetrics(m_btnConnect);
-    configureLauncherAccentPalette(m_btnConnect);
     auto* frameDelayLabel = new QLabel("Frame Delay:", tab);
     frameDelayLabel->setObjectName("KailleraFieldLabel");
     m_frameDelayCombo = new QComboBox(tab);
     m_frameDelayCombo->setObjectName("KailleraInputCombo");
     configureLauncherComboMetrics(m_frameDelayCombo);
-    configureLauncherComboPopup(m_frameDelayCombo, theme);
+    configureLauncherComboPopup(m_frameDelayCombo);
     m_frameDelayCombo->addItem("Auto");
     m_frameDelayCombo->addItem("1 frame (8ms)");
     m_frameDelayCombo->addItem("2 frames (24ms)");
@@ -1871,14 +1470,12 @@ QWidget* KailleraNetplayDialog::createP2PTab()
 {
     auto* tab = new QWidget();
     auto* layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(10);
-
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
 
     // Host area
     QVBoxLayout* hostLayout = nullptr;
-    auto* hostPane = createLauncherSectionPane(theme, tab, "Host", &hostLayout);
+    auto* hostPane = createLauncherSectionPane(tab, "Host", &hostLayout);
 
     auto* hostBody = new QWidget(hostPane);
     auto* hostBodyLayout = new QVBoxLayout(hostBody);
@@ -1893,11 +1490,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pGameCombo = new SearchableComboBox(hostBody);
     m_p2pGameCombo->setObjectName("KailleraInputCombo");
     configureLauncherComboMetrics(m_p2pGameCombo);
-    configureLauncherComboPopup(m_p2pGameCombo, theme);
-    if (theme != "Modern")
-    {
-        static_cast<SearchableComboBox*>(m_p2pGameCombo)->setDisplayTextInset(4);
-    }
+    configureLauncherComboPopup(m_p2pGameCombo);
     m_p2pGameCombo->setToolTip("Choose the ROM to host");
     gameLayout->addWidget(m_p2pGameCombo, 1);
     hostBodyLayout->addLayout(gameLayout);
@@ -1938,7 +1531,6 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pCurrentCodeEdit->setFocusPolicy(Qt::NoFocus);
     m_p2pCurrentCodeEdit->setCursor(Qt::ArrowCursor);
     m_p2pCurrentCodeEdit->setAlignment(Qt::AlignCenter);
-    configureLauncherLineEditMetrics(m_p2pCurrentCodeEdit, theme);
     m_p2pCurrentCodeEdit->setFixedWidth(
         m_p2pCurrentCodeEdit->fontMetrics().horizontalAdvance("WXYZ@12345") + 40);
     m_p2pCopyAction = m_p2pCurrentCodeEdit->addAction(themedLineIcon("copy-line"), QLineEdit::TrailingPosition);
@@ -1947,6 +1539,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     codeLayout->addWidget(m_p2pCurrentCodeEdit);
     m_btnP2PConfigureCode = new QPushButton("Customize", hostBody);
     m_btnP2PConfigureCode->setObjectName("KailleraSecondaryButton");
+    m_btnP2PConfigureCode->setProperty("kind", "secondary");
     configureLauncherButtonMetrics(m_btnP2PConfigureCode);
     connect(m_btnP2PConfigureCode, &QPushButton::clicked, this, &KailleraNetplayDialog::onConfigureP2PCode);
     codeLayout->addWidget(m_btnP2PConfigureCode);
@@ -1977,11 +1570,12 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     hostBtnLayout->addSpacing(10);
     m_btnP2PHost = new QPushButton("Host", hostBody);
     m_btnP2PHost->setObjectName("KailleraPrimaryButton");
+    m_btnP2PHost->setProperty("kind", "primary");
     configureLauncherButtonMetrics(m_btnP2PHost);
-    configureLauncherAccentPalette(m_btnP2PHost);
     connect(m_btnP2PHost, &QPushButton::clicked, this, &KailleraNetplayDialog::onP2PHost);
     m_btnP2PHostPrivate = new QPushButton("Host (private)", hostBody);
     m_btnP2PHostPrivate->setObjectName("KailleraSecondaryButton");
+    m_btnP2PHostPrivate->setProperty("kind", "secondary");
     configureLauncherButtonMetrics(m_btnP2PHostPrivate);
     connect(m_btnP2PHostPrivate, &QPushButton::clicked, this, &KailleraNetplayDialog::onP2PHostPrivate);
     hostBtnLayout->addWidget(m_btnP2PHostPrivate);
@@ -1991,24 +1585,9 @@ QWidget* KailleraNetplayDialog::createP2PTab()
 
     layout->addWidget(hostPane);
 
-    if (theme != "Modern")
-    {
-        auto* dividerRow = new QWidget(tab);
-        auto* dividerRowLayout = new QVBoxLayout(dividerRow);
-        dividerRowLayout->setContentsMargins(0, 6, 0, 6);
-        dividerRowLayout->setSpacing(0);
-
-        auto* divider = new QFrame(dividerRow);
-        divider->setObjectName("KailleraDivider");
-        divider->setFrameShape(QFrame::HLine);
-        divider->setFrameShadow(QFrame::Plain);
-        dividerRowLayout->addWidget(divider);
-        layout->addWidget(dividerRow);
-    }
-
     // Connect area
     QVBoxLayout* connectLayout = nullptr;
-    auto* connectPane = createLauncherSectionPane(theme, tab, "Connect", &connectLayout);
+    auto* connectPane = createLauncherSectionPane(tab, "Connect", &connectLayout);
 
     auto* connectBody = new QWidget(connectPane);
     auto* connectBodyLayout = new QVBoxLayout(connectBody);
@@ -2028,12 +1607,11 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pHostEdit = new QLineEdit(connectBody);
     m_p2pHostEdit->setObjectName("KailleraInput");
     m_p2pHostEdit->setPlaceholderText("Connect code or ip:port");
-    configureLauncherLineEditMetrics(m_p2pHostEdit, theme);
     addrLayout->addWidget(m_p2pHostEdit, 1);
     m_btnP2PJoin = new QPushButton("Connect", connectBody);
     m_btnP2PJoin->setObjectName("KailleraPrimaryButton");
+    m_btnP2PJoin->setProperty("kind", "primary");
     configureLauncherButtonMetrics(m_btnP2PJoin);
-    configureLauncherAccentPalette(m_btnP2PJoin);
     connect(m_btnP2PJoin, &QPushButton::clicked, this, &KailleraNetplayDialog::onP2PJoin);
     addrLayout->addWidget(m_btnP2PJoin);
     connectBodyLayout->addLayout(addrLayout);
@@ -2049,6 +1627,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
 
     auto* storedTitle = new QLabel("Saved Opponents", storedPanel);
     storedTitle->setObjectName("KailleraP2PPanelTitle");
+    storedTitle->setProperty("role", "section");
     storedPanelLayout->addWidget(storedTitle);
 
     m_p2pStoredList = new QListWidget(storedPanel);
@@ -2076,7 +1655,6 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pStoredList->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_p2pStoredList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_p2pStoredList->setItemDelegate(new P2PStoredCardDelegate(
-        theme == "Modern",
         [this](int row) { toggleP2PStoredFavorite(row); },
         m_p2pStoredList));
     auto useP2PStoredItem = [this](QListWidgetItem* item, bool connectNow) {
@@ -2123,14 +1701,16 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     waitingHeaderLayout->setSpacing(8);
     auto* waitingTitle = new QLabel("Waiting Games", waitingPanel);
     waitingTitle->setObjectName("KailleraP2PPanelTitle");
+    waitingTitle->setProperty("role", "section");
     waitingHeaderLayout->addWidget(waitingTitle);
     waitingHeaderLayout->addStretch();
     m_btnP2PWaitingGamesReload = new QPushButton(waitingPanel);
     m_btnP2PWaitingGamesReload->setObjectName("KailleraP2PReloadButton");
+    m_btnP2PWaitingGamesReload->setProperty("kind", "ghost");
     m_btnP2PWaitingGamesReload->setFlat(true);
     m_btnP2PWaitingGamesReload->setFocusPolicy(Qt::NoFocus);
     m_btnP2PWaitingGamesReload->setCursor(Qt::PointingHandCursor);
-    m_btnP2PWaitingGamesReload->setIcon(tintedLineIcon("refresh-line", palette().mid().color()));
+    // its icon is applyLauncherTheme()'s, in the theme's muted color
     m_btnP2PWaitingGamesReload->setIconSize(QSize(14, 14));
     m_btnP2PWaitingGamesReload->setFixedSize(24, 24);
     m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
@@ -3140,7 +2720,7 @@ void KailleraNetplayDialog::showP2PCodeStatusMessage(const QString& message, con
         return;
     }
 
-    m_p2pCodeStatusLabel->setStyleSheet(QString("color: %1; font-weight: 600;").arg(color.name()));
+    m_p2pCodeStatusLabel->setStyleSheet(QString("color: %1; font-weight: 600;").arg(launcherStatusColor(color).name()));
     m_p2pCodeStatusLabel->setText(message);
     m_p2pCodeStatusLabel->show();
     m_p2pCodeStatusTimer->start(4000);
@@ -3366,7 +2946,6 @@ void KailleraNetplayDialog::onConfigureP2PCode()
     cancelPendingP2PAutoClaim();
     showP2PCodeStatusMessage(QString(), QColor());
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
     QString requested = currentP2PStaticCode();
     const QString oldCode = currentP2PStaticCode();
     const QString oldOwnerToken = currentP2PStaticCodeOwnerToken();
@@ -3377,9 +2956,9 @@ void KailleraNetplayDialog::onConfigureP2PCode()
         dlg.setObjectName("KailleraLauncherDialog");
         dlg.setWindowTitle("Configure P2P Code");
         dlg.setWindowIcon(windowIcon());
-        dlg.setStyleSheet(buildLauncherStyleSheet(theme));
+        dlg.setStyleSheet(buildLauncherStyleSheet());
         auto* layout = new QVBoxLayout(&dlg);
-        layout->setContentsMargins(12, 12, 12, 12);
+        layout->setContentsMargins(16, 16, 16, 16);
         layout->setSpacing(10);
 
         auto* infoLabel = new QLabel(
@@ -3390,7 +2969,6 @@ void KailleraNetplayDialog::onConfigureP2PCode()
 
         auto* codeEdit = new PatternedCodeLineEdit(&dlg);
         codeEdit->setObjectName("KailleraInput");
-        configureLauncherLineEditMetrics(codeEdit, theme);
         codeEdit->setFixedWidth(codeEdit->fontMetrics().horizontalAdvance("WXYZ@12345") + 24);
         if (!requested.isEmpty())
         {
@@ -3407,6 +2985,7 @@ void KailleraNetplayDialog::onConfigureP2PCode()
 
         auto* btnCheck = new QPushButton("Check Availability", &dlg);
         btnCheck->setObjectName("KailleraSecondaryButton");
+        btnCheck->setProperty("kind", "secondary");
         configureLauncherButtonMetrics(btnCheck);
         auto* inputLayout = new QHBoxLayout();
         inputLayout->setContentsMargins(0, 0, 0, 0);
@@ -3421,10 +3000,11 @@ void KailleraNetplayDialog::onConfigureP2PCode()
         auto* btnAccept = new QPushButton("Accept", &dlg);
         auto* btnCancel = new QPushButton("Cancel", &dlg);
         btnAccept->setObjectName("KailleraPrimaryButton");
+        btnAccept->setProperty("kind", "primary");
         btnCancel->setObjectName("KailleraSecondaryButton");
+        btnCancel->setProperty("kind", "secondary");
         configureLauncherButtonMetrics(btnAccept);
         configureLauncherButtonMetrics(btnCancel);
-        configureLauncherAccentPalette(btnAccept);
         btnAccept->setEnabled(false);
         btnLayout->addWidget(btnAccept);
         btnLayout->addWidget(btnCancel);
@@ -3439,7 +3019,7 @@ void KailleraNetplayDialog::onConfigureP2PCode()
         const QString ownerToken = currentP2PStaticCodeOwnerToken();
 
         auto setStatus = [&statusLabel](const QString& text, const QString& color) {
-            statusLabel->setStyleSheet("color: " + color + ";");
+            statusLabel->setStyleSheet("color: " + launcherStatusColor(QColor(color)).name() + ";");
             statusLabel->setText(text);
         };
 
@@ -3892,14 +3472,12 @@ void KailleraNetplayDialog::onWaitingGamesReply(QNetworkReply* reply)
     wgDialog->setWindowTitle("Waiting Games");
     wgDialog->setMinimumSize(600, 400);
     wgDialog->resize(700, 450);
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (theme == "Modern")
-    {
-        wgDialog->setObjectName("KailleraLauncherDialog");
-        wgDialog->setStyleSheet(buildLauncherStyleSheet(theme));
-    }
+    wgDialog->setObjectName("KailleraLauncherDialog");
+    wgDialog->setStyleSheet(buildLauncherStyleSheet());
 
     auto* wgLayout = new QVBoxLayout(wgDialog);
+    wgLayout->setContentsMargins(16, 16, 16, 12);
+    wgLayout->setSpacing(10);
 
     auto* wgTable = new QTableWidget(0, 5, wgDialog);
     wgTable->setObjectName("KailleraSurface");
@@ -3920,13 +3498,12 @@ void KailleraNetplayDialog::onWaitingGamesReply(QNetworkReply* reply)
     auto* wgBtnLayout = new QHBoxLayout();
     auto* btnAddToList = new QPushButton("Favorite Server", wgDialog);
     auto* btnWgClose = new QPushButton("Close", wgDialog);
-    if (theme == "Modern")
-    {
-        btnAddToList->setObjectName("KailleraSecondaryButton");
-        btnWgClose->setObjectName("KailleraSecondaryButton");
-        configureLauncherButtonMetrics(btnAddToList);
-        configureLauncherButtonMetrics(btnWgClose);
-    }
+    btnAddToList->setObjectName("KailleraSecondaryButton");
+    btnAddToList->setProperty("kind", "secondary");
+    btnWgClose->setObjectName("KailleraSecondaryButton");
+    btnWgClose->setProperty("kind", "secondary");
+    configureLauncherButtonMetrics(btnAddToList);
+    configureLauncherButtonMetrics(btnWgClose);
     wgBtnLayout->addWidget(btnAddToList);
     wgBtnLayout->addStretch();
     wgBtnLayout->addWidget(btnWgClose);

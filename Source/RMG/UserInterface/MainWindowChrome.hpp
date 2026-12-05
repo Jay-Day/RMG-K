@@ -17,7 +17,7 @@ namespace UserInterface
 {
 // The main window's header band and status bar, drawn in the lobby's design
 // language (LobbyTheme's tokens, fonts and icons). They follow the
-// application's light or dark, as the lobby does when it follows the app.
+// application's light or dark, as every window does.
 
 // A header button that stands for a QAction: its text, tooltip, enabled and
 // checked state are the action's, so the rules that enable it (netplay,

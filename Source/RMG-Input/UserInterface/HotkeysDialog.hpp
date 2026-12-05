@@ -58,6 +58,11 @@ private:
 
     Widget::HotkeyButton* currentHotkeyButton = nullptr;
 
+    void setInfoIcons(void);
+
+protected:
+    void changeEvent(QEvent* event) override;
+
 public:
     HotkeysDialog(QWidget *parent, QList<HotkeySettingMapping> hotkeySettingMappings, 
         SDL_JoystickID joystickId, SDL_Gamepad* gamepad,

@@ -124,6 +124,7 @@ class UnifiedInputDialog : public QDialog
     void keyReleaseEvent(QKeyEvent* event) override;
     void done(int result) override;
     bool eventFilter(QObject* object, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
     void openPreviewSource(void);
     void closePreviewSource(void);

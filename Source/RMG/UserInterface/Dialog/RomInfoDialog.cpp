@@ -20,6 +20,11 @@ RomInfoDialog::RomInfoDialog(QWidget *parent, QString file, CoreRomType romType,
 
     QFileInfo qFileInfo(file);
 
+    // the game's name over its file's, the way the ROM browser lists it
+    const QString goodName = QString::fromStdString(romSettings.GoodName).trimmed();
+    this->titleLabel->setText(goodName.isEmpty() ? QString::fromStdString(romHeader.Name).trimmed() : goodName);
+    this->subtitleLabel->setText(qFileInfo.fileName());
+
     this->romNameLineEdit->setText(QString::fromStdString(romHeader.Name));
     this->romNameLineEdit->setCursorPosition(0);
     this->md5LineEdit->setText(QString::fromStdString(romSettings.MD5));
