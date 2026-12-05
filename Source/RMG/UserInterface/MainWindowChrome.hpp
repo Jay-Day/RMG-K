@@ -9,10 +9,8 @@
 #include <QWidget>
 
 class QAction;
-class QLabel;
 class QLineEdit;
 class QMenu;
-class QSvgRenderer;
 class QTimer;
 
 namespace UserInterface
@@ -31,16 +29,16 @@ class HeaderButton : public QToolButton
   public:
     enum class Kind
     {
-        Raised,  // a raised button in the app's chrome shade: icon and label
+        Raised,  // the lobby's secondary button: icon and label
         Primary, // the lobby's primary button
-        Flat,    // icon only, no box until hovered
+        Alert,   // a solid red button with a white icon (Shutdown)
+        Flat,    // no box until hovered; icon only unless given room for its label
         Segment, // a part of the save state group
     };
     enum class IconTint
     {
         Ink,
         Ok,      // Start ROM's green play triangle
-        Accent,  // Shutdown's red while a game runs
     };
 
     HeaderButton(QAction* action, const QString& iconName, Kind kind, QWidget* parent);
@@ -57,8 +55,6 @@ class HeaderButton : public QToolButton
     // What it shows while its action is checked (Pause becomes Resume).
     void SetCheckedLook(const QString& label, const QString& iconName);
     void SetIconTint(IconTint tint);
-    // Draws the button lit, for the collapsed search while it filters.
-    void SetHighlighted(bool highlighted);
     // What a text-only segment (Save, Load) shows without room for its
     // label, and the picker's short label.
     void SetCompactIcon(const QString& iconName);
@@ -90,7 +86,6 @@ class HeaderButton : public QToolButton
     QString checkedLabel;
     QString checkedIconName;
     IconTint iconTint = IconTint::Ink;
-    bool highlighted = false;
     bool labelShown = true;
     bool menuIcon = false;
 };
@@ -127,12 +122,10 @@ class MainHeader : public QWidget
         bool showNetplay = false;
 
         // A live replay viewer window's row instead (--stream-viewer): Stop
-        // Watching in Shutdown's place, then Mute and Screenshot, Fullscreen at
-        // the right, and status (the catch-up progress) in the space between.
-        // The other actions are left out.
+        // Watching in Shutdown's place, then Mute and Screenshot, and
+        // Fullscreen at the right. The other actions are left out.
         bool viewer = false;
         QAction* mute = nullptr;
-        QLabel* status = nullptr;
     };
 
     MainHeader(const Actions& actions, QWidget* parent);
@@ -142,18 +135,20 @@ class MainHeader : public QWidget
     void SetMuted(bool muted);
 
     // A game is running: Shutdown, Pause, Reset, Screenshot and save states
-    // in place of Start ROM, Netplay and Replays, and no search.
+    // in place of Start ROM, Netplay and Replays, Fullscreen at the right,
+    // and no search.
     void SetPlaying(bool playing);
     bool IsPlaying(void) const { return this->playing; }
     void SetSaveSlot(int slot);
 
     void SetSearchText(const QString& text);
     QString GetSearchText(void) const;
-    // Focuses the search field; false when it's collapsed to its icon.
+    // Focuses the search field; false when it isn't showing.
     bool FocusSearch(void);
-    bool IsSearchCollapsed(void) const { return this->searchCollapsed; }
 
-    // The fixed height of the band.
+    // The height of the band's row of buttons. With the ROM list the band is
+    // a row taller while the search field sits under the buttons, which it
+    // does when the row has no room for it beside every button's label.
     static int BandHeight(void);
 
     // Restyles the search field for the application's light or dark.
@@ -161,8 +156,6 @@ class MainHeader : public QWidget
 
     // For tests: which labels show at the current width.
     QStringList ShownLabels(void) const;
-    bool IsWordmarkShown(void) const { return this->wordmarkShown; }
-    bool IsBrandShown(void) const { return this->brandShown; }
     int SearchWidth(void) const;
 
     QSize sizeHint(void) const override;
@@ -170,8 +163,6 @@ class MainHeader : public QWidget
 
   signals:
     void SearchTextChanged(const QString& text);
-    // The collapsed search's icon was pressed.
-    void SearchRequested(void);
 
   protected:
     void paintEvent(QPaintEvent* event) override;
@@ -183,9 +174,7 @@ class MainHeader : public QWidget
     struct Layout
     {
         QList<HeaderButton*> labeled;   // buttons that show their label
-        bool brand = true;
-        bool wordmark = true;
-        bool searchCollapsed = false;
+        bool searchRow = false;         // the search field under the buttons
         bool saveGroupCompact = false;
     };
 
@@ -193,10 +182,8 @@ class MainHeader : public QWidget
     enum class Drop
     {
         Label,
-        Wordmark,
-        SearchIcon,
+        SearchRow,
         SaveGroup,
-        Brand,
     };
     struct Step
     {
@@ -211,7 +198,6 @@ class MainHeader : public QWidget
     Layout layoutAfter(int stepCount) const;
     // The width needed, with the search field (when shown) at its narrowest.
     int requiredWidth(const Layout& layout) const;
-    int brandWidth(bool wordmark) const;
     int saveGroupWidth(bool compact) const;
     void applyLayout(const Layout& layout, int extra);
     void scheduleRelayout(void);
@@ -228,9 +214,6 @@ class MainHeader : public QWidget
     bool viewer = false;
     bool netplayButtons = false;
     int saveSlot = 0;
-    bool brandShown = true;
-    bool wordmarkShown = true;
-    bool searchCollapsed = false;
     int styledDark = -1;
 
     HeaderButton* startRom = nullptr;
@@ -248,9 +231,6 @@ class MainHeader : public QWidget
     HeaderButton* plugins = nullptr;
     HeaderButton* settings = nullptr;
     HeaderButton* mute = nullptr;
-    QLabel* status = nullptr;
-    HeaderButton* searchButton = nullptr;
-    QAction* searchAction = nullptr;
     QLineEdit* searchEdit = nullptr;
     QAction* searchIconAction = nullptr;
 
@@ -258,13 +238,9 @@ class MainHeader : public QWidget
     QWidget* saveGroup = nullptr;
     QWidget* searchBox = nullptr;
 
-    // where the dividers and the brand are drawn
+    // where the dividers are drawn
     QList<int> dividers;
-    QRect brandRect;
 
-    QSvgRenderer* brandRenderer = nullptr;
-    // the dark theme's drawing of the mark, as the lobby's BrandMark has it
-    QSvgRenderer* brandDarkRenderer = nullptr;
     QTimer* relayoutTimer = nullptr;
     QSize lastSizeHint;
     QSize lastMinimumSize;

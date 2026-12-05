@@ -232,8 +232,8 @@
             <translation>最大メッセージ数</translation>
         </message>
         <message>
-            <source>Show Kaillera port labels</source>
-            <translation>Kailleraのポートラベルを表示する</translation>
+            <source>Show port labels</source>
+            <translation>ポートラベルを表示する</translation>
         </message>
         <message>
             <source>The On-Screen Display will only work with OpenGL video plugins.</source>

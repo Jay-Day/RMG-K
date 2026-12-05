@@ -138,7 +138,8 @@ QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixel
 // for a flat button. Returns the face, where the label goes (it moves down
 // with a press), and sets ink to the label's color.
 // Chrome is a secondary button in the app's own windows (chromeA and chromeB).
-enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome };
+// Alert is a solid red button with white ink (the main window's Shutdown).
+enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome, Alert };
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
                    QColor* ink);

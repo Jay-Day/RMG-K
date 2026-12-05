@@ -882,7 +882,7 @@
                <item>
                 <widget class="QCheckBox" name="osdKailleraPortLabelsCheckBox">
                  <property name="text">
-                  <string>Show Kaillera port labels</string>
+                  <string>Show port labels</string>
                  </property>
                 </widget>
                </item>

@@ -70,8 +70,9 @@ void MainWindow::configureStreamViewerUI(void)
     menu->addAction(this->action_StreamViewer_Close);
 
     // The header band has the same, in the main window's chrome (MainHeader in
-    // its viewer layout), and the catch-up progress the main window shows in
-    // its title: a viewer's title stays put, since that's how the taskbar and
+    // its viewer layout). The catch-up progress the main window shows in its
+    // title is at the status bar's right here, where it has room at any
+    // width: a viewer's title stays put, since that's how the taskbar and
     // window capture tell the windows apart. Stop Watching comes first, with
     // the main window's face for it (Shutdown's power button): here it closes
     // the window, as Close in the menu does, and it works while the stream
@@ -80,20 +81,21 @@ void MainWindow::configureStreamViewerUI(void)
     stopWatching->setObjectName("action_StreamViewer_StopWatching");
     connect(stopWatching, &QAction::triggered, this, [this]() { this->closeStreamViewer(); });
     this->ui_ShowToolbar = true;
-    this->ui_ShowStatusbar = false;
+    this->ui_ShowStatusbar = true;
     this->configureChromeToolBar();
     this->ui_StreamViewerStatus = new QLabel(this);
+    this->ui_StreamViewerStatus->setObjectName("StreamViewerStatus");
+    this->statusBar()->addPermanentWidget(this->ui_StreamViewerStatus);
     MainHeader::Actions actions;
     actions.viewer = true;
     actions.shutdown = stopWatching;
     actions.mute = this->action_StreamViewer_Mute;
     actions.screenshot = this->action_System_Screenshot;
     actions.fullscreen = this->action_View_Fullscreen;
-    actions.status = this->ui_StreamViewerStatus;
     this->ui_MainHeader = new MainHeader(actions, this->toolBar);
     this->toolBar->addWidget(this->ui_MainHeader);
     this->toolBar->setVisible(true);
-    this->statusBar()->setVisible(false);
+    this->statusBar()->setVisible(true);
     this->applyChromeStyle();
 
     // Only these work from the keyboard, in fullscreen too (addActions).
