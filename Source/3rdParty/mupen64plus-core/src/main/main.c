@@ -198,8 +198,12 @@ struct rmgk_pacing_core_row
     double sleep_after_ms;
 };
 
+/* A ring once full: the newest RMGK_PACING_TRACE_CAPACITY rows are kept, and
+ * the sequence column counts rows from the start, so a long session's file
+ * shows how many rows it lost at its start. */
 static struct rmgk_pacing_core_row* l_RmgkPacingRows = NULL;
 static size_t l_RmgkPacingRowCount = 0;
+static uint64_t l_RmgkPacingRowTotal = 0;
 static uint64_t l_RmgkPacingLastEntryUs = 0;
 static int l_RmgkPacingEnabled = 0;
 
@@ -315,10 +319,16 @@ static void rmgk_pacing_trace_flush(void)
             "delay_calls,zero_delay_calls,actual_delay_us,"
             "max_single_delay_us,sleep_after_ms\n");
 
+        /* Oldest first: once the ring has wrapped, the slot the next row would take. */
+        const size_t oldest =
+            l_RmgkPacingRowTotal > l_RmgkPacingRowCount
+                ? (size_t) (l_RmgkPacingRowTotal % l_RmgkPacingRowCount)
+                : 0;
+
         for (i = 0; i < l_RmgkPacingRowCount; ++i)
         {
             const struct rmgk_pacing_core_row* row =
-                &l_RmgkPacingRows[i];
+                &l_RmgkPacingRows[(oldest + i) % l_RmgkPacingRowCount];
 
             fprintf(
                 file,
@@ -365,6 +375,7 @@ static void rmgk_pacing_trace_flush(void)
     free(l_RmgkPacingRows);
     l_RmgkPacingRows = NULL;
     l_RmgkPacingRowCount = 0;
+    l_RmgkPacingRowTotal = 0;
     l_RmgkPacingLastEntryUs = 0;
     l_RmgkPacingEnabled = 0;
 }
@@ -397,10 +408,11 @@ static void rmgk_pacing_trace_push(
         return;
     }
 
-    if (l_RmgkPacingRowCount >= RMGK_PACING_TRACE_CAPACITY)
-        return;
-
-    l_RmgkPacingRows[l_RmgkPacingRowCount++] = *row;
+    if (l_RmgkPacingRowCount < RMGK_PACING_TRACE_CAPACITY)
+        l_RmgkPacingRows[l_RmgkPacingRowCount++] = *row;
+    else
+        l_RmgkPacingRows[l_RmgkPacingRowTotal % RMGK_PACING_TRACE_CAPACITY] = *row;
+    ++l_RmgkPacingRowTotal;
 }
 static m64p_rollback_execute_callbacks l_RollbackExecuteCallbacks;
 static int   l_RollbackExecuteActive = 0;
@@ -1983,8 +1995,7 @@ static void apply_speed_limiter(void)
                 ? 0
                 : traceEntryUs - l_RmgkPacingLastEntryUs;
 
-        traceRow.sequence =
-            (uint64_t) l_RmgkPacingRowCount;
+        traceRow.sequence = l_RmgkPacingRowTotal;
         traceRow.core_frame = (uint32_t) l_CurrentFrame;
         traceRow.entry_us = traceEntryUs;
         traceRow.entry_delta_us = traceEntryDeltaUs;

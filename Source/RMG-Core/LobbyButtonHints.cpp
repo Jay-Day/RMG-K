@@ -8,7 +8,10 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -31,8 +34,9 @@ constexpr int maxSeats = 4;
 
 // Each PC judges every sender by how its hints score here: a sender can't be
 // trusted to police itself. A hint that changed a prediction helped (only the
-// hint was right) or hurt (only the plain prediction was right); real matches
-// log about 1 hurt per 100 helped. A sender is muted once 16 or more of the
+// hint was right) or hurt (only the plain prediction was right); honest senders
+// in real matches score 8 to 19 hurt per 100 helped (11 with an analog pad at
+// 270 ms, 17 with a keyboard). A sender is muted once 16 or more of the
 // last 64 predictions its hints changed hurt, at least twice as many as
 // helped. Each mute lasts longer than the one before; the fourth, the match.
 constexpr int muteMinHurt = 16;
@@ -100,6 +104,50 @@ struct Hint
     unsigned int axes = 0;
 };
 
+// A seat's confirmed stick input, for telling digital sticks from analog ones
+// later. Fixed-size counters, fed once per confirmed frame (GekkoNet calls the
+// observer once per frame, in order), so rollbacks never count twice.
+struct StickStats
+{
+    static constexpr int bigJump = 25; // units, in one frame
+    bool started = false;
+    int x = 0, y = 0;
+    unsigned int frames = 0, changes = 0;
+    std::array<std::array<unsigned int, 256>, 2> frequency{}; // frames per value, X then Y
+    std::array<unsigned int, 2> axisChanges{}, bigJumps{};
+    // Smash only: stick changes that crossed one of the hint ranges, and the rest.
+    unsigned int rangeCrossed = 0, rangeKept = 0;
+
+    void observe(std::uint32_t pad, bool smash)
+    {
+        const int nx = stickValue(pad, 8), ny = stickValue(pad, 0);
+        ++frames;
+        ++frequency[0][static_cast<std::uint8_t>(nx)];
+        ++frequency[1][static_cast<std::uint8_t>(ny)];
+        if (started && (nx != x || ny != y)) {
+            ++changes;
+            const int moved[2] = {nx - x, ny - y};
+            for (std::size_t axis = 0; axis < 2; ++axis) {
+                if (!moved[axis]) continue;
+                ++axisChanges[axis];
+                if (std::abs(moved[axis]) >= bigJump) ++bigJumps[axis];
+            }
+            if (smash) {
+                const bool crossed = dashRange(nx) != dashRange(x) || verticalStickRange(ny) != verticalStickRange(y);
+                ++(crossed ? rangeCrossed : rangeKept);
+            }
+        }
+        started = true;
+        x = nx;
+        y = ny;
+    }
+};
+
+// What a hint changed in a prediction: buttons only, stick only, or both (btn_stick).
+enum HintField { fieldButtons, fieldStick, fieldBoth, fieldCount };
+enum Outcome { outcomeHelped, outcomeHurt, outcomeBothWrong, outcomeCount };
+using OutcomeTable = std::array<std::array<unsigned int, outcomeCount>, fieldCount>;
+
 // A remote PC. Its hints describe the one seat its hello names. A PC with a
 // single seat needs no name.
 struct Peer
@@ -125,12 +173,17 @@ struct Prediction
 };
 struct Seat
 {
-    int peer = -1; // index into peers
+    int peer = -1; // index into peers; -1 for a local seat
     bool dropped = false;
     std::array<Prediction, 32> predictions{};
     std::uint32_t latestActual = 0;
     unsigned int helped = 0, hurt = 0, bothWrong = 0;
     unsigned int stickRangeHelped = 0, stickRangeHurt = 0;
+    // The same outcomes by the field the hint changed: scored on the whole pad
+    // as above, and on just the bits and axes the hint changed. Measurement for
+    // a later re-tune; trust scores the whole pad.
+    OutcomeTable padOutcomes{}, fieldOutcomes{};
+    StickStats stick;
 };
 
 struct Target
@@ -163,6 +216,17 @@ RaphnetArmHint armPlugin = nullptr;
 RaphnetArmPadSamples armPadSamples = nullptr;
 bool localSmash = false;
 std::chrono::steady_clock::time_point nextHello;
+LobbyButtonHints::LogLine logLine = nullptr;
+
+void writeLog(const std::ostringstream& line)
+{
+    if (logLine) logLine(line.str());
+}
+
+long long milliseconds(std::chrono::steady_clock::duration duration)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+}
 
 // USB reads must keep their cadence even when ICE is busy. Coalesce unsent
 // hints and let a separate sender take any transport locks.
@@ -323,8 +387,11 @@ void confirm(int seatNumber, int frame, const unsigned char* actual)
 {
     auto& seat = seats[static_cast<std::size_t>(seatNumber - 1)];
     std::memcpy(&seat.latestActual, actual, sizeof(seat.latestActual));
+    // After a drop the session fills in idle input, which nobody played.
+    if (!seat.dropped) seat.stick.observe(seat.latestActual, localSmash && seat.peer >= 0);
+    if (seat.peer < 0) return; // a local seat: its statistics only
     const auto& first = seat.predictions[static_cast<unsigned int>(frame) % seat.predictions.size()];
-    // After a drop the session fills in idle input, which no hint predicts.
+    // No hint predicts a dropped seat's idle input either.
     if (seat.dropped || first.frame != frame || first.previous == first.predicted) return;
     if (localSmash) {
         const auto rangeMatches = [&seat](std::uint32_t pad) {
@@ -341,6 +408,18 @@ void confirm(int seatNumber, int frame, const unsigned char* actual)
     else if (hurt) ++seat.hurt;
     else ++seat.bothWrong;
 
+    // The same outcome by the field the hint changed, and again on just the
+    // button bits and stick axes it changed, ignoring the rest of the pad.
+    const std::uint32_t changed = first.previous ^ first.predicted;
+    const bool buttons = (changed & 0xffff0000u) != 0, stick = (changed & 0xffffu) != 0;
+    const auto field = static_cast<std::size_t>(buttons && stick ? fieldBoth : stick ? fieldStick : fieldButtons);
+    ++seat.padOutcomes[field][helped ? outcomeHelped : hurt ? outcomeHurt : outcomeBothWrong];
+    const std::uint32_t mask = (changed & 0xffff0000u) | ((changed & 0xff00u) ? 0xff00u : 0) |
+                               ((changed & 0xffu) ? 0xffu : 0);
+    const bool fieldHelped = ((first.predicted ^ seat.latestActual) & mask) == 0;
+    const bool fieldHurt = !fieldHelped && ((first.previous ^ seat.latestActual) & mask) == 0;
+    ++seat.fieldOutcomes[field][fieldHelped ? outcomeHelped : fieldHurt ? outcomeHurt : outcomeBothWrong];
+
     // Only the prediction changes, never the inputs, so PCs may judge differently.
     auto& trust = peers[static_cast<std::size_t>(seat.peer)].trust;
     if (trust.muted) return;
@@ -352,7 +431,12 @@ void confirm(int seatNumber, int frame, const unsigned char* actual)
     trust.mutedSince = std::chrono::steady_clock::now();
     trust.mutedUntil = trust.mutes < muteFor.size() ? trust.mutedSince + muteFor[trust.mutes]
                                                     : std::chrono::steady_clock::time_point::max();
+    std::ostringstream line;
+    line << "button_hints mute seat=" << seatNumber << " mute=" << trust.mutes + 1 << " for_s="
+         << (trust.mutes < muteFor.size() ? std::to_string(muteFor[trust.mutes].count()) : std::string("match"))
+         << " window_hurt=" << hurts << " window_helped=" << std::popcount(trust.helped) << " frame=" << frame;
     ++trust.mutes;
+    writeLog(line);
 }
 
 // GekkoNet's callbacks carry no player, so each seat gets its own pair.
@@ -428,6 +512,11 @@ LobbyButtonHints::Observer LobbyButtonHints::observer(int seat)
     return seat >= 1 && seat <= maxSeats ? bySeat[static_cast<std::size_t>(seat - 1)] : nullptr;
 }
 
+void LobbyButtonHints::set_log(LogLine log)
+{
+    logLine = log;
+}
+
 void LobbyButtonHints::drop(int seat)
 {
     if (seat < 1 || seat > maxSeats || seats[static_cast<std::size_t>(seat - 1)].peer < 0) return;
@@ -457,6 +546,11 @@ void LobbyButtonHints::receive(int currentFrame)
         if (trust.muted && now >= trust.mutedUntil) {
             trust.muted = false;
             trust.mutedFor += trust.mutedUntil - trust.mutedSince;
+            std::ostringstream line;
+            line << "button_hints unmute seat=" << (peer.hintSeat ? peer.hintSeat : std::countr_zero(peer.seats) + 1)
+                 << " mute=" << trust.mutes << " muted_ms=" << milliseconds(now - trust.mutedSince)
+                 << " window_hurt=" << std::popcount(trust.hurt) << " window_helped=" << std::popcount(trust.helped);
+            writeLog(line);
             trust.helped = trust.hurt = 0; // probation starts afresh
         }
         // A sender hears at once when it's muted and when the mute ends.
@@ -551,9 +645,10 @@ void LobbyButtonHints::arm(int currentFrame, int delay, std::uint32_t input, boo
     }
 }
 
-std::string LobbyButtonHints::summary()
+std::vector<std::string> LobbyButtonHints::summary()
 {
     if (!session.match) return {};
+    std::vector<std::string> lines;
     std::ostringstream out;
     out << "button_hints epoch=" << session.epoch << " local_seat=" << session.localSeat
         << " local_smash=" << localSmash << " peers=" << peers.size();
@@ -588,5 +683,55 @@ std::string LobbyButtonHints::summary()
             << std::chrono::duration_cast<std::chrono::milliseconds>(muted).count()
             << key << "ignored_while_muted=" << trust.ignored << key << "holds_our_hints=" << peer.holdsOurHints;
     }
-    return out.str();
+    lines.push_back(out.str());
+
+    // Per remote seat: the hint outcomes by the field each hint changed, on the
+    // whole pad (pad_) and on the changed bits and axes alone (field_).
+    static constexpr const char* fieldNames[fieldCount] = {"btn", "stick", "btn_stick"};
+    static constexpr const char* outcomeNames[outcomeCount] = {"helped", "hurt", "both_wrong"};
+    for (int number = 1; number <= maxSeats; ++number) {
+        const auto& seat = seats[static_cast<std::size_t>(number - 1)];
+        if (seat.peer < 0) continue;
+        std::ostringstream fields;
+        fields << "button_hints_fields epoch=" << session.epoch << " seat=" << number;
+        for (const auto& [prefix, table] : {std::pair<const char*, const OutcomeTable*>{"pad", &seat.padOutcomes},
+                                            std::pair<const char*, const OutcomeTable*>{"field", &seat.fieldOutcomes}}) {
+            for (std::size_t f = 0; f < fieldCount; ++f) {
+                for (std::size_t o = 0; o < outcomeCount; ++o)
+                    fields << ' ' << prefix << '_' << fieldNames[f] << '_' << outcomeNames[o] << '=' << (*table)[f][o];
+            }
+        }
+        lines.push_back(fields.str());
+    }
+
+    // Per seat that played: its confirmed stick input.
+    for (int number = 1; number <= maxSeats; ++number) {
+        const auto& seat = seats[static_cast<std::size_t>(number - 1)];
+        const auto& stick = seat.stick;
+        if (!stick.frames) continue;
+        std::ostringstream stats;
+        stats << std::fixed << std::setprecision(1) << "stick_stats epoch=" << session.epoch << " seat=" << number
+              << " local=" << (seat.peer < 0) << " frames=" << stick.frames << " changes=" << stick.changes;
+        const auto percent = [](unsigned int part, unsigned int whole) {
+            return whole ? 100.0 * part / whole : 0.0;
+        };
+        static constexpr const char* axisNames[2] = {"x", "y"};
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            auto counts = stick.frequency[axis];
+            const auto values = std::count_if(counts.begin(), counts.end(), [](unsigned int n) { return n != 0; });
+            std::partial_sort(counts.begin(), counts.begin() + 7, counts.end(), std::greater<>());
+            unsigned int top = 0;
+            for (std::size_t i = 0; i < 7; ++i) top += counts[i];
+            stats << ' ' << axisNames[axis] << "_values=" << values << ' ' << axisNames[axis]
+                  << "_top7_pct=" << percent(top, stick.frames) << ' ' << axisNames[axis]
+                  << "_changes=" << stick.axisChanges[axis] << ' ' << axisNames[axis] << "_jumps25="
+                  << stick.bigJumps[axis] << ' ' << axisNames[axis] << "_jumps25_pct="
+                  << percent(stick.bigJumps[axis], stick.axisChanges[axis]);
+        }
+        if (seat.peer >= 0 && localSmash)
+            stats << " smash_range_crossed=" << stick.rangeCrossed << " smash_range_not_crossed=" << stick.rangeKept;
+        if (seat.dropped) stats << " dropped=1";
+        lines.push_back(stats.str());
+    }
+    return lines;
 }
