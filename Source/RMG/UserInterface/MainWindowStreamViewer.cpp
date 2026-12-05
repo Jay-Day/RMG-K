@@ -8,6 +8,7 @@
 
 #include "MainWindow.hpp"
 #include "MainWindowChrome.hpp"
+#include "AppTheme.hpp"
 
 #include "Dialog/Lobby/LobbyClient.hpp"
 #include "Dialog/Lobby/LobbyTheme.hpp"
@@ -113,22 +114,17 @@ void MainWindow::configureStreamViewerUI(void)
     connect(this->action_Audio_ToggleVolumeMute, &QAction::triggered, this->action_StreamViewer_Mute, &QAction::trigger);
 
     // What shows before the game starts and after it ends, instead of the
-    // ROM browser.
+    // ROM browser: a line on the window's own background, as the lobby says
+    // how a match stands (the application's palette and sheet keep it in the
+    // theme of the moment).
     this->ui_StreamViewerPage = new QLabel(this);
+    this->ui_StreamViewerPage->setObjectName("StreamViewerPage");
     this->ui_StreamViewerPage->setAlignment(Qt::AlignCenter);
     this->ui_StreamViewerPage->setWordWrap(true);
     this->ui_StreamViewerPage->setMargin(24);
     this->ui_StreamViewerPage->setAutoFillBackground(true);
-    QPalette palette = this->ui_StreamViewerPage->palette();
-    palette.setColor(QPalette::Window, Qt::black);
-    palette.setColor(QPalette::WindowText, QColor(220, 220, 220));
-    this->ui_StreamViewerPage->setPalette(palette);
-    QFont font = this->ui_StreamViewerPage->font();
-    if (font.pointSizeF() > 0)
-        font.setPointSizeF(font.pointSizeF() * 1.3);
-    else if (font.pixelSize() > 0)
-        font.setPixelSize(font.pixelSize() * 13 / 10);
-    this->ui_StreamViewerPage->setFont(font);
+    this->ui_StreamViewerPage->setProperty("role", "ink2");
+    this->ui_StreamViewerPage->setFont(Dialog::LobbyTheme::uiFont(17, QFont::DemiBold));
     this->ui_Widgets->addWidget(this->ui_StreamViewerPage);
     this->showStreamViewerPage(tr("Connecting to the live replay…"));
 
@@ -188,13 +184,19 @@ void MainWindow::connectStreamViewer(void)
             this->setStreamViewerMuted(muted);
     });
     connect(client, &StreamViewerClient::closeRequested, this, [this]() { this->closeStreamViewer(); });
-    // The lobby's color scheme changed: restyle as the main window does. The
-    // main window stored the choice; this window keeps writing nothing.
+    // The color scheme or the appearance changed: restyle as the main window
+    // does. The main window stored the choice; this window keeps writing nothing.
     connect(client, &StreamViewerClient::colorSchemeRequested, this, [](int scheme) {
         Dialog::LobbyTheme::setColorScheme(scheme == int(Dialog::LobbyTheme::ColorScheme::Cream)
                                                ? Dialog::LobbyTheme::ColorScheme::Cream
                                                : Dialog::LobbyTheme::ColorScheme::Green,
                                            false);
+    });
+    connect(client, &StreamViewerClient::appearanceRequested, this, [](int appearance) {
+        AppTheme::setAppearance(appearance == int(AppTheme::Appearance::Dark)    ? AppTheme::Appearance::Dark
+                                : appearance == int(AppTheme::Appearance::Light) ? AppTheme::Appearance::Light
+                                                                                 : AppTheme::Appearance::System,
+                                false);
     });
     // The main window quit or crashed: nothing feeds this window any more.
     connect(client, &StreamViewerClient::lost, this, [this]() { this->closeStreamViewer(); });

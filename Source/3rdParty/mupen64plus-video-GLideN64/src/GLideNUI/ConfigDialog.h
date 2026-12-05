@@ -36,6 +36,9 @@ public:
 public Q_SLOTS:
 	virtual void accept(bool justSave);
 
+protected:
+	void changeEvent(QEvent *event) override;
+
 private slots:
 	void on_PickFontColorButton_clicked();
 
@@ -102,6 +105,10 @@ private:
 	void _getTranslations(QStringList & _translationFiles) const;
 	void _switchDest(bool isGame);
 	QString _hotkeyDescription(quint32 _idx) const;
+	void _applyHostLook();
+	void _refreshHostIcons();
+	void _markForAttention(QWidget *widget);
+	static void _markDestructive(QAbstractButton *destructive, QAbstractButton *safeDefault);
 
 	Ui::ConfigDialog *ui;
 	QFont m_font;

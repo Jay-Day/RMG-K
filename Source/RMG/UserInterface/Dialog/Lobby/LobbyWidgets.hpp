@@ -72,8 +72,8 @@ public:
     void setButtonSize(Size size);
     // A dashed outline: there's a reason you can't, not just "not now".
     void setDashed(bool dashed);
-    // For the main window's own windows (the Replays window): follow the
-    // application's light or dark rather than the lobby's choice, and put the
+    // For the main window's own windows (the Replays window): the chrome
+    // button colors (Secondary paints as Chrome), and put the
     // label's capitals and the icon on one middle line on the pixel grid, as
     // the main window's header does. The lobby's buttons don't set it.
     void setAppChrome(bool appChrome);

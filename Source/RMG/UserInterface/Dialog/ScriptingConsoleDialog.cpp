@@ -8,11 +8,14 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ScriptingConsoleDialog.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 
 #include <RMG-Scripting/ScriptManager.hpp>
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QFont>
@@ -20,28 +23,17 @@
 #include <QIcon>
 #include <QLabel>
 #include <QMetaObject>
-#include <QPainter>
 #include <QPixmap>
-#include <QPolygon>
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
 
 using namespace UserInterface::Dialog;
 
-// Small green play-triangle icon for running scripts.
+// The play mark of a running script, in the theme's "ok" green.
 QIcon ScriptingConsoleDialog::makePlayIcon()
 {
-    QPixmap pm(14, 14);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(QColor(0x43, 0xA0, 0x47));
-    p.setPen(Qt::NoPen);
-    QPolygon tri;
-    tri << QPoint(3, 2) << QPoint(3, 12) << QPoint(12, 7);
-    p.drawPolygon(tri);
-    return QIcon(pm);
+    return QIcon(LobbyTheme::icon(QStringLiteral("play-fill"), LobbyTheme::tokens().ok, 14, qApp->devicePixelRatio()));
 }
 
 ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent)
@@ -52,26 +44,30 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
     this->resize(960, 580);
 
     QVBoxLayout* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
-    root->setSpacing(6);
+    root->setContentsMargins(16, 16, 16, 12);
+    root->setSpacing(10);
 
     // ── Splitter: script list | output ───────────────────────────────────────
     this->splitter = new QSplitter(Qt::Horizontal, this);
+    this->splitter->setHandleWidth(10);
 
     this->scriptListWidget = new QListWidget(this->splitter);
     this->scriptListWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
     this->scriptListWidget->setIconSize(QSize(14, 14));
     this->scriptListWidget->setMinimumWidth(160);
+    this->scriptListWidget->setSpacing(1);
 
     // Right panel: output + input row
     QWidget*     rightPanel  = new QWidget(this->splitter);
     QVBoxLayout* rightLayout = new QVBoxLayout(rightPanel);
     rightLayout->setContentsMargins(0, 0, 0, 0);
-    rightLayout->setSpacing(4);
+    rightLayout->setSpacing(8);
 
     this->outputTextEdit = new QPlainTextEdit(rightPanel);
     this->outputTextEdit->setReadOnly(true);
+    // a current monospace face where there is one, as the log's
     QFont mono("monospace");
+    mono.setFamilies({ "Cascadia Mono", "Consolas", "monospace" });
 #ifdef _WIN32
     mono.setStyleHint(QFont::TypeWriter);
 #endif
@@ -79,9 +75,10 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
     rightLayout->addWidget(this->outputTextEdit, 1);
 
     QHBoxLayout* inputRow = new QHBoxLayout();
-    inputRow->setSpacing(4);
+    inputRow->setSpacing(8);
     QLabel* promptLabel = new QLabel(">", rightPanel);
     promptLabel->setFont(mono);
+    promptLabel->setProperty("role", "muted");
     this->inputLineEdit = new QLineEdit(rightPanel);
     this->inputLineEdit->setFont(mono);
     this->inputLineEdit->setPlaceholderText("Input...");
@@ -99,21 +96,25 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
 
     // ── Bottom buttons ────────────────────────────────────────────────────────
     QHBoxLayout* btns = new QHBoxLayout();
-    btns->setSpacing(6);
+    btns->setSpacing(8);
 
-    this->runButton     = new QPushButton("▶  Run",     this);
-    this->stopButton    = new QPushButton("■  Stop",    this);
-    this->refreshButton = new QPushButton("⟳  Refresh", this);
+    this->runButton     = new QPushButton("Run",     this);
+    this->stopButton    = new QPushButton("Stop",    this);
+    this->refreshButton = new QPushButton("Refresh", this);
     btns->addWidget(this->runButton);
     btns->addWidget(this->stopButton);
     btns->addWidget(this->refreshButton);
     btns->addStretch();
     this->stopAllButton = new QPushButton("Stop All",     this);
     this->clearButton   = new QPushButton("Clear Output", this);
+    // stopping every script is the drastic one; clearing is quiet
+    this->stopAllButton->setProperty("kind", "danger");
+    this->clearButton->setProperty("kind", "ghost");
     btns->addWidget(this->stopAllButton);
     btns->addWidget(this->clearButton);
 
     root->addLayout(btns);
+    this->applyTheme();
 
     // ── Connections ───────────────────────────────────────────────────────────
     connect(this->runButton,     &QPushButton::clicked, this, &ScriptingConsoleDialog::onRunSelected);
@@ -175,6 +176,31 @@ ScriptingConsoleDialog::~ScriptingConsoleDialog(void)
     ScriptManager::GetInstance().SetInputPromptCallback(nullptr);
 }
 
+// The buttons' icons and the running scripts' marks, in the current theme's
+// colors (run again when it changes).
+void ScriptingConsoleDialog::applyTheme()
+{
+    if (this->runButton == nullptr)
+    {
+        return;
+    }
+    const QColor ink = this->palette().color(QPalette::ButtonText);
+    const qreal dpr = this->devicePixelRatioF();
+    this->runButton->setIcon(QIcon::fromTheme("play-line"));
+    this->stopButton->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("stop-circle-line"), ink, 16, dpr)));
+    this->refreshButton->setIcon(QIcon::fromTheme("refresh-line"));
+    this->RefreshRunningList();
+}
+
+void ScriptingConsoleDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange)
+    {
+        this->applyTheme();
+    }
+}
+
 void ScriptingConsoleDialog::RefreshRunningList()
 {
     for (int i = 0; i < this->scriptListWidget->count(); ++i)
@@ -214,7 +240,7 @@ void ScriptingConsoleDialog::updateItemState(QListWidgetItem* item)
     if (running)
     {
         item->setIcon(makePlayIcon());
-        item->setBackground(QColor(0x43, 0xA0, 0x47, 55));
+        item->setBackground(LobbyTheme::tokens().okTint);
     }
     else
     {

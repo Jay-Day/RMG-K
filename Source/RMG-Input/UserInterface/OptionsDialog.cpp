@@ -11,6 +11,7 @@
 
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QEvent>
 #include <QIcon>
 
 #include <SDL3/SDL.h>
@@ -53,6 +54,16 @@ OptionsDialog::OptionsDialog(QWidget* parent, OptionsDialogSettings settings,
 OptionsDialogSettings OptionsDialog::GetSettings()
 {
     return this->settings;
+}
+
+void OptionsDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // the theme changed: the icon theme's pixmaps are drawn for the old one
+    if (event->type() == QEvent::PaletteChange)
+    {
+        this->setIconsForEmulationInfoText();
+    }
 }
 
 void OptionsDialog::setIconsForEmulationInfoText(void)

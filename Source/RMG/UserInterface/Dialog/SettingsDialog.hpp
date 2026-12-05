@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <QStandardItemModel>
+#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QCheckBox>
 #include <QStringList>
@@ -91,6 +92,21 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void setupSettingsFonts(QWidget* sidebar);
     void setupShortcutsPage();
     void selectSettingsPage(int id);
+
+    // Display > Theme: the appearance (AppTheme::Appearance) and the color
+    // scheme (LobbyTheme::ColorScheme), previewed as they're picked.
+    QWidget* appearanceSection = nullptr;
+    QButtonGroup* appearanceGroup = nullptr;
+    QButtonGroup* colorSchemeGroup = nullptr;
+    // the stored ones, which Cancel goes back to
+    int savedAppearance = 0;
+    int savedColorScheme = 0;
+    // LobbyTheme::styleKey of the style sheet set, -1 before the first
+    int appliedStyleKey = -1;
+    void setupAppearanceControls(void);
+    void refreshAppearanceIcons(void);
+    void selectAppearance(int appearance, int colorScheme);
+    void applySettingsStyle(void);
 
     int currentIndex(void);
 
@@ -171,6 +187,12 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
   protected:
     void closeEvent(QCloseEvent* event) Q_DECL_OVERRIDE;
     void timerEvent(QTimerEvent* event) Q_DECL_OVERRIDE;
+    void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
+
+  public:
+    void done(int result) Q_DECL_OVERRIDE;
+
+  protected:
 
   private slots:
     void on_buttonBox_clicked(QAbstractButton *);

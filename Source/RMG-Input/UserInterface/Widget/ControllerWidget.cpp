@@ -250,6 +250,20 @@ void ControllerWidget::initializeMappingButtons()
         mapping.removeMappingButton->setIconSize(mappingIconSize);
         mapping.removeMappingButton->setFixedSize(mappingButtonSize);
         mapping.removeMappingButton->setStyleSheet(iconButtonStyle);
+
+        // the frontend's look: a binding is a value in a well, its clear
+        // button quiet until hovered (dynamic properties of the app's style
+        // sheet; without one they change nothing)
+        mapping.mappingButton->setProperty("kind", "field");
+        mapping.mappingButton->setMinimumWidth(88);
+        mapping.removeMappingButton->setProperty("kind", "ghost");
+        for (QPushButton* button : { static_cast<QPushButton*>(mapping.mappingButton),
+                                     static_cast<QPushButton*>(mapping.addMappingButton),
+                                     static_cast<QPushButton*>(mapping.removeMappingButton) })
+        {
+            // Enter shouldn't press whichever binding has focus
+            button->setAutoDefault(false);
+        }
     }
 }
 
@@ -268,6 +282,10 @@ void ControllerWidget::initializeProfileButtons()
     this->removeProfileButton->setIconSize(profileIconSize);
     this->removeProfileButton->setFixedSize(profileButtonSize);
     this->removeProfileButton->setStyleSheet(iconButtonStyle);
+    // deleting a profile is destructive: the frontend's danger look
+    this->removeProfileButton->setProperty("kind", "danger");
+    this->addProfileButton->setAutoDefault(false);
+    this->removeProfileButton->setAutoDefault(false);
 }
 
 void ControllerWidget::initializeMiscButtons()
@@ -283,6 +301,11 @@ void ControllerWidget::initializeMiscButtons()
     this->optionsButton->setIconSize(iconSize);
     this->hotkeysButton->setIcon(QIcon::fromTheme("gamepad-line"));
     this->hotkeysButton->setIconSize(iconSize);
+    for (QPushButton* button : { this->inputDeviceRefreshButton, this->autoConfigureButton, this->resetButton,
+                                 this->optionsButton, this->hotkeysButton })
+    {
+        button->setAutoDefault(false);
+    }
 }
 
 bool ControllerWidget::isCurrentDeviceKeyboard()

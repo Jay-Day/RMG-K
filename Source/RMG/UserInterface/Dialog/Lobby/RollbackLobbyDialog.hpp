@@ -309,7 +309,6 @@ private:
     void     applyStylesheet();
     // After the lobby's colours change: restyles and repaints what holds them.
     void     refreshTheme();
-    void     setLobbyTheme(LobbyTheme::ThemeChoice choice);
     void     setBrowseStacked(bool stacked);
 
     void     showUserMenu();

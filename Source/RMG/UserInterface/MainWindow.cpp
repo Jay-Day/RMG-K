@@ -35,6 +35,7 @@
 #include <RMG-Core/Volume.hpp>
 #include "UserInterface/EventFilter.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include "UserInterface/AppTheme.hpp"
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 #include "Utilities/QtKeyToSdl3Key.hpp"
 #include "Utilities/QtMessageBox.hpp"
@@ -60,7 +61,6 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QTextBoundaryFinder>
-#include <QStyleFactory>
 #include <QActionGroup>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -90,76 +90,11 @@
 #endif
 
 #include <QPainter>
-#include <QProxyStyle>
 
 #include <cctype>
 #include <cstdlib>
 #include <string>
 
-#ifdef _WIN32
-class NoAccentProxyStyle final : public QProxyStyle
-{
-public:
-    using QProxyStyle::QProxyStyle;
-
-    void drawPrimitive(PrimitiveElement element, const QStyleOption* option,
-        QPainter* painter, const QWidget* widget) const override
-    {
-        if (element == PE_PanelItemViewItem)
-        {
-            if (const auto* vopt = qstyleoption_cast<const QStyleOptionViewItem*>(option))
-            {
-                // Paint alternating row background
-                if (vopt->features & QStyleOptionViewItem::Alternate)
-                {
-                    painter->fillRect(vopt->rect, vopt->palette.alternateBase());
-                }
-
-                if (vopt->state & State_Selected)
-                {
-                    QColor sel = vopt->palette.highlight().color();
-                    sel.setAlpha(80);
-                    painter->fillRect(vopt->rect, sel);
-                }
-                else if (vopt->state & State_MouseOver)
-                {
-                    QColor hover = vopt->palette.highlight().color();
-                    hover.setAlpha(30);
-                    painter->fillRect(vopt->rect, hover);
-                }
-                return;
-            }
-        }
-        if (element == PE_FrameFocusRect || element == PE_PanelItemViewRow)
-        {
-            return;
-        }
-        // Suppress the raised panel/border on toolbar buttons when not hovered/pressed
-        if (element == PE_PanelButtonTool)
-        {
-            if (!(option->state & (State_MouseOver | State_Sunken)))
-            {
-                return;
-            }
-        }
-        QProxyStyle::drawPrimitive(element, option, painter, widget);
-    }
-
-    void drawControl(ControlElement element, const QStyleOption* option,
-        QPainter* painter, const QWidget* widget) const override
-    {
-        if (element == CE_ItemViewItem)
-        {
-            // Strip focus only  Ekeep Selected so text color changes correctly
-            QStyleOptionViewItem opt(*qstyleoption_cast<const QStyleOptionViewItem*>(option));
-            opt.state &= ~State_HasFocus;
-            QProxyStyle::drawControl(element, &opt, painter, widget);
-            return;
-        }
-        QProxyStyle::drawControl(element, option, painter, widget);
-    }
-};
-#endif
 #include <chrono>
 #include <cmath>
 #include <array>
@@ -1590,33 +1525,6 @@ void WriteRollbackDebugReplayEventLog(const std::string& phase, const std::strin
     log << "---\n";
 }
 
-QString resolveStyleFactoryKey(const QString& styleName)
-{
-    const QStringList styleKeys = QStyleFactory::keys();
-    for (const QString& styleKey : styleKeys)
-    {
-        if (QString::compare(styleKey, styleName, Qt::CaseInsensitive) == 0)
-        {
-            return styleKey;
-        }
-    }
-
-    return styleName;
-}
-
-QPalette resolveStyleStandardPalette(const QString& styleName, const QPalette& fallbackPalette)
-{
-    QStyle* style = QStyleFactory::create(styleName);
-    if (style == nullptr)
-    {
-        return fallbackPalette;
-    }
-
-    const QPalette palette = style->standardPalette();
-    delete style;
-    return palette;
-}
-
 #ifdef NETPLAY
 constexpr std::chrono::seconds kLocalEchoMaxAge(2);
 constexpr size_t kLocalEchoMaxEntries = 8;
@@ -2328,155 +2236,11 @@ void MainWindow::changeEvent(QEvent* event)
 
 void MainWindow::configureTheme(QApplication* app)
 {
-    static const QString defaultStyleName = resolveStyleFactoryKey(app->style()->objectName());
-    static const QPalette defaultPalette = app->palette();
-    static const QPalette defaultStylePalette = resolveStyleStandardPalette(defaultStyleName, defaultPalette);
-    static const QString defaultStyleSheet = app->styleSheet();
-    static const QString defaultFallbackThemeName = QIcon::themeName();
-
-    // we have to retrieve the fallback icon theme
-    // before applying the app theme
-    QString fallbackThemeName = defaultFallbackThemeName;
-
-    // set theme style
-    QString fallbackStyleSheet = "QTableView { border: none; color: #0096d3; selection-color: #FFFFFF; selection-background-color: #0096d3; }";
-    this->setStyleSheet(fallbackStyleSheet);
-
-    app->setStyleSheet(defaultStyleSheet);
-    app->setPalette(defaultPalette);
-
-    // set application theme
-    QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    if (theme == "Modern" || theme == "Native")
-    {
-        QStyle* style = QStyleFactory::create(defaultStyleName);
-        if (style != nullptr)
-        {
-#ifdef _WIN32
-            style = new NoAccentProxyStyle(style);
-#endif
-            app->setStyle(style);
-        }
-        app->setPalette(defaultPalette);
-    }
-
-#ifdef _WIN32
-    else if (theme == "Windows Vista")
-    {
-        app->setStyle(new NoAccentProxyStyle(QStyleFactory::create("WindowsVista")));
-        app->setPalette(app->style()->standardPalette());
-    }
-#endif
-    else if (theme == "Fusion")
-    {
-        app->setStyle(QStyleFactory::create("Fusion"));
-        app->setPalette(app->style()->standardPalette());
-    }
-    else if (theme == "Fusion Warm")
-    {
-        app->setStyle(QStyleFactory::create("Fusion"));
-        app->setPalette(defaultStylePalette);
-    }
-    else if (theme == "Fusion Dark")
-    {
-        // adapted from https://gist.github.com/QuantumCD/6245215
-        app->setStyle(QStyleFactory::create("Fusion"));
-
-        const QColor lighterGray(75, 75, 75);
-        const QColor darkGray(53, 53, 53);
-        const QColor gray(128, 128, 128);
-        const QColor black(25, 25, 25);
-        const QColor blue(198, 238, 255);
-
-        QPalette darkPalette;
-        darkPalette.setColor(QPalette::Window, darkGray);
-        darkPalette.setColor(QPalette::WindowText, Qt::white);
-        darkPalette.setColor(QPalette::Base, black);
-        darkPalette.setColor(QPalette::AlternateBase, darkGray);
-        darkPalette.setColor(QPalette::ToolTipBase, darkGray);
-        darkPalette.setColor(QPalette::ToolTipText, Qt::white);
-        darkPalette.setColor(QPalette::Text, Qt::white);
-        darkPalette.setColor(QPalette::Button, darkGray);
-        darkPalette.setColor(QPalette::ButtonText, Qt::white);
-        darkPalette.setColor(QPalette::Link, blue);
-        darkPalette.setColor(QPalette::Highlight, lighterGray);
-        darkPalette.setColor(QPalette::HighlightedText, Qt::white);
-        darkPalette.setColor(QPalette::PlaceholderText, QColor(Qt::white).darker());
-
-        darkPalette.setColor(QPalette::Active, QPalette::Button, darkGray);
-        darkPalette.setColor(QPalette::Disabled, QPalette::ButtonText, gray);
-        darkPalette.setColor(QPalette::Disabled, QPalette::WindowText, gray);
-        darkPalette.setColor(QPalette::Disabled, QPalette::Text, gray);
-        darkPalette.setColor(QPalette::Disabled, QPalette::Light, darkGray);
-
-        app->setPalette(darkPalette);
-
-        app->setStyleSheet("QToolTip { color: #ffffff; background-color: #2a82da; border: 1px solid white; }");
-    }
-    else if (theme.endsWith(".qss"))
-    {
-        QString themePath;
-        themePath = QString::fromStdString(CoreGetSharedDataDirectory().string());
-        themePath += CORE_DIR_SEPERATOR_STR;
-        themePath += "Styles";
-        themePath += CORE_DIR_SEPERATOR_STR;
-        themePath += theme;
-
-        // use Fusion as a base for the stylesheet
-        app->setStyle(QStyleFactory::create("Fusion"));
-        app->setPalette(app->style()->standardPalette());
-
-        // set the stylesheet theme,
-        // if the file exists and can be opened
-        QFile themeFile(themePath);
-        if (themeFile.exists() &&
-            themeFile.open(QIODevice::ReadOnly))
-        {
-            app->setStyleSheet(themeFile.readAll());
-        }
-    }
-
-    // set application icon theme
-    QString iconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
-    if (iconTheme == "White" || iconTheme == "Black")
-    {
-        QIcon::setThemeName(iconTheme.toLower());
-    }
-    else
-    { // fallback to automatic
-        QPalette palette = app->palette();
-        bool dark = palette.windowText().color().value() > palette.window().color().value();
-        QIcon::setThemeName(dark ? "white" : "black");
-    }
-
-    // fallback for icons we don't provide (i.e standard system icons)
-    QIcon::setFallbackThemeName(fallbackThemeName);
-}
-
-void MainWindow::reapplyTheme(void)
-{
-    QApplication* app = qobject_cast<QApplication*>(QCoreApplication::instance());
-    if (app == nullptr)
-    {
-        return;
-    }
-
-    this->configureTheme(app);
-
-    const QWidgetList widgets = QApplication::allWidgets();
-    for (QWidget* widget : widgets)
-    {
-        if (widget == nullptr)
-        {
-            continue;
-        }
-
-        widget->style()->unpolish(widget);
-        widget->style()->polish(widget);
-        widget->update();
-    }
-
-    this->applyChromeStyle();
+    // The one look for every window (the lobby's themes): style, palette,
+    // style sheet, icon theme and title bars. Changes later (Settings, the
+    // lobby's menu) restyle the windows live, this one through changeEvent.
+    // A viewer window never saves its settings.
+    AppTheme::initialize(app, !this->isStreamViewer());
 }
 
 QString MainWindow::getWindowTitle(void)
@@ -5047,14 +4811,13 @@ void MainWindow::on_Action_Settings_Settings(void)
 {
     bool isRunning = CoreIsEmulationRunning();
     bool isPaused = CoreIsEmulationPaused();
-    const QString previousTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const QString previousIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
 
     if (isRunning && !isPaused)
     {
         this->on_Action_System_Pause();
     }
 
+    // the theme applies as it's picked (and reverts on Cancel), in the dialog
     Dialog::SettingsDialog dialog(this);
     dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
     const int result = dialog.exec();
@@ -5062,12 +4825,6 @@ void MainWindow::on_Action_Settings_Settings(void)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
-        const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-        const QString currentIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
-        if (currentTheme != previousTheme || currentIconTheme != previousIconTheme)
-        {
-            this->reapplyTheme();
-        }
     }
 
     // reload UI,
@@ -5088,8 +4845,6 @@ void MainWindow::on_Action_Settings_Plugins(void)
 {
     bool isRunning = CoreIsEmulationRunning();
     bool isPaused = CoreIsEmulationPaused();
-    const QString previousTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const QString previousIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
 
     if (isRunning && !isPaused)
     {
@@ -5104,12 +4859,6 @@ void MainWindow::on_Action_Settings_Plugins(void)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
-        const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-        const QString currentIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
-        if (currentTheme != previousTheme || currentIconTheme != previousIconTheme)
-        {
-            this->reapplyTheme();
-        }
     }
 
     // reload UI,
@@ -6612,8 +6361,6 @@ void MainWindow::on_RomBrowser_RomInformation(QString file)
 void MainWindow::on_RomBrowser_EditGameSettings(QString file)
 {
     bool isRefreshingRomList = this->ui_Widget_RomBrowser->IsRefreshingRomList();
-    const QString previousTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const QString previousIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
     if (isRefreshingRomList)
     {
         this->ui_Widget_RomBrowser->StopRefreshRomList();
@@ -6627,12 +6374,6 @@ void MainWindow::on_RomBrowser_EditGameSettings(QString file)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
-        const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-        const QString currentIconTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme));
-        if (currentTheme != previousTheme || currentIconTheme != previousIconTheme)
-        {
-            this->reapplyTheme();
-        }
     }
 
     this->updateActions(false, false);

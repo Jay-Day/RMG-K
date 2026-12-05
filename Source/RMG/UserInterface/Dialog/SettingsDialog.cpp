@@ -12,11 +12,13 @@
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
 #include "SettingsDialog.hpp"
-#ifdef NETPLAY
 #include "Lobby/LobbyTheme.hpp"
-#endif
+#include "UserInterface/AppTheme.hpp"
 
 #include <QAction>
+#include <QButtonGroup>
+#include <QGridLayout>
+#include <QPainter>
 #include <QApplication>
 #include <QRegularExpressionValidator>
 #include <QCryptographicHash>
@@ -138,125 +140,24 @@ static void setupDirectoryChangeButtonIcon(QPushButton* button)
 
 static QFont settingsHeaderFont(int size)
 {
-#ifdef NETPLAY
     return LobbyTheme::pixelFont(size);
-#else
-    QFont font = QApplication::font();
-    font.setPixelSize(size);
-    font.setBold(true);
-    return font;
-#endif
 }
 
-struct ThemeOption
+// A color scheme's swatch, as the lobby's menu shows it: its primary button
+// color in the current light or dark.
+static QIcon colorSchemeSwatch(LobbyTheme::ColorScheme scheme, qreal devicePixelRatio)
 {
-    QString label;
-    QString value;
-    bool legacy;
-};
-
-static QList<ThemeOption> collectAvailableThemeOptions()
-{
-    QList<ThemeOption> options;
-
-    auto addOption = [&options](const QString& label, const QString& value, bool legacy)
-    {
-        for (const ThemeOption& existing : options)
-        {
-            if (existing.value == value)
-            {
-                return;
-            }
-        }
-
-        options.append({label, value, legacy});
-    };
-
-    addOption("Modern", "Modern", false);
-    addOption("Fusion", "Fusion", false);
-    addOption("Fusion Dark", "Fusion Dark", false);
-    addOption("Native", "Native", true);
-    addOption("Fusion Warm", "Fusion Warm", true);
-
-#ifdef _WIN32
-    addOption("Windows Vista", "Windows Vista", true);
-#endif
-
-    QString directory = QString::fromStdString(CoreGetSharedDataDirectory().string());
-    directory += CORE_DIR_SEPERATOR_STR;
-    directory += "Styles";
-    directory += CORE_DIR_SEPERATOR_STR;
-
-    const QStringList filter{"*.qss"};
-    QDirIterator stylesDirectoryIter(directory, filter, QDir::Files, QDirIterator::NoIteratorFlags);
-    while (stylesDirectoryIter.hasNext())
-    {
-        QFileInfo fileInfo(stylesDirectoryIter.next());
-        const QString value = fileInfo.fileName();
-        const QString label = fileInfo.completeBaseName().isEmpty() ? value : fileInfo.completeBaseName();
-        addOption(label, value, false);
-    }
-
-    return options;
-}
-
-static bool isLegacyThemeValue(const QList<ThemeOption>& options, const QString& themeValue)
-{
-    for (const ThemeOption& option : options)
-    {
-        if (option.value == themeValue)
-        {
-            return option.legacy;
-        }
-    }
-
-    return false;
-}
-
-static QString selectedThemeValue(const QComboBox* comboBox)
-{
-    if (comboBox == nullptr)
-    {
-        return QString();
-    }
-
-    const QVariant data = comboBox->currentData();
-    if (data.isValid() && !data.toString().isEmpty())
-    {
-        return data.toString();
-    }
-
-    return comboBox->currentText();
-}
-
-static void populateThemeCombo(QComboBox* comboBox, const QList<ThemeOption>& options, bool showLegacy, const QString& selectedValue)
-{
-    if (comboBox == nullptr)
-    {
-        return;
-    }
-
-    comboBox->clear();
-
-    int selectedIndex = -1;
-    for (const ThemeOption& option : options)
-    {
-        if (!showLegacy && option.legacy)
-        {
-            continue;
-        }
-
-        comboBox->addItem(option.label, option.value);
-        if (option.value == selectedValue)
-        {
-            selectedIndex = comboBox->count() - 1;
-        }
-    }
-
-    if (selectedIndex >= 0)
-    {
-        comboBox->setCurrentIndex(selectedIndex);
-    }
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    QPixmap pixmap(QSize(16, 16) * devicePixelRatio);
+    pixmap.setDevicePixelRatio(devicePixelRatio);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(t.line2, 1.0));
+    painter.setBrush(LobbyTheme::tokensFor(t.dark, scheme).primaryFill);
+    painter.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 4, 4);
+    painter.end();
+    return QIcon(pixmap);
 }
 
 //
@@ -299,11 +200,11 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->languageComboBox->setItemData(1, "en");
     this->languageComboBox->setItemData(2, "ja_JP");
 
-    connect(this->showLegacyThemesCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        const QString currentTheme = selectedThemeValue(this->themeComboBox);
-        populateThemeCombo(this->themeComboBox, collectAvailableThemeOptions(), checked, currentTheme);
-    });
+    // what Cancel goes back to: the appearance and color previewed as they're picked
+    this->savedAppearance = static_cast<int>(AppTheme::appearance());
+    this->savedColorScheme = static_cast<int>(LobbyTheme::colorScheme());
+    this->setupAppearanceControls();
+
     connect(this->osdEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
     connect(this->osdChatEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
 
@@ -438,8 +339,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 #else
     this->exclusiveFullscreenSection->setVisible(false);
 #endif
-    this->infoIconLabel_7->hide();
-    this->label_91->hide();
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
 
@@ -677,8 +576,8 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
     page(everyday, SettingsDialogTab::InterfaceEmulation,
-        combine({{tr("Window"), display}, {tr("Overlay"), overlay}}), tr("Display"),
-        {SettingsDialogTab::InterfaceOSD});
+        combine({{tr("Theme"), appearanceSection}, {tr("Window"), display}, {tr("Overlay"), overlay}}),
+        tr("Display"), {SettingsDialogTab::InterfaceOSD});
     page(everyday, SettingsDialogTab::Hotkey, hotkeysTab, tr("Shortcuts"));
     page(everyday, SettingsDialogTab::Directory,
         combine({{tr("ROM search"), library}, {tr("Save files"), directoriesTab}}),
@@ -769,23 +668,36 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     buttonBox->button(QDialogButtonBox::RestoreDefaults)->setText(tr("Reset page"));
     buttonBox->button(QDialogButtonBox::RestoreDefaults)->setToolTip(tr("Restore defaults for this page."));
 
-    // Share the lobby palette. Non-netplay builds retain the application palette.
-    QColor bg = palette().color(QPalette::Window), panel = palette().color(QPalette::Base);
-    QColor ink = palette().color(QPalette::WindowText), muted = palette().color(QPalette::Disabled, QPalette::WindowText);
-    QColor line = palette().color(QPalette::Mid), accent = palette().color(QPalette::Highlight);
-    QColor tint = palette().color(QPalette::AlternateBase), well = panel;
-    QColor shortcutSurface = bg, stepperPressed = bg;
-    QColor onAccent = QColor(Qt::white), primary = accent;
-    QString style;
+    this->applySettingsStyle();
+    setupSettingsFonts(sidebar);
+    for (auto* spinBox : settingsPages->findChildren<QAbstractSpinBox*>())
+    {
+        new ClickToAdjustWheelFilter(spinBox);
+    }
+    for (auto* comboBox : settingsPages->findChildren<QComboBox*>())
+    {
+        new ClickToAdjustWheelFilter(comboBox);
+    }
+    setMinimumSize(760, 540);
+    resize(980, 760);
 #ifdef NETPLAY
-    const auto& t = LobbyTheme::tokens();
-    bg = t.bg; panel = t.panel; ink = t.ink; muted = t.muted;
-    line = t.line2; accent = t.accent; tint = t.accentTint; well = t.well;
-    onAccent = t.onAccent; primary = t.primaryFill;
-    shortcutSurface = t.panelB;
-    stepperPressed = t.raise;
-    style = LobbyTheme::styleSheet();
+    selectSettingsPage(static_cast<int>(SettingsDialogTab::Rollback));
+#else
+    selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceGeneral));
 #endif
+    settingsNavigation->verticalScrollBar()->setValue(0);
+}
+
+void SettingsDialog::applySettingsStyle(void)
+{
+    // The lobby's tokens and style sheet, as the whole application's.
+    this->appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+    const auto& t = LobbyTheme::tokens();
+    const QColor bg = t.bg, panel = t.panel, ink = t.ink, muted = t.muted;
+    const QColor line = t.line2, accent = t.accent, tint = t.accentTint, well = t.well;
+    const QColor onAccent = t.onAccent, primary = t.primaryFill;
+    const QColor shortcutSurface = t.panelB, stepperPressed = t.raise;
+    QString style = LobbyTheme::styleSheet();
     style += QStringLiteral(R"(
         QDialog#SettingsDialog { background: @bg; }
         QFrame#SettingsSidebar { background: @bg; border: 1px solid @line; border-radius: 12px; }
@@ -897,23 +809,147 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         ? QStringLiteral(":/icons/white/svg/arrow-down-s-line.svg")
         : QStringLiteral(":/icons/black/svg/arrow-down-s-line.svg"));
     setStyleSheet(style);
-    setupSettingsFonts(sidebar);
-    for (auto* spinBox : settingsPages->findChildren<QAbstractSpinBox*>())
+
+    // pixmaps drawn in the old colors
+    this->setIconsForEmulationInfoText();
+    this->refreshAppearanceIcons();
+}
+
+void SettingsDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // The appearance or color scheme changed (picked here, as a preview, or in
+    // the lobby's menu): restyle. Our own setStyleSheet sends a PaletteChange
+    // too; the key stops that.
+    if (event->type() == QEvent::PaletteChange && this->appliedStyleKey >= 0 &&
+        this->appliedStyleKey != LobbyTheme::styleKey(LobbyTheme::isDark()))
     {
-        new ClickToAdjustWheelFilter(spinBox);
+        this->applySettingsStyle();
     }
-    for (auto* comboBox : settingsPages->findChildren<QComboBox*>())
+}
+
+void SettingsDialog::setupAppearanceControls(void)
+{
+    // Theme: the appearance and the color, as the lobby's menu offers them,
+    // each a segmented control. A pick shows at once across the app; Save
+    // keeps it and Cancel goes back.
+    this->appearanceSection = new QWidget(this);
+    auto* grid = new QGridLayout(this->appearanceSection);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(16);
+    grid->setVerticalSpacing(12);
+    grid->setColumnStretch(2, 1);
+
+    const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
+                                      const QList<std::pair<QString, int>>& choices) {
+        auto* name = new QLabel(label, this->appearanceSection);
+        grid->addWidget(name, row, 0);
+        auto* seg = new QFrame(this->appearanceSection);
+        seg->setObjectName(QStringLiteral("Seg"));
+        seg->setProperty("seg", true);
+        seg->setAccessibleName(accessibleName);
+        auto* segLayout = new QHBoxLayout(seg);
+        segLayout->setContentsMargins(3, 3, 3, 3);
+        segLayout->setSpacing(2);
+        for (const auto& [text, id] : choices)
+        {
+            // a thin space between the icon and the label, as the sidebar's buttons have
+            auto* button = new QPushButton(QChar(0x2009) + text, seg);
+            button->setAccessibleName(text);
+            button->setProperty("seg", true);
+            button->setCheckable(true);
+            button->setAutoDefault(false);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setIconSize(QSize(16, 16));
+            group->addButton(button, id);
+            segLayout->addWidget(button);
+        }
+        name->setBuddy(group->buttons().value(0));
+        grid->addWidget(seg, row, 1);
+    };
+
+    this->appearanceGroup = new QButtonGroup(this);
+    this->appearanceGroup->setExclusive(true);
+    addRow(0, tr("Appearance"), tr("Appearance"), this->appearanceGroup,
+           { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
+             { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
+             { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
+    this->appearanceGroup->button(static_cast<int>(AppTheme::Appearance::System))
+        ->setToolTip(tr("Follow the light or dark mode of your system."));
+
+    this->colorSchemeGroup = new QButtonGroup(this);
+    this->colorSchemeGroup->setExclusive(true);
+    addRow(1, tr("Color"), tr("Color"), this->colorSchemeGroup,
+           { { tr("Green"), static_cast<int>(LobbyTheme::ColorScheme::Green) },
+             { tr("Cream"), static_cast<int>(LobbyTheme::ColorScheme::Cream) } });
+
+    auto* note = new QLabel(tr("The color of main buttons, selections and focus, in every window."),
+                            this->appearanceSection);
+    note->setWordWrap(true);
+    note->setProperty("role", "muted");
+    grid->addWidget(note, 2, 1, 1, 2);
+
+    // A pick previews across the whole app (not stored until Save).
+    connect(this->appearanceGroup, &QButtonGroup::idClicked, this, [](int id) {
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(id), false);
+    });
+    connect(this->colorSchemeGroup, &QButtonGroup::idClicked, this, [](int id) {
+        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(id), false);
+    });
+}
+
+void SettingsDialog::refreshAppearanceIcons(void)
+{
+    if (this->appearanceGroup == nullptr)
     {
-        new ClickToAdjustWheelFilter(comboBox);
+        return;
     }
-    setMinimumSize(760, 540);
-    resize(980, 760);
-#ifdef NETPLAY
-    selectSettingsPage(static_cast<int>(SettingsDialogTab::Rollback));
-#else
-    selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceGeneral));
-#endif
-    settingsNavigation->verticalScrollBar()->setValue(0);
+
+    const qreal ratio = this->devicePixelRatioF();
+    const QColor ink = LobbyTheme::tokens().ink2;
+    const std::pair<AppTheme::Appearance, const char*> appearanceIcons[] = {
+        { AppTheme::Appearance::System, "computer-line" },
+        { AppTheme::Appearance::Dark, "moon-line" },
+        { AppTheme::Appearance::Light, "sun-line" },
+    };
+    for (const auto& [appearance, iconName] : appearanceIcons)
+    {
+        if (QAbstractButton* button = this->appearanceGroup->button(static_cast<int>(appearance)))
+        {
+            button->setIcon(QIcon(LobbyTheme::icon(QString::fromLatin1(iconName), ink, 16, ratio)));
+        }
+    }
+    for (const LobbyTheme::ColorScheme scheme : { LobbyTheme::ColorScheme::Green, LobbyTheme::ColorScheme::Cream })
+    {
+        if (QAbstractButton* button = this->colorSchemeGroup->button(static_cast<int>(scheme)))
+        {
+            button->setIcon(colorSchemeSwatch(scheme, ratio));
+        }
+    }
+}
+
+void SettingsDialog::selectAppearance(int appearance, int colorScheme)
+{
+    if (QAbstractButton* button = this->appearanceGroup->button(appearance))
+    {
+        button->setChecked(true);
+    }
+    if (QAbstractButton* button = this->colorSchemeGroup->button(colorScheme))
+    {
+        button->setChecked(true);
+    }
+}
+
+void SettingsDialog::done(int result)
+{
+    // Cancel (or closing the window) goes back to the theme from before the
+    // preview; Save stored what's showing.
+    if (result != QDialog::Accepted)
+    {
+        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(this->savedColorScheme), false);
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(this->savedAppearance), false);
+    }
+    QDialog::done(result);
 }
 
 void SettingsDialog::setupSettingsFonts(QWidget* sidebar)
@@ -1525,14 +1561,6 @@ void SettingsDialog::loadHotkeySettings(void)
 
 void SettingsDialog::loadInterfaceGeneralSettings(void)
 {
-    const QList<ThemeOption> themeOptions = collectAvailableThemeOptions();
-    const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool showLegacy = isLegacyThemeValue(themeOptions, currentTheme);
-    const bool blocked = this->showLegacyThemesCheckBox->blockSignals(true);
-    this->showLegacyThemesCheckBox->setChecked(showLegacy);
-    this->showLegacyThemesCheckBox->blockSignals(blocked);
-    populateThemeCombo(this->themeComboBox, themeOptions, showLegacy, currentTheme);
-    this->iconThemeComboBox->setCurrentText(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme)));
     const int languageIndex = this->languageComboBox->findData(
         QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Language)));
     this->languageComboBox->setCurrentIndex(languageIndex >= 0 ? languageIndex : 0);
@@ -1544,6 +1572,7 @@ void SettingsDialog::loadInterfaceGeneralSettings(void)
 
 void SettingsDialog::loadInterfaceEmulationSettings(void)
 {
+    this->selectAppearance(static_cast<int>(AppTheme::appearance()), static_cast<int>(LobbyTheme::colorScheme()));
     this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
     this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
     this->hideCursorCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInEmulation));
@@ -1797,14 +1826,6 @@ void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 {
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_StatusbarMessageDuration));
-    const QList<ThemeOption> themeOptions = collectAvailableThemeOptions();
-    const QString defaultTheme = QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_Theme));
-    const bool showLegacy = isLegacyThemeValue(themeOptions, defaultTheme);
-    const bool blocked = this->showLegacyThemesCheckBox->blockSignals(true);
-    this->showLegacyThemesCheckBox->setChecked(showLegacy);
-    this->showLegacyThemesCheckBox->blockSignals(blocked);
-    populateThemeCombo(this->themeComboBox, themeOptions, showLegacy, defaultTheme);
-    this->iconThemeComboBox->setCurrentText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_IconTheme)));
     this->languageComboBox->setCurrentIndex(0);
 #ifdef UPDATER
     this->checkForUpdatesCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_CheckForUpdates));
@@ -1813,6 +1834,12 @@ void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 
 void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
 {
+    // shown as a preview, like a pick
+    const AppTheme::Appearance appearance = AppTheme::fromSettingValue(
+        QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_Theme)));
+    this->selectAppearance(static_cast<int>(appearance), static_cast<int>(LobbyTheme::ColorScheme::Green));
+    LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
+    AppTheme::setAppearance(appearance, false);
     this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
     this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
     this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
@@ -2099,8 +2126,6 @@ void SettingsDialog::saveHotkeySettings(void)
 
 void SettingsDialog::saveInterfaceGeneralSettings(void)
 {
-    CoreSettingsSetValue(SettingsID::GUI_Theme, selectedThemeValue(this->themeComboBox).toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_IconTheme, this->iconThemeComboBox->currentText().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_Language, this->languageComboBox->currentData().toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_AutoStartNetplayOnStartup, this->autoStartNetplayOnStartupCheckBox->isChecked());
 #ifdef UPDATER
@@ -2110,6 +2135,19 @@ void SettingsDialog::saveInterfaceGeneralSettings(void)
 
 void SettingsDialog::saveInterfaceEmulationSettings(void)
 {
+    // what's showing (it was previewed as it was picked) is what's kept
+    const int appearance = this->appearanceGroup->checkedId();
+    const int colorScheme = this->colorSchemeGroup->checkedId();
+    if (appearance >= 0)
+    {
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(appearance), true);
+        this->savedAppearance = appearance;
+    }
+    if (colorScheme >= 0)
+    {
+        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(colorScheme), true);
+        this->savedColorScheme = colorScheme;
+    }
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInEmulation, this->hideCursorCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInFullscreenEmulation, this->hideCursorFullscreenCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
@@ -2408,7 +2446,7 @@ void SettingsDialog::setIconsForEmulationInfoText(void)
     QLabel* labels[] = {
         this->infoIconLabel_0, this->infoIconLabel_1, this->infoIconLabel_2,
         this->infoIconLabel_3, this->infoIconLabel_5,
-        this->infoIconLabel_7, this->infoIconLabel_6, this->infoIconLabel_8
+        this->infoIconLabel_6, this->infoIconLabel_8
     };
 
     QIcon infoIcon = QIcon::fromTheme("information-line");

@@ -10,6 +10,11 @@
 #include <QRegularExpression>
 #include <QInputDialog>
 #include <QDirIterator>
+#include <QEvent>
+#include <QIcon>
+#include <QLabel>
+#include <QPushButton>
+#include <QStyle>
 #include <qnamespace.h>
 
 #include "../Config.h"
@@ -454,6 +459,10 @@ void ConfigDialog::_init(bool reInit, bool blockCustomSettings)
 			pLayout->addWidget(new QLabel(_hotkeyDescription(idx)));
 
 			QPushButton* pBtn = new QPushButton(tr("Click me"));
+			// a key binding: drawn as an input's well by the frontend's style
+			// sheet (a dynamic property; nothing without one)
+			pBtn->setProperty("kind", "field");
+			pBtn->setAutoDefault(false);
 			connect(pBtn, SIGNAL(clicked()), SLOT(on_btn_clicked()));
 			pLayout->addWidget(pBtn);
 			pWgt->setLayout(pLayout);
@@ -560,11 +569,124 @@ m_maxAnisotropy(_maxAnisotropy)
 {
 	ui->setupUi(this);
 	_init();
+	_applyHostLook();
 }
 
 ConfigDialog::~ConfigDialog()
 {
 	delete ui;
+}
+
+// The host frontend's look, where it offers one: its icon theme
+// (QIcon::fromTheme) and the dynamic properties its style sheet styles.
+// Without them every step leaves the plugin's own look.
+void ConfigDialog::_applyHostLook()
+{
+	layout()->setContentsMargins(16, 16, 16, 12);
+	layout()->setSpacing(10);
+
+	// deleting a profile is destructive; resetting sits beside the primary
+	// Save and Close as a plain button
+	ui->removeProfilePushButton->setProperty("kind", "danger");
+	ui->removeProfilePushButton->style()->unpolish(ui->removeProfilePushButton);
+	ui->removeProfilePushButton->style()->polish(ui->removeProfilePushButton);
+	ui->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
+	ui->buttonBox->button(QDialogButtonBox::Ok)->setDefault(true);
+
+	// the OSD position picker: arrows as text, so they take the palette's
+	// colors (the bundled black arrows vanish on a dark theme)
+	const struct { QPushButton *button; const char *arrow; } arrows[] = {
+		{ ui->topLeftPushButton, "↖" }, { ui->topPushButton, "↑" }, { ui->topRightPushButton, "↗" },
+		{ ui->leftPushButton, "←" }, { ui->rightPushButton, "→" },
+		{ ui->bottomLeftPushButton, "↙" }, { ui->bottomPushButton, "↓" }, { ui->bottomRightPushButton, "↘" },
+	};
+	for (const auto &arrow : arrows) {
+		arrow.button->setIcon(QIcon());
+		arrow.button->setText(QString::fromUtf8(arrow.arrow));
+	}
+	// one choice of nine: the host's segmented-control parts, the position
+	// in use filled, the others bare
+	for (QPushButton *button : { ui->topLeftPushButton, ui->topPushButton, ui->topRightPushButton, ui->leftPushButton,
+								 ui->centerPushButton, ui->rightPushButton, ui->bottomLeftPushButton,
+								 ui->bottomPushButton, ui->bottomRightPushButton }) {
+		button->setProperty("seg", true);
+		button->style()->unpolish(button);
+		button->style()->polish(button);
+	}
+
+	// folder pickers: the host's folder icon instead of "..."
+	const QIcon folder = QIcon::fromTheme("folder-open-line");
+	if (!folder.isNull()) {
+		for (QPushButton *button : { ui->texPackPathButton, ui->texCachePathButton, ui->texDumpPathButton }) {
+			button->setAccessibleName(button->text());
+			button->setText(QString());
+			button->setIcon(folder);
+			button->setIconSize(QSize(16, 16));
+		}
+	}
+
+	_refreshHostIcons();
+}
+
+void ConfigDialog::_refreshHostIcons()
+{
+	// the host's info and warning icons, drawn for its current theme
+	const QIcon info = QIcon::fromTheme("information-line");
+	if (!info.isNull()) {
+		for (QLabel *label : { ui->aliasingWarningIcon, ui->frameBufferInfoIcon, ui->gammaCorrectionNoteIcon,
+							   ui->frameBufferInfoIcon2, ui->fontPreviewNoteIcon })
+			label->setPixmap(info.pixmap(16, 16));
+	}
+	const QIcon warning = QIcon::fromTheme("error-warning-line");
+	if (!warning.isNull())
+		ui->frameBufferWarningIcon->setPixmap(warning.pixmap(20, 20));
+}
+
+void ConfigDialog::changeEvent(QEvent *event)
+{
+	QDialog::changeEvent(event);
+	if (event->type() == QEvent::PaletteChange) {
+		// the host's theme changed: its icons' pixmaps are drawn for the old
+		// one, and a rich text label colors its links as it parses them
+		_refreshHostIcons();
+		for (QLabel *label : { ui->aliasingWarningLabel, ui->frameBufferInfoLabel, ui->frameBufferInfoLabel2 }) {
+			const QString text = label->text();
+			label->clear();
+			label->setText(text);
+		}
+	}
+}
+
+void ConfigDialog::_markDestructive(QAbstractButton *destructive, QAbstractButton *safeDefault)
+{
+	// The host style sheet's looks for a prompt that destroys something: the
+	// destructive choice in its danger style, the safe default (Cancel) as a
+	// plain button rather than the main action.
+	destructive->setProperty("kind", "danger");
+	safeDefault->setProperty("kind", "secondary");
+	for (QAbstractButton *button : { destructive, safeDefault }) {
+		button->style()->unpolish(button);
+		button->style()->polish(button);
+	}
+}
+
+void ConfigDialog::_markForAttention(QWidget *widget)
+{
+	// The host style sheet's warning color (its "warn" text role, read off a
+	// probe label); the plugin's yellow without one.
+	QLabel probe;
+	probe.setProperty("role", "warn");
+	probe.ensurePolished();
+	QLabel plain;
+	plain.ensurePolished();
+	const QColor warn = probe.palette().color(QPalette::WindowText);
+	if (warn == plain.palette().color(QPalette::WindowText)) {
+		widget->setStyleSheet("background:yellow");
+		return;
+	}
+	const QString tint = QString("rgba(%1, %2, %3, 40)").arg(warn.red()).arg(warn.green()).arg(warn.blue());
+	widget->setStyleSheet(QString("%1 { border: 1px solid %2; border-radius: 6px; background: %3; padding: 2px 6px; }")
+		.arg(QString::fromLatin1(widget->metaObject()->className()), warn.name(), tint));
 }
 
 void ConfigDialog::accept(bool justSave) {
@@ -865,6 +987,7 @@ void ConfigDialog::on_buttonBox_clicked(QAbstractButton *button)
 		msgBox.setDefaultButton(QMessageBox::Cancel);
 		msgBox.button(QMessageBox::RestoreDefaults)->setText(tr("Restore Defaults"));
 		msgBox.button(QMessageBox::Cancel)->setText(tr("Cancel"));
+		_markDestructive(msgBox.button(QMessageBox::RestoreDefaults), msgBox.button(QMessageBox::Cancel));
 		if (msgBox.exec() == QMessageBox::RestoreDefaults) {
 			const u32 enableCustomSettings = config.generalEmulation.enableCustomSettings;
 			resetSettings(m_strIniPath);
@@ -949,7 +1072,7 @@ void ConfigDialog::on_aliasingWarningLabel_linkActivated(QString link)
 {
 	if (link == "#n64DepthCompare") {
 		ui->tabWidget->setCurrentIndex(2);
-		ui->n64DepthCompareComboBox->setStyleSheet("background:yellow");
+		_markForAttention(ui->n64DepthCompareComboBox);
 	}
 }
 
@@ -957,7 +1080,7 @@ void ConfigDialog::on_frameBufferInfoLabel_linkActivated(QString link)
 {
 	if (link == "#frameBuffer") {
 		ui->tabWidget->setCurrentIndex(2);
-		ui->frameBufferCheckBox->setStyleSheet("background:yellow");
+		_markForAttention(ui->frameBufferCheckBox);
 	}
 }
 
@@ -980,7 +1103,7 @@ void ConfigDialog::on_frameBufferInfoLabel2_linkActivated(QString link)
 {
 	if (link == "#frameBuffer") {
 		ui->tabWidget->setCurrentIndex(2);
-		ui->frameBufferCheckBox->setStyleSheet("background:yellow");
+		_markForAttention(ui->frameBufferCheckBox);
 	}
 }
 
@@ -1159,6 +1282,7 @@ void ConfigDialog::on_removeProfilePushButton_clicked()
 	msgBox.setDefaultButton(QMessageBox::Cancel);
 	msgBox.button(QMessageBox::Yes)->setText(tr("Remove"));
 	msgBox.button(QMessageBox::Cancel)->setText(tr("Cancel"));
+	_markDestructive(msgBox.button(QMessageBox::Yes), msgBox.button(QMessageBox::Cancel));
 	if (msgBox.exec() == QMessageBox::Yes) {
 		removeProfile(m_strIniPath, profile);
 		ui->profilesComboBox->blockSignals(true);

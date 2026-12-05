@@ -525,6 +525,15 @@ void StreamViewerHost::setColorScheme(int scheme)
         send(*stream, Message::ColorScheme, fields(qint32(scheme)));
 }
 
+void StreamViewerHost::setAppearance(int appearance)
+{
+    if (appearance == m_appearance)
+        return;
+    m_appearance = appearance;
+    for (Stream* stream : std::as_const(m_streams))
+        send(*stream, Message::Appearance, fields(qint32(appearance)));
+}
+
 void StreamViewerHost::setMuted(quint64 matchId, bool muted)
 {
     Stream* stream = find(matchId);

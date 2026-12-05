@@ -184,7 +184,9 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {SETTING_SECTION_GUI, "StatusBar", true};
         break;
     case SettingsID::GUI_Theme:
-        setting = {SETTING_SECTION_GUI, "Theme", std::string("Modern")};
+        // the appearance: System, Dark or Light (older names are migrated
+        // by the application's theme code, which can read the lobby's choice)
+        setting = {SETTING_SECTION_GUI, "Theme", std::string("System")};
         break;
     case SettingsID::GUI_IconTheme:
         setting = {SETTING_SECTION_GUI, "IconTheme", std::string("Automatic")};

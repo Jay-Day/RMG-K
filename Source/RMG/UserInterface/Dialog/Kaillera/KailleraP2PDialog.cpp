@@ -13,6 +13,9 @@
 #ifdef NETPLAY
 
 #include "../../KailleraUIBridge.hpp"
+#include "KailleraTableStyle.hpp"
+
+namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Kaillera.hpp>
@@ -43,6 +46,7 @@
 #include <QEnterEvent>
 #include <QSettings>
 #include <QSizePolicy>
+#include <QStyleOption>
 #include <QWidgetAction>
 
 #include <algorithm>
@@ -207,30 +211,31 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const QPalette pal = palette();
-        const bool darkTheme = pal.window().color().value() < 128;
         const bool checked = isChecked();
         const bool active = isEnabled();
 
+        // the lobby's switch (LobbyTheme's switch tokens), read on every paint
+        const UserInterface::Dialog::LobbyTheme::Tokens& t = UserInterface::Dialog::LobbyTheme::tokens();
         QColor trackColor;
         QColor borderColor;
         QColor knobColor;
         if (!active)
         {
-            trackColor = checked ? QColor("#8cbce4") : pal.button().color();
-            borderColor = pal.mid().color();
-            knobColor = pal.mid().color();
+            trackColor = checked ? t.line2 : t.panel2;
+            borderColor = t.line;
+            knobColor = t.faint;
         }
         else if (checked)
         {
-            trackColor = QColor("#0078D7");
-            borderColor = QColor("#0066b4");
-            knobColor = Qt::white;
+            trackColor = t.switchOn;
+            borderColor = t.switchOn;
+            knobColor = t.switchKnob;
         }
         else
         {
-            trackColor = darkTheme ? pal.window().color().lighter(135) : QColor("#ffffff");
-            borderColor = pal.mid().color();
-            knobColor = darkTheme ? pal.midlight().color() : QColor("#aeb6c2");
+            trackColor = t.switchOff;
+            borderColor = t.line2;
+            knobColor = t.panel;
         }
 
         const QRectF trackRect(1.0, 1.0, width() - 2.0, height() - 2.0);
@@ -389,15 +394,10 @@ static void updateReadyBadge(QLabel* badge, bool ready)
     }
 
     badge->setText(ready ? QString::fromUtf8("\xe2\x9c\x93 Ready") : QString("Not Ready"));
-    badge->setStyleSheet(ready ?
-        "QLabel {"
-        "  color: #087a2f;"
-        "  font-weight: 700;"
-        "}" :
-        "QLabel {"
-        "  color: #a66a00;"
-        "  font-weight: 700;"
-        "}");
+    // the theme's ok and warn colors
+    badge->setStyleSheet(QString("QLabel { color: %1; font-weight: 700; }")
+        .arg((ready ? LobbyTheme::tokens().ok : LobbyTheme::tokens().warn).name()));
+
 }
 
 static QString timestamp()
@@ -410,11 +410,40 @@ static QString formatTraversalCode(const QString& prefix, int number)
     return prefix + "@" + QString::number(number);
 }
 
+// the icon theme's (white or black, whichever reads on the background), so it
+// follows a theme change by itself
 static QIcon themedP2PIcon(const QString& iconName)
 {
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    return QIcon(QString(":/icons/%1/svg/%2.svg")
-        .arg(darkTheme ? "white" : "black", iconName));
+    return QIcon::fromTheme(iconName);
+}
+
+// a line icon on the primary fill: the scheme's text color on its accent, and
+// faint while the button is disabled
+// The state colors the room's labels used to fix, as the theme's: red is bad,
+// blue (playing) the accent's ink, green ok, amber warn, grey muted.
+static QString p2pStateColor(const QString& oldColor)
+{
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    if (oldColor == QLatin1String("#c03a3a"))
+        return t.bad.name();
+    if (oldColor == QLatin1String("#3f45c9"))
+        return t.accentInk.name();
+    if (oldColor == QLatin1String("#087a2f"))
+        return t.ok.name();
+    if (oldColor == QLatin1String("#a66a00"))
+        return t.warn.name();
+    if (oldColor == QLatin1String("#8a8a8a"))
+        return t.muted.name();
+    return oldColor;
+}
+static QIcon onAccentP2PIcon(const QString& iconName, int px, qreal dpr)
+{
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    const QString path = QString(":/icons/white/svg/%1.svg").arg(iconName);
+    QIcon icon;
+    icon.addPixmap(LobbyTheme::icon(path, t.onAccent, px, dpr), QIcon::Normal);
+    icon.addPixmap(LobbyTheme::icon(path, t.faint, px, dpr), QIcon::Disabled);
+    return icon;
 }
 
 static bool localGameListContains(const QString& gameName)
@@ -437,374 +466,86 @@ static bool localGameListContains(const QString& gameName)
     return false;
 }
 
-static QString buildP2PStyleSheet(const QString& theme)
+// The P2P room's own rules over the application's theme (LobbyTheme's tokens,
+// filled in by kailleraThemedSheet): the top bar and groups as the lobby's
+// cards, the player cards, the code badge, the chat line and the shapes of
+// its small buttons. Button colors come from the application's sheet through
+// "kind"; inputs, combo boxes and menus are its. Built again when the theme
+// changes.
+static QString buildP2PStyleSheet()
 {
-    if (theme != "Modern")
-    {
-        return QString();
-    }
+    return kailleraThemedSheet(QStringLiteral(R"(
+        QDialog#KailleraP2PDialog { background-color: @bg; }
+        QFrame#KailleraP2PTopBar { border: 1px solid @line; border-radius: 10px; background-color: @panel; }
+        QLabel#KailleraP2PGameModeLabel { color: @accentInk; font-weight: 700; }
+        QLabel#KailleraP2PGameBanner { padding: 0px; font-family: @display; font-size: 18px; font-weight: bold; }
+        QLabel#KailleraP2PSubtleLabel { color: @muted; font-weight: 500; }
+        QLabel#KailleraP2PPeerStatus { color: @ink; padding: 0px 2px; font-weight: 600; }
+        QFrame#KailleraP2PPlayerCard { border: none; border-radius: 8px; background-color: @panel2; }
+        QLabel#KailleraP2PPlayerName { font-weight: 700; }
+        QFrame#KailleraP2PCodeBadge { border: none; background-color: transparent; }
+        QLabel#KailleraP2PCodeTitle { color: @muted; font-size: 10px; font-weight: 700; letter-spacing: 1px; }
+        QLabel#KailleraP2PCodeText { color: @accentInk; font-family: @display; font-size: 22px; font-weight: bold; }
+        QPushButton#KailleraP2PCodeCopyButton { border-radius: 7px; padding: 0px; }
+        QLabel#KailleraP2PStatusLabel { color: @ink; padding: 0 2px; font-weight: 600; }
+        QLabel#KailleraP2PFooterStatusLabel { color: @muted; padding: 0 2px; font-weight: 600; }
+        QLabel#KailleraP2PHelpText { color: @muted; font-size: 11px; padding: 0 2px; }
+        QLabel#KailleraP2PSectionLabel { color: @heading; padding: 2px 0px 0px 0px; font-weight: 700; }
+        QTextBrowser#KailleraP2PSurface { border: none; background-color: transparent; padding: 6px; }
+        QComboBox#KailleraP2PCombo { min-height: 24px; }
+        /* the groups: the application's, as cards */
+        QGroupBox#KailleraP2PGroup { background-color: @panel; border-color: @line; border-radius: 10px; }
+        QGroupBox#KailleraP2PGroup::title { color: @heading; font-weight: 600; background: transparent; }
 
-    const bool darkTheme = QApplication::palette().window().color().value() < 128;
-    const QString comboArrowIcon = QString(":/icons/%1/svg/arrow-down-s-line.svg")
-        .arg(darkTheme ? "white" : "black");
-    const QString footerStatusColor = darkTheme ? "#b8c0cc" : "#555f6a";
-    const QString mutedTextColor = darkTheme ? "#c8ced6" : "#6a737d";
-    const QString hostCodeColor = darkTheme ? "#4ab7ed" : "#0096d3";
-    const QString controlBorderColor = darkTheme ? "#697380" : "#b8bec6";
+        /* the chat line: a well like the lobby's message box */
+        QWidget#KailleraChatComposer { border: 1px solid @line2; border-radius: 7px; background-color: @well; }
+        QLineEdit#KailleraChatComposerInput {
+            border: none; border-radius: 0px; background: transparent; padding: 2px 0px; min-height: 22px;
+        }
+        QLineEdit#KailleraChatComposerInput:focus { border: none; }
+        QPushButton#KailleraChatComposerSendButton {
+            border-radius: 6px; min-width: 30px; min-height: 30px; max-width: 30px; max-height: 30px; padding: 0px;
+        }
+        QPushButton#KailleraPlayerKickButton {
+            border-radius: 6px; min-width: @kickpx; max-width: @kickpx; min-height: @kickpx; max-height: @kickpx;
+            padding: 0px; font-weight: 800;
+        }
+        QPushButton#KailleraP2PPrimaryButton, QPushButton#KailleraP2PSecondaryButton { min-height: 24px; font-weight: 600; }
+        QMenu#KailleraP2PNetcodeMenu { border-radius: 7px; padding: 6px; }
+        QMenu#KailleraP2PNetcodeMenu::item { padding: 4px 18px 4px 6px; border-radius: 4px; }
+        QMenu#KailleraP2PNetcodeMenu::indicator { width: 14px; height: 14px; }
 
-    return QString(
-        "QDialog#KailleraP2PDialog {"
-        "  background-color: palette(window);"
-        "}"
-        "QFrame#KailleraP2PTopBar {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 10px;"
-        "  background-color: palette(base);"
-        "}"
-        "QLabel#KailleraP2PGameModeLabel {"
-        "  color: #3f45c9;"
-        "  font-weight: 700;"
-        "}"
-        "QLabel#KailleraP2PGameBanner {"
-        "  padding: 0px;"
-        "  font-size: 18px;"
-        "  font-weight: 800;"
-        "}"
-        "QLabel#KailleraP2PSubtleLabel {"
-        "  color: palette(mid);"
-        "  font-weight: 500;"
-        "}"
-        "QLabel#KailleraP2PPeerStatus {"
-        "  color: palette(text);"
-        "  padding: 0px 2px;"
-        "  font-weight: 600;"
-        "}"
-        "QFrame#KailleraP2PPlayerCard {"
-        "  border: none;"
-        "  border-radius: 8px;"
-        "  background-color: palette(window);"
-        "}"
-        "QLabel#KailleraP2PPlayerName {"
-        "  font-weight: 700;"
-        "}"
-        "QFrame#KailleraP2PCodeBadge {"
-        "  border: none;"
-        "  background-color: transparent;"
-        "}"
-        "QLabel#KailleraP2PCodeTitle {"
-        "  color: %4;"
-        "  font-size: 10px;"
-        "  font-weight: 700;"
-        "}"
-        "QLabel#KailleraP2PCodeText {"
-        "  color: %5;"
-        "  font-size: 22px;"
-        "  font-weight: 800;"
-        "}"
-        "QPushButton#KailleraP2PCodeCopyButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  padding: 0px;"
-        "  background-color: palette(button);"
-        "}"
-        "QPushButton#KailleraP2PCodeCopyButton:hover {"
-        "  border-color: palette(dark);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraP2PCodeCopyButton:pressed {"
-        "  background-color: palette(midlight);"
-        "}"
-        "QLabel#KailleraP2PStatusLabel {"
-        "  color: palette(text);"
-        "  padding: 0 2px;"
-        "  font-weight: 600;"
-        "}"
-        "QLabel#KailleraP2PFooterStatusLabel {"
-        "  color: %3;"
-        "  padding: 0 2px;"
-        "  font-weight: 600;"
-        "}"
-        "QLabel#KailleraP2PHelpText {"
-        "  color: %4;"
-        "  font-size: 11px;"
-        "  padding: 0 2px;"
-        "}"
-        "QLabel#KailleraP2PSectionLabel {"
-        "  color: palette(text);"
-        "  padding: 2px 0px 0px 0px;"
-        "  font-weight: 700;"
-        "}"
-        "QTextBrowser#KailleraP2PSurface {"
-        "  border: none;"
-        "  background-color: transparent;"
-        "  padding: 6px;"
-        "}"
-        "QLineEdit#KailleraP2PInput {"
-        "  border: 1px solid %6;"
-        "  border-radius: 7px;"
-        "  background-color: palette(base);"
-        "  padding: 5px 8px;"
-        "  min-height: 24px;"
-        "}"
-        "QLineEdit#KailleraP2PInput:focus {"
-        "  border-color: palette(highlight);"
-        "}"
-        "QComboBox#KailleraP2PCombo {"
-        "  border: 1px solid %6;"
-        "  border-radius: 7px;"
-        "  background-color: palette(base);"
-        "  padding: 4px 8px;"
-        "  min-height: 24px;"
-        "}"
-        "QComboBox#KailleraP2PCombo:focus {"
-        "  border-color: palette(highlight);"
-        "}"
-        "QComboBox#KailleraP2PCombo::drop-down {"
-        "  subcontrol-origin: padding;"
-        "  subcontrol-position: top right;"
-        "  width: 24px;"
-        "  border: none;"
-        "  border-left: 1px solid %6;"
-        "  border-top-right-radius: 7px;"
-        "  border-bottom-right-radius: 7px;"
-        "  background-color: transparent;"
-        "  margin: 1px;"
-        "}"
-        "QComboBox#KailleraP2PCombo::down-arrow {"
-        "  image: url(%1);"
-        "  width: 12px;"
-        "  height: 12px;"
-        "}"
-        "QComboBox#KailleraP2PCombo QAbstractItemView {"
-        "  border: 1px solid %6;"
-        "  background-color: palette(base);"
-        "  selection-background-color: palette(highlight);"
-        "  selection-color: palette(highlighted-text);"
-        "  outline: none;"
-        "  padding: 0px;"
-        "  margin: 0px;"
-        "}"
-        "QComboBox#KailleraP2PCombo QAbstractItemView::item {"
-        "  padding: 0px 8px;"
-        "  min-height: 18px;"
-        "  margin: 0px;"
-        "}"
-        "QGroupBox#KailleraP2PGroup {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 10px;"
-        "  background-color: palette(base);"
-        "  margin-top: 10px;"
-        "  padding-top: 6px;"
-        "}"
-        "QGroupBox#KailleraP2PGroup::title {"
-        "  subcontrol-origin: margin;"
-        "  left: 10px;"
-        "  padding: 0 4px;"
-        "  font-weight: 600;"
-        "}"
-        "QWidget#KailleraChatComposer {"
-        "  border: 1px solid %6;"
-        "  border-radius: 7px;"
-        "  background-color: palette(base);"
-        "}"
-        "QLineEdit#KailleraChatComposerInput {"
-        "  border: none;"
-        "  background: transparent;"
-        "  padding: 2px 0px;"
-        "  min-height: 22px;"
-        "}"
-        "QLineEdit#KailleraChatComposerInput:focus {"
-        "  border: none;"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton {"
-        "  border: none;"
-        "  border-radius: 6px;"
-        "  min-width: 30px;"
-        "  min-height: 30px;"
-        "  max-width: 30px;"
-        "  max-height: 30px;"
-        "  padding: 0px;"
-        "  background-color: transparent;"
-        "  color: palette(text);"
-        "  font-size: 15px;"
-        "  font-weight: 900;"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton:hover {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraChatComposerSendButton:pressed {"
-        "  border: 1px solid palette(mid);"
-        "  background-color: palette(midlight);"
-        "}"
-        "QPushButton#KailleraPlayerKickButton {"
-        "  border: 1px solid transparent;"
-        "  border-radius: 6px;"
-        "  min-width: %2px;"
-        "  max-width: %2px;"
-        "  min-height: %2px;"
-        "  max-height: %2px;"
-        "  padding: 0px;"
-        "  color: #c03a3a;"
-        "  background-color: transparent;"
-        "  font-weight: 800;"
-        "}"
-        "QPushButton#KailleraPlayerKickButton:hover {"
-        "  border-color: #d77a7a;"
-        "  background-color: rgba(208, 72, 72, 0.10);"
-        "}"
-        "QPushButton#KailleraPlayerKickButton:pressed {"
-        "  border-color: #b55a5a;"
-        "  background-color: rgba(208, 72, 72, 0.18);"
-        "}"
-        "QPushButton#KailleraP2PPrimaryButton {"
-        "  border: 1px solid #0066b4;"
-        "  border-radius: 7px;"
-        "  min-height: 24px;"
-        "  padding: 4px 12px;"
-        "  font-weight: 700;"
-        "  color: white;"
-        "  background-color: #0078D7;"
-        "}"
-        "QPushButton#KailleraP2PPrimaryButton:hover {"
-        "  background-color: #1584dd;"
-        "}"
-        "QPushButton#KailleraP2PPrimaryButton:pressed,"
-        "QPushButton#KailleraP2PPrimaryButton:checked {"
-        "  background-color: #0063b1;"
-        "}"
-        "QPushButton#KailleraP2PSecondaryButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 24px;"
-        "  padding: 4px 12px;"
-        "  background-color: palette(window);"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraP2PSecondaryButton:hover {"
-        "  border-color: palette(dark);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraP2PSecondaryButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-        "QMenu#KailleraP2PNetcodeMenu {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  background-color: palette(base);"
-        "  padding: 6px;"
-        "}"
-        "QMenu#KailleraP2PNetcodeMenu::item {"
-        "  color: palette(text);"
-        "  padding: 4px 18px 4px 6px;"
-        "  border-radius: 4px;"
-        "}"
-        "QMenu#KailleraP2PNetcodeMenu::item:selected {"
-        "  color: white;"
-        "  background-color: #0078D7;"
-        "}"
-        "QMenu#KailleraP2PNetcodeMenu::indicator {"
-        "  width: 14px;"
-        "  height: 14px;"
-        "}"
-        "QWidget#KailleraP2PLayerToggle {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 14px;"
-        "  background-color: palette(window);"
-        "}"
-        "QPushButton#KailleraP2PLayerLeftButton,"
-        "QPushButton#KailleraP2PLayerRightButton {"
-        "  border: none;"
-        "  min-height: 24px;"
-        "  padding: 3px 14px;"
-        "  background-color: transparent;"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton#KailleraP2PLayerLeftButton {"
-        "  border-top-left-radius: 13px;"
-        "  border-bottom-left-radius: 13px;"
-        "}"
-        "QPushButton#KailleraP2PLayerRightButton {"
-        "  border-top-right-radius: 13px;"
-        "  border-bottom-right-radius: 13px;"
-        "}"
-        "QPushButton#KailleraP2PLayerLeftButton:hover,"
-        "QPushButton#KailleraP2PLayerRightButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraP2PLayerLeftButton:checked,"
-        "QPushButton#KailleraP2PLayerRightButton:checked {"
-        "  background-color: palette(midlight);"
-        "  color: palette(text);"
-        "  font-weight: 700;"
-        "}"
-        "QPushButton#KailleraP2PIconButton {"
-        "  border: 1px solid transparent;"
-        "  border-radius: 7px;"
-        "  padding: 0px;"
-        "  background-color: transparent;"
-        "}"
-        "QPushButton#KailleraP2PIconButton:hover {"
-        "  border-color: palette(mid);"
-        "  background-color: palette(light);"
-        "}"
-        "QPushButton#KailleraP2PIconButton:pressed {"
-        "  background-color: palette(midlight);"
-        "}"
-        "QPushButton#KailleraP2PIconButton::menu-indicator {"
-        "  image: none;"
-        "  width: 0px;"
-        "}"
-    ).arg(comboArrowIcon)
-        .arg(kP2PPlayerKickButtonSize)
-        .arg(footerStatusColor)
-        .arg(mutedTextColor)
-        .arg(hostCodeColor)
-        .arg(controlBorderColor);
+        /* Standard | Rollback: the lobby's segmented control */
+        QWidget#KailleraP2PLayerToggle { border: 1px solid @line2; border-radius: 14px; background-color: @well; }
+        QPushButton#KailleraP2PLayerLeftButton, QPushButton#KailleraP2PLayerRightButton {
+            border: none; min-height: 24px; padding: 3px 14px; background-color: transparent; color: @muted; font-weight: 600;
+        }
+        QPushButton#KailleraP2PLayerLeftButton { border-top-left-radius: 13px; border-bottom-left-radius: 13px; }
+        QPushButton#KailleraP2PLayerRightButton { border-top-right-radius: 13px; border-bottom-right-radius: 13px; }
+        QPushButton#KailleraP2PLayerLeftButton:hover, QPushButton#KailleraP2PLayerRightButton:hover { color: @ink; }
+        QPushButton#KailleraP2PLayerLeftButton:checked, QPushButton#KailleraP2PLayerRightButton:checked {
+            background-color: @raise; color: @ink; font-weight: 700;
+        }
+        QPushButton#KailleraP2PIconButton { border-radius: 7px; padding: 0px; }
+        QLabel#KailleraP2PInfoIcon { color: @muted; border: 1px solid @line2; border-radius: 8px; font-size: 10px; font-weight: bold; }
+        QPushButton#KailleraP2PIconButton::menu-indicator { image: none; width: 0px; }
+    )")).replace(QStringLiteral("@kickpx"), QStringLiteral("%1px").arg(kP2PPlayerKickButtonSize));
 }
 
-static void configureP2PComboPopup(QComboBox* combo, const QString& theme)
+static void configureP2PComboPopup(QComboBox* combo)
 {
-    if (combo == nullptr || theme != "Modern")
+    if (combo == nullptr)
     {
         return;
     }
 
+    // the application's combo box popup (panel2, the accent's tint on the
+    // current row) styles it; only its rows' spacing is the dialog's
     auto* popupView = new QListView(combo);
     popupView->setUniformItemSizes(true);
     popupView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     popupView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    const QPalette appPalette = QApplication::palette();
-    const QColor windowColor = appPalette.window().color();
-    const QColor baseColor = appPalette.base().color();
-    const bool darkTheme = windowColor.value() < 128;
-    const QColor popupColor = darkTheme
-        ? baseColor.darker(106)
-        : baseColor.darker(108);
-    const QColor borderColor = darkTheme
-        ? windowColor.lighter(142)
-        : windowColor.darker(132);
-
-    popupView->setStyleSheet(QString(
-        "QListView {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  outline: none;"
-        "  padding: 2px 0px;"
-        "}"
-        "QListView::item {"
-        "  padding: 2px 8px;"
-        "  min-height: 18px;"
-        "  margin: 0px;"
-        "}"
-        "QListView::item:selected {"
-        "  background-color: palette(highlight);"
-        "  color: palette(highlighted-text);"
-        "}").arg(popupColor.name(QColor::HexRgb), borderColor.name(QColor::HexRgb)));
+    popupView->setStyleSheet(QStringLiteral("QListView::item { padding: 2px 8px; min-height: 18px; margin: 0px; }"));
 
     combo->setView(popupView);
 }
@@ -834,9 +575,8 @@ protected:
 };
 
 // Small circular "i" badge placed next to a session-setting control. Hovering it
-// shows a tooltip explaining the setting. Styled directly (not via the dialog
-// stylesheet, which only applies on the "Modern" theme) and given a fixed size so
-// it's a clearly visible, easy-to-hover target on every theme.
+// shows a tooltip explaining the setting. Styled directly and given a fixed
+// size so it's a clearly visible, easy-to-hover target in light and dark.
 static QLabel* makeP2PInfoIcon(QWidget* parent, const QString& tooltip)
 {
     auto* icon = new P2PInfoIconLabel(parent);
@@ -846,14 +586,7 @@ static QLabel* makeP2PInfoIcon(QWidget* parent, const QString& tooltip)
     icon->setFixedSize(16, 16);
     icon->setToolTip(tooltip);
     icon->setCursor(Qt::WhatsThisCursor);
-    icon->setStyleSheet(
-        "QLabel {"
-        "  color: palette(window-text);"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 8px;"
-        "  font-size: 10px;"
-        "  font-weight: bold;"
-        "}");
+    // its look is the window's sheet's (QLabel#KailleraP2PInfoIcon)
     return icon;
 }
 
@@ -1046,8 +779,7 @@ void KailleraP2PDialog::setupUI()
     setMinimumSize(820, 540);
     resize(minimumSize());
 
-    const QString theme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    setStyleSheet(buildP2PStyleSheet(theme));
+    setStyleSheet(buildP2PStyleSheet());
 
     auto* mainLayout = new QVBoxLayout(this);
     mainLayout->setSpacing(10);
@@ -1088,6 +820,7 @@ void KailleraP2PDialog::setupUI()
 
     m_btnCopyConnectCode = new QPushButton(m_hostConnectCodeBadge);
     m_btnCopyConnectCode->setObjectName("KailleraP2PCodeCopyButton");
+    m_btnCopyConnectCode->setProperty("kind", "ghost");
     m_btnCopyConnectCode->setIcon(themedP2PIcon("copy-line"));
     m_btnCopyConnectCode->setIconSize(QSize(16, 16));
     m_btnCopyConnectCode->setFixedSize(30, 30);
@@ -1125,6 +858,7 @@ void KailleraP2PDialog::setupUI()
 
     m_chatSettingsButton = new QPushButton(m_chatGroup);
     m_chatSettingsButton->setObjectName("KailleraP2PIconButton");
+    m_chatSettingsButton->setProperty("kind", "ghost");
     m_chatSettingsButton->setIcon(themedP2PIcon("settings-3-line"));
     m_chatSettingsButton->setIconSize(QSize(17, 17));
     m_chatSettingsButton->setFixedSize(24, 24);
@@ -1175,6 +909,7 @@ void KailleraP2PDialog::setupUI()
 
     m_btnChat = new QPushButton(chatComposer);
     m_btnChat->setObjectName("KailleraChatComposerSendButton");
+    m_btnChat->setProperty("kind", "ghost");
     m_btnChat->setToolTip("Send message");
     m_btnChat->setText("");
     m_btnChat->setIcon(themedP2PIcon("play-line"));
@@ -1192,7 +927,8 @@ void KailleraP2PDialog::setupUI()
     m_btnReady = new QPushButton("Ready", chatColumn);
     m_btnReady->setCheckable(true);
     m_btnReady->setObjectName("KailleraP2PPrimaryButton");
-    m_btnReady->setIcon(QIcon(":/icons/white/svg/check-line.svg"));
+    m_btnReady->setProperty("kind", "primary");
+    // its icon is applyP2PTheme()'s, on the primary fill
     m_btnReady->setIconSize(QSize(16, 16));
     if (!m_isHost)
     {
@@ -1200,15 +936,18 @@ void KailleraP2PDialog::setupUI()
     }
     m_btnDrop = new QPushButton("Close Game", chatColumn);
     m_btnDrop->setObjectName("KailleraP2PSecondaryButton");
+    m_btnDrop->setProperty("kind", "secondary");
     m_btnDrop->setIcon(themedP2PIcon("close-line"));
     m_btnDrop->setIconSize(QSize(16, 16));
     m_btnRetryConnection = new QPushButton("Retry Connection", chatColumn);
     m_btnRetryConnection->setObjectName("KailleraP2PPrimaryButton");
+    m_btnRetryConnection->setProperty("kind", "primary");
     m_btnRetryConnection->setIcon(themedP2PIcon("refresh-line"));
     m_btnRetryConnection->setIconSize(QSize(16, 16));
     m_btnRetryConnection->setVisible(false);
     m_btnLeave = new QPushButton("Leave", chatColumn);
     m_btnLeave->setObjectName("KailleraP2PSecondaryButton");
+    m_btnLeave->setProperty("kind", "secondary");
     m_btnLeave->setIcon(themedP2PIcon("arrow-bar-right-line"));
     m_btnLeave->setIconSize(QSize(16, 16));
     chatActionLayout->addWidget(m_btnReady, 1);
@@ -1270,6 +1009,7 @@ void KailleraP2PDialog::setupUI()
 
     m_btnKickPeer = new QPushButton("X", m_playerCard);
     m_btnKickPeer->setObjectName("KailleraPlayerKickButton");
+    m_btnKickPeer->setProperty("kind", "danger");
     m_btnKickPeer->setCursor(Qt::PointingHandCursor);
     m_btnKickPeer->setToolTip("Kick opponent from the lobby");
     QSizePolicy kickButtonPolicy = m_btnKickPeer->sizePolicy();
@@ -1291,6 +1031,7 @@ void KailleraP2PDialog::setupUI()
     {
         m_netcodeSettingsButton = new QPushButton(m_hostGroup);
         m_netcodeSettingsButton->setObjectName("KailleraP2PIconButton");
+        m_netcodeSettingsButton->setProperty("kind", "ghost");
         m_netcodeSettingsButton->setIcon(themedP2PIcon("settings-3-line"));
         m_netcodeSettingsButton->setIconSize(QSize(20, 20));
         m_netcodeSettingsButton->setFixedSize(26, 26);
@@ -1358,7 +1099,7 @@ void KailleraP2PDialog::setupUI()
     m_frameDelayCombo->setObjectName("KailleraP2PCombo");
     m_frameDelayCombo->setMinimumWidth(126);
     m_frameDelayCombo->setSizeAdjustPolicy(QComboBox::AdjustToContentsOnFirstShow);
-    configureP2PComboPopup(m_frameDelayCombo, theme);
+    configureP2PComboPopup(m_frameDelayCombo);
     connect(m_frameDelayCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (isRollbackMode())
         {
@@ -1384,7 +1125,7 @@ void KailleraP2PDialog::setupUI()
     m_customFrameDelayCombo->setMinimumWidth(66);
     m_customFrameDelayCombo->setMaximumWidth(72);
     m_customFrameDelayCombo->setSizeAdjustPolicy(QComboBox::AdjustToContentsOnFirstShow);
-    configureP2PComboPopup(m_customFrameDelayCombo, theme);
+    configureP2PComboPopup(m_customFrameDelayCombo);
     for (int frames = kRollbackMinFrameDelay; frames <= kRollbackMaxFrameDelay; frames++)
     {
         m_customFrameDelayCombo->addItem(QString("%1f").arg(frames), frames);
@@ -1423,7 +1164,7 @@ void KailleraP2PDialog::setupUI()
     m_predictionWindowCombo->setObjectName("KailleraP2PCombo");
     m_predictionWindowCombo->setMinimumWidth(120);
     m_predictionWindowCombo->setSizeAdjustPolicy(QComboBox::AdjustToContentsOnFirstShow);
-    configureP2PComboPopup(m_predictionWindowCombo, theme);
+    configureP2PComboPopup(m_predictionWindowCombo);
     m_predictionWindowCombo->addItem("Default", 0);
     for (int frames = 1; frames <= 10; frames++)
     {
@@ -1528,6 +1269,14 @@ void KailleraP2PDialog::setupUI()
     increaseP2PNormalFontSizes(this, kP2PNormalFontPointDelta);
     disableDefaultButtonBehavior(this);
 
+    // the delay and prediction labels' width again, in their final (larger)
+    // font, so neither label is cut off when the column is narrow
+    const QFontMetrics labelMetrics(m_frameDelayLabel->font());
+    const int grownLabelWidth = std::max({ labelMetrics.horizontalAdvance(QStringLiteral("Input Delay:")),
+                                           labelMetrics.horizontalAdvance(QStringLiteral("Frame Delay:")),
+                                           QFontMetrics(predictionWindowLabel->font()).horizontalAdvance(predictionWindowLabel->text()) }) + 2;
+    m_frameDelayLabel->setMinimumWidth(grownLabelWidth);
+    predictionWindowLabel->setMinimumWidth(grownLabelWidth);
     applyGameLayerUI();
     updatePeerConnectionUI();
     updateNetcodeModeStatus();
@@ -1535,6 +1284,7 @@ void KailleraP2PDialog::setupUI()
     {
         updateRollbackDelayControls();
     }
+    applyP2PTheme();
     positionCornerButtons();
     QTimer::singleShot(0, this, [this]() {
         positionCornerButtons();
@@ -1602,6 +1352,41 @@ void KailleraP2PDialog::resizeEvent(QResizeEvent* event)
 {
     QDialog::resizeEvent(event);
     positionCornerButtons();
+}
+
+// The style sheet, the icon on the Ready button and the labels colored by
+// state, in the theme's colors; again whenever the appearance or the color
+// scheme changes.
+void KailleraP2PDialog::applyP2PTheme()
+{
+    m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+    setStyleSheet(buildP2PStyleSheet());
+    if (m_btnReady != nullptr)
+    {
+        m_btnReady->setIcon(onAccentP2PIcon("check-line", 16, devicePixelRatioF()));
+    }
+    // the player cards' ready badges, the players' status line and the top
+    // bar's state (all of them UI only)
+    updatePeerConnectionUI();
+    updateNetcodeModeStatus();
+    if (m_lastPing >= 0 && m_pingLabel != nullptr && m_pingLabel->text().contains(QLatin1String("<span")))
+    {
+        setPingLabelFromValue(m_lastPing);
+    }
+}
+
+void KailleraP2PDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // our own setStyleSheet sends a PaletteChange too; the key stops that.
+    // Restyled once the theme change is done: the icon theme switches after
+    // the palette (AppTheme::apply), and the icons are looked up in it.
+    if (event->type() == QEvent::PaletteChange && m_appliedStyleKey >= 0 &&
+        m_appliedStyleKey != LobbyTheme::styleKey(LobbyTheme::isDark()))
+    {
+        m_appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+        QTimer::singleShot(0, this, [this]() { applyP2PTheme(); });
+    }
 }
 
 void KailleraP2PDialog::cleanupSessionForClose()
@@ -1787,7 +1572,8 @@ void KailleraP2PDialog::appendChatHtml(const QString& html, bool debug)
 
 void KailleraP2PDialog::appendChatStatus(const QString& message, const QString& color, bool debug)
 {
-    appendChatHtml("<span style='color:" + color + ";'>" + timestamp() +
+    // a named color is the theme's state color for it (green ok, red bad, ...)
+    appendChatHtml("<span style='color:" + kailleraTextColor(color) + ";'>" + timestamp() +
         message.toHtmlEscaped() + "</span>", debug);
 }
 
@@ -1836,62 +1622,72 @@ void KailleraP2PDialog::updateLobbyStatusLabel()
     if (!m_isHost && m_hostLeft)
     {
         m_lobbyStatusLabel->setText("Host Left");
-        m_lobbyStatusLabel->setStyleSheet("color: #c03a3a; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#c03a3a") + "; font-weight: 700;");
     }
     else if (!m_isHost && m_connectionFailed)
     {
         m_lobbyStatusLabel->setText("Failed to Connect");
-        m_lobbyStatusLabel->setStyleSheet("color: #c03a3a; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#c03a3a") + "; font-weight: 700;");
     }
     else if (m_gameActive || (isRollbackMode() && m_rollbackGameActive) || n02::isGameRunning())
     {
         m_lobbyStatusLabel->setText("Playing");
-        m_lobbyStatusLabel->setStyleSheet("color: #3f45c9; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#3f45c9") + "; font-weight: 700;");
     }
     else if (m_peerConnected && m_ready && m_peerReady)
     {
         m_lobbyStatusLabel->setText("Ready");
-        m_lobbyStatusLabel->setStyleSheet("color: #087a2f; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#087a2f") + "; font-weight: 700;");
     }
     else if (m_peerConnected)
     {
         m_lobbyStatusLabel->setText("Waiting for Ready");
-        m_lobbyStatusLabel->setStyleSheet("color: #a66a00; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#a66a00") + "; font-weight: 700;");
     }
     else if (!m_isHost)
     {
         m_lobbyStatusLabel->setText("Connecting...");
-        m_lobbyStatusLabel->setStyleSheet("color: #8a8a8a; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#8a8a8a") + "; font-weight: 700;");
     }
     else if (m_lobbyOpening)
     {
         m_lobbyStatusLabel->setText("Opening Lobby");
-        m_lobbyStatusLabel->setStyleSheet("color: #8a8a8a; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#8a8a8a") + "; font-weight: 700;");
     }
     else
     {
         m_lobbyStatusLabel->setText(m_isHost ? "Hosting" : "P2P Game");
-        m_lobbyStatusLabel->setStyleSheet("color: #a66a00; font-weight: 700;");
+        m_lobbyStatusLabel->setStyleSheet("color: " + p2pStateColor("#a66a00") + "; font-weight: 700;");
     }
 }
 
 void KailleraP2PDialog::positionCornerButtons()
 {
-    const auto placeButton = [](QGroupBox* group, QPushButton* button, int yOffset = 0) {
+    // at the right end of the group's title row, centered on the title (the
+    // application's group boxes put the title above the frame)
+    const auto placeButton = [](QGroupBox* group, QPushButton* button) {
         if (group == nullptr || button == nullptr)
         {
             return;
         }
 
+        QStyleOptionGroupBox option;
+        option.initFrom(group);
+        option.text = group->title();
+        option.lineWidth = 1;
+        option.textAlignment = group->alignment();
+        option.subControls = QStyle::SC_GroupBoxFrame | QStyle::SC_GroupBoxLabel;
+        const QRect title = group->style()->subControlRect(QStyle::CC_GroupBox, &option, QStyle::SC_GroupBoxLabel, group);
+
         const int rightMargin = 2;
-        const int topMargin = std::max(0, static_cast<int>(button->height() * 0.7) + yOffset);
+        const int topMargin = std::max(0, title.center().y() - button->height() / 2);
         const int x = std::max(0, group->width() - button->width() - rightMargin);
         button->move(x, topMargin);
         button->raise();
     };
 
-    placeButton(m_chatGroup, m_chatSettingsButton, -2);
-    placeButton(m_hostGroup, m_netcodeSettingsButton, -5);
+    placeButton(m_chatGroup, m_chatSettingsButton);
+    placeButton(m_hostGroup, m_netcodeSettingsButton);
 }
 
 void KailleraP2PDialog::appendPeerJoinedNotice()
@@ -2300,7 +2096,7 @@ void KailleraP2PDialog::updateNetcodeModeStatus()
     else
     {
         m_netcodeModeLabel->setText("Delay-only");
-        m_netcodeModeLabel->setStyleSheet("color: #c03a3a; font-weight: 700;");
+        m_netcodeModeLabel->setStyleSheet("color: " + p2pStateColor("#c03a3a") + "; font-weight: 700;");
     }
 }
 
@@ -2328,14 +2124,14 @@ void KailleraP2PDialog::setPingLabelFromValue(int ping)
         return;
     }
 
-    QString color = "#c03a3a";
+    QString color = p2pStateColor("#c03a3a");
     if (ping <= 64)
     {
-        color = "#087a2f";
+        color = p2pStateColor("#087a2f");
     }
     else if (ping <= 128)
     {
-        color = "#a66a00";
+        color = p2pStateColor("#a66a00");
     }
 
     m_pingLabel->setStyleSheet(QString());
@@ -2423,17 +2219,17 @@ void KailleraP2PDialog::updatePeerConnectionUI()
         if (!m_isHost && m_hostLeft)
         {
             m_playersEmptyLabel->setText("Host left");
-            m_playersEmptyLabel->setStyleSheet("color: #c03a3a; font-weight: 700;");
+            m_playersEmptyLabel->setStyleSheet("color: " + p2pStateColor("#c03a3a") + "; font-weight: 700;");
         }
         else if (!m_peerName.trimmed().isEmpty())
         {
             m_playersEmptyLabel->setText("Opponent left");
-            m_playersEmptyLabel->setStyleSheet("color: #c03a3a; font-weight: 700;");
+            m_playersEmptyLabel->setStyleSheet("color: " + p2pStateColor("#c03a3a") + "; font-weight: 700;");
         }
         else
         {
             m_playersEmptyLabel->setText(m_isHost ? "Waiting for opponent" : "Connecting to host");
-            m_playersEmptyLabel->setStyleSheet("color: #a66a00; font-weight: 700;");
+            m_playersEmptyLabel->setStyleSheet("color: " + p2pStateColor("#a66a00") + "; font-weight: 700;");
         }
     }
     if (m_playerNameLabel != nullptr)

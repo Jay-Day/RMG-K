@@ -37,6 +37,8 @@ using namespace Utilities;
 NetplaySessionBrowserDialog::NetplaySessionBrowserDialog(QWidget *parent, QWebSocket* webSocket, QMap<QString, CoreRomSettings> modelData) : QDialog(parent)
 {
     this->setupUi(this);
+    // the app's dialog margins (the lobby's and Settings')
+    this->layout()->setContentsMargins(16, 16, 16, 12);
 
     // prepare web socket
     this->webSocket = webSocket;

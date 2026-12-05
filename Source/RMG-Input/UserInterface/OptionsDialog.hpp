@@ -44,6 +44,7 @@ public:
 
 protected:
     void accept() Q_DECL_OVERRIDE;
+    void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
 
 private:
     OptionsDialogSettings settings;

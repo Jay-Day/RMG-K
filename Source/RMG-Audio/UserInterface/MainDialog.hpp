@@ -24,12 +24,17 @@ public:
     MainDialog(QWidget *parent);
     ~MainDialog(void);
 
+protected:
+    void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
+
 private:
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
+    void updateVolumeIcon(void);
 
 private slots:
     void on_volumeSlider_valueChanged(int value);
+    void on_muteCheckBox_toggled(bool checked);
 
     void on_buttonBox_clicked(QAbstractButton *);
 };

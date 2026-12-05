@@ -61,6 +61,7 @@ set(RMG_SOURCES
     UserInterface/MainWindow.cpp
     UserInterface/MainWindow.ui
     UserInterface/MainWindowChrome.cpp
+    UserInterface/AppTheme.cpp
     UserInterface/Dialog/Lobby/LobbyTheme.cpp
     UserInterface/Widget/RomBrowser/RomBrowserWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserItems.cpp

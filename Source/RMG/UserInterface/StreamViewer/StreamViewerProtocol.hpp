@@ -47,6 +47,7 @@ enum class Message : quint8
     SetMuted = 40, // bool
     Close    = 41, // close now (the main window quits, or a match of its own starts)
     ColorScheme = 42, // qint32 LobbyTheme::ColorScheme: the user picked another one
+    Appearance  = 43, // qint32 AppTheme::Appearance: System, Dark or Light changed
 };
 
 // A stream's progress, as the lobby's Watching strip shows it.

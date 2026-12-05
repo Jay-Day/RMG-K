@@ -1626,7 +1626,7 @@
               <item>
                <widget class="Line" name="line_2">
                 <property name="styleSheet">
-                 <string notr="true">color: rgba(0, 0, 0, 15%);</string>
+                 <string notr="true">color: palette(mid);</string>
                 </property>
                 <property name="frameShadow">
                  <enum>QFrame::Shadow::Plain</enum>
@@ -2474,7 +2474,7 @@
             <item>
              <widget class="Line" name="line">
               <property name="styleSheet">
-               <string notr="true">color: rgba(0, 0, 0, 15%);</string>
+               <string notr="true">color: palette(mid);</string>
               </property>
               <property name="frameShadow">
                <enum>QFrame::Shadow::Plain</enum>

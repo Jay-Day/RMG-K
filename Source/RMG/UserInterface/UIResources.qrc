@@ -50,6 +50,7 @@
   <file alias="icons/black/svg/hard-drive-line.svg">Resource/icons/black/svg/hard-drive-line.svg</file>
   <file alias="icons/black/svg/header-globe.svg">Resource/icons/black/svg/header-globe.svg</file>
   <file alias="icons/black/svg/header-play-circle.svg">Resource/icons/black/svg/header-play-circle.svg</file>
+  <file alias="icons/black/svg/error-warning-line.svg">Resource/icons/black/svg/error-warning-line.svg</file>
   <file alias="icons/black/svg/information-line.svg">Resource/icons/black/svg/information-line.svg</file>
   <file alias="icons/black/svg/list-check.svg">Resource/icons/black/svg/list-check.svg</file>
   <file alias="icons/black/svg/magic-line.svg">Resource/icons/black/svg/magic-line.svg</file>
@@ -67,6 +68,7 @@
   <file alias="icons/black/svg/speed-line.svg">Resource/icons/black/svg/speed-line.svg</file>
   <file alias="icons/black/svg/star-fill.svg">Resource/icons/black/svg/star-fill.svg</file>
   <file alias="icons/black/svg/star.svg">Resource/icons/black/svg/star.svg</file>
+  <file alias="icons/black/svg/subtract-line.svg">Resource/icons/black/svg/subtract-line.svg</file>
   <file alias="icons/black/svg/swap-line.svg">Resource/icons/black/svg/swap-line.svg</file>
   <file alias="icons/black/svg/tools-line.svg">Resource/icons/black/svg/tools-line.svg</file>
   <file alias="icons/black/svg/search-line.svg">Resource/icons/black/svg/search-line.svg</file>
@@ -106,6 +108,7 @@
   <file alias="icons/white/svg/hard-drive-line.svg">Resource/icons/white/svg/hard-drive-line.svg</file>
   <file alias="icons/white/svg/header-globe.svg">Resource/icons/white/svg/header-globe.svg</file>
   <file alias="icons/white/svg/header-play-circle.svg">Resource/icons/white/svg/header-play-circle.svg</file>
+  <file alias="icons/white/svg/error-warning-line.svg">Resource/icons/white/svg/error-warning-line.svg</file>
   <file alias="icons/white/svg/information-line.svg">Resource/icons/white/svg/information-line.svg</file>
   <file alias="icons/white/svg/list-check.svg">Resource/icons/white/svg/list-check.svg</file>
   <file alias="icons/white/svg/magic-line.svg">Resource/icons/white/svg/magic-line.svg</file>
@@ -123,6 +126,7 @@
   <file alias="icons/white/svg/speed-line.svg">Resource/icons/white/svg/speed-line.svg</file>
   <file alias="icons/white/svg/star-fill.svg">Resource/icons/white/svg/star-fill.svg</file>
   <file alias="icons/white/svg/star.svg">Resource/icons/white/svg/star.svg</file>
+  <file alias="icons/white/svg/subtract-line.svg">Resource/icons/white/svg/subtract-line.svg</file>
   <file alias="icons/white/svg/swap-line.svg">Resource/icons/white/svg/swap-line.svg</file>
   <file alias="icons/white/svg/tools-line.svg">Resource/icons/white/svg/tools-line.svg</file>
   <file alias="icons/white/svg/search-line.svg">Resource/icons/white/svg/search-line.svg</file>
