@@ -128,7 +128,7 @@ constexpr int kItemCheckSide = 15;
 constexpr int kItemCheckBox = kItemCheckSide + 2;
 constexpr int kItemCheckInset = 6;
 constexpr int kItemCheckGap = 8;
-constexpr int kCheckRowHeight = 28;
+constexpr int kCheckRowHeight = 23;
 // Qt draws an item's text this far into its cell, from the focus frame
 // margin it reads without an option (so Fusion's 2, plus 1).
 constexpr int kItemTextMargin = 3;

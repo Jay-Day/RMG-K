@@ -29,7 +29,7 @@
 //     accent border while focused, the lobby's chevrons.
 //   * Check boxes and radio buttons (and the check boxes of items in a list,
 //     tree or table): 16px boxes, filled with the accent and a
-//     check (or dot) when on. An item with a check box gets a 28px row, the
+//     check (or dot) when on. An item with a check box gets a 23px row, the
 //     box 6px in from its edge and its text 8px after the box. Group boxes: a
 //     9px rounded line border with the title above it in the heading color.
 //   * Tabs: the lobby chat's tabs (selected tab joined to a panel-colored
