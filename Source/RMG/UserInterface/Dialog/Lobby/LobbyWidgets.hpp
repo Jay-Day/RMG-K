@@ -179,6 +179,12 @@ public:
     // A translucent wash over the panel, so a state's color fills the card
     // and not just its edge. An invalid color removes it.
     void setFillTint(const QColor& color);
+    // The lobby's Docked layout: square, edge to edge with the panels around
+    // it, whose dividers draw the lines between them. It has no border of its
+    // own then, only a 1 px rule on each of the edges given (the play bar's
+    // foot), in the border's color.
+    void setDocked(bool docked, Qt::Edges rules = {});
+    bool isDocked() const { return m_docked; }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -187,6 +193,8 @@ private:
     bool m_scanlines;
     QColor m_borderColor;
     QColor m_fillTint;
+    bool m_docked = false;
+    Qt::Edges m_rules;
 };
 
 // The top bar's background.

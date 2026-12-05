@@ -184,6 +184,9 @@ namespace
 
     constexpr int MARQUEE_HEIGHT     = 48;
     constexpr int PLAYBAR_HEIGHT     = 62;  // one height for every state, so nothing below it moves
+    // Docked, the play bar runs edge to edge over Live and Open rooms: the
+    // picker's 44 px with 10 above, 10 below and the rule at its foot.
+    constexpr int PLAYBAR_DOCKED_HEIGHT = 65;
 
     bool isDarkTheme()
     {
@@ -194,6 +197,8 @@ namespace
     const char* const kChatSplitSetting = "RollbackLobby/ChatSplit";
     const char* const kChatSplitSizesSetting = "RollbackLobby/ChatSplitSizes";
     const char* const kBrowseLayoutSetting = "RollbackLobby/BrowseLayout";
+    // Cards or Docked: "docked", or absent for cards.
+    const char* const kPanelStyleSetting = "RollbackLobby/PanelStyle";
 
     // Follows the pointer for a seat drag, installed on the application so it
     // sees every mouse event: a room update can hide the handle that took the
@@ -969,8 +974,11 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_viewerHost, &StreamViewerHost::streamClosed, this, &RollbackLobbyDialog::onViewerWindowClosed);
     connect(m_viewerHost, &StreamViewerHost::chatSendRequested, this, &RollbackLobbyDialog::sendSpectatorChatTo);
 
+    m_docked = QSettings("RMG-K", "n02").value(kPanelStyleSetting).toString() == QLatin1String("docked");
     buildUi();
     applyStylesheet();
+    if (m_docked)
+        applyDockedLayout();
 
     connect(m_client, &LobbyClient::stateChanged,         this, &RollbackLobbyDialog::onClientStateChanged);
     connect(m_client, &LobbyClient::helloFailed,          this, &RollbackLobbyDialog::onHelloFailed);
@@ -1101,6 +1109,11 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
 
     lay->addWidget(buildMarquee());
     lay->addWidget(new PortStripe(container));
+    // Docked, a rule under the top bar: the panels below start right at it.
+    m_dockRule = new QFrame(container);
+    m_dockRule->setObjectName("FieldRule");
+    m_dockRule->setVisible(false);
+    lay->addWidget(m_dockRule);
 
     // Everything being watched, above whatever view is up, so a room's window
     // can't cover it.
@@ -1163,6 +1176,7 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
     m_panelLayout->setStage(m_stage, browse->layout());
     m_panelLayout->setSidePanel(PanelLayout::Players, buildPlayersColumn());
     m_panelLayout->setSidePanel(PanelLayout::Chat, buildChatColumn());
+    m_panelLayout->setDocked(m_docked);
     m_panelLayout->restore();
     connect(m_panelLayout, &PanelLayout::arrangementChanged, this, &RollbackLobbyDialog::layoutStage);
     // The split chat is part of the layout: one pane, halves when split again.
@@ -1488,6 +1502,7 @@ QWidget* RollbackLobbyDialog::buildBrowseView()
     auto* lay = new QVBoxLayout(page);
     lay->setContentsMargins(MARGIN_STAGE, MARGIN_STAGE, MARGIN_STAGE_INNER, MARGIN_STAGE);
     lay->setSpacing(GAP_STAGE);
+    m_browseLayout = lay;
 
     lay->addWidget(buildPlayBar());
 
@@ -1496,7 +1511,7 @@ QWidget* RollbackLobbyDialog::buildBrowseView()
     //    give running games as much of the window as they like. PanelLayout
     //    puts them in order ──
     const bool stacked = QSettings("RMG-K", "n02").value(kBrowseLayoutSetting).toString() == QLatin1String("stacked");
-    m_browseSplitter = new QSplitter(stacked ? Qt::Vertical : Qt::Horizontal, this);
+    m_browseSplitter = new PanelSplitter(stacked ? Qt::Vertical : Qt::Horizontal, this);
     m_browseSplitter->setHandleWidth(GAP_STAGE);
     m_browseSplitter->setChildrenCollapsible(false);
 
@@ -1554,6 +1569,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     auto* lay = new QVBoxLayout(page);
     lay->setContentsMargins(9, 12, 9, 9);
     lay->setSpacing(GAP_STAGE);
+    m_roomPageLayout = lay;
 
     // ── Title bar: the room's game and name, then its state and settings ──
     m_roomBadge = new GameBadge(26, m_roomWindow);
@@ -1626,6 +1642,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     auto* seatsLay = new QHBoxLayout(seatsBox);
     seatsLay->setContentsMargins(0, 0, 0, 0);
     seatsLay->setSpacing(10);
+    m_seatsLayout = seatsLay;
     for (int i = 0; i < 4; ++i)
     {
         buildSeatRow(m_seats[i], i + 1, seatsBox);
@@ -1637,6 +1654,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     // ── Your delay, and this session's switches ──
     auto* net = new LobbyCard(page);
     net->setObjectName("RoomSettings");
+    m_roomSettingsCard = net;
     auto* netLay = new QHBoxLayout(net);
     netLay->setContentsMargins(14, 12, 14, 12);
     netLay->setSpacing(16);
@@ -2003,6 +2021,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     // ── Action bar: leave, why we're waiting, and the one thing to do next ──
     auto* actions = new LobbyCard(this);
     actions->setObjectName("RoomActions");
+    m_roomActionsCard = actions;
     auto* actionRow = new QHBoxLayout(actions);
     actionRow->setContentsMargins(12, 10, 12, 10);
     actionRow->setSpacing(GAP_STAGE);
@@ -2635,6 +2654,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     auto* card = new LobbyCard(this);
     card->setObjectName("PlayersCard");
     card->setMinimumHeight(120);
+    m_playersCard = card;
     auto* cardLay = new QVBoxLayout(card);
     cardLay->setContentsMargins(0, 0, 0, 0);
     cardLay->setSpacing(0);
@@ -4330,6 +4350,53 @@ void RollbackLobbyDialog::switchToInRoomView()
 bool RollbackLobbyDialog::roomWindowOpen() const
 {
     return m_roomWindow && m_roomWindow->isVisible();
+}
+
+void RollbackLobbyDialog::setDockedLayout(bool docked)
+{
+    if (docked == m_docked)
+        return;
+    m_docked = docked;
+    QSettings settings("RMG-K", "n02");
+    if (docked)
+        settings.setValue(kPanelStyleSetting, QStringLiteral("docked"));
+    else
+        settings.remove(kPanelStyleSetting);
+    applyDockedLayout();
+}
+
+// Docked, the panels lose their gaps, corners and borders: the play bar runs
+// edge to edge over Live and Open rooms with a rule at its foot, every
+// divider is a 1 px rule, and a rule runs under the top bar. In the room
+// window the settings and the action bar become strips ruled off from the
+// seats. Panel headers, the chat's tabs and its message box keep their padding.
+void RollbackLobbyDialog::applyDockedLayout()
+{
+    const bool docked = m_docked;
+    m_dockRule->setVisible(docked);
+
+    m_playBar->setDocked(docked, Qt::BottomEdge);
+    m_playBar->setFixedHeight(docked ? PLAYBAR_DOCKED_HEIGHT : PLAYBAR_HEIGHT);
+    m_playBar->layout()->setContentsMargins(docked ? QMargins(MARGIN_STAGE, 10, MARGIN_STAGE, 11) : QMargins(8, 8, 8, 8));
+    m_browseLayout->setSpacing(docked ? 0 : GAP_STAGE);
+    for (LobbyCard* card : { static_cast<LobbyCard*>(m_liveGallery), static_cast<LobbyCard*>(m_roomsColumn), m_playersCard,
+                             qobject_cast<LobbyCard*>(m_chatCard) })
+    {
+        if (card)
+            card->setDocked(docked);
+    }
+
+    m_roomWindow->setDocked(docked);
+    m_roomPageLayout->setContentsMargins(docked ? QMargins() : QMargins(9, 12, 9, 9));
+    m_roomPageLayout->setSpacing(docked ? 0 : GAP_STAGE);
+    m_seatsLayout->setContentsMargins(docked ? QMargins(12, 12, 12, 12) : QMargins());
+    m_matchBanner->setDocked(docked, Qt::BottomEdge);
+    m_roomSettingsCard->setDocked(docked, Qt::TopEdge);
+    m_roomActionsCard->setDocked(docked, Qt::TopEdge);
+
+    // Rebuilds the panels; the room window refits when they're laid out.
+    m_panelLayout->setDocked(docked);
+    layoutStage();
 }
 
 void RollbackLobbyDialog::layoutStage()

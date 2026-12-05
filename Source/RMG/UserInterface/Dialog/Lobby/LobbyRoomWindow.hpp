@@ -58,6 +58,10 @@ public:
 
     bool isMaximized() const { return m_maximized; }
     void setMaximized(bool maximized);
+    // The lobby's Docked layout: the body takes the panels' fill, and
+    // maximized the window is one of the panels, square and edge to edge with
+    // the dividers around the stage.
+    void setDocked(bool docked);
     // Fits the window into bounds, in the parent's coordinates: all of it while
     // maximized, otherwise the normal geometry, kept inside it.
     void placeIn(const QRect& bounds);
@@ -91,6 +95,9 @@ private:
     QRect defaultGeometry() const;
     QRect keptInside(QRect rect) const;
     void refreshMaximizeButton();
+    // Docked and maximized, square with no grip around the body.
+    bool square() const { return m_docked && m_maximized; }
+    void refreshFrame();
 
     QWidget* m_titleBar = nullptr;
     QHBoxLayout* m_titleLeft = nullptr;
@@ -103,6 +110,7 @@ private:
     QRect m_bounds;
     QRect m_normal;
     bool m_maximized = false;
+    bool m_docked = false;
     int m_dragEdges = NoEdge;
     bool m_moving = false;
     QPoint m_pressGlobal;

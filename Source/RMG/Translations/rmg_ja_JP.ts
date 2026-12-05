@@ -7086,6 +7086,14 @@ A local replay is saved only if Save replay is on.</source>
         <translation>レイアウト</translation>
     </message>
     <message>
+        <source>Cards</source>
+        <translation>カード表示</translation>
+    </message>
+    <message>
+        <source>Docked</source>
+        <translation>ドッキング表示</translation>
+    </message>
+    <message>
         <source>Side by side</source>
         <translation>横に並べる</translation>
     </message>

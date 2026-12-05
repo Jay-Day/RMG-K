@@ -144,9 +144,26 @@ void RoomWindow::setMaximized(bool maximized)
         return;
     m_maximized = maximized;
     refreshMaximizeButton();
+    if (m_docked)
+        refreshFrame();
     if (m_bounds.isValid())
         placeIn(m_bounds);
     emit maximizedChanged(m_maximized);
+}
+
+void RoomWindow::setDocked(bool docked)
+{
+    if (docked == m_docked)
+        return;
+    m_docked = docked;
+    refreshFrame();
+}
+
+void RoomWindow::refreshFrame()
+{
+    // Maximized there's nothing to resize from, so square, the body runs to the edges.
+    m_root->setContentsMargins(square() ? QMargins(0, 0, 0, 0) : QMargins(kGrip, 0, kGrip, kGrip));
+    update();
 }
 
 void RoomWindow::refreshMaximizeButton()
@@ -349,8 +366,38 @@ void RoomWindow::resizeEvent(QResizeEvent* event)
 void RoomWindow::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
+    if (m_docked)
+    {
+        // The panels' fill under the title bar and its port colors. Maximized
+        // the window is one of the panels: square, and the dividers around
+        // the stage are its edges.
+        const bool flat = square();
+        painter.setRenderHint(QPainter::Antialiasing, !flat);
+        QPainterPath shape;
+        if (flat)
+            shape.addRect(QRectF(rect()));
+        else
+            shape.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
+        painter.fillPath(shape, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
+        painter.save();
+        painter.setClipPath(shape);
+        painter.fillRect(QRectF(0, 0, width(), kTitleHeight),
+                         LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, kTitleHeight, devicePixelRatioF()));
+        const qreal quarter = width() / 4.0;
+        for (int i = 0; i < 4; ++i)
+            painter.fillRect(QRectF(i * quarter, kTitleHeight, quarter + 1, kStripe), LobbyTheme::portColor(i + 1));
+        painter.restore();
+        if (!flat)
+        {
+            painter.setPen(QPen(t.line2, 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(shape);
+        }
+        return;
+    }
+
+    painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath shape;
     shape.addRoundedRect(box, kRadius, kRadius);

@@ -36,6 +36,7 @@
 
 class QFrame;
 class QLabel;
+class QLayout;
 class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -144,6 +145,12 @@ public:
     // Adds the report to a chat for this player only (the room chat by default).
     void appendLagReport(const LagReport& report, const QString& channel = QString());
     void showLagStats();
+
+    // The account menu's Layout: the panels as cards with gaps around them, or
+    // docked edge to edge with 1 px dividers. Takes effect straight away and
+    // is kept for next time.
+    Q_INVOKABLE void setDockedLayout(bool docked);
+    bool dockedLayout() const { return m_docked; }
 
 signals:
     // Fired when the server has issued MATCH_BEGIN. Each entry in remotePeers
@@ -890,6 +897,17 @@ private:
     StageScrim*  m_scrim      = nullptr;
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomMinimized = false;
+
+    // ── Cards or Docked (setDockedLayout): what changes between them ──
+    bool         m_docked = false;
+    QFrame*      m_dockRule = nullptr;        // under the top bar, docked
+    QLayout*     m_browseLayout = nullptr;    // the play bar over Live and Open rooms
+    LobbyCard*   m_playersCard = nullptr;
+    QLayout*     m_roomPageLayout = nullptr;  // the room window's body
+    QLayout*     m_seatsLayout = nullptr;
+    LobbyCard*   m_roomSettingsCard = nullptr;
+    LobbyCard*   m_roomActionsCard = nullptr;
+    void applyDockedLayout();
     QString      m_renameUsername;          // reconnect under this once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 

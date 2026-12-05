@@ -652,6 +652,16 @@ void RollbackLobbyDialog::showUserMenu()
     addScheme(tr("Cream"), LobbyTheme::ColorScheme::Cream);
 
     menu.addHeading(QStringLiteral("layout-column-line"), tr("Layout"), false);
+    // The panels as cards with gaps around them, or docked edge to edge.
+    // Picking one leaves the menu open, so the change shows straight away.
+    auto* styles = new QActionGroup(&menu);
+    QAction* cards = menu.addCheckItem(QStringLiteral("panels-cards"), tr("Cards"), !m_docked, styles);
+    cards->setObjectName("LayoutCardsAction");
+    connect(cards, &QAction::toggled, this, [this](bool on) { if (on) setDockedLayout(false); });
+    QAction* docked = menu.addCheckItem(QStringLiteral("panels-docked"), tr("Docked"), m_docked, styles);
+    docked->setObjectName("LayoutDockedAction");
+    connect(docked, &QAction::toggled, this, [this](bool on) { if (on) setDockedLayout(true); });
+    menu.addSeparator();
     auto* layouts = new QActionGroup(&menu);
     const auto pickLayout = [this](bool stacked) {
         setBrowseStacked(stacked);
