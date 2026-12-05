@@ -291,6 +291,8 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_statusLabel->setWordWrap(true);
     body->addWidget(m_statusLabel);
     root->addLayout(body);
+    // a taller window keeps the form together, its buttons at the bottom
+    root->addStretch(1);
 
     auto* footRule = new QFrame(this);
     footRule->setObjectName("FieldRule");

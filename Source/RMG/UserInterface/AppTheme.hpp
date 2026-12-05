@@ -26,7 +26,9 @@
 //     the default while it has focus, so the primary look follows the focus.
 //   * Inputs (QLineEdit, QComboBox, spin boxes, QKeySequenceEdit,
 //     QTextEdit/QPlainTextEdit): wells with a 1px line border, 6px corners, an
-//     accent border while focused, the lobby's chevrons.
+//     accent border while focused, the lobby's chevrons. A combo box's list
+//     drops down below the box (above it where the screen has no room), with
+//     rows as tall as a menu's, rather than Fusion's menu over the box.
 //   * Check boxes and radio buttons (and the check boxes of items in a list,
 //     tree or table): 16px boxes, filled with the accent and a
 //     check (or dot) when on. An item with a check box gets a 23px row, the

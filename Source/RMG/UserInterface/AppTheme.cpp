@@ -132,6 +132,9 @@ constexpr int kCheckRowHeight = 23;
 // Qt draws an item's text this far into its cell, from the focus frame
 // margin it reads without an option (so Fusion's 2, plus 1).
 constexpr int kItemTextMargin = 3;
+// A row of a combo box's list: this much above and below its text, as a
+// menu item has (QMenu::item's padding in the style sheet).
+constexpr int kComboRowPadding = 5;
 
 // An item view item is painted in two passes under the style sheet (its
 // QAbstractItemView::indicator rule makes it so): the sheet's own, which
@@ -204,6 +207,11 @@ class AppProxyStyle final : public QProxyStyle
                                     (widget != nullptr && widget->property("checkRows").toBool())))
             {
                 size.setHeight(std::max(size.height(), kCheckRowHeight));
+            }
+            // a combo box's list: rows as roomy as a menu's
+            if (item != nullptr && isComboList(widget))
+            {
+                size.setHeight(std::max(size.height(), item->fontMetrics.height() + 2 * kComboRowPadding));
             }
         }
         return size;
@@ -324,6 +332,14 @@ class AppProxyStyle final : public QProxyStyle
         {
             return 1;
         }
+        // A combo box's list drops down below it (above it only where the
+        // screen has no room), as the lobby's game picker does. Fusion's
+        // menu opens over the box, lined up on the current item, so it went
+        // up or down with the selection, and a long one ran off the screen.
+        if (hint == SH_ComboBox_Popup)
+        {
+            return 0;
+        }
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
 
@@ -352,6 +368,13 @@ class AppProxyStyle final : public QProxyStyle
     static bool isAppAccent(const QColor& color)
     {
         return color.rgba() == AppTheme::tokens().accent.rgba();
+    }
+
+    // The list a combo box drops down (its view, in Qt's popup container).
+    static bool isComboList(const QWidget* widget)
+    {
+        return widget != nullptr && widget->parentWidget() != nullptr &&
+               widget->parentWidget()->inherits("QComboBoxPrivateContainer");
     }
 
     // An item with a check box and text. (One with only a box, like a list
@@ -719,6 +742,8 @@ QString buildStyleSheet(const Tokens& t)
             background-color: @panel2; color: @ink; border: 1px solid @line2; border-radius: 0; outline: 0;
             selection-background-color: @accentTint; selection-color: @ink;
         }
+        /* the list a combo box drops down (AppProxyStyle: below the box, menu-high rows) */
+        QComboBox QAbstractItemView { padding: 3px; }
 
         QTextEdit, QPlainTextEdit {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 6px;

@@ -1183,10 +1183,8 @@ void MainHeader::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::appTokens();
 
-    QLinearGradient band(0, 0, 0, this->height());
-    band.setColorAt(0, t.bandA);
-    band.setColorAt(1, t.bandB);
-    painter.fillRect(this->rect(), band);
+    // as the lobby's bands (LobbyBand): dithered, so it doesn't step
+    painter.fillRect(this->rect(), LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, this->height(), this->devicePixelRatioF()));
     painter.fillRect(QRect(0, 0, this->width(), 1), t.line);
     painter.fillRect(QRect(0, this->height() - 1, this->width(), 1), t.line);
 

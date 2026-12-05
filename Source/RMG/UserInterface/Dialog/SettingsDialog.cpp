@@ -387,7 +387,20 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     settingsNavigation->setExpandsOnDoubleClick(false);
     settingsNavigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     settingsNavigation->setAccessibleName(tr("Settings categories"));
-    sidebarLayout->addWidget(settingsNavigation, 1);
+    // In a window too short for every page the list scrolls; a rule along
+    // its bottom then shows where it's cut off, so the row cut in half there
+    // doesn't look like it runs under the buttons.
+    auto* navigationBox = new QVBoxLayout;
+    navigationBox->setContentsMargins(0, 0, 0, 0);
+    navigationBox->setSpacing(0);
+    navigationBox->addWidget(settingsNavigation, 1);
+    auto* navigationEnd = new QFrame(sidebar);
+    navigationEnd->setObjectName("FieldRule");
+    navigationEnd->hide();
+    navigationBox->addWidget(navigationEnd);
+    sidebarLayout->addLayout(navigationBox, 1);
+    connect(settingsNavigation->verticalScrollBar(), &QScrollBar::rangeChanged, navigationEnd,
+            [navigationEnd](int, int maximum) { navigationEnd->setVisible(maximum > 0); });
     const auto addConfigButton = [sidebar, sidebarLayout](const QString& iconName, const QString& label, const QString& name)
     {
         auto* button = new QPushButton(QIcon::fromTheme(iconName), QStringLiteral("\u2009") + label, sidebar);
@@ -1049,6 +1062,18 @@ void SettingsDialog::setupShortcutsPage()
         list->setWidgetResizable(true);
         list->setFrameShape(QFrame::NoFrame);
         list->setWidget(form);
+        // A list that scrolls gives its scroll bar the room at its right; one
+        // that doesn't keeps that room empty, so the bindings line up on every tab.
+        QScrollBar* scrollBar = list->verticalScrollBar();
+        const auto keepColumn = [form, scrollBar](int, int maximum) {
+            if (QLayout* layout = form->layout())
+            {
+                const int gutter = maximum > 0 ? 0 : scrollBar->sizeHint().width();
+                layout->setContentsMargins(16, 14, 16 + gutter, 14);
+            }
+        };
+        connect(scrollBar, &QScrollBar::rangeChanged, form, keepColumn);
+        keepColumn(0, scrollBar->maximum());
         keybindingsMenuTabWidget->insertTab(i, list, title);
     }
     keybindingsMenuTabWidget->setCurrentIndex(0);

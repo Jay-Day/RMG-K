@@ -498,10 +498,8 @@ void LobbyCard::paintEvent(QPaintEvent*)
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     const QPainterPath path = roundedPath(box, 12);
 
-    QLinearGradient fill(box.topLeft(), box.bottomLeft());
-    fill.setColorAt(0, t.panel);
-    fill.setColorAt(1, t.panelB);
-    painter.fillPath(path, fill);
+    // panel to panelB is a few color steps down a whole card: dithered, not banded
+    painter.fillPath(path, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, box.top(), box.height(), devicePixelRatioF()));
     if (m_fillTint.isValid())
         painter.fillPath(path, m_fillTint);
 
@@ -522,10 +520,7 @@ void LobbyBand::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     const Tokens& t = LobbyTheme::tokens();
-    QLinearGradient fill(0, 0, 0, height());
-    fill.setColorAt(0, t.bandA);
-    fill.setColorAt(1, t.bandB);
-    painter.fillRect(rect(), fill);
+    painter.fillRect(rect(), LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, height(), devicePixelRatioF()));
     LobbyTheme::paintScanlines(painter, QRectF(rect()), t.scan);
 }
 

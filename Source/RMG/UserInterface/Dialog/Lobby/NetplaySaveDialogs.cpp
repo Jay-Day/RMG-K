@@ -611,6 +611,8 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     m_keepCheck->setToolTip(tr("Rewrites the file each time the game saves, once every player's game agrees on it."));
     layout->addWidget(m_keepCheck);
     root->addLayout(layout);
+    // a taller window keeps the form together, its buttons at the bottom
+    root->addStretch(1);
     root->addWidget(rule(this));
 
     auto* cancelButton = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Ghost, this);

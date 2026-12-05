@@ -4,6 +4,7 @@
 // Built without netplay too: the main window's header, ROM list and status
 // bar are drawn from the same tokens, fonts and icons.
 
+#include <QBrush>
 #include <QColor>
 #include <QFont>
 #include <QPixmap>
@@ -151,6 +152,13 @@ QPixmap pingLimitIcon(int maxPingMs, const QColor& ink, qreal devicePixelRatio);
 
 // Horizontal scanlines over rect, clipped by the painter's current clip.
 void paintScanlines(QPainter& painter, const QRectF& rect, const QColor& color);
+
+// A brush for a top-to-bottom gradient, top at y and bottom at y + height (in
+// the painter's coordinates), drawn at devicePixelRatio. Its rows are
+// dithered: a panel's gradient spans only a few color steps over hundreds of
+// pixels, which a plain QLinearGradient shows as bands.
+QBrush verticalGradientBrush(const QColor& top, const QColor& bottom, qreal y, qreal height,
+                             qreal devicePixelRatio);
 
 // Initials and label colour for a game with no cover art ("SR" for Smash Remix).
 QString gameInitials(const QString& gameName);

@@ -75,26 +75,52 @@ class RomBrowserSortProxy : public QSortFilterProxyModel
     RomBrowserSortField gridSortField = RomBrowserSortField::Name;
 };
 
+// Column headers styled as the lobby's lists (this ROM list, the Replays
+// list): a label too long for its column ends in an ellipsis, as the cells'
+// text does, where the style sheet's padding (and on the sorted column, the
+// sort arrow) leaves off. The style draws the section and the arrow; the
+// label is drawn here, in the sheets' colors (muted, ink2 under the mouse),
+// because Qt clips and elides it differently from one version to the next
+// (Qt 6.4 also takes the arrow's room off every label, so an ellipsis that
+// fit was cut off).
+class LobbyListHeader : public QHeaderView
+{
+  public:
+    explicit LobbyListHeader(QWidget* parent);
+
+  protected:
+    void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override;
+    void initStyleOptionForIndex(QStyleOptionHeader* option, int logicalIndex) const override;
+
+  private:
+    mutable bool paintingSection = false;
+};
+
 // The list's column headers. The star column's star is drawn here rather
 // than given to Qt as the section's icon: Qt draws a header icon at the small
 // icon size (16 px), so a 12 px star came out scaled up without smoothing at
 // 125% and 150%, and it squeezed the icon out of the way of the sort arrow.
-class RomListHeader : public QHeaderView
+class RomListHeader : public LobbyListHeader
 {
   public:
     explicit RomListHeader(QWidget* parent);
 
     // The header's padding, as the stylesheet sets it: text starts this far
-    // in, the capitals sit this far down, and the sort arrow takes this much
-    // at the right of every column.
+    // in and the capitals sit this far down. A label runs to LabelPaddingRight
+    // short of its column's edge, where it's elided, so it ends where a cell's
+    // text does; only the sorted column also gives up the sort arrow's room.
+    // The arrow sits in the last PaddingRight of its column.
     static constexpr int PaddingLeft = 8;
     static constexpr int PaddingTop = 2;
+    static constexpr int LabelPaddingRight = 4;
     static constexpr int PaddingRight = 16;
     // the header's star
     static constexpr int StarSide = 12;
 
   protected:
     void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override;
+    // A column sized to its label still leaves the sort arrow its room.
+    QSize sectionSizeFromContents(int logicalIndex) const override;
 };
 
 // The list's rows: the favorite star, then the text columns, on the lobby's
