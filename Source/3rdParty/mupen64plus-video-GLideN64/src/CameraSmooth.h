@@ -1,8 +1,8 @@
 #ifndef CAMERA_SMOOTH_H
 #define CAMERA_SMOOTH_H
 
-// RMG-K: Smash 64 camera smoothing for Super Smash Bros. (U) and Smash Remix
-// (see CameraSmooth.cpp). After a rollback the battle camera jumps to where the
+// RMG-K: Smash 64 camera smoothing for Super Smash Bros. (U), Smash Remix and
+// the Japanese release (see CameraSmooth.cpp). After a rollback the battle camera jumps to where the
 // corrected game puts it; this draws the main camera as if its eye and focal
 // point had stayed frozen during the rollback and then eased back with the
 // game's own camera easing. Drawing only: the plugin reads the game's camera

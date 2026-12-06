@@ -497,6 +497,10 @@ void RSP_Init()
 	else if (strstr(RSP.romname, (const char *)"SMASH REMIX") != nullptr ||
 		(strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'E'))
 		config.generalEmulation.hacks |= hack_SmashTransitions;
+	// RMG-K: the Japanese release: CameraSmooth.cpp has its addresses, the
+	// transitions above do not.
+	else if (strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'J')
+		config.generalEmulation.hacks |= hack_SmashCameraJP;
 
 	api().FindPluginPath(RSP.pluginpath);
 

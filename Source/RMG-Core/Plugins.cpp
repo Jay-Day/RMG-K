@@ -802,9 +802,9 @@ static bool camera_smooth_rom_supported(void)
 {
     // A first filter: cartridge ID "AL" (Super Smash Bros. 64 and hacks that
     // keep its header, such as Smash Remix). GLideN64 narrows this further: it
-    // only smooths when its Smash ROM flag is set (RSP.cpp: Smash Remix, or
-    // Super Smash Bros. US), since the camera addresses are the US layout, and
-    // CameraSmooth.cpp also checks the camera matrix at 0x80131470 itself.
+    // only smooths ROMs whose camera addresses it has (RSP.cpp: Smash Remix,
+    // Super Smash Bros. US, and the Japanese release with its own address
+    // table), and CameraSmooth.cpp also checks the game's camera matrix itself.
     CoreRomHeader header;
     return CoreGetCurrentRomHeader(header) && header.GameID.size() == 4 &&
         header.GameID.compare(1, 2, "AL") == 0;

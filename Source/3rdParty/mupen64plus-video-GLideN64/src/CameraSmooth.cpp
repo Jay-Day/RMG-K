@@ -1,6 +1,6 @@
-// RMG-K: Smash 64 camera smoothing after rollbacks, for Super Smash Bros. (U)
-// and Smash Remix. Drawing only: the game's camera is read from RDRAM and
-// never written.
+// RMG-K: Smash 64 camera smoothing after rollbacks, for Super Smash Bros. (U),
+// Smash Remix and the Japanese release. Drawing only: the game's camera is
+// read from RDRAM and never written.
 //
 // Who turns it on. The app's "Smash 64 camera smoothing" setting (Settings,
 // Netplay, Enhancements) calls RmgkSetCameraSmooth(1 or 0) when emulation
@@ -47,35 +47,82 @@
 
 namespace {
 
-// --- addresses (SSB64 US, decomp symbols_us.txt; Smash Remix keeps them) ------
-const u32 kSceneCurrent = 0x800A4AD0;	// u8 gSCManagerSceneData.scene_curr
-const u32 kBattleState = 0x800A50E8;	// SCBattleState * gSCManagerBattleState
+// --- addresses -----------------------------------------------------------------
+// The game's globals and camera routines. Super Smash Bros. (U): decomp
+// symbols_us.txt; Smash Remix keeps them. The Japanese release has the same
+// code and struct layouts at other addresses (see kAddrsJP).
+struct Addrs {
+	u32 sceneCurrent;		// u8 gSCManagerSceneData.scene_curr
+	u32 battleState;		// SCBattleState * gSCManagerBattleState
+	u32 cameraGObj;			// GObj * gGMCameraGObj
+	u32 pauseEyeY;			// f32 gGMCameraPauseCameraEyeY
+	u32 pauseEyeX;			// f32 gGMCameraPauseCameraEyeX
+	u32 cameraMatrix;		// Mtx44f gGMCameraMatrix (View * Persp)
+	u32 cameraFunc;			// void (*gGMCameraStruct.func_camera)(GObj *) (+0x0C)
+	u32 cameraTargetDist;	// f32 gGMCameraStruct.target_dist (+0x10)
+	u32 cameraVelAt;		// Vec3f gGMCameraStruct.vel_at (+0x14)
+	u32 groundData;			// MPGroundData * gMPCollisionGroundData
+	u32 sinTable;			// f32 dLBCommonSinLookup[0x400] (lbCommonSin/Cos)
+	u32 zebesAcidCurr;		// f32 gGRCommonStruct.zebes.acid_level_curr (+0x0C)
+	u32 zebesAcidStep;		// f32 gGRCommonStruct.zebes.acid_level_step (+0x10)
+	u32 zebesAcidStatus;	// u8 gGRCommonStruct.zebes.acid_status (+0x16)
+	// the camera update routines the plugin models (gmcamera.c)
+	u32 funcDefault;		// gmCameraDefaultFuncCamera
+	u32 funcInishie;		// gmCameraInishieFuncCamera
+	u32 funcZebes;			// gmCameraZebesFuncCamera
+};
+
+const Addrs kAddrsUS = {
+	0x800A4AD0, 0x800A50E8,
+	0x80131460, 0x80131464, 0x80131468, 0x80131470,
+	0x801314BC, 0x801314C0, 0x801314C4,		// gGMCameraStruct at 0x801314B0
+	0x80131300, 0x800D4CA0,
+	0x801313FC, 0x80131400, 0x80131406,		// gGRCommonStruct at 0x801313F0
+	0x8010C734, 0x8010CB48, 0x8010C8C4,
+};
+
+// Nintendo All-Star! Dairantou Smash Brothers (J). The decomp builds the
+// Japanese ROM from the same gmcamera.c, scmanager.c, lbcommon.c and grzebes.c
+// (no region differences), so only the addresses move. Each one was read from
+// the Japanese ROM: the functions that use it were found there with their
+// relocated fields masked, and their %hi/%lo pairs give its address; every
+// global gets the same address from all of them (e.g. func_camera from
+// gmCameraRunFuncCamera, gmCameraSetStatus and gmCameraMakeDefaultCamera), the
+// routines also from dGMCameraFuncList (0x8012C764), the sine table also from
+// its contents. The constants the model copies are the same bytes there.
+const Addrs kAddrsJP = {
+	0x800A2A90, 0x800A30A8,
+	0x8012EFF0, 0x8012EFF4, 0x8012EFF8, 0x8012F000,
+	0x8012F04C, 0x8012F050, 0x8012F054,		// gGMCameraStruct at 0x8012F040
+	0x8012EE90, 0x800D2B50,
+	0x8012EF8C, 0x8012EF90, 0x8012EF96,		// gGRCommonStruct at 0x8012EF80
+	0x8010A344, 0x8010A758, 0x8010A4D4,
+};
+
+// The table for the loaded ROM, or null. Smash Remix and Super Smash Bros. (U)
+// set GLideN64's Smash ROM flag (RSP.cpp), the Japanese release its own one:
+// the other user of the Smash flag, FrameBufferTransitions.cpp, reads US
+// addresses only.
+const Addrs * romAddrs()
+{
+	if ((config.generalEmulation.hacks & hack_SmashTransitions) != 0)
+		return &kAddrsUS;
+	if ((config.generalEmulation.hacks & hack_SmashCameraJP) != 0)
+		return &kAddrsJP;
+	return nullptr;
+}
+
+// Values that do not move between releases.
 const u32 kGameStatus = 0x11;			// u8 SCBattleState.game_status
-const u8 kSceneVSBattle = 0x16;
+const u8 kSceneVSBattle = 0x16;			// nSCKindVSBattle (the US-only nSCKindStartup comes after it)
 const u8 kGameStatusGo = 1;
-const u32 kCameraGObj = 0x80131460;		// GObj * gGMCameraGObj
-const u32 kPauseEyeY = 0x80131464;		// f32 gGMCameraPauseCameraEyeY
-const u32 kPauseEyeX = 0x80131468;		// f32 gGMCameraPauseCameraEyeX
-const u32 kCameraMatrix = 0x80131470;	// Mtx44f gGMCameraMatrix (View * Persp)
-const u32 kCameraFunc = 0x801314BC;		// void (*gGMCameraStruct.func_camera)(GObj *) (+0x0C)
-const u32 kCameraTargetDist = 0x801314C0;	// f32 gGMCameraStruct.target_dist (+0x10)
-const u32 kCameraVelAt = 0x801314C4;	// Vec3f gGMCameraStruct.vel_at (+0x14)
-const u32 kGroundData = 0x80131300;		// MPGroundData * gMPCollisionGroundData
 const u32 kGroundLightAngleZ = 0x68;	// f32 MPGroundData.light_angle.z (light_angle at +0x60)
-const u32 kSinTable = 0x800D4CA0;		// f32 dLBCommonSinLookup[0x400] (lbCommonSin/Cos)
-const u32 kZebesAcidCurr = 0x801313FC;	// f32 gGRCommonStruct(0x801313F0).zebes.acid_level_curr (+0x0C)
-const u32 kZebesAcidStep = 0x80131400;	// f32 ... .acid_level_step (+0x10)
-const u32 kZebesAcidStatus = 0x80131406;	// u8 ... .acid_status (+0x16)
 const u8 kZebesAcidRise = 3;			// nGRZebesAcidStatusRise
 const u32 kGObjKind = 0x0F;				// u8 GObj.obj_kind, 3 = CObj
 const u32 kGObjObj = 0x74;				// void * GObj.obj
 const u32 kCObjEye = 0x3C;				// Vec3f CObj.vec.eye
 const u32 kCObjAt = 0x48;				// Vec3f CObj.vec.at
 const u32 kCObjUp = 0x54;				// Vec3f CObj.vec.up
-// the camera update routines the plugin models (gmcamera.c)
-const u32 kFuncDefault = 0x8010C734;	// gmCameraDefaultFuncCamera
-const u32 kFuncInishie = 0x8010CB48;	// gmCameraInishieFuncCamera
-const u32 kFuncZebes = 0x8010C8C4;		// gmCameraZebesFuncCamera
 
 // Which camera update runs this frame. The camera GObj's process is
 // gmCameraRunFuncCamera, which calls gGMCameraStruct.func_camera; the model is
@@ -97,14 +144,15 @@ const u32 kFuncZebes = 0x8010C8C4;		// gmCameraZebesFuncCamera
 // frames is a cut (gateAndReadCamera); the status itself is not read.
 enum CamModel { kModelOff, kModelDefault, kModelInishie, kModelZebes };
 
-CamModel modelOf(u32 _func)
+CamModel modelOf(const Addrs & _a, u32 _func)
 {
-	switch (_func) {
-	case kFuncDefault: return kModelDefault;
-	case kFuncInishie: return kModelInishie;
-	case kFuncZebes: return kModelZebes;
-	default: return kModelOff;
-	}
+	if (_func == _a.funcDefault)
+		return kModelDefault;
+	if (_func == _a.funcInishie)
+		return kModelInishie;
+	if (_func == _a.funcZebes)
+		return kModelZebes;
+	return kModelOff;
 }
 
 // The offset is dropped once both its eye and focal-point parts are below this
@@ -155,6 +203,7 @@ Cam s_prev;
 u32 s_lastCamFunc = 0;					// func_camera of the last shown display list, 0 if a gate before it failed
 
 int s_sinTable = -1;					// -1 not checked yet, 1 the game's table in RDRAM, 0 fallback
+const Addrs * s_addrs = &kAddrsUS;		// the table of the ROM, set by the gates
 
 // --- RDRAM reads (never writes) ----------------------------------------------
 bool inRdram(u32 _address, u32 _size)
@@ -212,31 +261,37 @@ void readCameraMatrix(double _m[4][4])
 {
 	for (u32 i = 0; i < 4; ++i)
 		for (u32 j = 0; j < 4; ++j)
-			_m[i][j] = readF32(kCameraMatrix + (i * 4 + j) * 4);
+			_m[i][j] = readF32(s_addrs->cameraMatrix + (i * 4 + j) * 4);
 }
 
 // Scene, battle and camera gates, then the camera object. _camFunc: the
 // camera update routine read, 0 if a gate before it failed.
 bool gateAndReadCamera(Cam & _cam, bool _shown, u32 & _camFunc)
 {
-	if ((config.generalEmulation.hacks & hack_SmashTransitions) == 0)
+	const Addrs * addrs = romAddrs();
+	if (addrs == nullptr)
 		return false;
+	if (addrs != s_addrs) {
+		s_addrs = addrs;
+		s_sinTable = -1;
+	}
+	const Addrs & a = *addrs;
 	if (config.frameBufferEmulation.enable != 0)
 		return false;
-	if (readU8(kSceneCurrent) != kSceneVSBattle)
+	if (readU8(a.sceneCurrent) != kSceneVSBattle)
 		return false;
-	const u32 battle = readU32(kBattleState);
+	const u32 battle = readU32(a.battleState);
 	if (!isKseg0Ptr(battle, 0x20) || readU8(battle + kGameStatus) != kGameStatusGo)
 		return false;
-	_camFunc = readU32(kCameraFunc);
-	const CamModel model = modelOf(_camFunc);
+	_camFunc = readU32(a.cameraFunc);
+	const CamModel model = modelOf(a, _camFunc);
 	if (model == kModelOff)
 		return false;
 	// a change of camera routine (e.g. into or out of a stage's special
 	// camera) is a cut: start over
 	if (_shown && s_lastCamFunc != _camFunc)
 		return false;
-	const u32 gobj = readU32(kCameraGObj);
+	const u32 gobj = readU32(a.cameraGObj);
 	if (!isKseg0Ptr(gobj, 0x78) || readU8(gobj + kGObjKind) != 3)
 		return false;
 	const u32 cobj = readU32(gobj + kGObjObj);
@@ -244,10 +299,10 @@ bool gateAndReadCamera(Cam & _cam, bool _shown, u32 & _camFunc)
 		return false;
 	if (!readVec(cobj + kCObjEye, _cam.eye) || !readVec(cobj + kCObjAt, _cam.at) || !readVec(cobj + kCObjUp, _cam.up))
 		return false;
-	_cam.dist = readF32(kCameraTargetDist);
+	_cam.dist = readF32(a.cameraTargetDist);
 	if (!std::isfinite(_cam.dist))
 		return false;
-	if (!readVec(kCameraVelAt, _cam.vel))
+	if (!readVec(a.cameraVelAt, _cam.vel))
 		_cam.vel = { 0, 0, 0 };
 	_cam.model = model;
 	return true;
@@ -273,7 +328,7 @@ float sinTableEntry(u32 _i)
 		s_sinTable = 1;
 		static const u32 probe[] = { 0, 1, 100, 256, 512, 768, 1000, 1023 };
 		for (u32 i : probe) {
-			const float t = readF32(kSinTable + i * 4);
+			const float t = readF32(s_addrs->sinTable + i * 4);
 			if (!std::isfinite(t) || std::fabs(t - std::sin(i * (6.283185307179586 / 4096.0))) > 1e-4) {
 				s_sinTable = 0;
 				break;
@@ -281,7 +336,7 @@ float sinTableEntry(u32 _i)
 		}
 	}
 	if (s_sinTable == 1)
-		return readF32(kSinTable + _i * 4);
+		return readF32(s_addrs->sinTable + _i * 4);
 	return static_cast<float>(std::sin(_i * (6.283185307179586 / 4096.0)));
 }
 
@@ -321,9 +376,10 @@ struct FocusCtx {
 
 void readFocusCtx(CamModel _model, FocusCtx & _c)
 {
-	_c.pauseEyeY = readF32Finite(kPauseEyeY);
-	_c.pauseEyeX = readF32Finite(kPauseEyeX);
-	const u32 ground = readU32(kGroundData);
+	const Addrs & a = *s_addrs;
+	_c.pauseEyeY = readF32Finite(a.pauseEyeY);
+	_c.pauseEyeX = readF32Finite(a.pauseEyeX);
+	const u32 ground = readU32(a.groundData);
 	_c.lightZ = isKseg0Ptr(ground, kGroundLightAngleZ + 4) ? readF32Finite(ground + kGroundLightAngleZ) : 0.0f;
 	_c.zebes = _model == kModelZebes;
 	_c.acidFloor = 0.0f;
@@ -331,8 +387,8 @@ void readFocusCtx(CamModel _model, FocusCtx & _c)
 		// grZebesAcidGetLevelInfo (src/gr/grcommon/grzebes.c:245); the ground
 		// process (priority 4) runs before the camera (3), so these are the
 		// values this frame's camera update used
-		const float curr = readF32Finite(kZebesAcidCurr);
-		const float step = readU8(kZebesAcidStatus) == kZebesAcidRise ? readF32Finite(kZebesAcidStep) : 0.0f;
+		const float curr = readF32Finite(a.zebesAcidCurr);
+		const float step = readU8(a.zebesAcidStatus) == kZebesAcidRise ? readF32Finite(a.zebesAcidStep) : 0.0f;
 		_c.acidFloor = curr + (step + 3000.0F);	// gmCameraUpdateAcidZoom
 	}
 }
