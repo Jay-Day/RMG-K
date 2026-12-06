@@ -886,6 +886,60 @@
                 </layout>
                </item>
                <item>
+                <widget class="QWidget" name="netplayEnhancements">
+                 <layout class="QVBoxLayout" name="netplayEnhancementsLayout">
+                  <property name="spacing">
+                   <number>10</number>
+                  </property>
+                  <property name="leftMargin">
+                   <number>0</number>
+                  </property>
+                  <property name="topMargin">
+                   <number>0</number>
+                  </property>
+                  <property name="rightMargin">
+                   <number>0</number>
+                  </property>
+                  <property name="bottomMargin">
+                   <number>0</number>
+                  </property>
+                  <item>
+                   <widget class="QLabel" name="netplayEnhancementsHeadingLabel">
+                    <property name="text">
+                     <string>Enhancements</string>
+                    </property>
+                    <property name="wordWrap">
+                     <bool>true</bool>
+                    </property>
+                    <property name="settingsHeadingOffset" stdset="0">
+                     <number>0</number>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QCheckBox" name="netplayCameraSmoothingCheckBox">
+                    <property name="toolTip">
+                     <string>Eases the Smash 64 camera after rollbacks instead of jumping. Only changes what your screen shows. Off when frame buffer emulation is on.</string>
+                    </property>
+                    <property name="text">
+                     <string>Smash 64 camera smoothing</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QCheckBox" name="netplayUseInputSuggestionsCheckBox">
+                    <property name="toolTip">
+                     <string>Uses the button presses opponents share a few frames early to make rollbacks smaller. Your own presses are always shared. Only changes predictions, never the game result.</string>
+                    </property>
+                    <property name="text">
+                     <string>Use received input suggestions</string>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item>
                 <spacer name="verticalSpacer_19">
                  <property name="orientation">
                   <enum>Qt::Vertical</enum>

@@ -222,6 +222,16 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::Netplay_SelectedServer:
         setting = {SETTING_SECTION_NETPLAY, "SelectedServer", std::string("")};
         break;
+    case SettingsID::Netplay_SmashCameraSmoothing:
+        // This PC's drawing only: never sent to other players, never part of
+        // a match, its replay or its states (CoreApplyCameraSmoothSetting).
+        setting = {SETTING_SECTION_NETPLAY, "SmashCameraSmoothing", true};
+        break;
+    case SettingsID::Netplay_UseInputSuggestions:
+        // Received button hints (LobbyButtonHints) feed this PC's predictions;
+        // its own hints are always sent. Read when a match starts.
+        setting = {SETTING_SECTION_NETPLAY, "UseInputSuggestions", true};
+        break;
 
     case SettingsID::Kaillera_ActiveMode:
         setting = {SETTING_SECTION_KAILLERA, "ActiveMode", 0}; // 0=P2P, 1=Server, 2=Playback
