@@ -142,19 +142,29 @@ private:
     int m_logCount = 0;
 };
 
-// The players this PC ignores, with a way to stop.
+// Someone this PC ignores, and for what.
+struct IgnoredPlayer
+{
+    QString name;
+    bool challenges = false;
+    bool messages = false;
+};
+
+// The players this PC ignores: their challenges, their messages, or both,
+// each changed here, with a way to stop.
 class IgnoredPlayersDialog : public QDialog
 {
     Q_OBJECT
 
 public:
-    explicit IgnoredPlayersDialog(const QStringList& names, QWidget* parent = nullptr);
+    explicit IgnoredPlayersDialog(const QList<IgnoredPlayer>& players, QWidget* parent = nullptr);
 
 signals:
-    void unignoreRequested(const QString& name);
+    // Both off: not ignored any more.
+    void ignoreChanged(const QString& name, bool challenges, bool messages);
 
 private:
-    void addRow(const QString& name);
+    void addRow(const IgnoredPlayer& player);
 
     QVBoxLayout* m_rows = nullptr;
     QLabel* m_empty = nullptr;

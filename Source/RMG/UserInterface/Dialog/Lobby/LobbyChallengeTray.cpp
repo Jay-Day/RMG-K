@@ -31,6 +31,8 @@ namespace
 {
     constexpr int kTrayWidth = 372;
     constexpr int kCardGap = 8;
+    // Cards in the stack overlap by a pixel, so one line parts two of them.
+    constexpr int kStackOverlap = 1;
     constexpr int kBandHeight = 24;
     constexpr int kCountdownHeight = 3;
     constexpr int kRowHeight = 46;
@@ -45,10 +47,41 @@ namespace
     constexpr int kMaxEntries = 50;
     constexpr qreal kCardRadius = 10.0;
 
+    // Which ends of the stack a card is at (ChallengeTray::relayout): only
+    // those corners are rounded. Unset, a card is rounded all round.
+    const char* const kStackTopProperty = "trayStackTop";
+    const char* const kStackBottomProperty = "trayStackBottom";
+
+    void setStackEnds(QWidget* card, bool top, bool bottom)
+    {
+        if (card->property(kStackTopProperty) == QVariant(top) && card->property(kStackBottomProperty) == QVariant(bottom))
+            return;
+        card->setProperty(kStackTopProperty, top);
+        card->setProperty(kStackBottomProperty, bottom);
+        card->update();
+    }
+
     QPainterPath cardShape(const QWidget* widget)
     {
+        const QVariant topEnd = widget->property(kStackTopProperty);
+        const QVariant bottomEnd = widget->property(kStackBottomProperty);
+        const qreal top = !topEnd.isValid() || topEnd.toBool() ? kCardRadius : 0.0;
+        const qreal bottom = !bottomEnd.isValid() || bottomEnd.toBool() ? kCardRadius : 0.0;
+        const QRectF r = QRectF(widget->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         QPainterPath shape;
-        shape.addRoundedRect(QRectF(widget->rect()).adjusted(0.5, 0.5, -0.5, -0.5), kCardRadius, kCardRadius);
+        shape.moveTo(r.left(), r.top() + top);
+        if (top > 0)
+            shape.arcTo(QRectF(r.left(), r.top(), 2 * top, 2 * top), 180, -90);
+        shape.lineTo(r.right() - top, r.top());
+        if (top > 0)
+            shape.arcTo(QRectF(r.right() - 2 * top, r.top(), 2 * top, 2 * top), 90, -90);
+        shape.lineTo(r.right(), r.bottom() - bottom);
+        if (bottom > 0)
+            shape.arcTo(QRectF(r.right() - 2 * bottom, r.bottom() - 2 * bottom, 2 * bottom, 2 * bottom), 0, -90);
+        shape.lineTo(r.left() + bottom, r.bottom());
+        if (bottom > 0)
+            shape.arcTo(QRectF(r.left(), r.bottom() - 2 * bottom, 2 * bottom, 2 * bottom), 270, -90);
+        shape.closeSubpath();
         return shape;
     }
 
@@ -111,11 +144,13 @@ namespace
         return label;
     }
 
+    // Its tooltip, where it has one, is its text: shown only once it's cut short.
     ElidedLabel* elided(Role role, const QFont& font, QWidget* parent)
     {
         auto* label = new ElidedLabel(role, parent);
         label->setFont(font);
         label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        tipOnlyWhenElided(label);
         return label;
     }
 
@@ -162,6 +197,7 @@ namespace
             nameRow->setSpacing(6);
             m_waiting = new ElidedLabel(Role::Ink, this);
             m_waiting->setFont(LobbyTheme::uiFont(13, QFont::Bold));
+            tipOnlyWhenElided(m_waiting);
             nameRow->addWidget(m_waiting);
             m_flag = new CountryFlag(this);
             nameRow->addWidget(m_flag);
@@ -448,6 +484,7 @@ namespace
             m_reason->setFont(LobbyTheme::uiFont(10));
             m_reason->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
             m_reason->setMaximumWidth(kReasonMaxWidth);
+            tipOnlyWhenElided(m_reason);
             lay->addWidget(m_reason);
         }
 
@@ -753,6 +790,7 @@ ChallengeCard::ChallengeCard(QWidget* parent)
     nameRow->setSpacing(6);
     m_fromName = new ElidedLabel(Role::Ink, this);
     m_fromName->setFont(LobbyTheme::uiFont(13, QFont::Bold));
+    tipOnlyWhenElided(m_fromName);
     nameRow->addWidget(m_fromName);
     m_fromFlag = new CountryFlag(this);
     nameRow->addWidget(m_fromFlag);
@@ -821,6 +859,12 @@ ChallengeCard::ChallengeCard(QWidget* parent)
 
     auto* buttons = new QHBoxLayout;
     buttons->setSpacing(8);
+    // Quiet, and at the other end from Decline, so it isn't hit instead of it.
+    m_ignore = new LobbyButton(tr("Ignore"), LobbyButton::Kind::Ghost, this);
+    m_ignore->setObjectName("ChallengeIgnore");
+    m_ignore->setButtonSize(LobbyButton::Size::Small);
+    m_ignore->setIconName(QStringLiteral("forbid-line"));
+    buttons->addWidget(m_ignore);
     buttons->addStretch(1);
     m_decline = new LobbyButton(tr("Decline"), LobbyButton::Kind::Secondary, this);
     m_decline->setObjectName("ChallengeDecline");
@@ -837,6 +881,7 @@ ChallengeCard::ChallengeCard(QWidget* parent)
 
     connect(m_accept, &QPushButton::clicked, this, &ChallengeCard::acceptClicked);
     connect(m_decline, &QPushButton::clicked, this, &ChallengeCard::declineClicked);
+    connect(m_ignore, &QPushButton::clicked, this, &ChallengeCard::ignoreClicked);
 
     m_timer = new QTimer(this);
     m_timer->setInterval(100);
@@ -856,8 +901,16 @@ void ChallengeCard::setView(const ChallengeCardView& view)
     {
         m_accept->setDown(false);
         m_decline->setDown(false);
+        m_ignore->setDown(false);
     }
     m_view = view;
+    const QString ignoreTip = (view.invite ? tr("Decline, and ignore challenges and invites from %1 from now on.\n"
+                                                "Undo it in Ignored players… in your account menu.")
+                                           : tr("Decline, and ignore challenges from %1 from now on.\n"
+                                                "Undo it in Ignored players… in your account menu."))
+                                  .arg(view.fromName);
+    m_ignore->setToolTip(ignoreTip);
+    m_ignore->setAccessibleName(tr("Ignore %1's challenges").arg(view.fromName));
     setAccessibleName((view.invite ? tr("Room invite from %1") : tr("Challenge from %1")).arg(view.fromName));
     m_bandIcon->setIconName(view.invite ? QStringLiteral("mail-send-line") : QStringLiteral("sword-fill"));
     m_bandTitle->setText((view.invite ? tr("Room invite") : tr("New challenger")).toUpper());
@@ -1055,6 +1108,7 @@ void ChallengeTray::setIncoming(const QList<ChallengeCardView>& views)
             card = new ChallengeCard(m_cardsBody);
             connect(card, &ChallengeCard::acceptClicked, this, [this, card]() { emit acceptClicked(card->challengeId()); });
             connect(card, &ChallengeCard::declineClicked, this, [this, card]() { emit declineClicked(card->challengeId()); });
+            connect(card, &ChallengeCard::ignoreClicked, this, [this, card]() { emit ignoreClicked(card->challengeId()); });
         }
         card->setView(view);
         cards << card;
@@ -1120,6 +1174,11 @@ void ChallengeTray::setLogRows(const QList<ChallengeLogRowView>& rows)
         m_rowsLayout->insertWidget(int(m_rows.size()), row);
         connect(row->actionButton(), &QPushButton::clicked, this, [this, row]() { emit actionClicked(row->key()); });
         connect(row->messageButton(), &QToolButton::clicked, this, [this, row]() { emit messageClicked(row->key()); });
+        // Anywhere on the row, its buttons too: the menu every player's name has.
+        row->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(row, &QWidget::customContextMenuRequested, this, [this, row](const QPoint& pos) {
+            emit playerMenuRequested(row->key(), row->mapToGlobal(pos));
+        });
         m_rows << row;
     }
     while (m_rows.size() > rows.size())
@@ -1184,13 +1243,15 @@ QString ChallengeTray::relativeTime(qint64 timeMs)
 
 void ChallengeTray::paintEvent(QPaintEvent*)
 {
-    // The window's own colour under the cards, so the gaps between them show
-    // no slivers of the lobby.
+    // The cards cover the tray edge to edge, but for the strip beside them
+    // that a scroll bar takes when they don't fit: the window's color there.
+    if (m_gutter.isEmpty())
+        return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(LobbyTheme::tokens().bg);
-    painter.drawRoundedRect(QRectF(rect()), kCardRadius, kCardRadius);
+    painter.drawRoundedRect(QRectF(m_gutter), 4, 4);
 }
 
 bool ChallengeTray::eventFilter(QObject* watched, QEvent* event)
@@ -1233,8 +1294,8 @@ void ChallengeTray::relayout()
     const auto stackHeight = [&](int cardWidth) {
         int total = 0;
         for (QWidget* card : std::as_const(cards))
-            total += heightAt(card, cardWidth) + kCardGap;
-        return cards.isEmpty() ? 0 : total - kCardGap;
+            total += heightAt(card, cardWidth) - kStackOverlap;
+        return cards.isEmpty() ? 0 : total + kStackOverlap;
     };
 
     int logWanted = 0;
@@ -1252,13 +1313,19 @@ void ChallengeTray::relayout()
     if (scrolls)
         cardsHeight = stackHeight(cardWidth);
 
+    // One stack: the cards and the log under them meet with a line between,
+    // rounded only at the top and the bottom. Cards that scroll are narrower
+    // than the log, so the log keeps its distance from them then.
+    const bool logJoins = m_logOpen && !scrolls;
     int y = 0;
-    for (QWidget* card : std::as_const(cards))
+    for (int i = 0; i < cards.size(); ++i)
     {
+        QWidget* card = cards.at(i);
         const int height = heightAt(card, cardWidth);
         card->setGeometry(0, y, cardWidth, height);
+        setStackEnds(card, i == 0, i == cards.size() - 1 && !logJoins);
         card->show();
-        y += height + kCardGap;
+        y += height - kStackOverlap;
     }
     for (QWidget* card : { m_summaryCard, m_outgoingCard, m_outcomeCard })
     {
@@ -1270,14 +1337,17 @@ void ChallengeTray::relayout()
     m_cardsArea->setVerticalScrollBarPolicy(scrolls ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
     m_cardsArea->setGeometry(0, 0, width, cardsShown);
     m_cardsArea->setVisible(cardsShown > 0);
+    m_gutter = scrolls ? QRect(cardWidth, 0, width - cardWidth, cardsShown) : QRect();
 
     int height = cardsShown;
     if (m_logOpen)
     {
-        const int top = cardsShown > 0 ? cardsShown + kCardGap : 0;
+        const int top = cardsShown <= 0 ? 0 : logJoins ? cardsShown - kStackOverlap : cardsShown + kCardGap;
         const int logHeight = std::max(0, std::min(logWanted, m_maxHeight - top));
         m_logPanel->setGeometry(0, top, width, logHeight);
+        setStackEnds(m_logPanel, cardsShown <= 0 || !logJoins, true);
         m_logPanel->setVisible(logHeight > 0);
+        m_logPanel->raise();
         height = top + logHeight;
     }
     else
@@ -1285,6 +1355,7 @@ void ChallengeTray::relayout()
         m_logPanel->hide();
     }
     setGeometry(m_topRight.x() - width, m_topRight.y(), width, height);
+    update();
     refreshVisibility();
 }
 

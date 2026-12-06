@@ -46,7 +46,7 @@ enum class Message : quint8
     Raise    = 39, // bring the window to the front
     SetMuted = 40, // bool
     Close    = 41, // close now (the main window quits, or a match of its own starts)
-    ColorScheme = 42, // qint32 LobbyTheme::ColorScheme: the user picked another one
+    ColorScheme = 42, // qint32 LobbyTheme::accentCode(): the user picked another accent
     Appearance  = 43, // qint32 AppTheme::Appearance: System, Dark or Light changed
 };
 

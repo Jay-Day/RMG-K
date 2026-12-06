@@ -592,7 +592,7 @@
        <item>
         <widget class="QGroupBox" name="analogStickRangeGroupBox">
          <property name="title">
-          <string>Analog Stick Range: 83 (65%)</string>
+          <string>Stick Range: 65% (83)</string>
          </property>
          <layout class="QVBoxLayout" name="verticalLayout_15">
           <item>

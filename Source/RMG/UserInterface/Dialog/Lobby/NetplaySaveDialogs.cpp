@@ -579,6 +579,7 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     intro->setProperty("role", "muted");
     intro->setWordWrap(true);
     layout->addWidget(intro);
+    m_intro = intro;
 
     auto* nameBox = new QVBoxLayout;
     nameBox->setSpacing(6);
@@ -619,6 +620,7 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     auto* saveButton = new LobbyButton(tr("Save"), LobbyButton::Kind::Primary, this);
     saveButton->setObjectName("SaveNetplaySave");
     saveButton->setIconName(QStringLiteral("check-line"));
+    m_saveButton = saveButton;
     root->addLayout(makeFooter(cancelButton, saveButton));
 
     if (!currentFile.isEmpty())
@@ -647,6 +649,15 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
 void SaveNetplaySaveDialog::setCoverPath(const QString& coverPath)
 {
     m_tile->setGame(m_gameName, coverPath);
+}
+
+void SaveNetplaySaveDialog::setBeforeMatch(void)
+{
+    m_intro->setText(tr("The match's save goes into this file when the match starts, and the file is rewritten "
+                        "each time the game saves. Only your copy is written."));
+    m_keepCheck->setChecked(true);
+    m_keepCheck->setVisible(false);
+    m_saveButton->setText(tr("Keep Updated"));
 }
 
 QString SaveNetplaySaveDialog::filePath(void) const

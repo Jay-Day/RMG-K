@@ -29,6 +29,10 @@ namespace Dialog
 // A presence state's colour, for its dot.
 QColor presenceColor(const QString& state);
 
+// A tooltip that says what the label already shows comes up only while the
+// label is too narrow for it.
+void tipOnlyWhenElided(ElidedLabel* label);
+
 // The lobby's menus: a real QMenu, so keyboard use and screen readers work, drawn
 // by hand because a stylesheet can't colour single items or show a note beside one.
 class LobbyMenu : public QMenu
@@ -69,8 +73,11 @@ protected:
 // The chat tabs. An icon-only tab is only as wide as its icon and badge; left to
 // itself, QTabBar reserves room for text it doesn't have. A tab can have a face
 // instead of text: a widget it's sized by and that covers it. When the bar runs
-// out of room, tabs with a face shrink to their face's minimum first, and then the
-// bar scrolls.
+// out of room, tabs with a face shrink, all alike, toward their face's minimum
+// (the current one keeps room for its close button: a face says how much in the
+// chatTabFaceCurrentMinimum property); the other tabs keep their size. Past that,
+// the last tabs that still don't fit leave the row, never the current one, and a
+// "⋯" button at its end lists them. The bar never scrolls.
 class ChatTabBar : public QTabBar
 {
     Q_OBJECT
@@ -87,10 +94,13 @@ public:
     // from here, and deletes it with its tab.
     void setTabFace(int index, QWidget* face);
     QWidget* tabFace(int index) const;
-    // A face's tab has something unread. Its scroll button says so while it's out of view.
+    // A face's tab has something unread. The "⋯" button says so while it's out of the row.
     void setTabAttention(int index, bool attention);
     // Lays the tabs out again after a tab's face changed size.
     void refreshTab(int index);
+
+    // Never wider than a tab or two: the column's width decides how many fit.
+    QSize minimumSizeHint() const override;
 
 signals:
     // A right click on a tab. A middle click on one with a face asks to close
@@ -111,15 +121,18 @@ private:
     void positionBadges();
     // Puts a tab's face and badge where they go, which QTabBar doesn't know.
     void placeTabButtons(int index);
-    void paintScrollButton(QToolButton* button);
-    // Where tabs show, between the scroll buttons.
-    QRect tabArea() const;
-    // What the tabs scrolled out of view to that side have unread. A lobby mention
-    // alone is the quieter of the two, as its badge is.
+    // A tab's width with room to spare, and the least it gives way to.
+    int naturalWidth(int index) const;
+    int leastWidth(int index) const;
+    // Every tab's width as the bar lays them out now: 0 for one out of the row.
+    QList<int> fittedWidths() const;
+    void showOverflowMenu();
+    // What the tabs out of the row have unread. A lobby mention alone is the
+    // quieter of the two, as its badge is.
     enum class HiddenUnread { None, Mention, Message };
-    HiddenUnread unreadOutOfView(bool left) const;
+    HiddenUnread unreadOutOfRow() const;
 
-    QList<QToolButton*> m_scrollButtons;
+    QToolButton* m_overflow = nullptr;
 };
 
 // A player's initial on a tile in the color scheme's color.

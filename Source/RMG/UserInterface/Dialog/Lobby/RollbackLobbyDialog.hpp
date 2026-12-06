@@ -34,6 +34,7 @@
 
 #include <vector>
 
+class QBoxLayout;
 class QFrame;
 class QLabel;
 class QLayout;
@@ -43,6 +44,7 @@ class QTreeWidgetItem;
 class QTextEdit;
 class QLineEdit;
 class QVBoxLayout;
+class QBoxLayout;
 class QGridLayout;
 class QPushButton;
 class QSplitter;
@@ -75,12 +77,14 @@ class LiveGallery;
 class LobbyBand;
 class LobbyButton;
 class LobbyCard;
+class LobbyMenu;
 class MentionPopup;
 class ModerationDialog;
 class PanelLayout;
 class PortCard;
 class PrivateChats;
 class RoomsColumn;
+class RoomPopout;
 class RoomWindow;
 class SignalBars;
 class Spinner;
@@ -147,8 +151,8 @@ public:
     void showLagStats();
 
     // The account menu's Layout: the panels as cards with gaps around them, or
-    // docked edge to edge with 1 px dividers. Takes effect straight away and
-    // is kept for next time.
+    // docked edge to edge with rules between them (the default). Takes effect
+    // straight away and is kept for next time.
     Q_INVOKABLE void setDockedLayout(bool docked);
     bool dockedLayout() const { return m_docked; }
 
@@ -316,7 +320,6 @@ private:
     void     applyStylesheet();
     // After the lobby's colours change: restyles and repaints what holds them.
     void     refreshTheme();
-    void     setBrowseStacked(bool stacked);
 
     void     showUserMenu();
     void     updateUserChip();
@@ -346,6 +349,7 @@ private:
     void     showMatchConnectionLostNotice();
 
     void refreshPlayerRow(QTreeWidgetItem* item, const LobbyClient::LobbyUser& u);
+    void fillPlayerItem(QTreeWidgetItem* item, const LobbyClient::LobbyUser& u);
     void clearPlayerRows();
     QTreeWidgetItem* playerGroupForState(const QString& state) const;
     void placePlayerRow(QTreeWidgetItem* item, const LobbyClient::LobbyUser& u);
@@ -376,10 +380,17 @@ private:
     // Do not disturb and the per-sender limit apply to all of it.
     void alertFrom(quint64 userId);
 
-    // Ignoring is per name and per PC; the server isn't involved.
-    bool isIgnored(const QString& name) const;
-    void setIgnored(const QString& name, bool ignored);
+    // Ignoring is per name and per PC; the server isn't involved. A player's
+    // challenges and their messages (private ones and chat lines) are ignored
+    // apart.
+    bool ignoresChallenges(const QString& name) const;
+    bool ignoresMessages(const QString& name) const;
+    void setIgnored(const QString& name, bool challenges, bool messages);
+    // Ignore challenges / Ignore messages, as check items in a player's menu.
+    void addIgnoreItems(LobbyMenu& menu, const QString& name);
     void showIgnoredPlayers();
+    // The card's Ignore: declines, and ignores the sender's challenges.
+    void ignoreChallenger(quint64 challengeId);
 
     // Challenges. From a room, startChallenge sends an invite to it; otherwise
     // it opens the challenge dialog with preferredMd5's game picked, if this PC
@@ -494,6 +505,9 @@ private:
     void    switchToRoomsView();
     void    switchToInRoomView();
     bool    roomWindowOpen() const;
+    // The room in a window of its own (RoomPopout), or back over the stage.
+    // Remembered for the next room and the next session.
+    void    setRoomPoppedOut(bool out);
     // Lays out the room window, its scrim and the overlays over the stage.
     void    layoutStage();
     void    refreshRoomTitleTip();
@@ -589,6 +603,9 @@ private:
     // Opens and closes the spectators' chat for this client as a player.
     void refreshPlayerSpectatorChat();
     void refreshSpectatorTab();
+    // The strip over the Spectators tab: how many watch the stream it shows,
+    // Show chat, and Over the game for a player's own match.
+    void refreshSpectatorStrip();
     void showSpectatorCommentOverGame(const LobbyClient::ChatMessage& msg);
 
     // Seat API — 4 fixed slots rendered as port cards. Only cards 1..maxPlayers
@@ -760,7 +777,12 @@ private:
     QLabel*  m_brandLabel  = nullptr;
     LedDot*  m_statusLed   = nullptr;
     QLabel*  m_statusText  = nullptr;
-    QLabel*  m_serverMeta  = nullptr;
+    QWidget* m_marqueeTop  = nullptr;     // the top bar's first row
+    QBoxLayout* m_marqueeLayout = nullptr;
+    int      m_launcherIndex = 0;         // where the launcher goes in that row
+    QWidget* m_launcherRow = nullptr;     // the launcher's own row, in a narrow window
+    bool     m_launcherFitQueued = false;
+    void     fitLauncher();
     QPushButton* m_userChip = nullptr;
     UserAvatar*  m_userAvatar = nullptr;
     QLabel*      m_userName = nullptr;
@@ -790,6 +812,7 @@ private:
     void openRosterEditor();
     void closeRosterEditor();
     void submitRosterEditor();
+    void placeRosterPopover(bool opening = false);
     void onLocalPlayerFailed(const QString& name, const QString& reason);
     void onQuickMatchRefused(const QString& reason);
     void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
@@ -820,6 +843,24 @@ private:
     IconLabel*   m_spectatorEye   = nullptr;
     QLabel*      m_spectatorCount = nullptr;
     ToggleSwitch* m_spectatorOverlayToggle = nullptr;
+    // Show chat, on that strip for players and viewers: off, spectators'
+    // lines are kept but not shown, here or over the game; the count stays.
+    ToggleSwitch* m_spectatorChatToggle = nullptr;
+    QLabel*      m_spectatorChatHiddenNote = nullptr; // in the chat's place while it's hidden
+    bool         m_spectatorChatHidden = false;
+    QBoxLayout*  m_spectatorToggles = nullptr; // the strip's switches: side by side, or stacked where it's narrow
+    // Who's watching, under the strip, where the server names them
+    // (viewerListSupported). The strip's count opens and closes it over the
+    // chat; with the chat hidden it takes the chat's place.
+    QPushButton* m_spectatorListToggle = nullptr; // the eye, the count, a chevron
+    IconLabel*   m_spectatorListChevron = nullptr;
+    QWidget*     m_spectatorListBox = nullptr;
+    QTreeWidget* m_spectatorList = nullptr;       // rows as the players list draws them
+    QLabel*      m_spectatorListEmpty = nullptr;  // nobody watching yet
+    QLabel*      m_spectatorListMore = nullptr;   // counted, but not in the lobby's list
+    QFrame*      m_spectatorListRule = nullptr;   // between the list and the chat
+    bool         m_spectatorListOpen = true;      // kept between sessions
+    void refreshSpectatorList(const QList<quint64>& viewerIds, int viewerCount);
     ChatTabBar*  m_chatTabs      = nullptr; // Lobby | Room | Spectators | a tab per private conversation
     QStackedWidget* m_chatStack  = nullptr; // one view per tab
     QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
@@ -856,7 +897,8 @@ private:
     // while even if their PC has private messages off.
     QHash<quint64, qint64> m_pmReceivedMs;
 
-    QStringList  m_ignored;
+    QStringList  m_ignoredChallenges;
+    QStringList  m_ignoredMessages;
     bool         m_doNotDisturb = false;
     bool         m_noSounds = false;      // alerts flash, badge and show, but stay quiet
     QHash<quint64, qint64> m_lastAlertMs; // per sender
@@ -897,11 +939,11 @@ private:
     StageScrim*  m_scrim      = nullptr;
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomMinimized = false;
+    RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
 
     // ── Cards or Docked (setDockedLayout): what changes between them ──
     bool         m_docked = false;
-    QFrame*      m_dockRule = nullptr;        // under the top bar, docked
-    QLayout*     m_browseLayout = nullptr;    // the play bar over Live and Open rooms
+    QWidget*     m_dockRule = nullptr;        // under the top bar, docked
     LobbyCard*   m_playersCard = nullptr;
     QLayout*     m_roomPageLayout = nullptr;  // the room window's body
     QLayout*     m_seatsLayout = nullptr;
@@ -911,9 +953,12 @@ private:
     QString      m_renameUsername;          // reconnect under this once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
-    // ── Play bar: one fixed height whatever it's showing ──
-    LobbyCard*      m_playBar      = nullptr;
+    // ── The launcher, in the top bar: one size whatever it's showing ──
+    QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
+    QWidget*        m_ticketPage   = nullptr;
+    bool            m_ticketValueWanted[2] = {};
+    void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
     ElidedLabel*    m_pickerName   = nullptr;
     IconBadge*      m_ticketBadge  = nullptr;

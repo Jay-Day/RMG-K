@@ -28,7 +28,9 @@
 #include <QGroupBox>
 #include <QFileDialog>
 #include <QColorDialog>
+#include <QFontDatabase>
 #include <QFontMetrics>
+#include <QMessageBox>
 #include <QDirIterator>
 #include <QLabel>
 #include <QDir>
@@ -38,9 +40,14 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QStyledItemDelegate>
 #include <QTreeWidgetItemIterator>
 #include <QTabBar>
 #include <QWheelEvent>
+#include <QComboBox>
+#include <QConicalGradient>
+#include <QLocale>
+#include <QThread>
 
 #include <RMG-Core/CachedRomHeaderAndSettings.hpp>
 #include <RMG-Core/Directories.hpp>
@@ -50,7 +57,10 @@
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
 
+#include <cmath>
+#include <cstdlib>
 #include <iterator>
+#include <memory>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -108,6 +118,27 @@ private:
     QWidget* const m_field;
     bool m_clicked = false;
 };
+
+// The sidebar's selected page: the style sheet gives it the page's surface,
+// square on the left; the 2px accent bar along that edge is a plain
+// rectangle painted here, so it's straight with square ends on every
+// platform (a style sheet border meeting the row's rounded corners curved
+// into a bracket, drawn differently by each).
+class NavigationDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::paint(painter, option, index);
+        if ((option.state & QStyle::State_Selected) && index.parent().isValid())
+        {
+            painter->fillRect(QRect(option.rect.left(), option.rect.top(), 2, option.rect.height()),
+                              LobbyTheme::tokens().accent);
+        }
+    }
+};
 }
 
 static QString getDisplayDirectoryPath(const QString& directoryPath)
@@ -143,21 +174,84 @@ static QFont settingsHeaderFont(int size)
     return LobbyTheme::pixelFont(size);
 }
 
-// A color scheme's swatch, as the lobby's menu shows it: its primary button
-// color in the current light or dark.
-static QIcon colorSchemeSwatch(LobbyTheme::ColorScheme scheme, qreal devicePixelRatio)
+// A round swatch in the accent list: the color a choice gives (its primary
+// button's) in the current light or dark, or for Custom a ring of hues.
+static QIcon accentDot(const QColor& fill, qreal devicePixelRatio, bool hues = false)
 {
     const LobbyTheme::Tokens& t = LobbyTheme::tokens();
-    QPixmap pixmap(QSize(16, 16) * devicePixelRatio);
+    QPixmap pixmap(QSize(14, 14) * devicePixelRatio);
     pixmap.setDevicePixelRatio(devicePixelRatio);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(t.line2, 1.0));
-    painter.setBrush(LobbyTheme::tokensFor(t.dark, scheme).primaryFill);
-    painter.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 4, 4);
+    const QRectF dot(1.5, 1.5, 11, 11);
+    if (hues)
+    {
+        QConicalGradient wheel(dot.center(), 90);
+        for (int i = 0; i <= 6; ++i)
+        {
+            wheel.setColorAt(i / 6.0, QColor::fromHsvF(std::fmod(i / 6.0, 1.0), 0.7, 0.9));
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(wheel);
+    }
+    else
+    {
+        painter.setPen(QPen(t.line2, 1.0));
+        painter.setBrush(fill);
+    }
+    painter.drawEllipse(dot);
     painter.end();
     return QIcon(pixmap);
+}
+
+// What an hour of play adds to the replay folder. Measured on recordings of
+// lobby matches: each frame is a record of 3 bytes plus 4 per player, at 60
+// frames a second (2 players: 38.7 KiB a minute, 4: 66.8), and each match
+// adds about 4.3 KB of header and game settings (counted at 12 matches an
+// hour). Nothing else grows with play; a starting save adds 32 KB to a match.
+constexpr qint64 kTwoPlayerReplayBytesPerHour = 60 * 3600 * (3 + 4 * 2) + 12 * 4300;
+constexpr qint64 kFourPlayerReplayBytesPerHour = 60 * 3600 * (3 + 4 * 4) + 12 * 4300;
+
+// The recordings in a replay folder, as the auto-recording limit counts them
+// (RMG-Core: the .krec files directly in it).
+static qint64 replayFolderBytes(const QString& folder)
+{
+    qint64 total = 0;
+    for (const QFileInfo& file : QDir(folder).entryInfoList({ QStringLiteral("*.krec") }, QDir::Files))
+    {
+        total += file.size();
+    }
+    return total;
+}
+
+static QString dataSize(qint64 bytes)
+{
+    // the spin box's MB are MiB (1024 * 1024), as the traditional format's are
+    const int precision = bytes < 10 * 1024 * 1024 || bytes >= qint64(1024) * 1024 * 1024 ? 1 : 0;
+    return QLocale().formattedDataSize(bytes, precision, QLocale::DataSizeTraditionalFormat);
+}
+
+// The overlay font's row: the file in the "fontPath" property, its family in
+// the field (empty shows "Default"; the file is in its tooltip), Use Default
+// while one is set.
+static void showOsdFont(QLineEdit* field, QPushButton* useDefault, const QString& path)
+{
+    QString text;
+    if (!path.isEmpty())
+    {
+        const int id = QFontDatabase::addApplicationFont(path);
+        text = id >= 0 ? QFontDatabase::applicationFontFamilies(id).value(0) : QString();
+        if (id >= 0)
+            QFontDatabase::removeApplicationFont(id);
+        if (text.isEmpty())
+            text = QFileInfo(path).fileName();
+    }
+    field->setProperty("fontPath", path);
+    field->setText(text);
+    field->setCursorPosition(0);
+    field->setToolTip(QDir::toNativeSeparators(path));
+    useDefault->setEnabled(!path.isEmpty());
 }
 
 //
@@ -200,13 +294,73 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->languageComboBox->setItemData(1, "en");
     this->languageComboBox->setItemData(2, "ja_JP");
 
-    // what Cancel goes back to: the appearance and color previewed as they're picked
+    // what Cancel goes back to: the appearance and accent previewed as they're picked
     this->savedAppearance = static_cast<int>(AppTheme::appearance());
-    this->savedColorScheme = static_cast<int>(LobbyTheme::colorScheme());
+    this->savedAccent = LobbyTheme::accentCode();
     this->setupAppearanceControls();
+
+    // Under the replay folder's limit: how full the folder is, and how much
+    // play the limit holds. Filled in once the folder is measured.
+    this->replayFolderUsage = new QLabel(this->replaySettings);
+    this->replayFolderUsage->setObjectName("ReplayFolderUsage");
+    this->replayFolderUsage->setProperty("role", "muted");
+    this->replayFolderUsage->setWordWrap(true);
+    // lined up with the check box's text (16px box, 8px gap)
+    this->replayFolderUsage->setContentsMargins(24, 0, 0, 0);
+    this->replaySettingsLayout->addWidget(this->replayFolderUsage);
+    connect(this->kailleraRecordingCapMBSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { this->updateReplayFolderUsage(); });
 
     connect(this->osdEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
     connect(this->osdChatEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
+    // The overlay's font: a file of the player's choosing, or the bundled one.
+    // It's loaded when the overlay starts, so it shows from the next game.
+    const QString osdFontTip = tr("The overlay uses this font from the next game you start.\n"
+                                  "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
+    for (QWidget* widget : std::initializer_list<QWidget*>{this->osdFontLabel, this->osdFontChooseButton})
+        widget->setToolTip(osdFontTip);
+    this->osdFontChooseButton->setAutoDefault(false);
+    this->osdFontDefaultButton->setAutoDefault(false);
+    // A button beside a field (the overlay font's, a folder's, a PIF ROM's)
+    // takes the field's height, so their tops and bottoms line up: the app's
+    // buttons are a few pixels shorter than this page's fields.
+    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->changeScreenShotDirButton,
+                                this->changeSaveStateDirButton, this->changeSaveSramDirButton,
+                                this->changeKailleraRecordsDirectoryButton, this->changeNTSCPifRomButton,
+                                this->changePALPifRomButton})
+    {
+        QSizePolicy policy = button->sizePolicy();
+        policy.setVerticalPolicy(QSizePolicy::Preferred);
+        button->setSizePolicy(policy);
+    }
+    connect(this->osdFontChooseButton, &QPushButton::clicked, this, [this]()
+    {
+        QString start = this->osdFontLineEdit->property("fontPath").toString();
+        if (start.isEmpty())
+        {
+#ifdef _WIN32
+            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
+#else
+            start = QStringLiteral("/usr/share/fonts");
+#endif
+        }
+        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
+                                                          tr("Fonts (*.ttf *.otf *.ttc)"));
+        if (path.isEmpty())
+            return;
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id < 0)
+        {
+            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
+            return;
+        }
+        QFontDatabase::removeApplicationFont(id);
+        showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton, path);
+    });
+    connect(this->osdFontDefaultButton, &QPushButton::clicked, this, [this]()
+    {
+        showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton, QString());
+    });
 
     setupDirectoryChangeButtonIcon(this->changeScreenShotDirButton);
     setupDirectoryChangeButtonIcon(this->changeSaveStateDirButton);
@@ -387,6 +541,7 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     settingsNavigation->setExpandsOnDoubleClick(false);
     settingsNavigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     settingsNavigation->setAccessibleName(tr("Settings categories"));
+    settingsNavigation->setItemDelegate(new NavigationDelegate(settingsNavigation));
     // In a window too short for every page the list scrolls; a rule along
     // its bottom then shows where it's cut off, so the row cut in half there
     // doesn't look like it runs under the buttons.
@@ -719,10 +874,15 @@ void SettingsDialog::applySettingsStyle(void)
         QLabel[role="muted"] { color: @muted; }
         QTreeWidget#SettingsNavigation { background: transparent; border: none; outline: 0; color: @muted; }
         QTreeWidget#SettingsNavigation::item { padding: 0 8px; border: 2px solid transparent; border-radius: 7px; }
-        QTreeWidget#SettingsNavigation::item:hover { background: @tint; color: @ink; }
+        /* marked as a tab is (AppTheme): a faint tint on hover; selected, the
+           page's own surface, ink, and the 2px accent bar on its outer edge
+           (square there; the bar is NavigationDelegate's) */
+        QTreeWidget#SettingsNavigation::item:hover { background: @hoverTint; color: @ink; }
         QTreeWidget#SettingsNavigation::item:has-children { padding-left: 0; color: @ink; }
         QTreeWidget#SettingsNavigation::item:has-children:hover { background: transparent; }
-        QTreeWidget#SettingsNavigation::item:selected { background: @tint; color: @ink; border-left-color: @accent; }
+        QTreeWidget#SettingsNavigation::item:selected {
+            background: @panel; color: @ink; border-top-left-radius: 0; border-bottom-left-radius: 0;
+        }
         QTreeWidget#SettingsNavigation::item:disabled { color: @muted; }
         QScrollArea { border: none; background: transparent; }
         QScrollArea#SettingsPageScroll QScrollBar:horizontal { height: 10px; background: transparent; }
@@ -771,15 +931,8 @@ void SettingsDialog::applySettingsStyle(void)
         QDoubleSpinBox::up-button:pressed:enabled, QDoubleSpinBox::down-button:pressed:enabled { background: @stepperPressed; }
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(@chevronUp); width: 16px; height: 16px; }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(@chevron); width: 16px; height: 16px; }
-        QPushButton { background: @bg; color: @ink; border: 1px solid @line; border-radius: 6px; padding: 6px 12px; min-height: 24px; }
-        QPushButton:hover, QPushButton:focus { border-color: @accent; }
-        QPushButton:pressed { background: @tint; }
-        QPushButton:disabled { color: @muted; }
-        QPushButton[settingsConfigButton="true"] { background: @panel; }
-        QPushButton[settingsConfigButton="true"]:hover:enabled,
-        QPushButton[settingsConfigButton="true"]:pressed { background: @tint; }
-        QPushButton#SaveSettings { background: @primary; color: @onAccent; border-color: @primary; font-weight: 600; padding: 7px 22px; }
-        QPushButton#SaveSettings:focus, QPushButton#SaveSettings:hover { border-color: @ink; }
+        /* Save, Reset page, Cancel, Change..., Controller and Graphics Config:
+           the app's push buttons (AppTheme's style draws them all alike) */
         QTabWidget#keybindingsMenuTabWidget::pane {
             top: -1px; border: none; border-radius: 9px;
             border-top-left-radius: 0; padding: 3px; background: @shortcutSurface;
@@ -791,9 +944,13 @@ void SettingsDialog::applySettingsStyle(void)
             color: @muted; background: transparent; border: 1px solid transparent;
             border-top-left-radius: 7px; border-top-right-radius: 7px;
         }
-        QTabBar#SettingsShortcutTabs::tab:!selected:hover { color: @ink; background: @tint; }
+        QTabBar#SettingsShortcutTabs::tab:!selected:hover { color: @ink; background: @hoverTint; }
+        /* the bar straight across, square at its ends: no rounded corners
+           under it, and no side borders to bevel into it */
         QTabBar#SettingsShortcutTabs::tab:selected {
             color: @ink; background: @shortcutSurface; border-top: 2px solid @accent;
+            border-top-left-radius: 0; border-top-right-radius: 0;
+            border-left: none; border-right: none; padding: 0 11px;
         }
         QTabBar#SettingsShortcutTabs::scroller { width: 48px; }
         QTabBar#SettingsShortcutTabs QToolButton {
@@ -801,14 +958,30 @@ void SettingsDialog::applySettingsStyle(void)
         }
         QTabBar#SettingsShortcutTabs QToolButton:hover { background: @tint; }
         QTabBar#SettingsShortcutTabs QToolButton:disabled { color: @muted; }
-        QPushButton[shortcutBinding="true"] { background: @well; font-weight: 600; }
+        /* a shortcut's keys and the custom accent's color are values, in wells,
+           not buttons */
+        QPushButton[shortcutBinding="true"], QPushButton#AccentSwatch {
+            background: @well; color: @ink; border: 1px solid @line; border-radius: 6px; padding: 6px 12px; min-height: 24px;
+        }
+        QPushButton[shortcutBinding="true"]:hover, QPushButton[shortcutBinding="true"]:focus,
+        QPushButton#AccentSwatch:hover, QPushButton#AccentSwatch:focus { border-color: @accent; }
+        QPushButton[shortcutBinding="true"]:pressed, QPushButton#AccentSwatch:pressed { background: @tint; }
+        QPushButton[shortcutBinding="true"]:disabled { color: @muted; }
+        QPushButton[shortcutBinding="true"] { font-weight: 600; }
+        QPushButton#AccentSwatch { border-radius: 14px; padding: 6px 12px 6px 9px; }
+        /* the overlay's colors: a swatch (its fill is set on the button) */
+        QPushButton#changeBackgroundColorButton, QPushButton#changeTextColorButton {
+            border: 1px solid @line; border-radius: 6px; padding: 6px 12px; min-height: 24px;
+        }
+        QPushButton#changeBackgroundColorButton:hover, QPushButton#changeTextColorButton:hover,
+        QPushButton#changeBackgroundColorButton:focus, QPushButton#changeTextColorButton:focus { border-color: @accent; }
     )");
     // the check on an accent box, dark where the scheme's text on the accent is
     style.replace(QStringLiteral("@checkIcon"), onAccent.lightness() < 128
         ? QStringLiteral(":/icons/black/svg/check-line.svg")
         : QStringLiteral(":/icons/white/svg/check-line.svg"));
     const std::pair<const char*, QColor> colors[] = {
-        {"@onAccent", onAccent}, {"@primary", primary},
+        {"@hoverTint", t.tint}, {"@onAccent", onAccent}, {"@primary", primary},
         {"@bg", bg}, {"@panel", panel}, {"@ink", ink}, {"@muted", muted},
         {"@line", line}, {"@accent", accent}, {"@tint", tint}, {"@well", well},
         {"@shortcutSurface", shortcutSurface}, {"@stepperPressed", stepperPressed}
@@ -843,9 +1016,9 @@ void SettingsDialog::changeEvent(QEvent* event)
 
 void SettingsDialog::setupAppearanceControls(void)
 {
-    // Theme: the appearance and the color, as the lobby's menu offers them,
-    // each a segmented control. A pick shows at once across the app; Save
-    // keeps it and Cancel goes back.
+    // Theme: the appearance, a segmented control, and the accent, a list of
+    // colors with a custom one at its end. A pick shows at once across the
+    // app; Save keeps it and Cancel goes back.
     this->appearanceSection = new QWidget(this);
     auto* grid = new QGridLayout(this->appearanceSection);
     grid->setContentsMargins(0, 0, 0, 0);
@@ -890,25 +1063,108 @@ void SettingsDialog::setupAppearanceControls(void)
     this->appearanceGroup->button(static_cast<int>(AppTheme::Appearance::System))
         ->setToolTip(tr("Follow the light or dark mode of your system."));
 
-    this->colorSchemeGroup = new QButtonGroup(this);
-    this->colorSchemeGroup->setExclusive(true);
-    addRow(1, tr("Color"), tr("Color"), this->colorSchemeGroup,
-           { { tr("Green"), static_cast<int>(LobbyTheme::ColorScheme::Green) },
-             { tr("Cream"), static_cast<int>(LobbyTheme::ColorScheme::Cream) } });
+    // The accent: a list (each color as it shows in this light or dark), and
+    // for Custom the color picked, which picks another when clicked.
+    auto* accentLabel = new QLabel(tr("Accent color"), this->appearanceSection);
+    grid->addWidget(accentLabel, 1, 0);
+    auto* accentRow = new QHBoxLayout;
+    accentRow->setContentsMargins(0, 0, 0, 0);
+    accentRow->setSpacing(8);
+    this->accentCombo = new QComboBox(this->appearanceSection);
+    this->accentCombo->setObjectName("AccentCombo");
+    this->accentCombo->setAccessibleName(tr("Accent color"));
+    this->accentCombo->setIconSize(QSize(14, 14));
+    const std::pair<QString, LobbyTheme::ColorScheme> accents[] = {
+        { tr("Green"), LobbyTheme::ColorScheme::Green },   { tr("Cream"), LobbyTheme::ColorScheme::Cream },
+        { tr("Blue"), LobbyTheme::ColorScheme::Blue },     { tr("Teal"), LobbyTheme::ColorScheme::Teal },
+        { tr("Purple"), LobbyTheme::ColorScheme::Purple }, { tr("Pink"), LobbyTheme::ColorScheme::Pink },
+        { tr("Red"), LobbyTheme::ColorScheme::Red },       { tr("Orange"), LobbyTheme::ColorScheme::Orange },
+        { tr("Gold"), LobbyTheme::ColorScheme::Gold },     { tr("Custom…"), LobbyTheme::ColorScheme::Custom },
+    };
+    for (const auto& [text, scheme] : accents)
+    {
+        this->accentCombo->addItem(text, static_cast<int>(scheme));
+    }
+    accentLabel->setBuddy(this->accentCombo);
+    accentRow->addWidget(this->accentCombo);
+    this->accentSwatch = new QPushButton(this->appearanceSection);
+    this->accentSwatch->setObjectName("AccentSwatch");
+    this->accentSwatch->setAutoDefault(false);
+    this->accentSwatch->setCursor(Qt::PointingHandCursor);
+    this->accentSwatch->setIconSize(QSize(14, 14));
+    this->accentSwatch->setToolTip(tr("Pick another color"));
+    this->accentSwatch->hide();
+    accentRow->addWidget(this->accentSwatch);
+    accentRow->addStretch();
+    grid->addLayout(accentRow, 1, 1, 1, 2);
 
-    auto* note = new QLabel(tr("The color of main buttons, selections and focus, in every window."),
-                            this->appearanceSection);
-    note->setWordWrap(true);
-    note->setProperty("role", "muted");
-    grid->addWidget(note, 2, 1, 1, 2);
+    this->accentNote = new QLabel(this->appearanceSection);
+    this->accentNote->setWordWrap(true);
+    this->accentNote->setProperty("role", "muted");
+    grid->addWidget(this->accentNote, 2, 1, 1, 2);
+    this->refreshAccentNote();
 
     // A pick previews across the whole app (not stored until Save).
     connect(this->appearanceGroup, &QButtonGroup::idClicked, this, [](int id) {
         AppTheme::setAppearance(static_cast<AppTheme::Appearance>(id), false);
     });
-    connect(this->colorSchemeGroup, &QButtonGroup::idClicked, this, [](int id) {
-        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(id), false);
+    connect(this->accentCombo, &QComboBox::activated, this, [this](int index) {
+        const auto scheme = static_cast<LobbyTheme::ColorScheme>(this->accentCombo->itemData(index).toInt());
+        // Custom brings back the color picked last (the swatch beside it picks
+        // another); the picker opens here only for the first one. (A wheel
+        // turn over the list lands here too, and shouldn't open a dialog.)
+        if (scheme == LobbyTheme::ColorScheme::Custom && !LobbyTheme::customAccent().isValid())
+        {
+            this->pickCustomAccent();
+            return;
+        }
+        LobbyTheme::setColorScheme(scheme, false);
+        this->selectAppearance(this->appearanceGroup->checkedId(), LobbyTheme::accentCode());
     });
+    connect(this->accentSwatch, &QPushButton::clicked, this, &SettingsDialog::pickCustomAccent);
+}
+
+void SettingsDialog::pickCustomAccent(void)
+{
+    QColor initial = LobbyTheme::customAccent();
+    if (!initial.isValid())
+    {
+        initial = LobbyTheme::tokens().accent;
+    }
+    const QColor color = QColorDialog::getColor(initial, this, tr("Custom accent color"));
+    if (color.isValid())
+    {
+        LobbyTheme::setCustomAccent(color, false);
+    }
+    // the list shows what's on, Custom or (after Cancel) what was before
+    this->selectAppearance(this->appearanceGroup->checkedId(), LobbyTheme::accentCode());
+}
+
+void SettingsDialog::refreshAccentNote(void)
+{
+    if (this->accentNote == nullptr)
+    {
+        return;
+    }
+    QString text = tr("The color of main buttons, selections and focus, in every window.");
+    // A custom color too dark for dark mode, or too light for light (or for
+    // its label), is drawn a step lighter or darker: say so, or the swatch
+    // looks wrong.
+    const QColor picked = LobbyTheme::customAccent();
+    if (LobbyTheme::colorScheme() == LobbyTheme::ColorScheme::Custom && picked.isValid())
+    {
+        const QColor shown = LobbyTheme::tokens().primaryFill;
+        const int distance = std::abs(shown.red() - picked.red()) + std::abs(shown.green() - picked.green()) +
+                             std::abs(shown.blue() - picked.blue());
+        if (distance > 12)
+        {
+            const bool lighter = shown.lightness() > picked.lightness();
+            text += QLatin1Char(' ');
+            text += lighter ? tr("This mode shows it a little lighter, so it stays readable.")
+                            : tr("This mode shows it a little darker, so it stays readable.");
+        }
+    }
+    this->accentNote->setText(text);
 }
 
 void SettingsDialog::refreshAppearanceIcons(void)
@@ -932,25 +1188,36 @@ void SettingsDialog::refreshAppearanceIcons(void)
             button->setIcon(QIcon(LobbyTheme::icon(QString::fromLatin1(iconName), ink, 16, ratio)));
         }
     }
-    for (const LobbyTheme::ColorScheme scheme : { LobbyTheme::ColorScheme::Green, LobbyTheme::ColorScheme::Cream })
+    const bool dark = LobbyTheme::isDark();
+    for (int i = 0; i < this->accentCombo->count(); ++i)
     {
-        if (QAbstractButton* button = this->colorSchemeGroup->button(static_cast<int>(scheme)))
-        {
-            button->setIcon(colorSchemeSwatch(scheme, ratio));
-        }
+        const auto scheme = static_cast<LobbyTheme::ColorScheme>(this->accentCombo->itemData(i).toInt());
+        this->accentCombo->setItemIcon(i, scheme == LobbyTheme::ColorScheme::Custom
+                                              ? accentDot(QColor(), ratio, true)
+                                              : accentDot(LobbyTheme::tokensFor(dark, scheme).primaryFill, ratio));
     }
+    const QColor custom = LobbyTheme::customAccent();
+    if (custom.isValid())
+    {
+        // the color as picked (the note says when this mode shows it otherwise)
+        this->accentSwatch->setIcon(accentDot(custom, ratio));
+        this->accentSwatch->setText(custom.name().toUpper());
+    }
+    this->refreshAccentNote();
 }
 
-void SettingsDialog::selectAppearance(int appearance, int colorScheme)
+void SettingsDialog::selectAppearance(int appearance, int accentCode)
 {
     if (QAbstractButton* button = this->appearanceGroup->button(appearance))
     {
         button->setChecked(true);
     }
-    if (QAbstractButton* button = this->colorSchemeGroup->button(colorScheme))
-    {
-        button->setChecked(true);
-    }
+    const bool custom = (accentCode & LobbyTheme::kCustomAccentFlag) != 0;
+    const int scheme = custom ? static_cast<int>(LobbyTheme::ColorScheme::Custom) : accentCode;
+    const int index = this->accentCombo->findData(scheme);
+    this->accentCombo->setCurrentIndex(index >= 0 ? index : 0);
+    this->accentSwatch->setVisible(custom);
+    this->refreshAppearanceIcons();
 }
 
 void SettingsDialog::done(int result)
@@ -959,7 +1226,7 @@ void SettingsDialog::done(int result)
     // preview; Save stored what's showing.
     if (result != QDialog::Accepted)
     {
-        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(this->savedColorScheme), false);
+        LobbyTheme::setAccentCode(this->savedAccent, false);
         AppTheme::setAppearance(static_cast<AppTheme::Appearance>(this->savedAppearance), false);
     }
     QDialog::done(result);
@@ -1597,7 +1864,7 @@ void SettingsDialog::loadInterfaceGeneralSettings(void)
 
 void SettingsDialog::loadInterfaceEmulationSettings(void)
 {
-    this->selectAppearance(static_cast<int>(AppTheme::appearance()), static_cast<int>(LobbyTheme::colorScheme()));
+    this->selectAppearance(static_cast<int>(AppTheme::appearance()), LobbyTheme::accentCode());
     this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
     this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
     this->hideCursorCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInEmulation));
@@ -1676,6 +1943,9 @@ void SettingsDialog::loadInterfaceOSDSettings(void)
     this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
     this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
+    this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
+    showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton,
+                QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont)));
 
     std::vector<int> backgroundColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayBackgroundColor);
     std::vector<int> textColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayTextColor);
@@ -1893,6 +2163,9 @@ void SettingsDialog::loadDefaultInterfaceLogSettings(void)
 void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
 {
     this->osdEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayEnabled));
+    this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
+    showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton,
+                QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayFont)));
 #ifndef NETPLAY
     this->loadDefaultNetplayOverlaySettings();
 #endif
@@ -2162,17 +2435,14 @@ void SettingsDialog::saveInterfaceEmulationSettings(void)
 {
     // what's showing (it was previewed as it was picked) is what's kept
     const int appearance = this->appearanceGroup->checkedId();
-    const int colorScheme = this->colorSchemeGroup->checkedId();
     if (appearance >= 0)
     {
         AppTheme::setAppearance(static_cast<AppTheme::Appearance>(appearance), true);
         this->savedAppearance = appearance;
     }
-    if (colorScheme >= 0)
-    {
-        LobbyTheme::setColorScheme(static_cast<LobbyTheme::ColorScheme>(colorScheme), true);
-        this->savedColorScheme = colorScheme;
-    }
+    const int accent = LobbyTheme::accentCode();
+    LobbyTheme::setAccentCode(accent, true);
+    this->savedAccent = accent;
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInEmulation, this->hideCursorCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInFullscreenEmulation, this->hideCursorFullscreenCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
@@ -2216,6 +2486,9 @@ void SettingsDialog::saveInterfaceOSDSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayMaxMessages, this->osdMaxMessagesSpinBox->value());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels, this->osdKailleraPortLabelsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus, this->osdLiveReplayStatusCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayAlignToPicture, this->osdAlignToPictureCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayFont,
+                         this->osdFontLineEdit->property("fontPath").toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayBackgroundColor, std::vector<int>({ this->currentBackgroundColor.red(),
                                                                                             this->currentBackgroundColor.green(),
                                                                                             this->currentBackgroundColor.blue(),
@@ -2519,6 +2792,71 @@ void SettingsDialog::updateKailleraRecordingCapControls(void)
 
     this->kailleraRecordingCapEnabledCheckBox->setEnabled(recordingByDefault);
     this->kailleraRecordingCapMBSpinBox->setEnabled(capEnabled);
+
+    // the folder line: measured again when the folder changed
+    QString folder = this->kailleraRecordsDirectoryLineEdit->property("rawPath").toString();
+    if (folder.isEmpty())
+    {
+        folder = QStringLiteral("records");
+    }
+    if (folder != this->replayFolderMeasured)
+    {
+        this->measureReplayFolder(folder);
+    }
+    else
+    {
+        this->updateReplayFolderUsage();
+    }
+}
+
+void SettingsDialog::measureReplayFolder(const QString& folder)
+{
+    // Off the UI thread: the folder can hold thousands of files, or be on a
+    // network drive. Only the latest measurement is shown.
+    this->replayFolderMeasured = folder;
+    const int measurement = ++this->replayFolderMeasurement;
+    auto bytes = std::make_shared<qint64>(0);
+    QThread* thread = QThread::create([folder, bytes]() { *bytes = replayFolderBytes(folder); });
+    connect(thread, &QThread::finished, this, [this, bytes, measurement]() {
+        if (measurement == this->replayFolderMeasurement)
+        {
+            this->replayFolderSize = *bytes;
+            this->updateReplayFolderUsage();
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void SettingsDialog::updateReplayFolderUsage(void)
+{
+    if (this->replayFolderUsage == nullptr || this->replayFolderSize < 0)
+    {
+        return;
+    }
+    if (!this->kailleraRecordingCapEnabledCheckBox->isChecked())
+    {
+        this->replayFolderUsage->setText(tr("Replays in this folder use %1.").arg(dataSize(this->replayFolderSize)));
+        return;
+    }
+    // "About": a match with a starting save, or a PAL game at 50 frames a
+    // second, takes a little more or less.
+    const qint64 cap = qint64(this->kailleraRecordingCapMBSpinBox->value()) * 1024 * 1024;
+    const auto playTime = [this, cap](qint64 bytesPerHour) {
+        const double hours = double(cap) / double(bytesPerHour);
+        // (the smallest limit, 1 MB, holds 15 minutes: never one of either)
+        if (hours < 2.0)
+        {
+            return tr("%n minutes", nullptr, int(std::lround(hours * 60.0)));
+        }
+        // two figures are all an estimate has
+        const int rounded = hours >= 100.0 ? int(std::lround(hours / 10.0)) * 10 : int(std::lround(hours));
+        return tr("%n hours", nullptr, rounded);
+    };
+    this->replayFolderUsage->setText(
+        tr("Using %1 of %2.").arg(dataSize(this->replayFolderSize), dataSize(cap)) + QLatin1Char('\n') +
+        tr("%1 holds about %2 of two-player matches, or %3 with four players.")
+            .arg(dataSize(cap), playTime(kTwoPlayerReplayBytesPerHour), playTime(kFourPlayerReplayBytesPerHour)));
 }
 
 void SettingsDialog::updateOSDSettingsEnabledState(void)
@@ -2745,6 +3083,8 @@ void SettingsDialog::on_changeKailleraRecordsDirectoryButton_clicked(void)
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", nativePath);
     this->kailleraRecordsDirectoryLineEdit->setText(nativePath);
     this->kailleraRecordsDirectoryLineEdit->setToolTip(nativePath);
+    // the new folder's size
+    this->updateKailleraRecordingCapControls();
 }
 
 void SettingsDialog::on_kailleraRecordByDefaultCheckBox_toggled(bool checked)

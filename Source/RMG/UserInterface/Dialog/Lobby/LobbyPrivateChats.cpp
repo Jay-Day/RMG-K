@@ -9,9 +9,12 @@
 #include <QEnterEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHelpEvent>
 #include <QLabel>
+#include <QPainter>
 #include <QStackedWidget>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -21,81 +24,197 @@ using LobbyTheme::Role;
 
 namespace
 {
-    // How wide a name gets on its tab before it's elided, and how far it gives
-    // way when the bar is full (past that, the bar scrolls).
+    // How wide a name gets on its tab before it's elided. Past that, short of
+    // room, the tab shrinks like a browser's: the name elides, then goes,
+    // leaving the player's tile.
     constexpr int kMaxTabNameWidth = 112;
-    constexpr int kMinTabNameWidth = 52;
+    constexpr int kFaceLeft = 8;    // the tile's left
+    constexpr int kFaceTile = 16;
+    constexpr int kFaceGap = 5;
+    constexpr int kFaceClose = 16;
+    constexpr int kFaceRight = 3;   // after the close button
+    constexpr int kFaceEnd = 6;     // after the tile, when it's all there is
+    constexpr int kLeastName = 22;  // a name with less room than this isn't shown
+    // The current tab, at its least: the tile and the close button.
+    constexpr int kCurrentLeast = kFaceLeft + kFaceTile + kFaceGap + kFaceClose + kFaceRight;
 } // namespace
 
 // ── The tab's face ───────────────────────────────────────────────────
 
 // What a conversation's tab shows: the other player's tile and name, the unread
 // count, and a close button. The tab bar sizes the tab from it and lays it over
-// the tab, so clicks off the close button fall through to the bar.
+// the tab, so clicks off the close button fall through to the bar. As the bar
+// fills, the tab shrinks: its name elides and then goes, down to the tile
+// alone. The current tab keeps its close button; another one too narrow for
+// its own shows it in place of the tile while the pointer is over it.
 class PrivateChats::Face : public QWidget
 {
 public:
     Face()
     {
-        auto* lay = new QHBoxLayout(this);
-        lay->setContentsMargins(8, 0, 3, 0);
-        lay->setSpacing(5);
-        m_tile = new PlayerTile(16, this);
-        lay->addWidget(m_tile);
+        setAttribute(Qt::WA_Hover);
+        // What ChatTabBar leaves it as the current tab.
+        setProperty("chatTabFaceCurrentMinimum", kCurrentLeast);
+        m_tile = new PlayerTile(kFaceTile, this);
+        m_tile->setAttribute(Qt::WA_TransparentForMouseEvents);
         m_name = new ElidedLabel(Role::Muted, this);
         m_name->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        m_name->setMaximumWidth(kMaxTabNameWidth);
-        lay->addWidget(m_name, 1);
+        // The face's tooltip says more than the name alone would (event()).
+        m_name->setAttribute(Qt::WA_TransparentForMouseEvents);
         m_badge = new QLabel(this);
         m_badge->setObjectName("ChatBadge");
         m_badge->setFont(LobbyTheme::uiFont(9, QFont::Bold));
         m_badge->setAlignment(Qt::AlignCenter);
         m_badge->setAttribute(Qt::WA_TransparentForMouseEvents);
         m_badge->setVisible(false);
-        lay->addWidget(m_badge);
-        m_close = new IconButton(QStringLiteral("close-line"), 16, this);
+        // The count's stand-in on the tile, when there's no room for the count.
+        m_dot = new UnreadDot(this);
+        m_dot->setVisible(false);
+        m_close = new IconButton(QStringLiteral("close-line"), kFaceClose, this);
         m_close->setObjectName("PmTabClose");
         m_close->setToolTip(PrivateChats::tr("Close"));
         m_close->setAccessibleName(PrivateChats::tr("Close"));
-        lay->addWidget(m_close);
     }
 
     IconButton* closeButton() const { return m_close; }
 
-    void setConversation(const PrivateConversation& c)
+    void setConversation(const PrivateConversation& c, const QString& tip)
     {
         m_tile->setPlayer(c.remoteName);
         m_tile->setDimmed(c.gone);
         // Two of this PC's players can each be talking with the same person.
         m_name->setText(c.localIsOwner ? c.remoteName : PrivateChats::tr("%1 (to %2)").arg(c.remoteName, c.localName));
-        m_name->setMinimumWidth(std::min(m_name->sizeHint().width(), kMinTabNameWidth));
         m_gone = c.gone;
+        m_tip = tip;
         if (c.unread > 0)
             m_badge->setText(c.unread > 99 ? QStringLiteral("99+") : QString::number(c.unread));
-        m_badge->setVisible(c.unread > 0);
+        m_unread = c.unread > 0;
+        m_badge->adjustSize();
         refreshName();
+        updateGeometry();
+        placeParts();
     }
 
     void setSelected(bool selected)
     {
         m_selected = selected;
         refreshName();
+        placeParts();
+    }
+
+    QSize sizeHint() const override
+    {
+        const int name = std::min(m_name->sizeHint().width(), kMaxTabNameWidth);
+        return QSize(kFaceLeft + kFaceTile + kFaceGap + name + badgeRoom() + kFaceGap + kFaceClose + kFaceRight, kFaceTile + 6);
+    }
+
+    // The tile alone (something unread is a dot on it then).
+    QSize minimumSizeHint() const override
+    {
+        return QSize(kFaceLeft + kFaceTile + kFaceEnd, kFaceTile + 6);
     }
 
 protected:
+    bool event(QEvent* event) override
+    {
+        // The name alone shows only while it's cut off; who it's to, or that
+        // they left, always.
+        if (event->type() == QEvent::ToolTip)
+        {
+            const bool cut = m_name->isHidden() || m_name->isElided();
+            if (!m_tip.isEmpty() && (cut || m_tip.contains(QLatin1Char('\n'))))
+                QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), m_tip, this);
+            else
+                QToolTip::hideText();
+            return true;
+        }
+        return QWidget::event(event);
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        placeParts();
+    }
+
     void enterEvent(QEnterEvent* event) override
     {
         QWidget::enterEvent(event);
         refreshName();
+        placeParts();
     }
 
     void leaveEvent(QEvent* event) override
     {
         QWidget::leaveEvent(event);
         refreshName();
+        placeParts();
     }
 
 private:
+    // Something unread, while the tab is too narrow for its count.
+    class UnreadDot : public QWidget
+    {
+    public:
+        explicit UnreadDot(QWidget* parent)
+            : QWidget(parent)
+        {
+            setFixedSize(8, 8);
+            setAttribute(Qt::WA_TransparentForMouseEvents);
+        }
+
+    protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(LobbyTheme::tokens().panel, 1.0));
+            painter.setBrush(LobbyTheme::tokens().liveBg);
+            painter.drawEllipse(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
+        }
+    };
+
+    int badgeRoom() const { return m_unread ? kFaceGap + m_badge->sizeHint().width() : 0; }
+
+    // Left to right: the tile, the name, the count, the close button. Short of
+    // room the name goes first, then the count turns into a dot on the tile; a
+    // tab without room for its close button shows it over the tile while the
+    // pointer is on the tab.
+    void placeParts()
+    {
+        const int h = height();
+        const int y = (h - kFaceTile) / 2;
+        const int closeRoom = kFaceGap + kFaceClose + kFaceRight;
+        const int fullLeast = kFaceLeft + kFaceTile + kFaceGap + kLeastName + badgeRoom() + closeRoom;
+        const bool closeAtEnd = m_selected || width() >= fullLeast;
+        const bool closeOverTile = !closeAtEnd && underMouse();
+        m_tile->setVisible(!closeOverTile);
+        m_tile->move(kFaceLeft, y);
+        int right = width() - (closeAtEnd ? closeRoom : kFaceEnd);
+        if (closeAtEnd)
+            m_close->setGeometry(width() - kFaceRight - kFaceClose, y, kFaceClose, kFaceTile);
+        else if (closeOverTile)
+            m_close->setGeometry(kFaceLeft, y, kFaceClose, kFaceTile);
+        m_close->setVisible(closeAtEnd || closeOverTile);
+        const int nameLeft = kFaceLeft + kFaceTile + kFaceGap;
+        const QSize badge = m_badge->sizeHint();
+        const bool count = m_unread && right - nameLeft >= badge.width();
+        m_badge->setVisible(count);
+        m_dot->setVisible(m_unread && !count && !closeOverTile);
+        m_dot->move(kFaceLeft + kFaceTile - 5, y - 2);
+        m_dot->raise();
+        if (count)
+        {
+            right -= badge.width();
+            m_badge->setGeometry(right, (h - badge.height()) / 2, badge.width(), badge.height());
+            right -= kFaceGap;
+        }
+        const int nameWidth = std::min(right - nameLeft, kMaxTabNameWidth);
+        m_name->setVisible(nameWidth >= kLeastName);
+        if (nameWidth >= kLeastName)
+            m_name->setGeometry(nameLeft, (h - m_name->sizeHint().height()) / 2, nameWidth, m_name->sizeHint().height());
+    }
+
     // The colors the stylesheet gives the fixed tabs' text.
     void refreshName()
     {
@@ -105,7 +224,10 @@ private:
     PlayerTile* m_tile;
     ElidedLabel* m_name;
     QLabel* m_badge;
+    UnreadDot* m_dot;
     IconButton* m_close;
+    QString m_tip;
+    bool m_unread = false;
     bool m_selected = false;
     bool m_gone = false;
 };
@@ -445,12 +567,6 @@ void PrivateChats::refreshTab(const Entry& entry)
 {
     const PrivateConversation& c = entry.conversation;
     const int tab = tabOf(entry);
-    if (entry.face)
-    {
-        entry.face->setConversation(c);
-        entry.face->setSelected(tab == m_tabs->currentIndex());
-    }
-    entry.page->refresh(c);
     QString tip = c.remoteName;
     if (!c.localIsOwner)
         tip += QLatin1Char('\n') + tr("To %1").arg(c.localName);
@@ -458,6 +574,13 @@ void PrivateChats::refreshTab(const Entry& entry)
         tip += QLatin1Char('\n') + tr("%1 left this PC").arg(c.localName);
     else if (c.gone)
         tip += QLatin1Char('\n') + tr("Left the lobby");
+    if (entry.face)
+    {
+        // The face shows the name alone only while the tab cuts it off.
+        entry.face->setConversation(c, tip);
+        entry.face->setSelected(tab == m_tabs->currentIndex());
+    }
+    entry.page->refresh(c);
     m_tabs->setTabToolTip(tab, tip);
     m_tabs->setAccessibleTabName(tab, c.remoteName);
     m_tabs->setTabAttention(tab, c.unread > 0);

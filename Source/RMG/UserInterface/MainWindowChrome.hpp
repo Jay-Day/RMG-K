@@ -19,9 +19,10 @@ namespace UserInterface
 // language (LobbyTheme's tokens, fonts and icons). They follow the
 // application's light or dark, as every window does.
 
-// A header button that stands for a QAction: its text, tooltip, enabled and
+// A header button that stands for a QAction: its text, shortcut, enabled and
 // checked state are the action's, so the rules that enable it (netplay,
-// emulation state) stay with the action.
+// emulation state) stay with the action. Its tooltip only says what the
+// button doesn't show (see toolTipText).
 class HeaderButton : public QToolButton
 {
     Q_OBJECT
@@ -38,13 +39,16 @@ class HeaderButton : public QToolButton
     enum class IconTint
     {
         Ink,
-        Ok,      // Start ROM's green play triangle
+        Ok,      // a green icon
     };
 
     HeaderButton(QAction* action, const QString& iconName, Kind kind, QWidget* parent);
 
-    // A label in place of the action's text (the tooltip keeps the action's).
+    // A label in place of the action's text.
     void SetLabel(const QString& label);
+    // What the tooltip says the button does, when that's more than its label
+    // ("Save state to slot 6"); the action's shortcut is added to it.
+    void SetHint(const QString& hint);
     // Another icon, for a button whose action changes what it does without
     // being checkable (a viewer window's Mute and Unmute).
     void SetIconName(const QString& iconName);
@@ -70,6 +74,7 @@ class HeaderButton : public QToolButton
     QSize minimumSizeHint(void) const override;
 
   protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
@@ -77,11 +82,15 @@ class HeaderButton : public QToolButton
   private:
     QString currentIconName(void) const;
     bool hasIcon(void) const;
+    // The tooltip: the hint, else the name when only the icon shows, with
+    // the shortcut; nothing for a labeled button with nothing to add.
+    QString toolTipText(void) const;
 
     Kind kind;
     QString iconName;
     QString compactIconName;
     QString label;
+    QString hint;
     QString compactLabel;
     QString checkedLabel;
     QString checkedIconName;
@@ -112,7 +121,6 @@ class MainHeader : public QWidget
         QAction* loadState = nullptr;
         QAction* fullscreen = nullptr;
         QAction* input = nullptr;
-        QAction* plugins = nullptr;
         QAction* settings = nullptr;
         // System > Current Save State, the slot picker's menu
         QMenu* saveSlotMenu = nullptr;
@@ -192,6 +200,8 @@ class MainHeader : public QWidget
     };
 
     QList<HeaderButton*> leftButtons(void) const;
+    // Input and Settings, after the left group (and the save state group)
+    QList<HeaderButton*> toolButtons(void) const;
     QList<HeaderButton*> rightButtons(void) const;
     QList<HeaderButton*> saveGroupButtons(void) const;
     QList<Step> steps(void) const;
@@ -228,7 +238,6 @@ class MainHeader : public QWidget
     HeaderButton* loadState = nullptr;
     HeaderButton* fullscreen = nullptr;
     HeaderButton* input = nullptr;
-    HeaderButton* plugins = nullptr;
     HeaderButton* settings = nullptr;
     HeaderButton* mute = nullptr;
     QLineEdit* searchEdit = nullptr;

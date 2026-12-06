@@ -762,6 +762,7 @@ void LobbyClient::connectToServer(const QString& wsUrl, const QString& username,
     m_socialSupported = false;
     m_pingCheckSupported = false;
     m_spectatorChatSupported = false;
+    m_viewerListSupported = false;
     m_challengeSettingsSupported = false;
     m_pmSettingsSupported = false;
     // Subscriptions end with the old connection.
@@ -1182,6 +1183,7 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_localPlayersSupported = data.value("localPlayers").toBool();
     m_socialSupported = data.value("social").toBool();
     m_spectatorChatSupported = data.value("spectatorChat").toBool();
+    m_viewerListSupported = data.value("viewerList").toBool();
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
@@ -1330,6 +1332,25 @@ void LobbyClient::handlePresenceDelta(const QJsonObject& data)
         emit roomListChanged();
 }
 
+// A live replay's "viewerIds": presence ids, at most as many as a list shows.
+static QList<quint64> parseViewerIds(const QJsonValue& value)
+{
+    constexpr int kMaxViewerIds = 1000;
+    QList<quint64> ids;
+    for (const QJsonValue& v : value.toArray())
+    {
+        const double number = v.toDouble();
+        if (!(number >= 1.0 && number < 9007199254740992.0))
+            continue;
+        const quint64 id = static_cast<quint64>(number);
+        if (!ids.contains(id))
+            ids.append(id);
+        if (ids.size() >= kMaxViewerIds)
+            break;
+    }
+    return ids;
+}
+
 void LobbyClient::handleRoomList(const QJsonObject& data)
 {
     m_rooms.clear();
@@ -1352,6 +1373,7 @@ void LobbyClient::handleRoomList(const QJsonObject& data)
         r.broadcasting = o.value("broadcasting").toBool();
         r.matchId      = static_cast<quint64>(o.value("matchId").toDouble());
         r.viewerCount  = qMax(0, o.value("viewerCount").toInt());
+        r.viewerIds    = parseViewerIds(o.value("viewerIds"));
         r.lateJoin     = o.value("lateJoin").toBool();
         r.privateRoom  = o.value("private").toBool();
         r.maxPing      = qMax(0, o.value("maxPing").toInt());
@@ -3131,10 +3153,14 @@ void LobbyClient::handleBroadcastViewerCount(const QJsonObject& data)
     const quint64 matchId = static_cast<quint64>(data.value("matchId").toDouble());
     const int viewerCount = qMax(0, data.value("viewerCount").toInt());
     if (matchId == 0) return;
+    const QList<quint64> viewerIds = parseViewerIds(data.value("viewerIds"));
     for (auto it = m_rooms.begin(); it != m_rooms.end(); ++it)
     {
         if (it->matchId == matchId)
+        {
             it->viewerCount = viewerCount;
+            it->viewerIds = viewerIds;
+        }
     }
     emit broadcastViewerCount(matchId, viewerCount);
 }

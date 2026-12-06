@@ -70,7 +70,7 @@ public:
     // Brings a window to the front.
     void raise(quint64 matchId);
     void setMuted(quint64 matchId, bool muted);
-    // Tells every window the lobby's color scheme (a LobbyTheme::ColorScheme),
+    // Tells every window the accent (a LobbyTheme::accentCode()),
     // when it's not the one they were last told.
     void setColorScheme(int scheme);
     // The same for the appearance (an AppTheme::Appearance).

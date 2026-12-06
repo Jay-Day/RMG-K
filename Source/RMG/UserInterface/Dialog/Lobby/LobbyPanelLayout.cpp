@@ -72,8 +72,8 @@ namespace
     // stageHandle), 12 between any other two, 14 inside the window's edge.
     constexpr Spacing kCards = { 14, 8, 6, 12, 3 };
     // Docked: the panels meet the window's edges and each other, with the
-    // divider's 1 px rule between them.
-    constexpr Spacing kDocked = { 0, 0, 1, 1, 0 };
+    // divider's rule between them: 2 px beside the stage, 1 between others.
+    constexpr Spacing kDocked = { 0, 0, kDockedStructuralRule, 1, 0 };
     // How far a docked divider grabs either side of its rule: 7 px in all.
     // Beside a rule that runs down, the panel on the left has its scroll bar
     // along it, so all but a pixel of that goes to the right.
@@ -903,7 +903,10 @@ protected:
         QPainter painter(this);
         const Tokens& t = LobbyTheme::tokens();
         // The accent while it's dragged, a step toward it under the pointer.
-        const QColor color = m_pressed ? t.accent : underMouse() ? LobbyTheme::mix(t.accent, t.line, 0.5) : t.line;
+        // Beside the stage the rule is heavier and a step darker.
+        auto* owner = qobject_cast<PanelSplitter*>(splitter());
+        const QColor rule = owner && owner->isStructural() ? t.line2 : t.line;
+        const QColor color = m_pressed ? t.accent : underMouse() ? LobbyTheme::mix(t.accent, rule, 0.5) : rule;
         painter.fillRect(contentsRect(), color);
     }
 
@@ -964,10 +967,11 @@ PanelSplitter::PanelSplitter(Qt::Orientation orientation, QWidget* parent)
 {
 }
 
-void PanelSplitter::setDocked(bool docked, int cardsGap)
+void PanelSplitter::setDocked(bool docked, int cardsGap, bool structural)
 {
     const bool changed = docked != m_docked;
     m_docked = docked;
+    m_structural = structural;
     if (changed)
     {
         for (int i = 0; i < count(); ++i)
@@ -976,7 +980,7 @@ void PanelSplitter::setDocked(bool docked, int cardsGap)
                 handle->applyDocked();
         }
     }
-    setHandleWidth(docked ? kDocked.stageHandle : cardsGap);
+    setHandleWidth(docked ? (structural ? kDocked.stageHandle : kDocked.sideGap) : cardsGap);
     // The handles' margins changed, even where their width didn't.
     if (changed)
         refresh();
@@ -1207,13 +1211,14 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
 
     // Beside the stage a divider is narrow, the stage keeps its side of the
     // gap and grows with the window. Elsewhere it's the whole gap, and chat
-    // takes what's left. Docked, every divider is the same 1 px rule.
+    // takes what's left. Docked, a divider is a rule: 2 px beside the stage,
+    // where the panel groups meet, 1 px elsewhere.
     const Spacing& spacing = spacingFor(m_docked);
     const bool stageHere = holds(node, Stage);
     auto* splitter = new PanelSplitter(node->orientation, this);
     splitter->setObjectName("PanelSplitter");
     splitter->setChildrenCollapsible(false);
-    splitter->setDocked(m_docked, stageHere ? kCards.stageHandle : kCards.sideGap);
+    splitter->setDocked(m_docked, stageHere ? kCards.stageHandle : kCards.sideGap, stageHere);
     node->splitter = splitter;
     const bool horizontal = node->orientation == Qt::Horizontal;
     const int count = int(node->children.size());
@@ -1369,6 +1374,11 @@ void PanelLayout::reset()
     m_roomsFirst[1] = kDefaultRoomsFirst[1];
     m_root = defaultTree(width() > 0 && isVisible() ? width() : window()->width(), spacingFor(m_docked));
     rebuild();
+    // Live beside Open rooms again: dropping one on the other's top or bottom
+    // is the only other way to set it now.
+    if (m_browse && m_browse->orientation() != Qt::Horizontal)
+        m_browse->setOrientation(Qt::Horizontal);
+    settings.remove(kBrowseLayoutSetting);
     restoreBrowseSplit();
     finishChange();
     emit layoutReset();
@@ -1475,7 +1485,6 @@ void PanelLayout::setBrowseStacked(bool stacked)
 
 void PanelLayout::addMenuItems(LobbyMenu& menu)
 {
-    menu.addDisabledItem(QStringLiteral("draggable"), tr("Move a panel"), tr("Drag its header"));
     QAction* reset = menu.addItem(QStringLiteral("arrow-go-back-line"), tr("Reset layout"));
     reset->setObjectName("ResetLayoutAction");
     // Queued: the panels are rebuilt once the menu has closed.

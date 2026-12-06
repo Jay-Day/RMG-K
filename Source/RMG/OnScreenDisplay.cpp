@@ -10,6 +10,8 @@
 #include "OnScreenDisplay.hpp"
 
 #include <RMG-Core/Directories.hpp>
+#include <RMG-Core/Callback.hpp>
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/VulkanOverlay.h>
 
@@ -86,6 +88,15 @@ static size_t      l_KailleraChatMaxMessages = 5;
 static bool        l_KailleraChatEnabled = true;
 static bool        l_FontsDirty      = true;
 static const float l_BaseFontSize    = 13.0f;
+// Keep messages, chat and port labels on the game picture rather than the
+// window's edges, where the graphics plugin's picture is known (see
+// CorePluginsGetGfxPictureAspect: its width over height, 0 when it fills the
+// window, -1 when unknown). Both are written by the UI thread.
+static std::atomic<bool>  l_AlignToPicture = false;
+static std::atomic<float> l_PictureAspect  = -1.0f;
+// The player's own font file, read when the overlay starts. ImGui keeps it in
+// memory without owning it.
+static std::vector<char> l_CustomFontData;
 // font.ttf covers Latin, Greek and Cyrillic. Japanese, Chinese, Korean and emoji
 // come from fonts already on the system. Those are 13-20 MB each, so they're only
 // read once such a character shows up, and off the emulation thread so it can't
@@ -376,6 +387,65 @@ static float OnScreenDisplayFontLineHeightInEms(const std::vector<char>& data, i
     return static_cast<float>(ascent - descent) / static_cast<float>(unitsPerEm);
 }
 
+// Adds the font file picked in the settings as the overlay's base font, its
+// letters sized to match the bundled font's. False when none is picked, or,
+// with a log line, when the file can't be read or isn't a font: the bundled
+// font is the base then, as without a choice.
+static bool OnScreenDisplayAddCustomFont(const std::filesystem::path& bundled)
+{
+    const std::string path = CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont);
+    if (path.empty())
+    {
+        return false;
+    }
+
+    // the setting is UTF-8: build the path from it as such (the ANSI code page on Windows would mangle non-ASCII names)
+#if defined(__cpp_char8_t)
+    const std::u8string utf8Path(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    std::ifstream file(std::filesystem::path(utf8Path), std::ios::binary);
+#else
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+#endif
+    l_CustomFontData.clear();
+    if (file)
+    {
+        l_CustomFontData.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    // TrueType, OpenType and collections (the first face) start with one of these
+    bool isFont = false;
+    for (const char* signature : {"\x00\x01\x00\x00", "OTTO", "true", "ttcf"})
+    {
+        isFont = isFont || (l_CustomFontData.size() > 12 && std::memcmp(l_CustomFontData.data(), signature, 4) == 0);
+    }
+
+    ImFont* font = nullptr;
+    if (isFont)
+    {
+        float scale = 1.0f;
+        std::ifstream bundledFile(bundled, std::ios::binary);
+        if (bundledFile)
+        {
+            const std::vector<char> bundledData((std::istreambuf_iterator<char>(bundledFile)), std::istreambuf_iterator<char>());
+            scale = std::clamp(OnScreenDisplayFontLineHeightInEms(l_CustomFontData, 0) /
+                               OnScreenDisplayFontLineHeightInEms(bundledData, 0), 0.85f, 1.25f);
+        }
+        ImFontConfig config;
+        config.FontDataOwnedByAtlas = false;
+        config.Flags |= ImFontFlags_NoLoadError;
+        config.ExtraSizeScale = scale;
+        font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(l_CustomFontData.data(), static_cast<int>(l_CustomFontData.size()),
+                                                         l_BaseFontSize, &config);
+    }
+    if (font == nullptr)
+    {
+        l_CustomFontData.clear();
+        CoreAddCallbackMessage(CoreDebugMessageType::Warning,
+                               "On-screen display: couldn't load the font \"" + path + "\", using the default font");
+        return false;
+    }
+    return true;
+}
+
 static void OnScreenDisplayUpdateFonts(void)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -384,7 +454,21 @@ static void OnScreenDisplayUpdateFonts(void)
     {
         const std::filesystem::path fontPath = CoreGetSharedDataDirectory() / "font.ttf";
         std::error_code error;
-        if (std::filesystem::exists(fontPath, error))
+        const bool bundled = std::filesystem::exists(fontPath, error);
+        // A font of the player's choosing goes first, with font.ttf merged
+        // behind it for what it lacks (the system fonts for Japanese and the
+        // rest merge behind both, below), drawn at font.ttf's size.
+        if (OnScreenDisplayAddCustomFont(bundled ? fontPath : std::filesystem::path()))
+        {
+            ImFontConfig config;
+            config.MergeMode = true;
+            config.Flags |= ImFontFlags_NoLoadError;
+            if (bundled)
+            {
+                io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), l_BaseFontSize, &config);
+            }
+        }
+        else if (bundled)
         {
             io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), l_BaseFontSize);
         }
@@ -476,6 +560,46 @@ static std::string OnScreenDisplayTruncateToWidth(std::string label, float textS
     return label;
 }
 
+struct OnScreenDisplayArea
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+// The largest rectangle of the given width-over-height centered in the
+// display, as the graphics plugins place their picture; the whole display for
+// an aspect of 0 (or less).
+static OnScreenDisplayArea OnScreenDisplayCenteredArea(float aspect)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    OnScreenDisplayArea area{0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y};
+    if (aspect <= 0.0f || area.width <= 0.0f || area.height <= 0.0f)
+    {
+        return area;
+    }
+    if (area.width > area.height * aspect)
+    {
+        area.width = area.height * aspect;
+        area.x = (io.DisplaySize.x - area.width) * 0.5f;
+    }
+    else
+    {
+        area.height = area.width / aspect;
+        area.y = (io.DisplaySize.y - area.height) * 0.5f;
+    }
+    return area;
+}
+
+// Where messages and chat keep to: the game picture when the overlay is
+// aligned with it and the plugin's picture is known, otherwise the window.
+static OnScreenDisplayArea OnScreenDisplayMessageArea(void)
+{
+    const float aspect = l_PictureAspect.load(std::memory_order_relaxed);
+    return OnScreenDisplayCenteredArea(l_AlignToPicture.load(std::memory_order_relaxed) && aspect > 0.0f ? aspect : 0.0f);
+}
+
 static void OnScreenDisplayRenderKailleraPortLabels(void)
 {
     std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
@@ -486,20 +610,16 @@ static void OnScreenDisplayRenderKailleraPortLabels(void)
 
     ImGuiIO& io = ImGui::GetIO();
     const int playerCount = std::clamp(l_KailleraPortLabelPlayerCount, 1, 4);
-    float contentX = 0.0f;
-    float contentY = 0.0f;
-    float contentWidth = io.DisplaySize.x;
-    float contentHeight = io.DisplaySize.y;
-    if (io.DisplaySize.x > io.DisplaySize.y * (4.0f / 3.0f))
-    {
-        contentWidth = io.DisplaySize.y * (4.0f / 3.0f);
-        contentX = (io.DisplaySize.x - contentWidth) * 0.5f;
-    }
-    else
-    {
-        contentHeight = io.DisplaySize.x * (3.0f / 4.0f);
-        contentY = (io.DisplaySize.y - contentHeight) * 0.5f;
-    }
+    // The labels sit over the game's own HUD: on the picture the plugin draws
+    // when the overlay is aligned with it and that picture is known (filling
+    // the window, say), otherwise on a centered 4:3 picture.
+    const float pictureAspect = l_PictureAspect.load(std::memory_order_relaxed);
+    const OnScreenDisplayArea content = OnScreenDisplayCenteredArea(
+        l_AlignToPicture.load(std::memory_order_relaxed) && pictureAspect >= 0.0f ? pictureAspect : 4.0f / 3.0f);
+    const float contentX = content.x;
+    const float contentY = content.y;
+    const float contentWidth = content.width;
+    const float contentHeight = content.height;
 
     const float outputScale720p = contentHeight / 720.0f;
     const float baseScale = std::max(1.0f, contentHeight / 240.0f);
@@ -628,16 +748,17 @@ static void OnScreenDisplayRenderLagReport(void)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * baseScale);
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(7.0f * baseScale, 1.0f * baseScale));
 
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, l_MessagePaddingY),
+    const OnScreenDisplayArea area = OnScreenDisplayMessageArea();
+    ImGui::SetNextWindowPos(ImVec2(area.x + area.width * 0.5f, area.y + l_MessagePaddingY),
                             ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(io.DisplaySize.x - l_MessagePaddingX * 2.0f, io.DisplaySize.y));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(area.width - l_MessagePaddingX * 2.0f, io.DisplaySize.y));
     ImGui::Begin("Lag Report", nullptr,
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoFocusOnAppearing);
     ImGui::SetWindowFontScale(fontScale);
     // Sentences wrap at about the table's width rather than stretching the panel.
-    const float wrapWidth = std::max(100.0f, std::min(io.DisplaySize.x - (l_MessagePaddingX + padding.x) * 2.0f,
+    const float wrapWidth = std::max(100.0f, std::min(area.width - (l_MessagePaddingX + padding.x) * 2.0f,
                                                       540.0f * baseScale));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
     ImGui::TextUnformatted(l_LagReportHeadline.c_str());
@@ -932,6 +1053,7 @@ void OnScreenDisplayShutdown(void)
         ImGui_ImplOpenGL3_Shutdown();
     }
     ImGui::DestroyContext();
+    l_CustomFontData.clear();
 
     if (l_FallbackFontLoad.valid())
     {
@@ -971,6 +1093,10 @@ void OnScreenDisplayLoadSettings(void)
     l_MessagePaddingX = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingX);
     l_MessagePaddingY = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingY);
     l_MessageDuration = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayDuration);
+    // The picture's shape comes from the graphics plugin's own settings, so a
+    // change there shows from the next game (or the next save of these settings).
+    l_AlignToPicture = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture);
+    l_PictureAspect = CorePluginsGetGfxPictureAspect();
     float newMessageScale = CoreSettingsGetFloatValue(SettingsID::GUI_OnScreenDisplayScale);
     if (newMessageScale <= 0.1f)
     {
@@ -1358,8 +1484,8 @@ static bool OnScreenDisplayBuildFrame(void)
     }
     ImGui::NewFrame();
     
-    ImGuiIO& io = ImGui::GetIO();
-    float maxWrapWidth = io.DisplaySize.x - (l_MessagePaddingX * 2.0f);
+    const OnScreenDisplayArea area = OnScreenDisplayMessageArea();
+    float maxWrapWidth = area.width - (l_MessagePaddingX * 2.0f);
     if (maxWrapWidth < 0.0f)
     {
         maxWrapWidth = 0.0f;
@@ -1386,23 +1512,23 @@ static bool OnScreenDisplayBuildFrame(void)
     {
     default:
     case 0: // left bottom
-        baseX = l_MessagePaddingX;
-        baseY = io.DisplaySize.y - l_MessagePaddingY;
+        baseX = area.x + l_MessagePaddingX;
+        baseY = area.y + area.height - l_MessagePaddingY;
         pivot = ImVec2(0.0f, 1.0f);
         break;
     case 1: // left top
-        baseX = l_MessagePaddingX;
-        baseY = l_MessagePaddingY;
+        baseX = area.x + l_MessagePaddingX;
+        baseY = area.y + l_MessagePaddingY;
         pivot = ImVec2(0.0f, 0.0f);
         break;
     case 2: // right top
-        baseX = io.DisplaySize.x - l_MessagePaddingX;
-        baseY = l_MessagePaddingY;
+        baseX = area.x + area.width - l_MessagePaddingX;
+        baseY = area.y + l_MessagePaddingY;
         pivot = ImVec2(1.0f, 0.0f);
         break;
     case 3: // right bottom
-        baseX = io.DisplaySize.x - l_MessagePaddingX;
-        baseY = io.DisplaySize.y - l_MessagePaddingY;
+        baseX = area.x + area.width - l_MessagePaddingX;
+        baseY = area.y + area.height - l_MessagePaddingY;
         pivot = ImVec2(1.0f, 1.0f);
         break;
     }
@@ -1423,7 +1549,7 @@ static bool OnScreenDisplayBuildFrame(void)
     {
         // The live audience badge has a stable home independent of the user's
         // ordinary notification/chat anchor.
-        ImGui::SetNextWindowPos(ImVec2(l_MessagePaddingX, l_MessagePaddingY),
+        ImGui::SetNextWindowPos(ImVec2(area.x + l_MessagePaddingX, area.y + l_MessagePaddingY),
                                 ImGuiCond_Always, ImVec2(0.0f, 0.0f));
         ImGui::Begin("OSD Live Replay", nullptr,
             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |

@@ -67,19 +67,14 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
 
     // before any column is sized or moved, which saves the settings
     this->migrateColumnSettings();
+    this->applyColumnDefaults();
 
     // configure stacked widget
     this->stackedWidget = new QStackedWidget(this);
 
-    // configure search widget
-    this->searchWidget = new Widget::RomBrowserSearchWidget(this);
-    this->searchWidget->setVisible(false);
-    connect(this->searchWidget, &RomBrowserSearchWidget::SearchTextChanged, this, &RomBrowserWidget::on_searchWidget_SearchTextChanged);
-
-    // configure layout
+    // configure layout (the search field is the main window's, in its header)
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(this->stackedWidget);
-    layout->addWidget(this->searchWidget);
     layout->setContentsMargins(0, 0, 0, 0);
     this->setLayout(layout);
 
@@ -124,7 +119,10 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->listViewWidget->setHorizontalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
     this->listViewWidget->verticalHeader()->hide();
     this->listViewWidget->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    this->listViewWidget->verticalHeader()->setDefaultSectionSize(RomListDelegate::RowHeight);
+    this->listViewWidget->verticalHeader()->setMinimumSectionSize(RomListDelegate::MinimumRowHeight);
+    this->listViewWidget->verticalHeader()->setDefaultSectionSize(
+        std::clamp(CoreSettingsGetIntValue(SettingsID::RomBrowser_ListRowHeight), RomListDelegate::MinimumRowHeight,
+                   RomListDelegate::MaximumRowHeight));
     this->listViewWidget->horizontalHeader()->setSectionsMovable(true);
     // the favorite star stays the first column: Qt keeps the first section
     // in place, and nothing can be dropped in front of it
@@ -241,14 +239,14 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->menu_Columns = new QMenu(this->contextMenu);
     this->action_ColumnsMenuEntry = new QAction(this);
 
-    // define the sort menu, shown here and in the View menu
+    // define the sort menu, shown here and in the View menu (favorites are
+    // always first, see RomBrowserSortProxy)
     this->menu_SortBy = new QMenu(tr("Sort By"), this);
     this->action_SortByName = this->menu_SortBy->addAction(tr("Name"));
     this->action_SortByLastPlayed = this->menu_SortBy->addAction(tr("Last Played"));
-    this->action_SortByFavorites = this->menu_SortBy->addAction(tr("Favorites First"));
     this->sortActionGroup = new QActionGroup(this);
     this->sortActionGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
-    for (QAction* action : { this->action_SortByName, this->action_SortByLastPlayed, this->action_SortByFavorites })
+    for (QAction* action : { this->action_SortByName, this->action_SortByLastPlayed })
     {
         action->setCheckable(true);
         this->sortActionGroup->addAction(action);
@@ -260,10 +258,6 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     connect(this->action_SortByLastPlayed, &QAction::triggered, this, [this]()
     {
         this->sortListBy(RomBrowserColumn::LastPlayed, Qt::DescendingOrder);
-    });
-    connect(this->action_SortByFavorites, &QAction::triggered, this, [this]()
-    {
-        this->sortListBy(RomBrowserColumn::Favorite, Qt::AscendingOrder);
     });
 
     // configure context menu contents
@@ -337,6 +331,31 @@ RomBrowserWidget::RomBrowserWidget(QWidget *parent) : QWidget(parent)
     this->contextMenu->addMenu(this->menu_SortBy);
     this->contextMenu->addAction(this->action_ResetColumnSizes);
     this->contextMenu->addMenu(this->menu_Columns);
+
+    // the list's row height: here, in the header's menu, and Ctrl+scroll
+    this->menu_RowHeight = new QMenu(tr("Row Height"), this);
+    QActionGroup* rowHeightGroup = new QActionGroup(this);
+    rowHeightGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    const std::pair<QAction**, std::pair<QString, int>> rowHeights[] = {
+        { &this->action_RowHeightCompact, { tr("Compact"), RomListDelegate::CompactRowHeight } },
+        { &this->action_RowHeightDefault, { tr("Default"), RomListDelegate::RowHeight } },
+        { &this->action_RowHeightRoomy, { tr("Roomy"), RomListDelegate::RoomyRowHeight } },
+    };
+    for (const auto& [action, choice] : rowHeights)
+    {
+        const int height = choice.second;
+        *action = this->menu_RowHeight->addAction(choice.first);
+        (*action)->setCheckable(true);
+        (*action)->setData(height);
+        rowHeightGroup->addAction(*action);
+        connect(*action, &QAction::triggered, this, [this, height]() { this->setListRowHeight(height); });
+    }
+    this->menu_RowHeight->addSeparator();
+    QAction* rowHeightHint = this->menu_RowHeight->addAction(tr("Ctrl+Scroll over the list to fine-tune"));
+    rowHeightHint->setEnabled(false);
+    this->contextMenu->addMenu(this->menu_RowHeight);
+    this->setListRowHeight(this->listViewWidget->verticalHeader()->defaultSectionSize());
+
     this->contextMenu->addAction(this->action_SetCoverImage);
     this->contextMenu->addAction(this->action_RemoveCoverImage);
 
@@ -386,9 +405,6 @@ void RomBrowserWidget::RefreshRomList(void)
 
     this->stackedWidget->setCurrentWidget(this->loadingWidget);
 
-    this->showSearchWidget = this->searchWidget->isVisible();
-    this->searchWidget->hide();
-
     this->romSearcherTimer.start();
 
     this->romSearcherThread->SetMaximumFiles(CoreSettingsGetIntValue(SettingsID::RomBrowser_MaxItems));
@@ -433,56 +449,19 @@ void RomBrowserWidget::ShowGrid(void)
 
 void RomBrowserWidget::SetGridViewUniformSizes(bool value)
 {
-    // refresh ROM list when we're currently in the grid view
-    // and we're not refreshing already
-    if (this->stackedWidget->currentWidget() == this->gridViewWidget &&
-        !this->IsRefreshingRomList())
-    {
-        if (this->gridViewWidget->uniformItemSizes() != value)
-        {
-            this->gridViewWidget->setUniformItemSizes(value);
-            this->RefreshRomList();
-            return;
-        }
-    }
-
-    this->gridViewWidget->setUniformItemSizes(value);
-}
-
-void RomBrowserWidget::SetToggleSearch(void)
-{
-    const bool show = !this->searchWidget->isVisible();
-
-    // do nothing when not in a valid view
-    QWidget* currentWidget = this->stackedWidget->currentWidget();
-    if (currentWidget == this->loadingWidget ||
-        currentWidget == this->emptyWidget)
+    // Same-size tiles: every tile takes one tile's size, so the names are a
+    // line each, cut short; otherwise a tile grows to show its whole name.
+    // Laying the grid out again is enough (no need to scan the ROMs again).
+    if (this->gridViewWidget->uniformItemSizes() == value)
     {
         return;
     }
-
-    this->searchWidget->setVisible(show);
-
-    if (show)
-    {
-        // set focus when it's being shown
-        this->searchWidget->FocusSearchText();
-    }
-    else
-    {
-        // reset search when hidden
-        this->searchWidget->ClearSearchTerm();
-    }
-}
-
-bool RomBrowserWidget::IsSearchBarVisible(void)
-{
-    return this->searchWidget->isVisible();
+    this->gridViewWidget->setUniformItemSizes(value);
+    this->gridViewWidget->doItemsLayout();
 }
 
 void RomBrowserWidget::SetSearchText(const QString& text)
 {
-    this->searchWidget->SetSearchText(text);
     this->on_searchWidget_SearchTextChanged(text);
 }
 
@@ -640,9 +619,52 @@ void RomBrowserWidget::migrateColumnSettings(void)
     CoreSettingsSetValue(SettingsID::RomBrowser_ListViewSortSection, newSection);
 }
 
+void RomBrowserWidget::applyColumnDefaults(void)
+{
+    // The default columns were the name, internal name, MD5 and last played;
+    // now they're the name, region and last played (the others stay in the
+    // header's menu). A list still showing the old default, never changed,
+    // takes the new one, once; columns someone picked stay as they are.
+    constexpr int version = 1;
+    if (CoreSettingsGetIntValue(SettingsID::RomBrowser_ColumnDefaultsVersion) >= version)
+    {
+        return;
+    }
+
+    const std::vector<int> oldDefault = { 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1 };
+    if (CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnVisibility) == oldDefault)
+    {
+        CoreSettingsSetValue(SettingsID::RomBrowser_ColumnVisibility,
+                             CoreSettingsGetDefaultIntListValue(SettingsID::RomBrowser_ColumnVisibility));
+    }
+    CoreSettingsSetValue(SettingsID::RomBrowser_ColumnDefaultsVersion, version);
+}
+
 void RomBrowserWidget::fixStarColumnWidth(void)
 {
     this->listViewWidget->horizontalHeader()->resizeSection(RomBrowserColumn::Favorite, RomListDelegate::FavoriteWidth);
+}
+
+void RomBrowserWidget::setListRowHeight(int height)
+{
+    height = std::clamp(height, RomListDelegate::MinimumRowHeight, RomListDelegate::MaximumRowHeight);
+    QHeaderView* rows = this->listViewWidget->verticalHeader();
+    if (rows->defaultSectionSize() != height)
+    {
+        rows->setDefaultSectionSize(height);
+    }
+    if (CoreSettingsGetIntValue(SettingsID::RomBrowser_ListRowHeight) != height)
+    {
+        CoreSettingsSetValue(SettingsID::RomBrowser_ListRowHeight, height);
+    }
+    // the menu marks the size it's at, or none between them
+    for (QAction* action : { this->action_RowHeightCompact, this->action_RowHeightDefault, this->action_RowHeightRoomy })
+    {
+        if (action != nullptr)
+        {
+            action->setChecked(action->data().toInt() == height);
+        }
+    }
 }
 
 void RomBrowserWidget::toggleFavorite(const QString& md5)
@@ -709,9 +731,6 @@ void RomBrowserWidget::updateSortActions(void)
             break;
         case RomBrowserColumn::LastPlayed:
             action = this->action_SortByLastPlayed;
-            break;
-        case RomBrowserColumn::Favorite:
-            action = this->action_SortByFavorites;
             break;
         default:
             break;
@@ -1021,7 +1040,6 @@ void RomBrowserWidget::timerEvent(QTimerEvent* event)
 {
     this->killTimer(event->timerId());
     this->stackedWidget->setCurrentWidget(this->currentViewWidget);
-    this->searchWidget->setVisible(this->showSearchWidget);
 }
 
 void RomBrowserWidget::on_DoubleClicked(const QModelIndex& index)
@@ -1066,6 +1084,7 @@ void RomBrowserWidget::customContextMenuRequested(QPoint position)
     this->action_EditCheats->setEnabled(hasSelection);
     this->action_ResetColumnSizes->setVisible(view == this->listViewWidget);
     this->menu_Columns->menuAction()->setVisible(view == this->listViewWidget);
+    this->menu_RowHeight->menuAction()->setVisible(view == this->listViewWidget);
     this->action_SetCoverImage->setEnabled(hasSelection);
     this->action_SetCoverImage->setVisible(view == this->gridViewWidget);
     this->action_RemoveCoverImage->setEnabled(hasSelection && !data.coverFile.isEmpty());
@@ -1274,7 +1293,9 @@ void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int ol
         return;
     }
 
-    if (!this->listViewWidget->horizontalHeader()->stretchLastSection())
+    // (the column filling the width keeps the width it had before)
+    auto* header = static_cast<LobbyListHeader*>(this->listViewWidget->horizontalHeader());
+    if (!header->FillsLastSection())
     {
         columnSizes.at(logicalIndex) = newWidth;
         CoreSettingsSetValue(SettingsID::RomBrowser_ColumnSizes, columnSizes);
@@ -1307,7 +1328,7 @@ void RomBrowserWidget::on_listViewWidget_sectionResized(int logicalIndex, int ol
                 }
             }
 
-            if (logicalIndex != lastVisibleColumn)
+            if (logicalIndex != lastVisibleColumn && logicalIndex != header->FilledSection())
             {
                 columnSizes.at(logicalIndex) = newWidth;
                 CoreSettingsSetValue(SettingsID::RomBrowser_ColumnSizes, columnSizes);
@@ -1339,7 +1360,11 @@ void RomBrowserWidget::on_listViewWidget_sectionMoved(int logicalIndex, int oldV
 
 void RomBrowserWidget::on_listViewWidget_headerContextMenuRequested(QPoint position)
 {
+    // the columns, then the row height (generateColumnsMenu clears it again
+    // for the list's own menu)
     this->generateColumnsMenu();
+    this->menu_Columns->addSeparator();
+    this->menu_Columns->addMenu(this->menu_RowHeight);
     this->menu_Columns->popup(this->mapToGlobal(position));
 }
 
@@ -1357,6 +1382,13 @@ void RomBrowserWidget::on_ZoomIn(void)
         return;
     }
 
+    // the list has no covers: taller rows
+    if (view == this->listViewWidget)
+    {
+        this->setListRowHeight(this->listViewWidget->verticalHeader()->defaultSectionSize() + RomListDelegate::RowHeightStep);
+        return;
+    }
+
     view->setIconSize(view->iconSize() + QSize(10, 10));
 }
 
@@ -1365,6 +1397,13 @@ void RomBrowserWidget::on_ZoomOut(void)
     QAbstractItemView* view = this->getCurrentModelView();
     if (view == nullptr)
     {
+        return;
+    }
+
+    // the list has no covers: shorter rows
+    if (view == this->listViewWidget)
+    {
+        this->setListRowHeight(this->listViewWidget->verticalHeader()->defaultSectionSize() - RomListDelegate::RowHeightStep);
         return;
     }
 
@@ -1399,8 +1438,9 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
     std::vector<int> columnOrder = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnOrder);
     std::vector<int> columnVisibility = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnVisibility);
 
-    // temporarily disable stretching last column in list view
-    this->listViewWidget->horizontalHeader()->setStretchLastSection(false);
+    // the last column stops filling the width while the saved ones are set
+    auto* header = static_cast<LobbyListHeader*>(this->listViewWidget->horizontalHeader());
+    header->SetFillLastSection(false);
 
     // reset column sizes setting in config file if number of values is incorrect
     if (!columnSizes.empty() && 
@@ -1432,8 +1472,8 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
     // the star column keeps its width
     this->fixStarColumnWidth();
 
-    // enable stretching last column in list view
-    this->listViewWidget->horizontalHeader()->setStretchLastSection(true);
+    // the last visible column fills the width (LobbyListHeader)
+    header->SetFillLastSection(true);
 
     // reset column order setting in config file if number of values is incorrect
     if (!columnOrder.empty() &&
@@ -1507,7 +1547,6 @@ void RomBrowserWidget::on_RomBrowserThread_Finished(bool canceled)
     }
 
     this->stackedWidget->setCurrentWidget(this->currentViewWidget);
-    this->searchWidget->setVisible(this->showSearchWidget);
     emit this->RomListRefreshFinished(false);
 }
 
@@ -1607,7 +1646,8 @@ void RomBrowserWidget::on_Action_EditCheats(void)
 void RomBrowserWidget::on_Action_ResetColumnSizes(void)
 {
     std::vector<int> columnVisibility = CoreSettingsGetIntListValue(SettingsID::RomBrowser_ColumnVisibility);
-    this->listViewWidget->horizontalHeader()->setStretchLastSection(false);
+    auto* header = static_cast<LobbyListHeader*>(this->listViewWidget->horizontalHeader());
+    header->SetFillLastSection(false);
 
     for (int i = 0; i < this->listViewModel->columnCount(); i++)
     {
@@ -1616,7 +1656,7 @@ void RomBrowserWidget::on_Action_ResetColumnSizes(void)
 
     this->listViewWidget->resizeColumnsToContents();
     this->fixStarColumnWidth();
-    this->listViewWidget->horizontalHeader()->setStretchLastSection(true);
+    header->SetFillLastSection(true);
 
     for (size_t i = 0; i < columnVisibility.size(); i++)
     {
@@ -1777,5 +1817,19 @@ void RomBrowserWidget::on_RomLibrary_Changed(const QString& md5)
 
         item->setData(favorite, RomBrowserFavoriteRole);
         item->setData(lastPlayed, RomBrowserLastPlayedRole);
+    }
+
+    // The game moves to its place at once (a favorite to the top): the
+    // proxies only re-sort by themselves when the sorted column changes. The
+    // selection goes with it, and stays in view.
+    for (QSortFilterProxyModel* proxy : { static_cast<QSortFilterProxyModel*>(this->listViewProxyModel),
+                                          static_cast<QSortFilterProxyModel*>(this->gridViewProxyModel) })
+    {
+        proxy->invalidate();
+    }
+    QAbstractItemView* view = this->getCurrentModelView();
+    if (view != nullptr && view->currentIndex().isValid())
+    {
+        view->scrollTo(view->currentIndex());
     }
 }

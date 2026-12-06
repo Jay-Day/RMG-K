@@ -93,20 +93,33 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void setupShortcutsPage();
     void selectSettingsPage(int id);
 
-    // Display > Theme: the appearance (AppTheme::Appearance) and the color
-    // scheme (LobbyTheme::ColorScheme), previewed as they're picked.
+    // Display > Theme: the appearance (AppTheme::Appearance) and the accent
+    // (LobbyTheme::accentCode), previewed as they're picked.
     QWidget* appearanceSection = nullptr;
     QButtonGroup* appearanceGroup = nullptr;
-    QButtonGroup* colorSchemeGroup = nullptr;
+    QComboBox* accentCombo = nullptr;   // the presets, then Custom…
+    QPushButton* accentSwatch = nullptr; // Custom's color; picks another
+    QLabel* accentNote = nullptr;
     // the stored ones, which Cancel goes back to
     int savedAppearance = 0;
-    int savedColorScheme = 0;
+    int savedAccent = 0;
     // LobbyTheme::styleKey of the style sheet set, -1 before the first
     int appliedStyleKey = -1;
     void setupAppearanceControls(void);
     void refreshAppearanceIcons(void);
-    void selectAppearance(int appearance, int colorScheme);
+    void refreshAccentNote(void);
+    void pickCustomAccent(void);
+    void selectAppearance(int appearance, int accentCode);
     void applySettingsStyle(void);
+
+    // Netplay > Replays: the folder's size and what the limit holds, under
+    // the limit. The folder is measured off the UI thread.
+    QLabel* replayFolderUsage = nullptr;
+    QString replayFolderMeasured;    // the folder measured last
+    int replayFolderMeasurement = 0; // counts measurements: only the latest is shown
+    qint64 replayFolderSize = -1;    // -1 until the first one is in
+    void measureReplayFolder(const QString& folder);
+    void updateReplayFolderUsage(void);
 
     int currentIndex(void);
 

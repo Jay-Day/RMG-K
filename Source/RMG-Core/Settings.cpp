@@ -171,6 +171,15 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_OnScreenDisplayLiveReplayStatus:
         setting = {SETTING_SECTION_GUI, "OnScreenDisplayLiveReplayStatus", false};
         break;
+    case SettingsID::GUI_OnScreenDisplayAlignToPicture:
+        // off: aligned, the default bottom-left chat would sit on the game's
+        // own HUD (Smash's damage readouts) rather than in the black bar
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayAlignToPicture", false};
+        break;
+    case SettingsID::GUI_OnScreenDisplayFont:
+        // a font file for the overlay; empty is the bundled font.ttf
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayFont", std::string("")};
+        break;
     case SettingsID::GUI_AutoStartNetplayOnStartup:
         setting = {SETTING_SECTION_GUI, "AutoStartNetplayOnStartup", false};
         break;
@@ -768,9 +777,10 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::RomBrowser_MaxItems:
         setting = {SETTING_SECTION_ROMBROWSER, "MaxItems", 2048};
         break;
-    // favorite, the original nine (name first), last played
+    // favorite, the original nine (name first), last played; shown: the
+    // star, the name, the region and last played
     case SettingsID::RomBrowser_ColumnVisibility:
-        setting = {SETTING_SECTION_ROMBROWSER, "ColumnVisibility", std::string("1;1;1;1;0;0;0;0;0;0;1;")};
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnVisibility", std::string("1;1;0;0;0;0;0;0;0;1;1;")};
         break;
     case SettingsID::RomBrowser_ColumnOrder:
         setting = {SETTING_SECTION_ROMBROWSER, "ColumnOrder", std::string("0;1;2;3;4;5;6;7;8;9;10;")};
@@ -796,6 +806,16 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::RomBrowser_GridViewUniformItemSizes:
         setting = {SETTING_SECTION_ROMBROWSER, "GridViewUniformItemSizes", true};
+        break;
+    // which change of the default columns a list has been moved to (see
+    // RomBrowserWidget::applyColumnDefaults)
+    case SettingsID::RomBrowser_ColumnDefaultsVersion:
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnDefaultsVersion", 0};
+        break;
+    // the list's row height in pixels (Ctrl+scroll over the list, or the
+    // header's menu; see RomListDelegate)
+    case SettingsID::RomBrowser_ListRowHeight:
+        setting = {SETTING_SECTION_ROMBROWSER, "ListRowHeight", 44};
         break;
 
     case SettingsID::Settings_HasForceUsedSetOnce:

@@ -42,6 +42,8 @@ enum class SettingsID
     GUI_OnScreenDisplayChatEnabled,
     GUI_OnScreenDisplayKailleraPortLabels,
     GUI_OnScreenDisplayLiveReplayStatus,
+    GUI_OnScreenDisplayAlignToPicture,
+    GUI_OnScreenDisplayFont,
     GUI_AutoStartNetplayOnStartup,
     GUI_Toolbar,
     GUI_ToolbarArea,
@@ -261,7 +263,9 @@ enum class SettingsID
     RomBrowser_GridViewIconWidth,
     RomBrowser_GridViewIconHeight,
     RomBrowser_GridViewUniformItemSizes,
-    
+    RomBrowser_ColumnDefaultsVersion,
+    RomBrowser_ListRowHeight,
+
     // Settings Settings
     Settings_HasForceUsedSetOnce,
 
