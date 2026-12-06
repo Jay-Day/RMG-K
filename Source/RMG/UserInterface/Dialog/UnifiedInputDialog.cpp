@@ -42,7 +42,9 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
+#include <QStyleOption>
 #include <QStyleOptionSlider>
+#include <QStylePainter>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -890,6 +892,64 @@ QWidget* create_slider_value_row(QWidget* parent, QSlider* slider, QLabel* value
     return row;
 }
 
+// How much narrower a combo box's label is than its edit field (Qt's styles
+// inset it 2px on either side).
+constexpr int kComboTextInset = 4;
+
+// How wide a combo box's current entry can be and still show whole: its edit
+// field as the style lays it out, less the label's inset.
+int combo_text_room(const QComboBox* combo)
+{
+    QStyleOptionComboBox option;
+    option.initFrom(combo);
+    const QRect field = combo->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
+    return std::max(0, field.width() - kComboTextInset);
+}
+
+// A width for combo boxes that shows each of these texts whole (the style's
+// padding, frame and arrow around it), at most maxWidth.
+int combo_width_for(QComboBox* combo, const QStringList& texts, int maxWidth)
+{
+    combo->ensurePolished();
+    const QFontMetrics metrics = combo->fontMetrics();
+    int textWidth = 0;
+    for (const QString& text : texts)
+    {
+        textWidth = std::max(textWidth, metrics.horizontalAdvance(text));
+    }
+    QStyleOptionComboBox option;
+    option.initFrom(combo);
+    const QSize contents(textWidth + kComboTextInset, metrics.height());
+    return std::min(maxWidth, combo->style()->sizeFromContents(QStyle::CT_ComboBox, &option, contents, combo).width());
+}
+
+// A combo box whose current entry, when it's too long for the box, ends in
+// "…" (Qt's own cuts it off at the edge). Its list shows the entries whole,
+// widening past the box for them.
+class ElidingComboBox final : public QComboBox
+{
+  public:
+    using QComboBox::QComboBox;
+
+  protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        // QComboBox::paintEvent, with the label elided
+        QStylePainter painter(this);
+        painter.setPen(palette().color(QPalette::Text));
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        painter.drawComplexControl(QStyle::CC_ComboBox, option);
+        if (currentIndex() < 0 && !placeholderText().isEmpty())
+        {
+            option.palette.setBrush(QPalette::ButtonText, option.palette.placeholderText());
+            option.currentText = placeholderText();
+        }
+        option.currentText = fontMetrics().elidedText(option.currentText, Qt::ElideRight, combo_text_room(this));
+        painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+    }
+};
+
 } // namespace
 
 using namespace UserInterface::Dialog;
@@ -1129,8 +1189,10 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     auto* portLayout = new QFormLayout(page->portGroupBox);
     portLayout->setContentsMargins(0, 0, 0, 0);
     // The rows above the bindings: semibold labels, and both fields one width
-    // so the type and the device line up, on every tab alike.
-    constexpr int headerFieldWidth = 320;
+    // so the type and the device line up, on every tab alike: room for the
+    // longest type, up to headerFieldMaxWidth. A longer device name ends in
+    // "…" (its tip and the list show it whole).
+    constexpr int headerFieldMaxWidth = 240;
     const auto headerLabel = [page](const QString& text)
     {
         auto* label = new QLabel(text, page->portGroupBox);
@@ -1142,9 +1204,13 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
 
     // The type picks the input plugin, so it's one for all four players: set
     // on Player 1's tab, shown greyed out on the others.
-    page->backendComboBox = new QComboBox(page->portGroupBox);
+    page->backendComboBox = new ElidingComboBox(page->portGroupBox);
     page->backendComboBox->setObjectName(playerIndex == 0 ? QStringLiteral("controllerType") :
         QStringLiteral("controllerType%1").arg(playerIndex));
+    const int headerFieldWidth = combo_width_for(page->backendComboBox,
+        { backendName(InputPluginType::Raphnet), backendName(InputPluginType::Gamecube),
+          backendName(InputPluginType::USB) },
+        headerFieldMaxWidth);
     page->backendComboBox->setFixedWidth(headerFieldWidth);
     portLayout->addRow(headerLabel(tr("Controller type:")), page->backendComboBox);
     if (playerIndex > 0)
@@ -1168,7 +1234,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         });
     }
 
-    page->deviceComboBox = new QComboBox(page->portGroupBox);
+    page->deviceComboBox = new ElidingComboBox(page->portGroupBox);
     page->deviceComboBox->setObjectName(QStringLiteral("device%1").arg(playerIndex));
     page->deviceComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     page->deviceComboBox->setMinimumContentsLength(24);
@@ -1801,6 +1867,20 @@ void UnifiedInputDialog::updateAllPages(void)
 
 
 
+QString UnifiedInputDialog::backendName(InputPluginType type)
+{
+    switch (type)
+    {
+    case InputPluginType::Raphnet:
+        return tr("N64 Controller (Raphnet)");
+    case InputPluginType::Gamecube:
+        return tr("GameCube Controller (Native)");
+    case InputPluginType::USB:
+        break;
+    }
+    return tr("USB Controller / Keyboard");
+}
+
 void UnifiedInputDialog::updateBackendChoices(void)
 {
     if (this->controllerPages.isEmpty() || this->controllerPages[0]->backendComboBox == nullptr)
@@ -1814,15 +1894,15 @@ void UnifiedInputDialog::updateBackendChoices(void)
 
     if (this->detectionReport.foundRaphnet || this->selectedPlugin == InputPluginType::Raphnet)
     {
-        comboBox->addItem(tr("N64 Controller (Raphnet)"), static_cast<int>(InputPluginType::Raphnet));
+        comboBox->addItem(backendName(InputPluginType::Raphnet), static_cast<int>(InputPluginType::Raphnet));
     }
     if (this->detectionReport.foundNativeGamecube || this->selectedPlugin == InputPluginType::Gamecube)
     {
-        comboBox->addItem(tr("GameCube Controller (Native)"), static_cast<int>(InputPluginType::Gamecube));
+        comboBox->addItem(backendName(InputPluginType::Gamecube), static_cast<int>(InputPluginType::Gamecube));
     }
     if (!this->inGame || this->selectedPlugin == InputPluginType::USB)
     {
-        comboBox->addItem(tr("USB Controller / Keyboard"), static_cast<int>(InputPluginType::USB));
+        comboBox->addItem(backendName(InputPluginType::USB), static_cast<int>(InputPluginType::USB));
     }
 
     const int targetIndex = comboBox->findData(static_cast<int>(this->selectedPlugin));
@@ -1933,7 +2013,7 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
             QString tip;
             if (device.type == InputDeviceType::Joystick && (device.vendorId != 0 || device.productId != 0))
                 tip = tr("%1\nUSB %2").arg(text, format_usb_id(device.vendorId, device.productId));
-            else if (page->deviceComboBox->fontMetrics().horizontalAdvance(text) > page->deviceComboBox->width() - 40)
+            else if (page->deviceComboBox->fontMetrics().horizontalAdvance(text) > combo_text_room(page->deviceComboBox))
                 tip = text;
             if (!tip.isEmpty())
                 page->deviceComboBox->setItemData(page->deviceComboBox->count() - 1, tip, Qt::ToolTipRole);

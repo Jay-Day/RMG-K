@@ -23,12 +23,16 @@
 //   * Push buttons: drawn by the style, not the sheet, as the lobby's raised
 //     button (LobbyTheme::paintButton, the painter the lobby's and the main
 //     window's header buttons use: secondary face, line border, 7px corners,
-//     a 3px lip, 34px tall, the icon and label centered by their ink). A
-//     default button (QPushButton::isDefault, e.g. a QDialogButtonBox's Ok)
-//     takes the primary look: the accent fill with onAccent text. As in any
-//     Qt dialog, an autoDefault button becomes the default while it has
-//     focus, so the primary look follows the focus. A style sheet rule that
-//     gives a push button a border or background draws it itself instead.
+//     a 3px lip, 34px tall, the icon and label centered by their ink). The
+//     default button the code chose (setDefault(true), a QDialogButtonBox's
+//     accept button such as its Ok, a message box's default) takes the
+//     primary look: the accent fill with onAccent text. It keeps that look
+//     while another button has the focus. A button Qt makes the default by
+//     itself (an autoDefault button while it has the focus, the first one in
+//     a dialog that shows without a default) stays as it is: clicking a
+//     button never turns it primary. Enter still works as in any Qt dialog.
+//     A style sheet rule that gives a push button a border or background
+//     draws it itself instead.
 //   * Inputs (QLineEdit, QComboBox, spin boxes, QKeySequenceEdit,
 //     QTextEdit/QPlainTextEdit): wells with a 1px line border, 6px corners, an
 //     accent border while focused, the lobby's chevrons. A combo box's list
@@ -41,12 +45,16 @@
 //     9px rounded line border with the title on its top line (centered on
 //     the line, which breaks behind it) in the heading color, the text in
 //     line with rows laid out 8px in.
-//   * Tabs: the lobby chat's tabs (selected tab joined to a panel-colored
-//     pane, the pane's corner under the first tab square whichever tab is
-//     current, where the row of tabs starts, accent line on top; the
-//     app's one selection mark, which the Settings list follows too: the
-//     surface of what it shows, ink, a 2px accent bar on the outer edge, a
-//     faint tint on hover). Item views: wells with a line border;
+//   * Tabs: the lobby chat's tabs (7px rounded top corners, the selected tab
+//     joined to a panel-colored pane, the pane's corner under the first tab
+//     square whichever tab is current, where the row of tabs starts, accent
+//     bar on top; the app's one selection mark, which the Settings list
+//     follows too: the surface of what it shows, ink, a 2px accent bar on the
+//     outer edge, a faint tint on hover). The accent bar is painted over every
+//     tab bar with its tabs on top, clipped to the selected tab's rounded
+//     corners, not drawn by the sheet: a sheet that styles tabs of its own
+//     keeps 7px top corners and a 2px right margin, and gives the selected
+//     tab no accent border. Item views: wells with a line border;
 //     header sections in panel2 with muted text and the lobby's sort chevrons.
 //   * Menus, menu bars, tool tips, scroll bars, sliders, progress bars,
 //     splitter handles and the status bar as the lobby draws them.
@@ -62,8 +70,8 @@
 //     widget->style()->polish(widget);
 //
 //   QPushButton / QToolButton   "kind"
-//       "primary"    the main action: accent fill, onAccent text (a default
-//                    button gets this look by itself)
+//       "primary"    the main action: accent fill, onAccent text (the default
+//                    button the code chose gets this look by itself)
 //       "secondary"  the plain raised button, also on a default button
 //       "danger"     destructive: red ink, red edge, no fill
 //       "ghost"      quiet: no box until hovered, then the lobby's ghost (a

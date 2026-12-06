@@ -8752,10 +8752,6 @@ Characters it lacks, such as Japanese names, still come from the default and sys
             <source>Cream</source>
             <translation>クリーム</translation>
         </message>
-        <message>
-            <source>The color of main buttons, selections and focus, in every window.</source>
-            <translation>すべてのウィンドウで、主なボタン、選択項目、フォーカスに使う色です。</translation>
-        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::UnifiedInputDialog</name>

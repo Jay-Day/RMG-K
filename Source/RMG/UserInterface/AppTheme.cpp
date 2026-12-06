@@ -3,6 +3,8 @@
 #include <RMG-Core/Settings.hpp>
 
 #include <QApplication>
+#include <QDialog>
+#include <QFocusEvent>
 #include <QGuiApplication>
 #include <QHash>
 #include <QIcon>
@@ -12,6 +14,7 @@
 #include <QLayout>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -19,6 +22,9 @@
 #include <QStyleFactory>
 #include <QStyleHints>
 #include <QStyleOptionViewItem>
+#include <QTabBar>
+#include <QTimer>
+#include <QToolButton>
 #include <QWidget>
 
 #include <algorithm>
@@ -182,6 +188,271 @@ QString withoutMnemonic(QString text)
     text.replace(QStringLiteral("\x01"), QStringLiteral("&"));
     return text;
 }
+
+// Which push buttons look like their dialog's default (paintPushButton's
+// primary). Qt moves a dialog's default around by itself: a push button in a
+// QDialog is autoDefault unless its code says otherwise, and an autoDefault
+// button becomes the default while it has the focus (the dialog's own default
+// stands aside until the focus leaves); a dialog that shows with no default
+// makes the first autoDefault button in its tab order the default; and one
+// focused in a dialog with no default at all keeps it after. Drawn as
+// defaults, those turned a button green when it was clicked, and kept it
+// green. So only a default the code chose (setDefault(true), a
+// QDialogButtonBox's accept button, a message box's default) is drawn
+// primary, and it keeps that look while another button holds the default
+// for the focus. What Enter presses is left to Qt (the focused button, else
+// the default): DefaultButtonWatcher only marks the buttons, as the focus
+// moves and before Qt acts on it.
+//   kQtDefaultProperty    on a button Qt made the default (for the focus, or
+//                         as its dialog showed without one)
+//   kHeldDefaultProperty  on the code's default, standing aside for the focus
+//   kPickPendingProperty  on a dialog that showed without a default of the
+//                         code's: Qt picks one as it shows, marked once it has
+const char* const kQtDefaultProperty = "_appThemeQtDefault";
+const char* const kHeldDefaultProperty = "_appThemeHeldDefault";
+const char* const kPickPendingProperty = "_appThemePickPending";
+
+bool hasMark(const QObject* object, const char* name)
+{
+    return object->property(name).toBool();
+}
+
+void setMark(QObject* object, const char* name, bool on)
+{
+    if (hasMark(object, name) != on)
+    {
+        // (off removes the property)
+        object->setProperty(name, on ? QVariant(true) : QVariant());
+    }
+}
+
+// A window's own push buttons (not those of a window inside it), the ones
+// QDialog hands its default among.
+QList<QPushButton*> windowButtons(const QWidget* window)
+{
+    QList<QPushButton*> buttons;
+    for (QPushButton* button : window->findChildren<QPushButton*>())
+    {
+        if (button->window() == window)
+        {
+            buttons.append(button);
+        }
+    }
+    return buttons;
+}
+
+class DefaultButtonWatcher final : public QObject
+{
+  public:
+    using QObject::QObject;
+
+    // Whether paintPushButton draws the button as its dialog's default.
+    // isDefault: QPushButton::isDefault (the option's DefaultButton).
+    static bool drawnAsDefault(const QPushButton* button, bool isDefault)
+    {
+        if (isDefault)
+        {
+            return !hasMark(button, kQtDefaultProperty);
+        }
+        // the code's default, while a button Qt made the default for the
+        // focus stands in for it
+        if (!hasMark(button, kHeldDefaultProperty))
+        {
+            return false;
+        }
+        for (const QPushButton* other : windowButtons(button->window()))
+        {
+            if (other != button && other->isDefault() && hasMark(other, kQtDefaultProperty))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        switch (event->type())
+        {
+        case QEvent::Show:
+            if (!event->spontaneous())
+            {
+                auto* dialog = qobject_cast<QDialog*>(watched);
+                if (dialog != nullptr && dialog->isWindow())
+                {
+                    noteShow(dialog);
+                }
+            }
+            break;
+        case QEvent::FocusIn:
+            if (auto* button = qobject_cast<QPushButton*>(watched))
+            {
+                noteFocusIn(button, static_cast<QFocusEvent*>(event)->reason());
+            }
+            break;
+        case QEvent::FocusOut:
+            if (auto* button = qobject_cast<QPushButton*>(watched))
+            {
+                noteFocusOut(button);
+            }
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+  private:
+    // A dialog showing with no default of the code's: QDialog makes its first
+    // autoDefault button the default once this event is through (in
+    // setVisible), before anything else happens.
+    static void noteShow(QDialog* dialog)
+    {
+        for (const QPushButton* button : windowButtons(dialog))
+        {
+            if (button->isDefault() && !hasMark(button, kQtDefaultProperty))
+            {
+                return;
+            }
+        }
+        setMark(dialog, kPickPendingProperty, true);
+        QTimer::singleShot(0, dialog, [dialog]() { resolvePick(dialog); });
+    }
+
+    static void resolvePick(QWidget* window)
+    {
+        if (!hasMark(window, kPickPendingProperty))
+        {
+            return;
+        }
+        setMark(window, kPickPendingProperty, false);
+        for (QPushButton* button : windowButtons(window))
+        {
+            if (button->isDefault() && !hasMark(button, kQtDefaultProperty))
+            {
+                setMark(button, kQtDefaultProperty, true);
+                button->update();
+            }
+        }
+    }
+
+    static void noteFocusIn(QPushButton* button, Qt::FocusReason reason)
+    {
+        QWidget* window = button->window();
+        resolvePick(window);
+        // what QPushButton::focusInEvent is about to do: take the default
+        if (reason == Qt::PopupFocusReason || !button->autoDefault() || button->isDefault())
+        {
+            return;
+        }
+        for (QPushButton* other : windowButtons(window))
+        {
+            if (other != button)
+            {
+                setMark(other, kHeldDefaultProperty, other->isDefault() && !hasMark(other, kQtDefaultProperty));
+            }
+        }
+        setMark(button, kHeldDefaultProperty, false);
+        setMark(button, kQtDefaultProperty, true);
+    }
+
+    static void noteFocusOut(QPushButton* button)
+    {
+        if (!hasMark(button, kQtDefaultProperty))
+        {
+            return;
+        }
+        // QPushButton::focusOutEvent hands the default back to the dialog's
+        // own; the mark goes with it. A button that stays the default (Qt's,
+        // or one that took it when the dialog had none) keeps the mark, and
+        // so does one whose default another button holds for the focus now
+        // (it gets it back when that one loses the focus).
+        QTimer::singleShot(0, button, [button]() {
+            const auto* holder = qobject_cast<const QPushButton*>(button->window()->focusWidget());
+            const bool standingAside = holder != nullptr && holder != button && holder->isDefault() &&
+                                       hasMark(holder, kQtDefaultProperty);
+            if (!button->isDefault() && !standingAside)
+            {
+                setMark(button, kQtDefaultProperty, false);
+            }
+        });
+    }
+};
+
+// The selected tab's accent bar, on every tab bar with its tabs on top: 2px of
+// the accent across the tab's top, clipped to its rounded corners and
+// antialiased, painted over the tab bar once it has painted itself. A style
+// sheet's 2px top border meeting the tab's 1px sides around the corners came
+// out as jagged hooks on Linux. The sheets that style tabs (this file's, the
+// lobby's chat tabs, Settings' shortcut tabs) give the selected tab no accent
+// border, kTabRadius top corners and a kTabMargin right margin, which this
+// follows.
+constexpr qreal kTabRadius = 7;
+constexpr int kTabMargin = 2;
+constexpr qreal kTabAccentHeight = 2;
+
+class TabAccentPainter final : public QObject
+{
+  public:
+    using QObject::QObject;
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::Paint || watched == m_painting)
+        {
+            return false;
+        }
+        auto* tabs = qobject_cast<QTabBar*>(watched);
+        if (tabs == nullptr || (tabs->shape() != QTabBar::RoundedNorth && tabs->shape() != QTabBar::TriangularNorth))
+        {
+            return false;
+        }
+        const int current = tabs->currentIndex();
+        if (current < 0 || !tabs->isTabVisible(current))
+        {
+            return false;
+        }
+
+        // the tab bar paints itself (the event sent on, past this filter),
+        // then the bar goes on top, still inside the paint event
+        QObject* const outer = m_painting;
+        m_painting = tabs;
+        QCoreApplication::sendEvent(tabs, event);
+        m_painting = outer;
+        paintAccent(tabs, current);
+        return true;
+    }
+
+  private:
+    static void paintAccent(QTabBar* tabs, int current)
+    {
+        // the tab's border box: its rect but the right margin
+        const QRectF tab = QRectF(tabs->tabRect(current)).adjusted(0, 0, -kTabMargin, 0);
+        QPainterPath shape; // square at the bottom: those corners fall below the tab
+        shape.addRoundedRect(tab.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
+        QPainterPath band;
+        band.addRect(QRectF(tab.left(), tab.top(), tab.width(), kTabAccentHeight));
+
+        QPainter painter(tabs);
+        painter.setRenderHint(QPainter::Antialiasing);
+        // not under the scroll buttons, which Qt keeps the tabs from too
+        QRegion clip(tabs->rect());
+        for (const QToolButton* button : tabs->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
+        {
+            if (button->isVisible())
+            {
+                clip -= button->geometry();
+            }
+        }
+        painter.setClipRegion(clip);
+        painter.fillPath(shape.intersected(band), AppTheme::tokens().accent);
+    }
+
+    // the tab bar whose paint event this filter is sending on
+    QObject* m_painting = nullptr;
+};
 
 // Fusion, with the item view and tool button rules the old Modern theme had:
 // no dotted focus rectangles (a focused control shows an accent border, from
@@ -455,11 +726,12 @@ class AppProxyStyle final : public QProxyStyle
     }
 
     // A push button as the lobby's raised button (LobbyTheme::paintButton):
-    // kind="primary" and a default button (unless kind="secondary") are
-    // primary, kind="ghost" and a flat button ghost (no box until hovered),
-    // kind="danger" danger, the rest secondary. The focus ring and the
-    // content are the lobby's (LobbyTheme::paintButtonContent); a theme
-    // icon (a line drawing) takes the label's color.
+    // kind="primary" and the default the code chose (unless kind="secondary";
+    // see DefaultButtonWatcher) are primary, kind="ghost" and a flat button
+    // ghost (no box until hovered), kind="danger" danger, the rest secondary.
+    // The focus ring and the content are the lobby's
+    // (LobbyTheme::paintButtonContent); a theme icon (a line drawing) takes
+    // the label's color.
     void paintPushButton(const QStyleOptionButton* button, QPainter* painter, const QWidget* widget, bool label) const
     {
         const Tokens& t = AppTheme::tokens();
@@ -469,6 +741,10 @@ class AppProxyStyle final : public QProxyStyle
         const bool down = enabled && (button->state & (State_Sunken | State_On));
         // a ghost (and a flat button) shows no box until it's hovered
         const bool ghost = kind == QLatin1String("ghost") || ((button->features & QStyleOptionButton::Flat) && kind.isEmpty());
+        const bool isDefault = button->features & QStyleOptionButton::DefaultButton;
+        const auto* pushButton = qobject_cast<const QPushButton*>(widget);
+        const bool codeDefault =
+            pushButton != nullptr ? DefaultButtonWatcher::drawnAsDefault(pushButton, isDefault) : isDefault;
         LobbyTheme::ButtonKind look = LobbyTheme::ButtonKind::Secondary;
         int lip = LobbyTheme::buttonLip(button->rect.height());
         if (ghost)
@@ -481,8 +757,7 @@ class AppProxyStyle final : public QProxyStyle
             look = LobbyTheme::ButtonKind::Danger;
             lip = 0;
         }
-        else if (kind == QLatin1String("primary") ||
-                 (kind != QLatin1String("secondary") && (button->features & QStyleOptionButton::DefaultButton)))
+        else if (kind == QLatin1String("primary") || (kind != QLatin1String("secondary") && codeDefault))
         {
             look = LobbyTheme::ButtonKind::Primary;
         }
@@ -789,8 +1064,8 @@ QString buildStyleSheet(const Tokens& t)
 
         /* ---- push buttons: none here. AppProxyStyle draws every push button
            no sheet gives a box of its own as the lobby's raised button
-           (LobbyTheme::paintButton): primary for the default button and
-           kind="primary", secondary, kind="ghost" and kind="danger", flat as
+           (LobbyTheme::paintButton): primary for the default the code chose
+           and kind="primary", secondary, kind="ghost" and kind="danger", flat as
            ghost. A rule giving them a border or background would take that
            back. ---- */
         QPushButton::menu-indicator {
@@ -956,9 +1231,10 @@ QString buildStyleSheet(const Tokens& t)
         }
         QTabBar::tab:hover { color: @ink; background: @tint; }
         /* (its fill inside the borders: at 125% the fill's last partial row
-           covered the pane's left edge beside the tab, a notch in the line) */
-        QTabBar::tab:selected { color: @ink; background: @panel; border-color: @line; border-top: 2px solid @accent;
-            border-top-left-radius: 0; border-top-right-radius: 0; background-clip: padding; }
+           covered the pane's left edge beside the tab, a notch in the line;
+           the accent bar across its top is TabAccentPainter's, which a sheet
+           styling tabs of its own leaves to it too) */
+        QTabBar::tab:selected { color: @ink; background: @panel; border-color: @line; background-clip: padding; }
         QTabBar::tab:disabled { color: @faint; }
 
         /* ---- item views: wells, headers in panel2 ---- */
@@ -1218,6 +1494,8 @@ void AppTheme::initialize(QApplication* app, bool storeMigration)
             app->setStyle(new AppProxyStyle(fusion));
         }
         app->installEventFilter(new DialogFitter(app));
+        app->installEventFilter(new DefaultButtonWatcher(app));
+        app->installEventFilter(new TabAccentPainter(app));
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         // System follows the operating system while the app runs.
         QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, app, [](Qt::ColorScheme) {

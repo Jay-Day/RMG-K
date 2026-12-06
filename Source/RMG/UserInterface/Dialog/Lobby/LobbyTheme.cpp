@@ -1246,11 +1246,11 @@ QString styleSheet()
         }
         /* The app's one way of marking where you are (tabs, the Settings list):
            a faint tint and ink on hover; selected, the surface of what it shows,
-           ink, and a 2px accent bar on its outer edge. */
+           ink, and a 2px accent bar on its outer edge (AppTheme paints the bar,
+           clipped to the rounded corners: no accent border here). */
         QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; }
         QTabBar#ChatTabs::tab:selected, QTabBar#ChatSplitTabs::tab:selected {
             color: @ink; background: @panel; border-color: @line; border-bottom-color: @panel;
-            border-top: 2px solid @accent; border-top-left-radius: 0; border-top-right-radius: 0;
         }
         QLabel#ChatBadge {
             color: #ffffff; background-color: @liveBg; border-radius: 7px; padding: 0 4px;

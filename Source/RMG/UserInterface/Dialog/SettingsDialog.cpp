@@ -19,6 +19,7 @@
 #include <QButtonGroup>
 #include <QGridLayout>
 #include <QPainter>
+#include <QPainterPath>
 #include <QApplication>
 #include <QRegularExpressionValidator>
 #include <QCryptographicHash>
@@ -119,11 +120,11 @@ private:
     bool m_clicked = false;
 };
 
-// The sidebar's selected page: the style sheet gives it the page's surface,
-// square on the left; the 2px accent bar along that edge is a plain
-// rectangle painted here, so it's straight with square ends on every
-// platform (a style sheet border meeting the row's rounded corners curved
-// into a bracket, drawn differently by each).
+// The sidebar's selected page: the style sheet gives it the page's surface in
+// a row with rounded corners; the 2px accent bar down its left edge is painted
+// here, clipped to those corners and antialiased, so it follows them smoothly
+// on every platform (a style sheet border bent around the corners came out
+// as jagged hooks on Linux).
 class NavigationDelegate final : public QStyledItemDelegate
 {
 public:
@@ -134,8 +135,18 @@ public:
         QStyledItemDelegate::paint(painter, option, index);
         if ((option.state & QStyle::State_Selected) && index.parent().isValid())
         {
-            painter->fillRect(QRect(option.rect.left(), option.rect.top(), 2, option.rect.height()),
-                              LobbyTheme::tokens().accent);
+            // the row's corners: the sheet's ::item border-radius
+            constexpr qreal radius = 7;
+            constexpr qreal barWidth = 2;
+            const QRectF row(option.rect);
+            QPainterPath shape;
+            shape.addRoundedRect(row, radius, radius);
+            QPainterPath bar;
+            bar.addRect(QRectF(row.left(), row.top(), barWidth, row.height()));
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->fillPath(shape.intersected(bar), LobbyTheme::tokens().accent);
+            painter->restore();
         }
     }
 };
@@ -876,13 +887,11 @@ void SettingsDialog::applySettingsStyle(void)
         QTreeWidget#SettingsNavigation::item { padding: 0 8px; border: 2px solid transparent; border-radius: 7px; }
         /* marked as a tab is (AppTheme): a faint tint on hover; selected, the
            page's own surface, ink, and the 2px accent bar on its outer edge
-           (square there; the bar is NavigationDelegate's) */
+           (NavigationDelegate's, clipped to the row's rounded corners) */
         QTreeWidget#SettingsNavigation::item:hover { background: @hoverTint; color: @ink; }
         QTreeWidget#SettingsNavigation::item:has-children { padding-left: 0; color: @ink; }
         QTreeWidget#SettingsNavigation::item:has-children:hover { background: transparent; }
-        QTreeWidget#SettingsNavigation::item:selected {
-            background: @panel; color: @ink; border-top-left-radius: 0; border-bottom-left-radius: 0;
-        }
+        QTreeWidget#SettingsNavigation::item:selected { background: @panel; color: @ink; }
         QTreeWidget#SettingsNavigation::item:disabled { color: @muted; }
         QScrollArea { border: none; background: transparent; }
         QScrollArea#SettingsPageScroll QScrollBar:horizontal { height: 10px; background: transparent; }
@@ -945,13 +954,8 @@ void SettingsDialog::applySettingsStyle(void)
             border-top-left-radius: 7px; border-top-right-radius: 7px;
         }
         QTabBar#SettingsShortcutTabs::tab:!selected:hover { color: @ink; background: @hoverTint; }
-        /* the bar straight across, square at its ends: no rounded corners
-           under it, and no side borders to bevel into it */
-        QTabBar#SettingsShortcutTabs::tab:selected {
-            color: @ink; background: @shortcutSurface; border-top: 2px solid @accent;
-            border-top-left-radius: 0; border-top-right-radius: 0;
-            border-left: none; border-right: none; padding: 0 11px;
-        }
+        /* the accent bar across its top is AppTheme's, clipped to its corners */
+        QTabBar#SettingsShortcutTabs::tab:selected { color: @ink; background: @shortcutSurface; }
         QTabBar#SettingsShortcutTabs::scroller { width: 48px; }
         QTabBar#SettingsShortcutTabs QToolButton {
             color: @ink; background: @shortcutSurface; border: 1px solid @line; border-radius: 5px;
@@ -1146,10 +1150,10 @@ void SettingsDialog::refreshAccentNote(void)
     {
         return;
     }
-    QString text = tr("The color of main buttons, selections and focus, in every window.");
     // A custom color too dark for dark mode, or too light for light (or for
     // its label), is drawn a step lighter or darker: say so, or the swatch
-    // looks wrong.
+    // looks wrong. Otherwise there's no note, and no row for it.
+    QString text;
     const QColor picked = LobbyTheme::customAccent();
     if (LobbyTheme::colorScheme() == LobbyTheme::ColorScheme::Custom && picked.isValid())
     {
@@ -1159,12 +1163,12 @@ void SettingsDialog::refreshAccentNote(void)
         if (distance > 12)
         {
             const bool lighter = shown.lightness() > picked.lightness();
-            text += QLatin1Char(' ');
-            text += lighter ? tr("This mode shows it a little lighter, so it stays readable.")
-                            : tr("This mode shows it a little darker, so it stays readable.");
+            text = lighter ? tr("This mode shows it a little lighter, so it stays readable.")
+                           : tr("This mode shows it a little darker, so it stays readable.");
         }
     }
     this->accentNote->setText(text);
+    this->accentNote->setVisible(!text.isEmpty());
 }
 
 void SettingsDialog::refreshAppearanceIcons(void)

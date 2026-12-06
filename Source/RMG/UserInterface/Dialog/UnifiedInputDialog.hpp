@@ -94,6 +94,9 @@ class UnifiedInputDialog : public QDialog
         USB
     };
 
+    // a controller type's name in the type list
+    static QString backendName(InputPluginType type);
+
     void setupUi(void);
     QWidget* createControllerPage(int playerIndex);
     void refreshDetection(void);
