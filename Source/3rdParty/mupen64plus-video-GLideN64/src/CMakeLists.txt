@@ -41,6 +41,7 @@ include(GNUInstallDirs)
 
 set(GLideN64_SOURCES
   3DMath.cpp
+  CameraSmooth.cpp
   Combiner.cpp
   CombinerKey.cpp
   CommonPluginAPI.cpp

@@ -3,6 +3,7 @@
 #include "mupenplus/GLideN64_mupenplus.h"
 #include "N64.h"
 #include "RSP.h"
+#include "CameraSmooth.h"
 
 extern "C" {
 
@@ -75,6 +76,13 @@ EXPORT void CALL RmgkSetSkipRendering(int skip, unsigned int * skipped, unsigned
 EXPORT void CALL RmgkSetSkipHiddenRendering(int skip)
 {
 	RSP_SetSkipHiddenRendering(skip != 0);
+}
+
+// RMG-K: the app's "Smash 64 camera smoothing" setting (Settings, Netplay,
+// Enhancements), 1 = on, 0 = off (see CameraSmooth.cpp). Drawing only.
+EXPORT void CALL RmgkSetCameraSmooth(int mode)
+{
+	CamSmooth_SetFromCore(mode);
 }
 
 } // extern "C"

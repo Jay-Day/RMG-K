@@ -10,6 +10,7 @@
 #include "PluginAPI.h"
 #include "FrameBuffer.h"
 #include "FrameBufferTransitions.h"
+#include "CameraSmooth.h"
 #include "Combiner.h"
 
 bool DisplayWindow::start()
@@ -38,6 +39,8 @@ bool DisplayWindow::start()
 void DisplayWindow::stop()
 {
 	FBTransitions_Reset();
+	if (g_camSmoothMode != 0)
+		CamSmooth_Reset();
 	m_drawer._destroyData();
 	gfxContext.destroy();
 	_stop();
