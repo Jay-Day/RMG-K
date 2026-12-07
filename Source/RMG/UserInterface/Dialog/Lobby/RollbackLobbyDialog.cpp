@@ -1823,7 +1823,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_matchBanner->setObjectName("MatchBanner");
     m_matchBanner->setFixedHeight(58);
     auto* bannerLay = new QHBoxLayout(m_matchBanner);
-    bannerLay->setContentsMargins(14, 9, 10, 9);
+    bannerLay->setContentsMargins(12, 9, 12, 9);
     bannerLay->setSpacing(12);
     m_matchLed = new LedDot(m_matchBanner);
     m_matchLed->setObjectName("MatchBannerLed");
@@ -1861,13 +1861,17 @@ void RollbackLobbyDialog::buildInRoomView()
     connect(m_backToGameBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::gameWindowRequested);
     bannerLay->addWidget(m_backToGameBtn, 0, Qt::AlignVCenter);
     m_matchBanner->setVisible(false);
-    roster->addWidget(m_matchBanner);
+    auto* rosterBody = new QVBoxLayout;
+    rosterBody->setContentsMargins(12, 12, 12, 12);
+    rosterBody->setSpacing(12);
+    roster->addLayout(rosterBody, 1);
+    rosterBody->addWidget(m_matchBanner);
 
     // ── Seats: a port card each, sharing the width ──
     auto* seatsBox = new QWidget(m_roomRosterCard);
     m_seatsBox = seatsBox;
     auto* seatsLay = new QHBoxLayout(seatsBox);
-    seatsLay->setContentsMargins(12, 12, 12, 12);
+    seatsLay->setContentsMargins(0, 0, 0, 0);
     seatsLay->setSpacing(10);
     for (int i = 0; i < 4; ++i)
     {
@@ -1875,7 +1879,7 @@ void RollbackLobbyDialog::buildInRoomView()
         seatsLay->addWidget(m_seats[i].row, 1);
         renderSeatEmpty(m_seats[i]);
     }
-    roster->addWidget(seatsBox, 1);
+    rosterBody->addWidget(seatsBox, 1);
 
     // ── Your delay, and this session's switches ──
     auto* net = new LobbyCard(page);
@@ -4878,7 +4882,6 @@ void RollbackLobbyDialog::applyDockedLayout()
     m_roomWindow->setDocked(docked);
     m_roomRosterCard->setDocked(docked);
     m_roomPageLayout->setSpacing(docked ? 0 : GAP_STAGE);
-    m_matchBanner->setDocked(docked, Qt::BottomEdge);
     m_roomSettingsCard->setDocked(docked, Qt::TopEdge);
     m_saveDataRule->setVisible(docked);
     m_saveDataControls->setContentsMargins(docked ? QMargins(14, 8, 14, 8) : QMargins());
