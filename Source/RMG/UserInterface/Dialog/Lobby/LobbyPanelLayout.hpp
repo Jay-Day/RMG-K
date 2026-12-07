@@ -111,9 +111,6 @@ public:
     bool docked() const { return m_docked; }
     void setDocked(bool docked);
 
-    // Where the stage's cards sit inside it, for the room window.
-    QMargins stageMargins() const { return m_stageMargins; }
-
     // Adds the layout items (Reset layout) to a menu.
     void addMenuItems(LobbyMenu& menu);
 

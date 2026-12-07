@@ -44,7 +44,7 @@ class QTreeWidgetItem;
 class QTextEdit;
 class QLineEdit;
 class QVBoxLayout;
-class QBoxLayout;
+class QHBoxLayout;
 class QGridLayout;
 class QPushButton;
 class QSplitter;
@@ -89,7 +89,6 @@ class RoomPopout;
 class RoomWindow;
 class SignalBars;
 class Spinner;
-class StageScrim;
 class StatePill;
 class StatusTag;
 class ToggleSwitch;
@@ -216,7 +215,7 @@ protected:
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
-    // Escape closes the challenge log, then minimizes an open room, before it
+    // Escape closes the challenge log, then returns from the room to the lobby, before it
     // closes the lobby.
     void keyPressEvent(QKeyEvent* event) override;
     // Clears the players-list selection when the user clicks empty space in it,
@@ -315,7 +314,7 @@ private:
     QWidget* buildMarquee();
     QWidget* buildPlayBar();
     QWidget* buildBrowseView();
-    QWidget* buildInRoomView();
+    void buildInRoomView();
     QWidget* buildChatColumn();
     QWidget* buildPlayersColumn();
     void     applyStylesheet();
@@ -501,14 +500,14 @@ private:
     // a new player takes a seat while we're in the room. No-ops the flash if the
     // lobby is already the active window (Qt handles that).
     void    notifyPlayerJoined();
-    // Minimizes the room window (you keep your seat), or opens it.
+    // Browse the lobby while keeping your seat, or return to the room.
     void    switchToRoomsView();
     void    switchToInRoomView();
     bool    roomWindowOpen() const;
-    // The room in a window of its own (RoomPopout), or back over the stage.
+    // The room in a window of its own (RoomPopout), or back on the main page.
     // Remembered for the next room and the next session.
     void    setRoomPoppedOut(bool out);
-    // Lays out the room window, its scrim and the overlays over the stage.
+    // Selects the stage page and updates the room pop-out and overlays.
     void    layoutStage();
     void    refreshRoomTitleTip();
     // The room roster and metadata are server-owned and become invalid as soon
@@ -936,11 +935,11 @@ private:
     // LobbyTheme::styleKey of the sheet applied: light or dark, and the color scheme.
     int          m_appliedStyleKey = -1;
 
-    // ── The stage: the browse view, and the room window over it ──
+    // ── The stage: the browser and room pages ──
     QWidget*     m_stage      = nullptr;
-    StageScrim*  m_scrim      = nullptr;
+    QWidget*     m_browsePage      = nullptr;
     RoomWindow*  m_roomWindow = nullptr;
-    bool         m_roomMinimized = false;
+    bool         m_roomPageRequested = true;
     RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
 
     // ── Cards or Docked (setDockedLayout): what changes between them ──
@@ -948,7 +947,7 @@ private:
     QWidget*     m_dockRule = nullptr;        // under the top bar, docked
     LobbyCard*   m_playersCard = nullptr;
     QLayout*     m_roomPageLayout = nullptr;  // the room window's body
-    QLayout*     m_seatsLayout = nullptr;
+    LobbyCard*   m_roomRosterCard = nullptr;
     LobbyCard*   m_roomSettingsCard = nullptr;
     LobbyCard*   m_roomActionsCard = nullptr;
     void applyDockedLayout();
@@ -1028,6 +1027,8 @@ private:
     // save data instead of a blank save. Hidden on servers without it.
     ToggleSwitch* m_saveDataCheck     = nullptr;
     QWidget*      m_saveDataRow       = nullptr;
+    QFrame*       m_saveDataRule      = nullptr;
+    QHBoxLayout*  m_saveDataControls  = nullptr;
     QLabel*       m_saveDataNote      = nullptr;   // which save, and how the match's stands
     LobbyButton*  m_saveDataChangeBtn = nullptr;   // host, waiting room
     LobbyButton*  m_saveDataSaveAsBtn = nullptr;   // everyone, from match start

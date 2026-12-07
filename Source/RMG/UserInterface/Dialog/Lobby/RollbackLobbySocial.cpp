@@ -389,7 +389,7 @@ bool RollbackLobbyDialog::socialEventFilter(QObject* watched, QEvent* event)
         m_chatInput = static_cast<QLineEdit*>(watched);
     }
     if (watched == m_stage && event->type() == QEvent::Resize)
-        layoutStage();
+        positionStageOverlays();
     else if (watched == m_spectatorStrip && event->type() == QEvent::Resize)
         refreshSpectatorStrip();
     else if (watched == m_chatCard && event->type() == QEvent::Resize)

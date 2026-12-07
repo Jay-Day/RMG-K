@@ -6871,29 +6871,6 @@ A local replay is saved only if Save replay is on.</source>
     </message>
 </context>
 <context>
-    <name>UserInterface::Dialog::RoomWindow</name>
-    <message>
-        <source> (or double-click the title)</source>
-        <translation>（タイトルをダブルクリックでも可）</translation>
-    </message>
-    <message>
-        <source>Maximize</source>
-        <translation>最大化</translation>
-    </message>
-    <message>
-        <source>Minimize room</source>
-        <translation>ルームを最小化</translation>
-    </message>
-    <message>
-        <source>Minimize. You keep your seat, and the room waits in the bar at the top.</source>
-        <translation>最小化します。席はそのままで、ルームは上のバーで待機します。</translation>
-    </message>
-    <message>
-        <source>Restore down</source>
-        <translation>元のサイズに戻す</translation>
-    </message>
-</context>
-<context>
     <name>UserInterface::Dialog::RoomsColumn</name>
     <message>
         <source>%1 of %2</source>
@@ -6958,13 +6935,6 @@ A local replay is saved only if Save replay is on.</source>
     <message>
         <source>≤ %1 ms</source>
         <translation>%1 ms以下</translation>
-    </message>
-</context>
-<context>
-    <name>UserInterface::Dialog::StageScrim</name>
-    <message>
-        <source>Minimize the room. You keep your seat.</source>
-        <translation>ルームを最小化します。席はそのままです。</translation>
     </message>
 </context>
 <context>
@@ -7363,14 +7333,6 @@ A local replay is saved only if Save replay is on.</source>
             <translation>適用</translation>
         </message>
         <message>
-            <source>Other settings</source>
-            <translation>その他の設定</translation>
-        </message>
-        <message>
-            <source>Vanilla character select limits random picks to the original 12.</source>
-            <translation>初代のキャラクター選択画面では、ランダムで選ばれるのは初代の12キャラだけです。</translation>
-        </message>
-        <message>
             <source>Close</source>
             <translation>閉じる</translation>
         </message>
@@ -7397,6 +7359,14 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Can't be on with %1.</source>
             <translation>「%1」と同時にはオンにできません。</translation>
+        </message>
+        <message>
+            <source>Other settings</source>
+            <translation>その他の設定</translation>
+        </message>
+        <message>
+            <source>Vanilla character select limits random picks to the original 12.</source>
+            <translation>初代のキャラクター選択画面では、ランダムで選ばれるのは初代の12キャラだけです。</translation>
         </message>
         <message>
             <source>At most %1 game options can be on at once.</source>
@@ -8620,6 +8590,10 @@ Undo it in Ignored players… in your account menu.</source>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>
+        <message>
+            <source>Back to lobby</source>
+            <translation>ロビーに戻る</translation>
+        </message>
         <message>
             <source>Put the room back in the lobby window</source>
             <translation>ルームをロビーのウィンドウに戻す</translation>
