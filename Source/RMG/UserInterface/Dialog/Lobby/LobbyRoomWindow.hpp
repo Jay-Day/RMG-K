@@ -17,8 +17,6 @@ namespace Dialog
 
 class IconButton;
 
-class LobbyButton;
-
 // The room page is shared by the main lobby and the optional native window.
 class RoomWindow : public QWidget
 {
@@ -51,7 +49,7 @@ private:
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;
     IconButton* m_popOut = nullptr;
-    LobbyButton* m_back = nullptr;
+    IconButton* m_minimize = nullptr;
     QVBoxLayout* m_root = nullptr;
     bool m_docked = false;
     bool m_poppedOut = false;

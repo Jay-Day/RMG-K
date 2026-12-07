@@ -40,12 +40,6 @@ RoomWindow::RoomWindow(QWidget* parent)
     auto* title = new QHBoxLayout(m_header);
     title->setContentsMargins(12, 0, 12, 0);
     title->setSpacing(10);
-    m_back = new LobbyButton(tr("Back to lobby"), LobbyButton::Kind::Ghost, m_header);
-    m_back->setObjectName("RoomBackToLobby");
-    m_back->setButtonSize(LobbyButton::Size::Small);
-    m_back->setIconName(QStringLiteral("arrow-left-s-line"));
-    connect(m_back, &QPushButton::clicked, this, &RoomWindow::backToLobbyRequested);
-    title->addWidget(m_back);
     m_titleLeft = new QHBoxLayout;
     m_titleLeft->setSpacing(10);
     title->addLayout(m_titleLeft, 1);
@@ -57,6 +51,13 @@ RoomWindow::RoomWindow(QWidget* parent)
     rule->setObjectName("BrandSeparator");
     rule->setFixedSize(1, 22);
     title->addWidget(rule);
+
+    m_minimize = new IconButton(QStringLiteral("subtract-line"), 28, m_header);
+    m_minimize->setObjectName("RoomMinimizeButton");
+    m_minimize->setToolTip(tr("Back to lobby"));
+    m_minimize->setAccessibleName(m_minimize->toolTip());
+    connect(m_minimize, &QToolButton::clicked, this, &RoomWindow::backToLobbyRequested);
+    title->addWidget(m_minimize);
 
     m_popOut = new IconButton(QStringLiteral("external-link-line"), 28, m_header);
     m_popOut->setObjectName("RoomPopOutButton");
@@ -71,7 +72,7 @@ void RoomWindow::setPoppedOut(bool poppedOut)
 {
     m_poppedOut = poppedOut;
     updatePageMargins();
-    m_back->setVisible(!poppedOut);
+    m_minimize->setVisible(!poppedOut);
     m_popOut->setIconName(poppedOut ? QStringLiteral("arrow-go-back-line") : QStringLiteral("external-link-line"));
     const QString tip = poppedOut ? tr("Put the room back in the lobby window") : tr("Pop the room out into a window of its own");
     m_popOut->setToolTip(tip);
