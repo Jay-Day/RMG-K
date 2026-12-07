@@ -62,6 +62,9 @@ enum class SettingsID
     Netplay_ServerJsonUrl,
     Netplay_DispatcherUrl,
     Netplay_SelectedServer,
+    // This PC only, never sent or synced (Settings dialog, Netplay, Enhancements)
+    Netplay_SmashCameraSmoothing,
+    Netplay_UseInputSuggestions,
 
     // Kaillera Netplay Settings
     Kaillera_ActiveMode,

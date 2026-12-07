@@ -18,6 +18,7 @@
 #include "Config.h"
 #include "Log.h"
 #include "DisplayWindow.h"
+#include "CameraSmooth.h"
 
 using namespace std;
 using namespace graphics;
@@ -175,9 +176,13 @@ void gSPMatrix( u32 matrix, u8 param )
 	RSP_LoadMatrix( mtx, address );
 
 	if (param & G_MTX_PROJECTION) {
-		if (param & G_MTX_LOAD)
+		if (param & G_MTX_LOAD) {
+			// RMG-K smooth camera: may draw SSB64's main camera from its
+			// presented position (CameraSmooth.cpp)
+			if (g_camSmoothMode != 0)
+				CamSmooth_OnProjectionLoad(mtx);
 			CopyMatrix( gSP.matrix.projection, mtx );
-		else
+		} else
 			MultMatrix2( gSP.matrix.projection, mtx );
 	} else {
 		if ((param & G_MTX_PUSH)) {
