@@ -1143,6 +1143,10 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         return false;
     }
 
+    // This PC's smooth camera setting (drawing only, never synced): on or
+    // off for this ROM, decided before the match's game options patch it.
+    CoreApplyCameraSmoothSetting(true);
+
     if (netplay)
     { // netplay cheats
         if (!CoreApplyNetplayCheats())

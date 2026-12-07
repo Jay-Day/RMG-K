@@ -2,6 +2,7 @@
 #include "LobbyIce.hpp"
 #include "Plugins.hpp"
 #include "RomHeader.hpp"
+#include "Settings.hpp"
 
 #include <algorithm>
 #include <array>
@@ -209,6 +210,12 @@ struct Session
 };
 
 Session session;
+// This PC's "Use received input suggestions" setting, read when a match's
+// first session starts (reset) and kept for its late-join sessions. Off only
+// stops received hints changing predictions: GekkoNet repeats the last input.
+// Hellos, our own hints, receiving, scoring and trust all carry on, so peers
+// and the hint counters see the same as with it on.
+bool useHints = true;
 std::vector<Peer> peers;
 std::array<Seat, maxSeats> seats;
 ArmInputPadSamples armInputSamples = nullptr;
@@ -377,7 +384,9 @@ void predict(int seatNumber, int frame, int lastReal, unsigned char* input)
                                   ((hint.axes & axisY) ? 0xffu : 0);
         pad = (pad & ~mask) | (hint.pad & mask);
     }
-    std::memcpy(input, &pad, sizeof(pad));
+    // Off: keep GekkoNet's repeat-last prediction, but still record what the
+    // hints would have predicted so confirm() scores them the same way.
+    if (useHints) std::memcpy(input, &pad, sizeof(pad));
     auto& first = seat.predictions[static_cast<unsigned int>(frame) % seat.predictions.size()];
     if (first.frame != frame)
         first = {frame, seat.latestActual, pad};
@@ -456,10 +465,14 @@ void confirmSeat(int frame, const unsigned char* actual)
 void LobbyButtonHints::reset(std::uint64_t match, int epoch, int localSeat, const std::vector<RemoteSeat>& remotes)
 {
     sender = {}; // request stop, wake the wait, and join before replacing the session
+    // A late join starts the match's next session: senders keep their records,
+    // and the setting stays as the match began.
+    const bool sameMatch = match && match == session.match;
+    if (match && !sameMatch)
+        useHints = CoreSettingsGetBoolValue(SettingsID::Netplay_UseInputSuggestions);
     const bool on = match != 0;
-    // A late join starts the match's next session: senders keep their records.
     std::vector<std::pair<std::uint64_t, Trust>> kept;
-    if (match && match == session.match) {
+    if (sameMatch) {
         for (const auto& peer : peers) kept.emplace_back(peer.userId, peer.trust);
     }
     session = {match, static_cast<unsigned int>(epoch), localSeat};
@@ -651,6 +664,7 @@ std::vector<std::string> LobbyButtonHints::summary()
     std::vector<std::string> lines;
     std::ostringstream out;
     out << "button_hints epoch=" << session.epoch << " local_seat=" << session.localSeat
+        << " use=" << useHints
         << " local_smash=" << localSmash << " peers=" << peers.size();
     // Each PC is reported under its first seat.
     for (std::size_t i = 0; i < peers.size(); ++i) {

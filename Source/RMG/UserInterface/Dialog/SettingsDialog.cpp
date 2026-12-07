@@ -583,9 +583,12 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     netplayOverlayLayout->addWidget(osdLiveReplayStatusCheckBox);
     netplayOverlayLayout->addWidget(osdChatEnabledCheckBox);
     netplayOverlayLayout->addWidget(osdChatSettings);
+    // The old Netplay tab (tab_7) isn't shown: its Enhancements go last, under a
+    // section heading like the overlay's (so its own inner heading is hidden).
+    netplayEnhancementsHeadingLabel->hide();
     page(everyday, SettingsDialogTab::Rollback,
         combine({{QString(), rollbackPage}, {QString(), replaySettings},
-                 {tr("In-game overlay"), netplayOverlay}}), tr("Netplay"),
+                 {tr("In-game overlay"), netplayOverlay}, {tr("Enhancements"), netplayEnhancements}}), tr("Netplay"),
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
     page(everyday, SettingsDialogTab::InterfaceEmulation,
@@ -1723,6 +1726,8 @@ void SettingsDialog::loadRollbackSettings(void)
     this->rollbackPingDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_PingDiagnostics));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
+    this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
 
 void SettingsDialog::loadDefaultCoreSettings(void)
@@ -1941,6 +1946,8 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
     this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
+    this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
 
 void SettingsDialog::loadDefaultDiagnosticsSettings(void)
@@ -1981,6 +1988,9 @@ void SettingsDialog::saveSettings(void)
     this->saveInterfaceNetplaySettings();
     this->saveRollbackSettings();
     CoreSettingsSave();
+    // Camera smoothing only changes drawing on this PC: apply it to a running game now.
+    if (CoreIsEmulationRunning() || CoreIsEmulationPaused())
+        CoreApplyCameraSmoothSetting();
 }
 
 void SettingsDialog::saveCoreSettings(void)
@@ -2248,6 +2258,9 @@ void SettingsDialog::saveRollbackSettings(void)
     CoreSettingsSetValue(SettingsID::Rollback_PingDiagnostics, this->rollbackPingDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_HideLocation, this->rollbackHideLocationCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_RememberInputDelay, this->rollbackRememberInputDelayCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::Netplay_SmashCameraSmoothing, this->netplayCameraSmoothingCheckBox->isChecked());
+    // Read when the next match starts (LobbyButtonHints::reset), never mid-match.
+    CoreSettingsSetValue(SettingsID::Netplay_UseInputSuggestions, this->netplayUseInputSuggestionsCheckBox->isChecked());
 }
 
 void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
