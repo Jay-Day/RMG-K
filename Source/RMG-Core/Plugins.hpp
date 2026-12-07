@@ -95,6 +95,22 @@ bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped = nullptr, 
 // when the plugin can't.
 bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 
+// Smash 64 camera smoothing (Settings, Netplay, Enhancements): after a
+// rollback the graphics plugin eases the battle camera to where the corrected
+// game puts it instead of letting it jump. Drawing only, on this PC only: it
+// never writes game memory, and nothing about it is sent to other players or
+// kept in a match, its replay or its states, so players with it on and off
+// stay in sync. Only GLideN64 has it, with frame buffer emulation off.
+//
+// Tells the graphics plugin to turn it on when
+// SettingsID::Netplay_SmashCameraSmoothing is on and the ROM's header is
+// Super Smash Bros. 64's (game ID ?AL?, Smash Remix included), else off.
+// romOpened: CoreStartEmulation, with the ROM just opened, which decides
+// whether the ROM counts; otherwise (the setting changed) the ROM of the last
+// start counts. Takes effect at the next display list. Returns false when the
+// plugin can't (not GLideN64), changing nothing.
+bool CoreApplyCameraSmoothSetting(bool romOpened = false);
+
 // Hands a graphics plugin that renders with Vulkan the hooks it calls to have
 // the app's on-screen display drawn into its frames (see VulkanOverlay.h).
 // Returns false when the plugin can't.

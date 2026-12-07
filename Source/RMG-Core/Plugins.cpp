@@ -798,6 +798,42 @@ CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
     return true;
 }
 
+static bool camera_smooth_rom_supported(void)
+{
+    // A first filter: cartridge ID "AL" (Super Smash Bros. 64 and hacks that
+    // keep its header, such as Smash Remix). GLideN64 narrows this further: it
+    // only smooths ROMs whose camera addresses it has (RSP.cpp: Smash Remix,
+    // Super Smash Bros. US, and the Japanese release with its own address
+    // table), and CameraSmooth.cpp also checks the game's camera matrix itself.
+    CoreRomHeader header;
+    return CoreGetCurrentRomHeader(header) && header.GameID.size() == 4 &&
+        header.GameID.compare(1, 2, "AL") == 0;
+}
+
+using SetCameraSmooth = void (CALL *)(int);
+
+static std::atomic<bool> l_CameraSmoothRomSupported{false};
+
+CORE_EXPORT bool CoreApplyCameraSmoothSetting(bool romOpened)
+{
+    if (romOpened)
+    {
+        // the ROM as it opened, before any game options patched it
+        l_CameraSmoothRomSupported = camera_smooth_rom_supported();
+    }
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setCameraSmooth = plugin.IsHooked() ? reinterpret_cast<SetCameraSmooth>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetCameraSmooth")) : nullptr;
+    if (setCameraSmooth == nullptr)
+    {
+        // another graphics plugin: the switch does nothing, quietly
+        return false;
+    }
+    const bool on = l_CameraSmoothRomSupported && CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing);
+    setCameraSmooth(on ? 1 : 0);
+    return true;
+}
+
 CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
 {
     // GLideN64 writes RDRAM (frame buffer copies) with the CPU inside its plugin

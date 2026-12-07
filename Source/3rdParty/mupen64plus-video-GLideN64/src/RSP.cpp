@@ -19,6 +19,7 @@
 #include "TextureFilterHandler.h"
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
+#include "CameraSmooth.h"
 
 using namespace std;
 
@@ -129,6 +130,9 @@ bool _canSkipDList(u32 * _segments)
 void RSP_SetSkipHiddenRendering(bool _skip)
 {
 	s_skipHiddenRendering = _skip;
+	// RMG-K smooth camera: a re-simulated frame follows, i.e. a rollback
+	if (_skip && g_camSmoothMode != 0)
+		CamSmooth_NoteHidden();
 }
 
 static
@@ -227,6 +231,12 @@ void RSP_ProcessDList()
 		RSP.halt = false;
 	} else {
 		FBTransitions_Update();
+		// RMG-K smooth camera (CameraSmooth.cpp): takes up a mode change from
+		// the app's setting, then reads the camera this list draws, also for a
+		// hidden list about to be skipped
+		CamSmooth_Poll();
+		if (g_camSmoothMode != 0)
+			CamSmooth_BeginDList(s_skipHiddenRendering);
 
 		if (*REG.VI_ORIGIN != VI.lastOrigin) {
 			VI_UpdateSize();
@@ -487,6 +497,10 @@ void RSP_Init()
 	else if (strstr(RSP.romname, (const char *)"SMASH REMIX") != nullptr ||
 		(strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'E'))
 		config.generalEmulation.hacks |= hack_SmashTransitions;
+	// RMG-K: the Japanese release: CameraSmooth.cpp has its addresses, the
+	// transitions above do not.
+	else if (strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'J')
+		config.generalEmulation.hacks |= hack_SmashCameraJP;
 
 	api().FindPluginPath(RSP.pluginpath);
 
