@@ -63,17 +63,12 @@ namespace
     struct Spacing
     {
         int outer;       // inside the window's edge
-        int stageInner;  // the stage's side of a divider beside it
         int stageHandle; // a divider beside the stage
         int sideGap;     // a divider between two other panels
-        int sideShare;   // each side of such a gap, where the divider is stageHandle wide
     };
-    // Cards: 14 px between the stage's cards and the next (stageInner and
-    // stageHandle), 12 between any other two, 14 inside the window's edge.
-    constexpr Spacing kCards = { 14, 8, 6, 12, 3 };
-    // Docked: the panels meet the window's edges and each other, with the
-    // divider's rule between them: 2 px beside the stage, 1 between others.
-    constexpr Spacing kDocked = { 0, 0, kDockedStructuralRule, 1, 0 };
+    // The handle occupies the whole gap so its hover and drag target align.
+    constexpr Spacing kCards = { 14, 14, 12 };
+    constexpr Spacing kDocked = { 0, kDockedStructuralRule, 1 };
     // How far a docked divider grabs either side of its rule: 7 px in all.
     // Beside a rule that runs down, the panel on the left has its scroll bar
     // along it, so all but a pixel of that goes to the right.
@@ -1209,11 +1204,6 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
         return cell;
     }
 
-    // Beside the stage a divider is narrow, the stage keeps its side of the
-    // gap and grows with the window. Elsewhere it's the whole gap, and chat
-    // takes what's left. Docked, a divider is a rule: 2 px beside the stage,
-    // where the panel groups meet, 1 px elsewhere.
-    const Spacing& spacing = spacingFor(m_docked);
     const bool stageHere = holds(node, Stage);
     auto* splitter = new PanelSplitter(node->orientation, this);
     splitter->setObjectName("PanelSplitter");
@@ -1228,25 +1218,10 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
         QMargins childEdges = stageHere ? edges : QMargins();
         if (stageHere)
         {
-            const auto gapShare = [&](int a, int b, bool firstSide) {
-                const bool stageA = holds(node->children[size_t(a)].get(), Stage);
-                const bool stageB = holds(node->children[size_t(b)].get(), Stage);
-                if (stageA)
-                    return firstSide ? spacing.stageInner : 0;
-                if (stageB)
-                    return firstSide ? 0 : spacing.stageInner;
-                return spacing.sideShare;
-            };
             if (i > 0)
-            {
-                const int share = gapShare(i - 1, i, false);
-                horizontal ? childEdges.setLeft(share) : childEdges.setTop(share);
-            }
+                horizontal ? childEdges.setLeft(0) : childEdges.setTop(0);
             if (i + 1 < count)
-            {
-                const int share = gapShare(i, i + 1, true);
-                horizontal ? childEdges.setRight(share) : childEdges.setBottom(share);
-            }
+                horizontal ? childEdges.setRight(0) : childEdges.setBottom(0);
         }
         splitter->addWidget(build(child, childEdges));
         const bool grows = stageHere ? holds(child, Stage) : holds(child, Chat);
@@ -1787,18 +1762,11 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
     return tree;
 }
 
-// The room window opens over the stage, so a drop leaves the stage room for
-// all of it and the stage's padding wherever there's space.
+// Prefer enough space for the room controls when arranging the side panels.
 QSize PanelLayout::stageNeed() const
 {
-    QSize window(620, 470);
-    if (m_stage)
-    {
-        if (auto* room = m_stage->findChild<QWidget*>("RoomWindow", Qt::FindDirectChildrenOnly))
-            window = room->minimumSize();
-    }
     const Spacing& spacing = spacingFor(m_docked);
-    return window + QSize(spacing.outer + spacing.stageInner, spacing.outer + spacing.stageInner);
+    return QSize(620 + spacing.outer, 470 + spacing.outer);
 }
 
 bool PanelLayout::browseChangeFor(const Target& target, bool* stacked, bool* roomsFirst) const
@@ -1861,7 +1829,7 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
             target.indicator = target.outline;
         else if (panel == Stage)
             target.indicator = sideOf(target.outline, target.zone,
-                                      std::max(1, sizeAfter(next.get(), m_dragPanel) - spacing.stageInner), spacing.sideGap);
+                                      std::max(1, sizeAfter(next.get(), m_dragPanel)), spacing.sideGap);
         else
             target.indicator = sideOf(target.outline, target.zone, 0, spacing.sideGap);
         return target;
