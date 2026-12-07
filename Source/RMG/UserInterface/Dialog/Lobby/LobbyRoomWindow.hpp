@@ -58,6 +58,15 @@ public:
 
     bool isMaximized() const { return m_maximized; }
     void setMaximized(bool maximized);
+    // The lobby's Docked layout: the body takes the panels' fill, and
+    // maximized the window is one of the panels, square and edge to edge with
+    // the dividers around the stage.
+    void setDocked(bool docked);
+    // Popped out: the room fills a window of its own (RoomPopout), whose frame
+    // moves, sizes and minimizes it, so its own window buttons go but the one
+    // that brings it back.
+    bool isPoppedOut() const { return m_poppedOut; }
+    void setPoppedOut(bool poppedOut);
     // Fits the window into bounds, in the parent's coordinates: all of it while
     // maximized, otherwise the normal geometry, kept inside it.
     void placeIn(const QRect& bounds);
@@ -69,6 +78,8 @@ public:
 signals:
     void minimizeRequested();
     void maximizedChanged(bool maximized);
+    // The pop out button: out into a window of its own, or back into the lobby.
+    void popOutRequested(bool out);
     // The user moved or resized the window.
     void normalGeometryEdited();
     // It moved or changed size, for whatever is drawn around it.
@@ -91,10 +102,14 @@ private:
     QRect defaultGeometry() const;
     QRect keptInside(QRect rect) const;
     void refreshMaximizeButton();
+    // Docked and maximized, or popped out: square with no grip around the body.
+    bool square() const { return (m_docked && m_maximized) || m_poppedOut; }
+    void refreshFrame();
 
     QWidget* m_titleBar = nullptr;
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;
+    IconButton* m_popOut = nullptr;
     IconButton* m_minimize = nullptr;
     IconButton* m_maximize = nullptr;
     QVBoxLayout* m_root = nullptr;
@@ -103,10 +118,35 @@ private:
     QRect m_bounds;
     QRect m_normal;
     bool m_maximized = false;
+    bool m_docked = false;
+    bool m_poppedOut = false;
     int m_dragEdges = NoEdge;
     bool m_moving = false;
     QPoint m_pressGlobal;
     QRect m_pressGeometry;
+};
+
+// The room in a window of its own, from the room window's pop out button, so
+// the lobby shows in full beside it. Closing it puts the room back.
+class RoomPopout : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit RoomPopout(QWidget* parent = nullptr);
+
+    // Takes the room in, filling the window.
+    void setRoom(RoomWindow* room);
+
+signals:
+    // Its close button: the room goes back into the lobby.
+    void dockRequested();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
+private:
+    QVBoxLayout* m_layout = nullptr;
 };
 
 // A panel that drops down from a button, inside the button's window. It closes

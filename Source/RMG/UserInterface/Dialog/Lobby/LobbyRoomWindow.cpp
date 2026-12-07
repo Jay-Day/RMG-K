@@ -5,7 +5,9 @@
 #include "LobbyWidgets.hpp"
 
 #include <QApplication>
+#include <QCloseEvent>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLinearGradient>
 #include <QMouseEvent>
@@ -109,6 +111,10 @@ RoomWindow::RoomWindow(QWidget* parent)
 
     auto* buttons = new QHBoxLayout;
     buttons->setSpacing(2);
+    m_popOut = new IconButton(QStringLiteral("external-link-line"), 28, m_titleBar);
+    m_popOut->setObjectName("RoomPopOutButton");
+    connect(m_popOut, &QToolButton::clicked, this, [this]() { emit popOutRequested(!m_poppedOut); });
+    buttons->addWidget(m_popOut);
     m_minimize = new IconButton(QStringLiteral("subtract-line"), 28, m_titleBar);
     m_minimize->setObjectName("RoomMinimizeButton");
     m_minimize->setToolTip(tr("Minimize. You keep your seat, and the room waits in the bar at the top."));
@@ -124,6 +130,23 @@ RoomWindow::RoomWindow(QWidget* parent)
     m_root->addSpacing(kStripe);
 
     refreshMaximizeButton();
+    setPoppedOut(false);
+}
+
+void RoomWindow::setPoppedOut(bool poppedOut)
+{
+    m_poppedOut = poppedOut;
+    m_minimize->setVisible(!poppedOut);
+    m_maximize->setVisible(!poppedOut);
+    m_popOut->setIconName(poppedOut ? QStringLiteral("arrow-go-back-line") : QStringLiteral("external-link-line"));
+    const QString tip = poppedOut ? tr("Put the room back in the lobby window") : tr("Pop the room out into a window of its own");
+    m_popOut->setToolTip(tip);
+    m_popOut->setAccessibleName(poppedOut ? tr("Put room back") : tr("Pop out room"));
+    m_dragEdges = NoEdge;
+    m_moving = false;
+    unsetCursor();
+    m_titleBar->unsetCursor();
+    refreshFrame();
 }
 
 void RoomWindow::setBody(QWidget* body)
@@ -144,9 +167,26 @@ void RoomWindow::setMaximized(bool maximized)
         return;
     m_maximized = maximized;
     refreshMaximizeButton();
+    if (m_docked)
+        refreshFrame();
     if (m_bounds.isValid())
         placeIn(m_bounds);
     emit maximizedChanged(m_maximized);
+}
+
+void RoomWindow::setDocked(bool docked)
+{
+    if (docked == m_docked)
+        return;
+    m_docked = docked;
+    refreshFrame();
+}
+
+void RoomWindow::refreshFrame()
+{
+    // Maximized there's nothing to resize from, so square, the body runs to the edges.
+    m_root->setContentsMargins(square() ? QMargins(0, 0, 0, 0) : QMargins(kGrip, 0, kGrip, kGrip));
+    update();
 }
 
 void RoomWindow::refreshMaximizeButton()
@@ -196,7 +236,7 @@ void RoomWindow::placeIn(const QRect& bounds)
 
 int RoomWindow::edgesAt(const QPoint& pos) const
 {
-    if (m_maximized)
+    if (m_maximized || m_poppedOut)
         return NoEdge;
     int edges = NoEdge;
     if (pos.x() < kGrip + 2)
@@ -230,6 +270,9 @@ bool RoomWindow::eventFilter(QObject* watched, QEvent* event)
         return QWidget::eventFilter(watched, event);
 
     // The title bar moves the window, and its top few pixels resize it.
+    // Popped out, the window's own frame does both.
+    if (m_poppedOut)
+        return QWidget::eventFilter(watched, event);
     switch (event->type())
     {
     case QEvent::MouseButtonDblClick:
@@ -349,11 +392,45 @@ void RoomWindow::resizeEvent(QResizeEvent* event)
 void RoomWindow::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
+    if (m_docked)
+    {
+        // The panels' fill under the title bar and its port colors. Maximized
+        // the window is one of the panels: square, and the dividers around
+        // the stage are its edges.
+        const bool flat = square();
+        painter.setRenderHint(QPainter::Antialiasing, !flat);
+        QPainterPath shape;
+        if (flat)
+            shape.addRect(QRectF(rect()));
+        else
+            shape.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
+        painter.fillPath(shape, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
+        painter.save();
+        painter.setClipPath(shape);
+        painter.fillRect(QRectF(0, 0, width(), kTitleHeight),
+                         LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, kTitleHeight, devicePixelRatioF()));
+        const qreal quarter = width() / 4.0;
+        for (int i = 0; i < 4; ++i)
+            painter.fillRect(QRectF(i * quarter, kTitleHeight, quarter + 1, kStripe), LobbyTheme::portColor(i + 1));
+        painter.restore();
+        if (!flat)
+        {
+            painter.setPen(QPen(t.line2, 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(shape);
+        }
+        return;
+    }
+
+    painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath shape;
-    shape.addRoundedRect(box, kRadius, kRadius);
+    // Popped out, the window's frame is its edge.
+    if (m_poppedOut)
+        shape.addRect(QRectF(rect()));
+    else
+        shape.addRoundedRect(box, kRadius, kRadius);
 
     painter.fillPath(shape, t.bg);
     painter.save();
@@ -367,9 +444,40 @@ void RoomWindow::paintEvent(QPaintEvent*)
         painter.fillRect(QRectF(i * quarter, kTitleHeight, quarter + 1, kStripe), LobbyTheme::portColor(i + 1));
     painter.restore();
 
+    if (m_poppedOut)
+        return;
     painter.setPen(QPen(t.line2, 1.0));
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(shape);
+}
+
+// ── RoomPopout ───────────────────────────────────────────────────────
+
+RoomPopout::RoomPopout(QWidget* parent)
+    : QWidget(parent, Qt::Window)
+{
+    setObjectName("RoomPopout");
+    setWindowIcon(QIcon(":Resource/RMG.png"));
+    setMinimumSize(640, 480);
+    // It never keeps the app running once its other windows are closed.
+    setAttribute(Qt::WA_QuitOnClose, false);
+    m_layout = new QVBoxLayout(this);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(0);
+}
+
+void RoomPopout::setRoom(RoomWindow* room)
+{
+    room->setParent(this);
+    m_layout->addWidget(room);
+    room->show();
+}
+
+void RoomPopout::closeEvent(QCloseEvent* event)
+{
+    // The room isn't closed by this, only put back; leaving it is Leave Room's.
+    event->ignore();
+    emit dockRequested();
 }
 
 // ── DropPanel ────────────────────────────────────────────────────────

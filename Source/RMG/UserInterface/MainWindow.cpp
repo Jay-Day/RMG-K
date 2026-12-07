@@ -2107,7 +2107,6 @@ void MainWindow::configureChrome(void)
     actions.loadState = this->action_System_LoadState;
     actions.fullscreen = this->action_View_Fullscreen;
     actions.input = this->action_Toolbar_Input;
-    actions.plugins = this->action_Settings_Plugins;
     actions.settings = this->action_Settings_Settings;
     actions.saveSlotMenu = this->menuCurrent_Save_State;
     actions.resetLabel = resetLabel.trimmed();
@@ -2118,7 +2117,7 @@ void MainWindow::configureChrome(void)
     this->ui_MainHeader = new MainHeader(actions, this->toolBar);
     this->toolBar->addWidget(this->ui_MainHeader);
 
-    // the header's search and the bar under the list filter the same way
+    // the header's search filters the list and the grid
     connect(this->ui_MainHeader, &MainHeader::SearchTextChanged,
             this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SetSearchText);
     connect(this->ui_Widget_RomBrowser, &Widget::RomBrowserWidget::SearchTextChanged,
@@ -3221,8 +3220,9 @@ void MainWindow::configureActions(void)
         action->setActionGroup(romBrowserViewActionGroup);
     }
 
-    // configure grid view options actions
+    // configure grid view options actions (shown with the grid)
     this->action_View_UniformSize->setChecked(CoreSettingsGetBoolValue(SettingsID::RomBrowser_GridViewUniformItemSizes));
+    this->action_View_UniformSize->setVisible(currentView == 1);
 }
 
 void MainWindow::connectActionSignals(void)
@@ -4905,6 +4905,7 @@ void MainWindow::on_Action_View_GameList(bool checked)
     {
         this->ui_Widget_RomBrowser->ShowList();
         CoreSettingsSetValue(SettingsID::RomBrowser_ViewMode, 0);
+        this->action_View_UniformSize->setVisible(false);
     }
 }
 
@@ -4914,6 +4915,7 @@ void MainWindow::on_Action_View_GameGrid(bool checked)
     {
         this->ui_Widget_RomBrowser->ShowGrid();
         CoreSettingsSetValue(SettingsID::RomBrowser_ViewMode, 1);
+        this->action_View_UniformSize->setVisible(true);
     }
 }
 
@@ -4968,14 +4970,25 @@ void MainWindow::on_Action_View_ScriptingConsole(void)
 
 void MainWindow::on_Action_View_Search(void)
 {
-    // the header's search field when it shows, else the bar under the list
-    if (this->ui_MainHeader != nullptr && this->toolBar->isVisible() &&
-        this->ui_MainHeader->FocusSearch())
+    // The search field is the header's: with the toolbar hidden, Search shows
+    // it again (as View > Toolbar would). Focused once the menu it may have
+    // been picked from has closed and handed focus back.
+    if (this->ui_MainHeader == nullptr || !this->ui_ShowUI)
     {
         return;
     }
-
-    this->ui_Widget_RomBrowser->SetToggleSearch();
+    if (!this->toolBar->isVisible())
+    {
+        this->action_View_Toolbar->setChecked(true);
+    }
+    this->ui_MainHeader->FocusSearch();
+    QTimer::singleShot(0, this, [this]()
+    {
+        if (this->ui_MainHeader != nullptr)
+        {
+            this->ui_MainHeader->FocusSearch();
+        }
+    });
 }
 
 void MainWindow::on_Action_Netplay_CreateSession(void)

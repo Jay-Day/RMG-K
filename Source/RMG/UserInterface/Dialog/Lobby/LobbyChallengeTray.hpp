@@ -161,6 +161,8 @@ public:
 signals:
     void acceptClicked();
     void declineClicked();
+    // Decline, and ignore the sender's challenges from now on.
+    void ignoreClicked();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -190,6 +192,7 @@ private:
     ElidedLabel* m_forText;
     QWidget* m_warnRow;
     ElidedLabel* m_warn;
+    LobbyButton* m_ignore;
     LobbyButton* m_decline;
     LobbyButton* m_accept;
 };
@@ -232,7 +235,8 @@ struct ChallengeLogRowView
 // The challenges corner, in the lobby window's top right under the header's
 // Challenges button. Live cards (after a match, what was missed; the
 // challenges waiting for an answer; the one this PC sent, then how it went)
-// show on their own, and the log under them when the button opens it.
+// show on their own, and the log under them when the button opens it. They
+// sit edge to edge as one stack, rounded only at its top and bottom.
 class ChallengeTray : public QWidget
 {
     Q_OBJECT
@@ -267,11 +271,14 @@ public:
 signals:
     void acceptClicked(quint64 challengeId);
     void declineClicked(quint64 challengeId);
+    void ignoreClicked(quint64 challengeId);
     void cancelClicked();
     void summaryViewClicked();
     void summaryDismissed();
     void actionClicked(quint64 key);
     void messageClicked(quint64 key);
+    // A right-click on a log row: the player menu for its player.
+    void playerMenuRequested(quint64 key, const QPoint& globalPos);
     void clearClicked();
     // The log closed by itself: a click outside the tray.
     void logClosed();
@@ -283,6 +290,8 @@ protected:
 private:
     void relayout();
     void refreshVisibility();
+    // Where the live cards scroll, the strip beside them for the scroll bar.
+    QRect m_gutter;
 
     QWidget* m_anchor = nullptr;
     bool m_available = false;

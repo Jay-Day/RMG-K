@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QImage>
 #include <QLinearGradient>
+#include <QMutex>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <utility>
 
 namespace UserInterface
@@ -39,11 +41,140 @@ namespace
         return c;
     }
 
-    // The color scheme's part of the tokens: the primary button, the accent
-    // for focus and selection, and the text on it. Live, bad, ports, ok and
-    // warn are the same in every scheme.
-    void applyScheme(Tokens& t, ColorScheme scheme)
+    // WCAG 2's relative luminance and contrast ratio.
+    qreal linearChannel(qreal c)
     {
+        return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+    }
+
+    qreal luminance(const QColor& color)
+    {
+        return 0.2126 * linearChannel(color.redF()) + 0.7152 * linearChannel(color.greenF()) +
+               0.0722 * linearChannel(color.blueF());
+    }
+
+    qreal contrast(const QColor& a, const QColor& b)
+    {
+        const qreal x = luminance(a);
+        const qreal y = luminance(b);
+        return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+    }
+
+    // The color of the same hue and saturation (HSL) at the lightness that
+    // gives it this luminance (luminance rises with lightness).
+    QColor atLuminance(const QColor& color, qreal target)
+    {
+        float hue = 0.0f, saturation = 0.0f, lightness = 0.0f;
+        color.getHslF(&hue, &saturation, &lightness);
+        hue = std::max(hue, 0.0f); // -1 for a grey
+        float low = 0.0f, high = 1.0f;
+        for (int i = 0; i < 24; ++i)
+        {
+            const float middle = (low + high) / 2.0f;
+            if (luminance(QColor::fromHslF(hue, saturation, middle)) < target)
+                low = middle;
+            else
+                high = middle;
+        }
+        return QColor::fromHslF(hue, saturation, (low + high) / 2.0f).toRgb();
+    }
+
+    // As much darker as it takes to stand ratio:1 off a lighter color, or
+    // lighter off a darker one. (A little past it: the 8-bit result rounds.)
+    QColor darkenTo(const QColor& color, const QColor& lighter, qreal ratio)
+    {
+        const qreal target = (luminance(lighter) + 0.05) / ratio - 0.05 - 0.002;
+        return luminance(color) <= target ? color : atLuminance(color, std::max<qreal>(target, 0.0));
+    }
+
+    QColor lightenTo(const QColor& color, const QColor& darker, qreal ratio)
+    {
+        const qreal target = ratio * (luminance(darker) + 0.05) - 0.05 + 0.002;
+        return luminance(color) >= target ? color : atLuminance(color, std::min<qreal>(target, 1.0));
+    }
+
+    // The color each derived preset starts from, the same for light and dark.
+    QColor presetColor(ColorScheme scheme)
+    {
+        switch (scheme)
+        {
+            case ColorScheme::Blue:   return QColor("#2f6fe4");
+            case ColorScheme::Teal:   return QColor("#0e857c");
+            case ColorScheme::Purple: return QColor("#8250e6");
+            case ColorScheme::Pink:   return QColor("#d63384");
+            case ColorScheme::Red:    return QColor("#d93a30");
+            case ColorScheme::Orange: return QColor("#f07b1d");
+            case ColorScheme::Gold:   return QColor("#f2c21b");
+            default:                  break;
+        }
+        return QColor();
+    }
+
+    // A preset's or a custom color's part of the tokens (see ColorScheme).
+    void deriveAccent(Tokens& t, const QColor& base)
+    {
+        const QColor white(Qt::white);
+        // Near-black for a label on a pale fill: dark's panel, as Cream's
+        // label is; on light a step under the ink, which leaves the fill room
+        // to be both dark enough for the window and light enough for it.
+        const QColor dark = t.dark ? t.panel : QColor("#16140f");
+
+        // A fill that stands 3:1 off the window: on light, off its darkest
+        // surface (bg); on dark, off its lightest panel.
+        const auto standsOut = [&t](const QColor& color) {
+            return contrast(color, t.dark ? t.panel2 : t.bg) >= 3.0;
+        };
+        QColor fill = t.dark ? lightenTo(base, t.panel2, 3.0) : darkenTo(base, t.bg, 3.0);
+        // Its label, white or near-black, whichever reads better, at 4.5:1:
+        // the fill moves until it does. Where lighter for a dark label would
+        // fade it into the window (only on light), white it is, a step darker.
+        bool whiteLabel = contrast(white, fill) >= contrast(dark, fill);
+        if (!whiteLabel)
+        {
+            const QColor lighter = lightenTo(fill, dark, 4.5);
+            if (standsOut(lighter))
+                fill = lighter;
+            else
+                whiteLabel = true;
+        }
+        // A white label gets Green's margins: the fill a little past 4.5:1,
+        // the face's lighter top no lower than Green's 4.2:1, so the label's
+        // middle stays about 4.5:1.
+        if (whiteLabel)
+            fill = darkenTo(fill, white, 4.8);
+
+        t.accent = fill;
+        t.primaryFill = fill;
+        t.onAccent = whiteLabel ? white : dark;
+        // the face's top, border and lip, as Green's are to its fill
+        t.accentHi = fill.lighter(t.dark ? 113 : 111);
+        if (whiteLabel)
+            t.accentHi = darkenTo(t.accentHi, white, 4.2);
+        t.accentLo = fill.darker(t.dark ? 133 : 122);
+        t.accentLip = fill.darker(t.dark ? 187 : 156);
+        // Text in the accent: on light, 4.5:1 on bg, the darkest surface it's
+        // drawn on; on dark, about as bright as Green's.
+        t.accentInk = t.dark ? lightenTo(fill, t.panel2, 7.0) : darkenTo(fill, t.bg, 4.6);
+        QColor tint = t.dark ? t.accentInk : fill;
+        tint.setAlphaF(t.dark ? 0.13 : 0.11);
+        t.accentTint = tint;
+        // A switch that's on is the fill; its knob stays white unless the
+        // track is pale, where it takes the label's ink.
+        t.switchOn = fill;
+        t.switchKnob = luminance(fill) > 0.5 ? t.onAccent : white;
+    }
+
+    // The accent's part of the tokens: the primary button, the accent for
+    // focus and selection, and the text on it. Live, bad, ports, ok and warn
+    // are the same whatever the accent. custom is Custom's color.
+    void applyScheme(Tokens& t, ColorScheme scheme, const QColor& custom)
+    {
+        if (scheme != ColorScheme::Green && scheme != ColorScheme::Cream)
+        {
+            deriveAccent(t, scheme == ColorScheme::Custom ? custom : presetColor(scheme));
+            return;
+        }
+
         if (scheme == ColorScheme::Cream)
         {
             if (t.dark)
@@ -113,7 +244,7 @@ namespace
         }
     }
 
-    Tokens makeDark(ColorScheme scheme)
+    Tokens makeDark(ColorScheme scheme, const QColor& custom)
     {
         Tokens t;
         t.dark = true;
@@ -164,11 +295,11 @@ namespace
         t.cartB = QColor("#38363b");
         t.stat = rgba(0, 0, 0, 0.24);
         t.scan = rgba(255, 255, 255, 0.03);
-        applyScheme(t, scheme);
+        applyScheme(t, scheme, custom);
         return t;
     }
 
-    Tokens makeLight(ColorScheme scheme)
+    Tokens makeLight(ColorScheme scheme, const QColor& custom)
     {
         Tokens t;
         t.dark = false;
@@ -219,7 +350,7 @@ namespace
         t.cartB = QColor("#aaa597");
         t.stat = rgba(90, 60, 20, 0.06);
         t.scan = rgba(70, 50, 20, 0.035);
-        applyScheme(t, scheme);
+        applyScheme(t, scheme, custom);
         return t;
     }
 
@@ -263,42 +394,119 @@ namespace
 
 namespace
 {
-    // Stored where the lobby kept it when the scheme was the lobby's.
+    // Stored where the lobby kept it when the scheme was the lobby's: a name
+    // from kSchemeNames ("green" and "cream" are all a build before the
+    // presets wrote, and it reads any other name as Green), and Custom's
+    // color as #rrggbb beside it.
     const char* const kColorSchemeSetting = "RollbackLobby/ColorScheme";
+    const char* const kCustomAccentSetting = "RollbackLobby/CustomAccent";
+    // In ColorScheme's order.
+    const char* const kSchemeNames[] = { "green", "cream", "blue", "teal", "purple", "pink", "red", "orange", "gold", "custom" };
+    constexpr int kSchemeCount = int(sizeof(kSchemeNames) / sizeof(kSchemeNames[0]));
 
-    ColorScheme& currentScheme()
+    struct Accent
     {
-        static ColorScheme scheme = []() {
-            const QString stored = QSettings("RMG-K", "n02").value(kColorSchemeSetting).toString();
-            return stored == QLatin1String("cream") ? ColorScheme::Cream : ColorScheme::Green;
+        ColorScheme scheme = ColorScheme::Green;
+        QColor custom; // invalid until one is picked
+    };
+
+    QColor colorFromHex(const QString& text)
+    {
+        static const QRegularExpression hex(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+        return hex.match(text).hasMatch() ? QColor::fromRgb(QRgb(text.mid(1).toUInt(nullptr, 16))) : QColor();
+    }
+
+    Accent& currentAccent()
+    {
+        static Accent accent = []() {
+            QSettings settings("RMG-K", "n02");
+            const QString stored = settings.value(kColorSchemeSetting).toString();
+            Accent a;
+            a.custom = colorFromHex(settings.value(kCustomAccentSetting).toString());
+            for (int i = 0; i < kSchemeCount; ++i)
+            {
+                if (stored == QLatin1String(kSchemeNames[i]))
+                    a.scheme = static_cast<ColorScheme>(i);
+            }
+            if (a.scheme == ColorScheme::Custom && !a.custom.isValid())
+                a.scheme = ColorScheme::Green;
+            return a;
         }();
-        return scheme;
+        return accent;
+    }
+
+    void storeAccent(const Accent& accent)
+    {
+        QSettings settings("RMG-K", "n02");
+        settings.setValue(kColorSchemeSetting, QString::fromLatin1(kSchemeNames[static_cast<int>(accent.scheme)]));
+        if (accent.scheme == ColorScheme::Custom && accent.custom.isValid())
+            settings.setValue(kCustomAccentSetting, accent.custom.name());
+    }
+
+    void applyAccent(const Accent& accent, bool store)
+    {
+        if (store)
+            storeAccent(accent);
+        Accent& current = currentAccent();
+        if (current.scheme == accent.scheme && current.custom == accent.custom)
+            return;
+        current = accent;
+
+        // The application's palette and style sheet follow, and every window
+        // is told (a PaletteChange, which the ones that remember what they
+        // styled compare against styleKey).
+        AppTheme::refresh();
     }
 } // namespace
 
 void setColorScheme(ColorScheme scheme, bool store)
 {
-    if (store)
-        QSettings("RMG-K", "n02").setValue(kColorSchemeSetting,
-            scheme == ColorScheme::Cream ? QStringLiteral("cream") : QStringLiteral("green"));
-    if (currentScheme() == scheme)
-        return;
-    currentScheme() = scheme;
-
-    // The application's palette and style sheet follow, and every window is
-    // told (a PaletteChange, which the ones that remember what they styled
-    // compare against styleKey).
-    AppTheme::refresh();
+    Accent accent = currentAccent();
+    // Custom with nothing picked yet: Green
+    accent.scheme = scheme == ColorScheme::Custom && !accent.custom.isValid() ? ColorScheme::Green : scheme;
+    applyAccent(accent, store);
 }
 
 ColorScheme colorScheme()
 {
-    return currentScheme();
+    return currentAccent().scheme;
+}
+
+void setCustomAccent(const QColor& color, bool store)
+{
+    if (!color.isValid())
+        return;
+    applyAccent({ ColorScheme::Custom, QColor::fromRgb(color.rgb()) }, store);
+}
+
+QColor customAccent()
+{
+    return currentAccent().custom;
+}
+
+int accentCode()
+{
+    const Accent& accent = currentAccent();
+    if (accent.scheme == ColorScheme::Custom)
+        return kCustomAccentFlag | static_cast<int>(accent.custom.rgb() & 0xffffff);
+    return static_cast<int>(accent.scheme);
+}
+
+void setAccentCode(int code, bool store)
+{
+    if (code & kCustomAccentFlag)
+    {
+        setCustomAccent(QColor::fromRgb(QRgb(code & 0xffffff)), store);
+        return;
+    }
+    const bool known = code >= 0 && code < kSchemeCount;
+    setColorScheme(known ? static_cast<ColorScheme>(code) : ColorScheme::Green, store);
 }
 
 int styleKey(bool dark)
 {
-    return (dark ? 1 : 0) | (static_cast<int>(colorScheme()) << 1);
+    // the accent code is at most 25 bits
+    return (dark ? 1 : 0) | (accentCode() << 1);
 }
 
 bool isDark()
@@ -313,13 +521,26 @@ bool appIsDark()
 
 const Tokens& tokensFor(bool dark, ColorScheme scheme)
 {
-    static const Tokens greenDark = makeDark(ColorScheme::Green);
-    static const Tokens greenLight = makeLight(ColorScheme::Green);
-    static const Tokens creamDark = makeDark(ColorScheme::Cream);
-    static const Tokens creamLight = makeLight(ColorScheme::Cream);
-    if (scheme == ColorScheme::Cream)
-        return dark ? creamDark : creamLight;
-    return dark ? greenDark : greenLight;
+    QColor custom;
+    if (scheme == ColorScheme::Custom)
+    {
+        custom = currentAccent().custom;
+        if (!custom.isValid())
+            scheme = ColorScheme::Green;
+    }
+    // One set per light or dark and accent, built when first asked for and
+    // never dropped (a std::map's entries stay put), so a reference handed
+    // out stays good. Custom colors add one set each as they're picked.
+    static std::map<qint64, Tokens> built;
+    static QMutex mutex;
+    const qint64 code = scheme == ColorScheme::Custom ? (kCustomAccentFlag | qint64(custom.rgb() & 0xffffff))
+                                                      : static_cast<qint64>(scheme);
+    const qint64 key = (code << 1) | (dark ? 1 : 0);
+    QMutexLocker locker(&mutex);
+    auto it = built.find(key);
+    if (it == built.end())
+        it = built.emplace(key, dark ? makeDark(scheme, custom) : makeLight(scheme, custom)).first;
+    return it->second;
 }
 
 const Tokens& tokensFor(bool dark)
@@ -481,10 +702,177 @@ QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixel
     return cached;
 }
 
+int buttonLip(qreal height)
+{
+    return height >= 30.0 ? 3 : 2;
+}
+
+QRectF inkBounds(const QPixmap& pixmap)
+{
+    if (pixmap.isNull())
+        return QRectF();
+    static QHash<qint64, QRectF> cache;
+    const auto cached = cache.constFind(pixmap.cacheKey());
+    if (cached != cache.constEnd())
+        return cached.value();
+
+    const QImage image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+    // the visible edge: a pixel at least half as covered as the icon's
+    // strongest (fainter antialiasing doesn't count; a faded, disabled
+    // icon's ink is measured against its own strength)
+    int strongest = 0;
+    for (int y = 0; y < image.height(); y++)
+    {
+        const QRgb* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x++)
+            strongest = std::max(strongest, qAlpha(row[x]));
+    }
+    const int threshold = std::max(1, (strongest + 1) / 2);
+    int left = image.width(), right = -1, top = image.height(), bottom = -1;
+    for (int y = 0; y < image.height(); y++)
+    {
+        const QRgb* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x++)
+        {
+            if (qAlpha(row[x]) >= threshold)
+            {
+                left = std::min(left, x);
+                right = std::max(right, x);
+                top = std::min(top, y);
+                bottom = std::max(bottom, y);
+            }
+        }
+    }
+    const qreal dpr = pixmap.devicePixelRatio();
+    const QRectF bounds = right < 0 ? QRectF()
+                                    : QRectF(left / dpr, top / dpr, (right - left + 1) / dpr, (bottom - top + 1) / dpr);
+    if (cache.size() > 512)
+        cache.clear();
+    cache.insert(pixmap.cacheKey(), bounds);
+    return bounds;
+}
+
+// The middle of the capitals' ink ("H" as drawn at that scale), from the
+// baseline, in logical pixels. A font's tight bounding box isn't quite its
+// ink everywhere (with Windows' rasterizer it reaches half a pixel below the
+// baseline), and an icon centered on it then sits a pixel below the letters.
+static qreal capInkMiddle(const QFont& font, qreal scale)
+{
+    static QHash<QString, qreal> cache;
+    const QString key = font.key() + QLatin1Char('@') + QString::number(scale);
+    const auto cached = cache.constFind(key);
+    if (cached != cache.constEnd())
+        return cached.value();
+
+    const QFontMetricsF metrics(font);
+    // a baseline that lands on a whole device pixel at the usual scales
+    const qreal baseline = 4.0 * std::ceil((metrics.ascent() + 4.0) / 4.0);
+    const QSize size(static_cast<int>(std::ceil((metrics.horizontalAdvance(QStringLiteral("H")) + 8.0) * scale)),
+                     static_cast<int>(std::ceil((baseline + metrics.descent() + 4.0) * scale)));
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    {
+        QPainter p(&image);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(scale, scale);
+        p.setFont(font);
+        p.setPen(Qt::black);
+        p.drawText(QPointF(4.0, baseline), QStringLiteral("H"));
+    }
+    // the visible edge: a pixel at least half as covered as the strongest
+    int strongest = 0;
+    for (int y = 0; y < image.height(); y++)
+    {
+        const QRgb* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x++)
+            strongest = std::max(strongest, qAlpha(row[x]));
+    }
+    int top = -1, bottom = -1;
+    for (int y = 0; y < image.height() && strongest > 0; y++)
+    {
+        const QRgb* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x++)
+        {
+            if (qAlpha(row[x]) * 2 >= strongest)
+            {
+                top = top < 0 ? y : top;
+                bottom = y;
+                break;
+            }
+        }
+    }
+    qreal middle = 0.0;
+    if (top < 0)
+    {
+        const QRectF cap = metrics.tightBoundingRect(QStringLiteral("H"));
+        middle = (cap.top() + cap.bottom()) / 2.0;
+    }
+    else
+    {
+        middle = (top + bottom + 1) / 2.0 / scale - baseline;
+    }
+    if (cache.size() > 256)
+        cache.clear();
+    cache.insert(key, middle);
+    return middle;
+}
+
+void paintButtonContent(QPainter& painter, const QRectF& face, const QPixmap& icon, const QString& text,
+                        const QFont& font, const QColor& ink, qreal gap, qreal minPadding)
+{
+    const QRectF iconInk = inkBounds(icon);
+    const bool hasIcon = !iconInk.isEmpty();
+    const QFontMetricsF metrics(font);
+    const qreal room = std::max<qreal>(0.0, face.width() - 2 * minPadding - (hasIcon ? iconInk.width() + gap : 0.0));
+    const QString label = text.isEmpty() ? QString() : metrics.elidedText(text, Qt::ElideRight, room);
+    const QRectF textInk = label.isEmpty() ? QRectF() : metrics.tightBoundingRect(label);
+    const bool hasText = !textInk.isEmpty();
+
+    const qreal width = (hasIcon ? iconInk.width() : 0.0) + (hasIcon && hasText ? gap : 0.0) + (hasText ? textInk.width() : 0.0);
+    const qreal centerY = face.center().y();
+    // The baseline that puts the middle of the capitals' ink (as drawn, at
+    // the device's scale) on the face's middle, on the pixel grid (where they
+    // can't sit exactly on it, half a pixel high rather than low); the icon's
+    // ink centers on where the capitals' middle then is, so they stay together
+    // (half a pixel apart at most, where their heights' parity differs).
+    qreal baseline = 0.0;
+    qreal inkMiddle = centerY;
+    if (hasText)
+    {
+        const QTransform transform = painter.deviceTransform();
+        const qreal scale = transform.type() <= QTransform::TxScale && transform.m22() > 0.0 ? transform.m22() : 1.0;
+        const qreal capMiddle = capInkMiddle(font, scale);
+        baseline = snapToDevice(painter, QPointF(0, centerY - capMiddle - 0.01)).y();
+        inkMiddle = baseline + capMiddle;
+    }
+    qreal x = face.center().x() - width / 2.0;
+    if (hasIcon)
+    {
+        const QPointF at(x - iconInk.left(), inkMiddle - iconInk.center().y());
+        painter.drawPixmap(snapToDevice(painter, at), icon);
+        x += iconInk.width() + (hasText ? gap : 0.0);
+    }
+    if (hasText)
+    {
+        painter.setFont(font);
+        painter.setPen(ink);
+        painter.drawText(QPointF(snapToDevice(painter, QPointF(x - textInk.left(), 0)).x(), baseline), label);
+    }
+}
+
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
                    QColor* ink)
 {
+    // one radius for every button (a smaller one only where asked: a compact
+    // chip), one secondary look, and a raised kind's lip kept when disabled
+    radius = std::min(radius, kButtonRadius);
+    if (kind == ButtonKind::Chrome)
+        kind = ButtonKind::Secondary;
+    const bool raisedKind = kind == ButtonKind::Primary || kind == ButtonKind::Secondary || kind == ButtonKind::Alert;
+    if (!enabled && !dashed && lip == 0 && raisedKind)
+        lip = buttonLip(outer.height());
+
     QRectF face = outer;
     face.setBottom(outer.bottom() - lip);
     if (down && lip > 0)
@@ -830,6 +1218,7 @@ QString styleSheet()
         }
         QLineEdit:focus { border-color: @accent; }
         QLineEdit:disabled { color: @faint; }
+        QLineEdit[state="error"] { border-color: @bad; }
 
         QLineEdit#ComposeInput { background: transparent; border: none; padding: 0; }
         QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
@@ -855,13 +1244,14 @@ QString styleSheet()
             height: 24px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
             border: 1px solid transparent; border-top-left-radius: 7px; border-top-right-radius: 7px;
         }
-        QTabBar#ChatTabs::tab:hover { color: @ink2; }
+        /* The app's one way of marking where you are (tabs, the Settings list):
+           a faint tint and ink on hover; selected, the surface of what it shows,
+           ink, and a 2px accent bar on its outer edge (AppTheme paints the bar,
+           clipped to the rounded corners: no accent border here). */
+        QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; }
         QTabBar#ChatTabs::tab:selected, QTabBar#ChatSplitTabs::tab:selected {
             color: @ink; background: @panel; border-color: @line; border-bottom-color: @panel;
-            border-top: 2px solid @accent;
         }
-        QTabBar#ChatTabs::scroller { width: 44px; }
-        QTabBar#ChatTabs::tear { background: transparent; border: none; }
         QLabel#ChatBadge {
             color: #ffffff; background-color: @liveBg; border-radius: 7px; padding: 0 4px;
             min-width: 6px; min-height: 14px; max-height: 14px;
@@ -965,13 +1355,11 @@ QString styleSheet()
         }
         QPushButton#UserChip:hover { background-color: @raise; }
         QPushButton#UserChip::menu-indicator { image: none; width: 0; }
+        QPushButton#SpectatorListToggle { background: transparent; border: none; border-radius: 6px; }
+        QPushButton#SpectatorListToggle:hover { background-color: @tint; }
 
-        QMessageBox QPushButton, QInputDialog QPushButton {
-            min-height: 24px; min-width: 64px; padding: 2px 12px; border-radius: 7px;
-            border: 1px solid @secondaryBorder; background-color: @secondaryB; color: @ink;
-        }
-        QMessageBox QPushButton:hover, QInputDialog QPushButton:hover { background-color: @raise; }
-        QMessageBox QPushButton:default, QInputDialog QPushButton:default { border-color: @accent; }
+        /* a message box's or input dialog's buttons: no rule here; every
+           plain push button is drawn as the lobby's (AppTheme's style) */
     )");
 
     const std::pair<const char*, QColor> colors[] = {

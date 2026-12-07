@@ -845,6 +845,37 @@ CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
            gfxFile.find("angrylion") != std::string::npos;
 }
 
+CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)
+{
+    if (!get_plugin(CorePluginType::Gfx).IsHooked())
+    {
+        return -1.0f;
+    }
+
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    if (gfxFile.find("GLideN64") != std::string::npos)
+    {
+        // DisplayWindow::_setBufferSize: 4:3 and 16:9 are centered with bars,
+        // stretch and the two "adjust" modes fill the window
+        switch (CoreSettingsGetIntValue("Video-GLideN64", "AspectRatio", 1))
+        {
+        case 1:
+            return 4.0f / 3.0f;
+        case 2:
+            return 16.0f / 9.0f;
+        default:
+            return 0.0f;
+        }
+    }
+    if (gfxFile.find("parallel") != std::string::npos)
+    {
+        // calculate_viewport: a 640x480 picture, 854x480 when stretched to widescreen
+        return CoreSettingsGetBoolValue("Video-Parallel", "WidescreenStretch", false) ? 854.0f / 480.0f : 640.0f / 480.0f;
+    }
+    return -1.0f;
+}
+
 CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
 {
     auto& gfxPlugin = get_plugin(CorePluginType::Gfx);

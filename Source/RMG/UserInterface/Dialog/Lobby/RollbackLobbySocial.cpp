@@ -48,6 +48,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -64,12 +65,21 @@ namespace
     const char* const CHANNEL_ROOM  = "room";
     const char* const CHANNEL_SPECTATE = "spectate";
 
+    // Everyone ignored either way, which is what older versions read (and
+    // ignore in full); then who's ignored for what.
     const char* const kIgnoredSetting = "Lobby/IgnoredPlayers";
+    const char* const kIgnoredChallengesSetting = "Lobby/IgnoredChallenges";
+    const char* const kIgnoredMessagesSetting = "Lobby/IgnoredMessages";
+    const char* const kSpectatorChatHiddenSetting = "Lobby/SpectatorChatHidden";
     const char* const kDoNotDisturbSetting = "Lobby/DoNotDisturb";
     const char* const kNoSoundsSetting = "Lobby/NoSounds";
     const char* const kNoChallengesSetting = "Lobby/NoChallenges";
     const char* const kNoPrivateMessagesSetting = "Lobby/NoPrivateMessages";
     const char* const kSpectatorOverlaySetting = "Lobby/SpectatorChatOverGame";
+    // The Spectators tab's list of who's watching, open over the chat.
+    const char* const kSpectatorListOpenSetting = "Lobby/SpectatorListOpen";
+    // The most rows of that list over the chat; past it, it scrolls.
+    constexpr int kSpectatorListRows = 4;
 
     // The most of one spectator's comment that goes over the game.
     constexpr int kOverlayCommentChars = 120;
@@ -139,6 +149,18 @@ namespace
         return ch.isLetterOrNumber() || ch.isMark() || ch.isSurrogate() || ch == QChar(0x30FB) ||
                ch == QLatin1Char('_') || ch == QLatin1Char('-') || ch == QLatin1Char('.');
     }
+
+    // Names stored in a list, without blanks or a name twice.
+    QStringList storedNames(const QSettings& settings, const char* key)
+    {
+        QStringList names;
+        for (const QString& name : settings.value(key).toStringList())
+        {
+            if (!name.isEmpty() && !names.contains(name, Qt::CaseInsensitive))
+                names << name;
+        }
+        return names;
+    }
 } // namespace
 
 // ──────────────────────────────────────────────────────────────────────
@@ -157,6 +179,14 @@ void RollbackLobbyDialog::connectSocialSignals()
             [this](quint64 challengeId) { answerChallenge(challengeId, true); });
     connect(m_challengeTray, &ChallengeTray::declineClicked, this,
             [this](quint64 challengeId) { answerChallenge(challengeId, false); });
+    connect(m_challengeTray, &ChallengeTray::ignoreClicked, this, &RollbackLobbyDialog::ignoreChallenger);
+    connect(m_challengeTray, &ChallengeTray::playerMenuRequested, this, [this](quint64 key, const QPoint& globalPos) {
+        const auto& entries = ChallengeLog::session().entries();
+        const auto entry = std::find_if(entries.cbegin(), entries.cend(),
+                                        [key](const ChallengeLogEntry& other) { return other.key == key; });
+        if (entry != entries.cend())
+            showPlayerMenuForName(entry->name, globalPos);
+    });
     connect(m_challengeTray, &ChallengeTray::cancelClicked, this, &RollbackLobbyDialog::cancelOutgoingChallenge);
     connect(m_challengeTray, &ChallengeTray::summaryViewClicked, this, &RollbackLobbyDialog::openChallengeLog);
     connect(m_challengeTray, &ChallengeTray::summaryDismissed, this, &RollbackLobbyDialog::dismissMissedChallengesSummary);
@@ -192,7 +222,31 @@ void RollbackLobbyDialog::connectSocialSignals()
     });
 
     QSettings settings("RMG-K", "n02");
-    m_ignored = settings.value(kIgnoredSetting).toStringList();
+    // Ignoring was one switch per player: those ignored then are ignored both
+    // ways. An older version only keeps the one list, so whoever it ignored
+    // since is ignored both ways too, and whoever it stopped ignoring isn't.
+    const QStringList everyone = storedNames(settings, kIgnoredSetting);
+    if (!settings.contains(kIgnoredChallengesSetting) && !settings.contains(kIgnoredMessagesSetting))
+    {
+        m_ignoredChallenges = everyone;
+        m_ignoredMessages = everyone;
+    }
+    else
+    {
+        const auto listed = [&everyone](const QString& name) { return everyone.contains(name, Qt::CaseInsensitive); };
+        m_ignoredChallenges = storedNames(settings, kIgnoredChallengesSetting);
+        m_ignoredMessages = storedNames(settings, kIgnoredMessagesSetting);
+        m_ignoredChallenges.removeIf([&listed](const QString& name) { return !listed(name); });
+        m_ignoredMessages.removeIf([&listed](const QString& name) { return !listed(name); });
+        for (const QString& name : everyone)
+        {
+            if (!ignoresChallenges(name) && !ignoresMessages(name))
+            {
+                m_ignoredChallenges << name;
+                m_ignoredMessages << name;
+            }
+        }
+    }
     m_doNotDisturb = settings.value(kDoNotDisturbSetting, false).toBool();
     m_noSounds = settings.value(kNoSoundsSetting, false).toBool();
     m_client->setChallengesOff(settings.value(kNoChallengesSetting, false).toBool());
@@ -201,6 +255,60 @@ void RollbackLobbyDialog::connectSocialSignals()
     connect(m_spectatorOverlayToggle, &QCheckBox::toggled, this, [](bool checked) {
         QSettings("RMG-K", "n02").setValue(kSpectatorOverlaySetting, checked);
     });
+
+    // Show chat, before Over the game on the spectators' strip; while it's
+    // off a note takes the chat's place.
+    m_spectatorChatHidden = settings.value(kSpectatorChatHiddenSetting, false).toBool();
+    m_spectatorChatToggle = new ToggleSwitch(tr("Show chat"), m_spectatorStrip);
+    m_spectatorChatToggle->setObjectName("SpectatorChatToggle");
+    m_spectatorChatToggle->setFont(LobbyTheme::uiFont(11));
+    m_spectatorChatToggle->setToolTip(tr("Show what spectators write. Off, you still see how many are watching."));
+    m_spectatorChatToggle->setChecked(!m_spectatorChatHidden);
+    if (auto* stripLay = qobject_cast<QHBoxLayout*>(m_spectatorStrip->layout()))
+    {
+        // Both switches side by side where there's room, one over the other
+        // where the chat is narrow (refreshSpectatorStrip): the strip never
+        // holds the chat wider than it was.
+        stripLay->removeWidget(m_spectatorOverlayToggle);
+        m_spectatorToggles = new QBoxLayout(QBoxLayout::LeftToRight);
+        m_spectatorToggles->setSpacing(stripLay->spacing());
+        m_spectatorToggles->addWidget(m_spectatorChatToggle, 0, Qt::AlignLeft);
+        m_spectatorToggles->addWidget(m_spectatorOverlayToggle, 0, Qt::AlignLeft);
+        stripLay->addLayout(m_spectatorToggles);
+        stripLay->setAlignment(m_spectatorListToggle, Qt::AlignTop);
+        m_spectatorStrip->setMinimumWidth(1);
+        m_spectatorStrip->installEventFilter(this);
+    }
+    QWidget* spectatePage = m_chatViewSpectate->parentWidget();
+    m_spectatorChatHiddenNote = new QLabel(tr("Spectator chat is hidden. Turn on Show chat to read it."), spectatePage);
+    m_spectatorChatHiddenNote->setObjectName("SpectatorChatHiddenNote");
+    m_spectatorChatHiddenNote->setFont(LobbyTheme::uiFont(11));
+    m_spectatorChatHiddenNote->setProperty("role", "muted");
+    m_spectatorChatHiddenNote->setAlignment(Qt::AlignCenter);
+    m_spectatorChatHiddenNote->setWordWrap(true);
+    m_spectatorChatHiddenNote->setVisible(false);
+    if (auto* pageLay = qobject_cast<QVBoxLayout*>(spectatePage->layout()))
+        pageLay->addWidget(m_spectatorChatHiddenNote, 1);
+    connect(m_spectatorChatToggle, &QCheckBox::toggled, this, [this](bool shown) {
+        m_spectatorChatHidden = !shown;
+        QSettings("RMG-K", "n02").setValue(kSpectatorChatHiddenSetting, m_spectatorChatHidden);
+        if (!shown)
+            setChatUnread(kChatTabSpectators, 0);
+        refreshSpectatorStrip();
+        refreshChatInput();
+        if (shown)
+            m_chatViewSpectate->verticalScrollBar()->setValue(m_chatViewSpectate->verticalScrollBar()->maximum());
+    });
+    // Who's watching: open over the chat until it's closed.
+    m_spectatorListOpen = settings.value(kSpectatorListOpenSetting, true).toBool();
+    connect(m_spectatorListToggle, &QPushButton::clicked, this, [this]() {
+        if (m_spectatorListChevron->isHidden())
+            return; // nothing to open or close
+        m_spectatorListOpen = !m_spectatorListOpen;
+        QSettings("RMG-K", "n02").setValue(kSpectatorListOpenSetting, m_spectatorListOpen);
+        refreshSpectatorStrip();
+    });
+    refreshSpectatorStrip();
 }
 
 quint64 RollbackLobbyDialog::chatUserNow(quint64 userId, const QString& name) const
@@ -267,6 +375,8 @@ bool RollbackLobbyDialog::socialEventFilter(QObject* watched, QEvent* event)
     }
     if (watched == m_stage && event->type() == QEvent::Resize)
         layoutStage();
+    else if (watched == m_spectatorStrip && event->type() == QEvent::Resize)
+        refreshSpectatorStrip();
     else if (watched == m_chatCard && event->type() == QEvent::Resize)
         positionChatOverlays();
     else if (watched == m_chatInput && event->type() == QEvent::FocusOut)
@@ -331,7 +441,41 @@ quint64 RollbackLobbyDialog::userIdForName(const QString& name) const
 void RollbackLobbyDialog::showPlayerMenuForName(const QString& name, const QPoint& globalPos)
 {
     if (const quint64 userId = userIdForName(name))
+    {
         showPlayerMenu(userId, globalPos);
+        return;
+    }
+    if (name.isEmpty())
+        return;
+
+    // Someone who isn't in the lobby now (a name in the challenge log): what
+    // needs them online is there but greyed out, and ignoring goes by name.
+    LobbyMenu menu(this);
+    menu.addHeaderWidget(new PlayerMenuHeader(name, QString(), LobbyTheme::tokens().faint, tr("Offline"), &menu));
+    const QString offline = tr("Offline");
+    if (m_client->socialSupported())
+    {
+        menu.addDisabledItem(QStringLiteral("sword-fill"), m_currentRoomId != 0 ? tr("Invite to your room") : tr("Challenge…"),
+                             offline);
+        menu.addDisabledItem(QStringLiteral("mail-line"), tr("Send a message"), offline);
+    }
+    menu.addDisabledItem(QStringLiteral("at-line"), tr("Mention in chat"), offline);
+    menu.addSeparator();
+    addIgnoreItems(menu, name);
+    menu.exec(globalPos);
+}
+
+void RollbackLobbyDialog::addIgnoreItems(LobbyMenu& menu, const QString& name)
+{
+    // Each one leaves the menu open, so both can be set in one go.
+    QAction* challenges = menu.addCheckItem(QStringLiteral("forbid-line"), tr("Ignore challenges"), ignoresChallenges(name));
+    challenges->setObjectName("IgnoreChallengesAction");
+    connect(challenges, &QAction::toggled, this,
+            [this, name](bool on) { setIgnored(name, on, ignoresMessages(name)); });
+    QAction* messages = menu.addCheckItem(QStringLiteral("forbid-line"), tr("Ignore messages"), ignoresMessages(name));
+    messages->setObjectName("IgnoreMessagesAction");
+    connect(messages, &QAction::toggled, this,
+            [this, name](bool on) { setIgnored(name, ignoresChallenges(name), on); });
 }
 
 void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos)
@@ -434,9 +578,7 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
     }
 
     menu.addSeparator();
-    const bool ignored = isIgnored(name);
-    connect(menu.addItem(QStringLiteral("forbid-line"), ignored ? tr("Stop ignoring") : tr("Ignore")),
-            &QAction::triggered, this, [this, name, ignored]() { setIgnored(name, !ignored); });
+    addIgnoreItems(menu, name);
 
     // The host's kick, for someone seated in their room.
     if (inMyRoom && m_currentRoomHostId == m_client->selfUserId())
@@ -496,16 +638,31 @@ void RollbackLobbyDialog::showUserMenu()
     rename->setEnabled(!matchTransportInProgress());
     // Queued: the prompt opens once this menu has closed.
     connect(rename, &QAction::triggered, this, &RollbackLobbyDialog::changeUsername, Qt::QueuedConnection);
+    if (m_client->socialSupported())
+    {
+        connect(menu.addItem(QStringLiteral("forbid-line"), tr("Ignored players…")), &QAction::triggered,
+                this, &RollbackLobbyDialog::showIgnoredPlayers);
+    }
 
+    // The switches: an icon, the words and the switch in the menu's columns.
+    // They're the menu's rows, so the arrow keys reach them and Space flips one.
+    menu.addSeparator();
+    const auto addToggle = [&menu](const char* objectName, const QString& iconName, const QString& text,
+                                   const QString& tip, bool checked, bool enabled) {
+        auto* toggle = new ToggleSwitch(text, &menu);
+        toggle->setObjectName(QString::fromLatin1(objectName));
+        toggle->setMenuRow(iconName);
+        toggle->setToolTip(tip);
+        toggle->setChecked(checked);
+        toggle->setEnabled(enabled);
+        menu.addLiveWidget(toggle);
+        return toggle;
+    };
     if (m_client->socialSupported())
     {
         // The lobby advertises whether you take challenges. Notification preferences are local.
-        auto* challengesRow = new QWidget(&menu);
-        auto* challengesLay = new QHBoxLayout(challengesRow);
-        challengesLay->setContentsMargins(11, 4, 11, 4);
-        auto* challenges = new ToggleSwitch(tr("Allow challenges"), challengesRow);
-        challenges->setObjectName("TakeChallenges");
-        challenges->setChecked(!m_client->challengesOff());
+        ToggleSwitch* challenges = addToggle("TakeChallenges", QStringLiteral("sword-fill"), tr("Allow challenges"),
+                                             QString(), !m_client->challengesOff(), true);
         connect(challenges, &QCheckBox::toggled, this, [this](bool on) {
             m_client->setChallengesOff(!on);
             QSettings("RMG-K", "n02").setValue(kNoChallengesSetting, !on);
@@ -521,161 +678,113 @@ void RollbackLobbyDialog::showUserMenu()
             }
             refreshChallengeTray();
         });
-        challengesLay->addWidget(challenges);
-        menu.addLiveWidget(challengesRow);
 
         // Only where the lobby can hold back messages for us.
         if (m_client->pmSettingsSupported())
         {
-            auto* messagesRow = new QWidget(&menu);
-            auto* messagesLay = new QHBoxLayout(messagesRow);
-            messagesLay->setContentsMargins(11, 4, 11, 4);
-            auto* messages = new ToggleSwitch(tr("Allow private messages"), messagesRow);
-            messages->setObjectName("AllowPrivateMessages");
-            messages->setToolTip(tr("Off: only players you've written to in the last 10 minutes, and moderators, can message you."));
-            messages->setChecked(!m_client->privateMessagesOff());
+            ToggleSwitch* messages = addToggle(
+                "AllowPrivateMessages", QStringLiteral("mail-line"), tr("Allow private messages"),
+                tr("Off: only players you've written to in the last 10 minutes, and moderators, can message you."),
+                !m_client->privateMessagesOff(), true);
             connect(messages, &QCheckBox::toggled, this, [this](bool on) {
                 m_client->setPrivateMessagesOff(!on);
                 QSettings("RMG-K", "n02").setValue(kNoPrivateMessagesSetting, !on);
             });
-            messagesLay->addWidget(messages);
-            menu.addLiveWidget(messagesRow);
         }
 
-        auto* row = new QWidget(&menu);
-        auto* rowLay = new QHBoxLayout(row);
-        rowLay->setContentsMargins(11, 4, 11, 4);
-        auto* toggle = new ToggleSwitch(tr("Notifications"), row);
-        toggle->setObjectName("LobbyNotifications");
-        toggle->setChecked(!m_doNotDisturb);
-        connect(toggle, &QCheckBox::toggled, this, [this](bool on) {
+        ToggleSwitch* notifications = addToggle("LobbyNotifications", QStringLiteral("notification-line"),
+                                                tr("Notifications"), QString(), !m_doNotDisturb, true);
+        connect(notifications, &QCheckBox::toggled, this, [this](bool on) {
             m_doNotDisturb = !on;
             QSettings("RMG-K", "n02").setValue(kDoNotDisturbSetting, m_doNotDisturb);
         });
-        rowLay->addWidget(toggle);
-        menu.addLiveWidget(row);
 
         // Separate from the above: badges and the taskbar flash stay, the chime goes.
-        auto* soundsRow = new QWidget(&menu);
-        auto* soundsLay = new QHBoxLayout(soundsRow);
-        soundsLay->setContentsMargins(11, 4, 11, 4);
-        auto* sounds = new ToggleSwitch(tr("Notification sounds"), soundsRow);
-        sounds->setObjectName("LobbyNotificationSounds");
-        sounds->setToolTip(tr("Off: notifications still show, without a sound."));
-        sounds->setChecked(!m_noSounds);
+        ToggleSwitch* sounds = addToggle("LobbyNotificationSounds", QStringLiteral("volume-up-line"),
+                                         tr("Notification sounds"), tr("Off: notifications still show, without a sound."),
+                                         !m_noSounds, true);
         connect(sounds, &QCheckBox::toggled, this, [this](bool on) {
             m_noSounds = !on;
             QSettings("RMG-K", "n02").setValue(kNoSoundsSetting, m_noSounds);
         });
-        soundsLay->addWidget(sounds);
-        menu.addLiveWidget(soundsRow);
-
-        connect(menu.addItem(QStringLiteral("forbid-line"), tr("Ignored players…")), &QAction::triggered,
-                this, &RollbackLobbyDialog::showIgnoredPlayers);
     }
 
     // A few of the settings, here as well as in Settings: the same stored
-    // values under the same names, taking effect the way they do there.
-    menu.addSeparator();
-    const auto addSetting = [&](const char* objectName, const QString& text, const QString& tip, SettingsID id,
-                                bool enabled, bool reloadOsd) {
-        auto* row = new QWidget(&menu);
-        auto* rowLay = new QHBoxLayout(row);
-        rowLay->setContentsMargins(11, 4, 11, 4);
-        auto* toggle = new ToggleSwitch(text, row);
-        toggle->setObjectName(QString::fromLatin1(objectName));
-        toggle->setToolTip(tip);
-        toggle->setChecked(CoreSettingsGetBoolValue(id));
-        toggle->setEnabled(enabled);
+    // values, taking effect the way they do there. Shorter words here; the
+    // tooltips say the rest.
+    const auto addSetting = [&](const char* objectName, const QString& iconName, const QString& text, const QString& tip,
+                                SettingsID id, bool enabled, bool reloadOsd) {
+        ToggleSwitch* toggle = addToggle(objectName, iconName, text, tip, CoreSettingsGetBoolValue(id), enabled);
         connect(toggle, &QCheckBox::toggled, this, [id, reloadOsd](bool on) {
             CoreSettingsSetValue(id, on);
             CoreSettingsSave();
             if (reloadOsd)
                 OnScreenDisplayLoadSettings();
         });
-        rowLay->addWidget(toggle);
-        menu.addLiveWidget(row);
     };
     const char* const settingsContext = "UserInterface::Dialog::SettingsDialog";
-    addSetting("HideLocationSwitch", QCoreApplication::translate(settingsContext, "Hide my location from other players"),
+    addSetting("HideLocationSwitch", QStringLiteral("map-pin-line"), tr("Hide my location"),
                QCoreApplication::translate(settingsContext,
                    "Your row in the netplay lobby shows no country flag, and no country in its\n"
                    "hover tooltip, for everyone on the server. Region-based ping estimates still\n"
                    "work. Players you actually play with still exchange connection addresses —\n"
                    "this hides the flag, not your traffic. Applies the next time you connect."),
                SettingsID::Rollback_HideLocation, true, false);
-    addSetting("RememberInputDelaySwitch", QCoreApplication::translate(settingsContext, "Remember my last input delay"),
+    addSetting("RememberInputDelaySwitch", QStringLiteral("time-line"), tr("Remember input delay"),
                QCoreApplication::translate(settingsContext,
                    "Reuse your last frame delay choice when hosting or joining a rollback lobby room,\n"
                    "including Quick Match. Choosing Auto remembers Auto instead of its calculated value.\n"
                    "When disabled, each new room starts on Auto. Applies the next time you enter a room."),
                SettingsID::Rollback_RememberInputDelay, true, false);
     // On the settings page these two sit with the on-screen display, and are
-    // off limits while it's off.
+    // off limits while it's off. Both are drawn over the game.
     const bool osd = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
-    addSetting("PortLabelsSwitch", QCoreApplication::translate("SettingsDialog", "Show port labels"), QString(),
-               SettingsID::GUI_OnScreenDisplayKailleraPortLabels, osd, true);
-    addSetting("ViewerCountSwitch", QCoreApplication::translate("SettingsDialog", "Show live replay viewer count"),
+    addSetting("PortLabelsSwitch", QStringLiteral("price-tag-line"), QCoreApplication::translate("SettingsDialog", "Show port labels"),
+               QString(), SettingsID::GUI_OnScreenDisplayKailleraPortLabels, osd, true);
+    addSetting("ViewerCountSwitch", QStringLiteral("eye-line"), tr("Show spectator count in game"),
                QCoreApplication::translate("SettingsDialog",
                    "Show the live replay viewer count in the top-left corner while playing or watching a match."),
                SettingsID::GUI_OnScreenDisplayLiveReplayStatus, osd, true);
 
-    // How the whole app looks on this PC (the same choice as Settings >
-    // Display). Picking one leaves the menu open, so the change shows straight
-    // away.
-    menu.addHeading(QStringLiteral("palette-line"), tr("Theme"), false);
-    auto* themes = new QActionGroup(&menu);
+    // How the whole app looks on this PC (Settings > Display has the same
+    // choice, and the color), and how the lobby's panels sit. Each picks
+    // straight away and leaves the menu open, so the change shows.
+    menu.addHeading(QStringLiteral("palette-line"), tr("Appearance"), false);
     using Appearance = UserInterface::AppTheme::Appearance;
-    const auto addTheme = [&](const QString& iconName, const QString& text, Appearance appearance) {
-        QAction* item = menu.addCheckItem(iconName, text, UserInterface::AppTheme::appearance() == appearance, themes);
-        connect(item, &QAction::toggled, this, [appearance](bool on) {
-            if (on)
-                UserInterface::AppTheme::setAppearance(appearance);
-        });
-    };
-    addTheme(QStringLiteral("computer-line"), tr("System"), Appearance::System);
-    addTheme(QStringLiteral("moon-line"), tr("Dark"), Appearance::Dark);
-    addTheme(QStringLiteral("sun-line"), tr("Light"), Appearance::Light);
-    // The color of the main buttons, the selection and focus, in every
-    // window; each shown by its button color in the theme as it is now.
-    menu.addSeparator();
-    auto* schemes = new QActionGroup(&menu);
-    const auto addScheme = [&](const QString& text, LobbyTheme::ColorScheme scheme) {
-        QAction* item = menu.addSwatchItem(LobbyTheme::tokensFor(LobbyTheme::isDark(), scheme).primaryFill, text,
-                                           LobbyTheme::colorScheme() == scheme, schemes);
-        connect(item, &QAction::toggled, this, [scheme](bool on) {
-            if (on)
-                LobbyTheme::setColorScheme(scheme);
-        });
-    };
-    addScheme(tr("Green"), LobbyTheme::ColorScheme::Green);
-    addScheme(tr("Cream"), LobbyTheme::ColorScheme::Cream);
-
-    menu.addHeading(QStringLiteral("layout-column-line"), tr("Layout"), false);
-    auto* layouts = new QActionGroup(&menu);
-    const auto pickLayout = [this](bool stacked) {
-        setBrowseStacked(stacked);
-        // An open room window covers them: minimize it so the change shows.
-        if (roomWindowOpen())
-            switchToRoomsView();
-    };
-    const bool stacked = m_browseSplitter && m_browseSplitter->orientation() == Qt::Vertical;
-    QAction* side = menu.addCheckItem(QStringLiteral("layout-column-line"), tr("Side by side"), !stacked, layouts);
-    connect(side, &QAction::toggled, this, [pickLayout](bool on) { if (on) pickLayout(false); });
-    QAction* above = menu.addCheckItem(QStringLiteral("layout-row-line"), tr("Vertical"), stacked, layouts);
-    connect(above, &QAction::toggled, this, [pickLayout](bool on) { if (on) pickLayout(true); });
-    // Not a third layout: either one can draw its lists a line a row.
-    menu.addSeparator();
-    QAction* minimal = menu.addCheckItem(QStringLiteral("menu-line"), tr("Minimal"),
-                                         m_liveGallery && m_liveGallery->isMinimal());
-    connect(minimal, &QAction::toggled, this, [this](bool on) {
+    auto* theme = new SegmentedChoice(&menu);
+    theme->setObjectName("MenuThemeSegment");
+    theme->setAccessibleDescription(tr("Theme"));
+    theme->addChoice(QStringLiteral("system"), QStringLiteral("computer-line"), tr("System"));
+    theme->addChoice(QStringLiteral("dark"), QStringLiteral("moon-line"), tr("Dark"));
+    theme->addChoice(QStringLiteral("light"), QStringLiteral("sun-line"), tr("Light"));
+    const Appearance appearance = UserInterface::AppTheme::appearance();
+    theme->setCurrent(appearance == Appearance::Dark ? QStringLiteral("dark")
+                      : appearance == Appearance::Light ? QStringLiteral("light") : QStringLiteral("system"));
+    connect(theme, &SegmentedChoice::picked, this, [](const QString& key) {
+        UserInterface::AppTheme::setAppearance(key == QLatin1String("dark") ? Appearance::Dark
+                                               : key == QLatin1String("light") ? Appearance::Light : Appearance::System);
+    });
+    menu.addLiveWidget(theme);
+    // The panels as cards with gaps around them, or docked edge to edge.
+    auto* layout = new SegmentedChoice(&menu);
+    layout->setObjectName("MenuLayoutSegment");
+    layout->setAccessibleDescription(tr("Layout"));
+    layout->addChoice(QStringLiteral("cards"), QStringLiteral("panels-cards"), tr("Cards"));
+    layout->addChoice(QStringLiteral("docked"), QStringLiteral("panels-docked"), tr("Docked"));
+    layout->setCurrent(m_docked ? QStringLiteral("docked") : QStringLiteral("cards"));
+    connect(layout, &SegmentedChoice::picked, this, [this](const QString& key) {
+        setDockedLayout(key == QLatin1String("docked"));
+    });
+    menu.addLiveWidget(layout);
+    // Not a third layout: either one can draw its lists a line a row. The
+    // setting keeps its old name.
+    ToggleSwitch* compact = addToggle("CompactListsSwitch", QStringLiteral("menu-line"), tr("Compact lists"),
+                                      QString(), m_liveGallery && m_liveGallery->isMinimal(), true);
+    connect(compact, &QCheckBox::toggled, this, [this](bool on) {
         QSettings("RMG-K", "n02").setValue(kMinimalListsSetting, on);
         m_liveGallery->setMinimal(on);
         m_roomsColumn->setMinimal(on);
     });
-    QAction* split = menu.addCheckItem(QStringLiteral("layout-row-line"), tr("Split chat"), m_chatSplitOn);
-    connect(split, &QAction::toggled, this, [this](bool on) { setChatSplit(on); });
-    menu.addSeparator();
     m_panelLayout->addMenuItems(menu);
 
     if (m_client->isModerator())
@@ -686,33 +795,93 @@ void RollbackLobbyDialog::showUserMenu()
         connect(menu.addItem(QStringLiteral("logout-box-r-line"), tr("Sign out of moderation")), &QAction::triggered,
                 this, [this]() { m_client->sendAdminLogout(); });
     }
-    menu.exec(m_userChip->mapToGlobal(QPoint(0, m_userChip->height())));
+    // Under the account button, its right edge in line with the button's, so it
+    // hangs inside the window; Qt keeps it on the screen top to bottom.
+    menu.adjustSize();
+    const QPoint corner = m_userChip->mapToGlobal(QPoint(m_userChip->width(), m_userChip->height() + 4));
+    menu.exec(QPoint(corner.x() - menu.sizeHint().width(), corner.y()));
 }
 
 // ──────────────────────────────────────────────────────────────────────
 //  Ignoring
 // ──────────────────────────────────────────────────────────────────────
 
-bool RollbackLobbyDialog::isIgnored(const QString& name) const
+bool RollbackLobbyDialog::ignoresChallenges(const QString& name) const
 {
-    return m_ignored.contains(name, Qt::CaseInsensitive);
+    return m_ignoredChallenges.contains(name, Qt::CaseInsensitive);
 }
 
-void RollbackLobbyDialog::setIgnored(const QString& name, bool ignored)
+bool RollbackLobbyDialog::ignoresMessages(const QString& name) const
 {
-    m_ignored.removeIf([&name](const QString& other) { return other.compare(name, Qt::CaseInsensitive) == 0; });
-    if (ignored)
-        m_ignored.append(name);
-    QSettings("RMG-K", "n02").setValue(kIgnoredSetting, m_ignored);
+    return m_ignoredMessages.contains(name, Qt::CaseInsensitive);
+}
+
+void RollbackLobbyDialog::setIgnored(const QString& name, bool challenges, bool messages)
+{
+    const auto same = [&name](const QString& other) { return other.compare(name, Qt::CaseInsensitive) == 0; };
+    m_ignoredChallenges.removeIf(same);
+    m_ignoredMessages.removeIf(same);
+    if (challenges)
+        m_ignoredChallenges.append(name);
+    if (messages)
+        m_ignoredMessages.append(name);
+    // The list older versions read holds everyone ignored either way.
+    QStringList everyone = m_ignoredChallenges;
+    for (const QString& other : std::as_const(m_ignoredMessages))
+    {
+        if (!everyone.contains(other, Qt::CaseInsensitive))
+            everyone << other;
+    }
+    QSettings settings("RMG-K", "n02");
+    settings.setValue(kIgnoredChallengesSetting, m_ignoredChallenges);
+    settings.setValue(kIgnoredMessagesSetting, m_ignoredMessages);
+    settings.setValue(kIgnoredSetting, everyone);
+    // Their entries leave the log, or come back to it.
+    refreshChallengeTray();
 }
 
 void RollbackLobbyDialog::showIgnoredPlayers()
 {
-    auto* dialog = new IgnoredPlayersDialog(m_ignored, this);
+    QList<IgnoredPlayer> players;
+    const auto add = [&players, this](const QString& name) {
+        const bool listed = std::any_of(players.cbegin(), players.cend(), [&name](const IgnoredPlayer& player) {
+            return player.name.compare(name, Qt::CaseInsensitive) == 0;
+        });
+        if (!listed)
+            players.append({ name, ignoresChallenges(name), ignoresMessages(name) });
+    };
+    for (const QString& name : std::as_const(m_ignoredChallenges))
+        add(name);
+    for (const QString& name : std::as_const(m_ignoredMessages))
+        add(name);
+    auto* dialog = new IgnoredPlayersDialog(players, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &IgnoredPlayersDialog::unignoreRequested, this,
-            [this](const QString& name) { setIgnored(name, false); });
+    connect(dialog, &IgnoredPlayersDialog::ignoreChanged, this, &RollbackLobbyDialog::setIgnored);
     dialog->open();
+}
+
+void RollbackLobbyDialog::ignoreChallenger(quint64 challengeId)
+{
+    const auto found = std::find_if(m_incomingChallenges.cbegin(), m_incomingChallenges.cend(),
+        [challengeId](const LobbyClient::Challenge& challenge) { return challenge.id == challengeId; });
+    if (found == m_incomingChallenges.cend())
+        return;
+    const QString name = found->fromUsername;
+    setIgnored(name, true, ignoresMessages(name));
+    // Declined: the sender sees a no, as for any other. The next ones they
+    // send just go unanswered. Any other waiting from them goes too.
+    QList<quint64> theirs;
+    for (const LobbyClient::Challenge& challenge : std::as_const(m_incomingChallenges))
+    {
+        if (challenge.fromUsername.compare(name, Qt::CaseInsensitive) == 0)
+            theirs << challenge.id;
+    }
+    for (const quint64 id : std::as_const(theirs))
+        answerChallenge(id, false);
+    m_challengeTray->showOutcome(tr("Ignoring %1's challenges").arg(name),
+                                 tr("To undo it, open Ignored players… in your account menu."), Role::Muted,
+                                 QStringLiteral("forbid-line"));
+    refreshChallengeTray();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -827,7 +996,7 @@ void RollbackLobbyDialog::onChallengeIncoming(const LobbyClient::Challenge& chal
 {
     // The sender just sees it go unanswered, so they can't tell they're ignored.
     // With challenges off, only an older lobby still sends them.
-    if (m_client->challengesOff() || isIgnored(challenge.fromUsername))
+    if (m_client->challengesOff() || ignoresChallenges(challenge.fromUsername))
         return;
     // With notifications off it goes in the log and nowhere else: no card, no
     // sound, nothing over the game.
@@ -852,7 +1021,7 @@ void RollbackLobbyDialog::onChallengeMissed(const LobbyClient::Challenge& challe
     // Turned away while this PC played: only the badge and the log say so. No
     // card, no sound, nothing over the game.
     if ((!reason.isEmpty() && reason != QLatin1String("busy")) || m_client->challengesOff() ||
-        isIgnored(challenge.fromUsername))
+        ignoresChallenges(challenge.fromUsername))
         return;
     logIncomingChallenge(challenge, ChallengeLogOutcome::WhilePlaying);
 }
@@ -1226,7 +1395,7 @@ int RollbackLobbyDialog::unseenChallengeCount() const
     int unseen = 0;
     for (const ChallengeLogEntry& entry : ChallengeLog::session().entries())
     {
-        if (!isIgnored(entry.name))
+        if (!ignoresChallenges(entry.name))
             unseen += entry.unseen;
     }
     return unseen;
@@ -1292,7 +1461,7 @@ QList<ChallengeLogRowView> RollbackLobbyDialog::challengeLogRows() const
     const auto& users = m_client->users();
     for (const ChallengeLogEntry& entry : ChallengeLog::session().entries())
     {
-        if (isIgnored(entry.name))
+        if (ignoresChallenges(entry.name))
             continue;
         ChallengeLogRowView row;
         row.key = entry.key;
@@ -1356,7 +1525,7 @@ void RollbackLobbyDialog::logIncomingChallenge(const LobbyClient::Challenge& cha
 
 void RollbackLobbyDialog::logChallenge(ChallengeLogEntry entry, ChallengeLogOutcome outcome)
 {
-    if (entry.name.isEmpty() || isIgnored(entry.name))
+    if (entry.name.isEmpty() || ignoresChallenges(entry.name))
         return;
     entry.outcome = outcome;
     entry.timeMs = QDateTime::currentMSecsSinceEpoch();
@@ -1461,7 +1630,7 @@ void RollbackLobbyDialog::showMissedChallengesSummary()
     QStringList names;
     for (const ChallengeLogEntry& entry : ChallengeLog::session().entries())
     {
-        if (entry.unseen <= 0 || entry.timeMs < since || isIgnored(entry.name))
+        if (entry.unseen <= 0 || entry.timeMs < since || ignoresChallenges(entry.name))
             continue;
         count += entry.unseen;
         if (!names.contains(entry.name, Qt::CaseInsensitive))
@@ -1523,7 +1692,7 @@ void RollbackLobbyDialog::sendCurrentPrivateMessage(const QString& text)
 void RollbackLobbyDialog::onPrivateMessage(const LobbyClient::ChatMessage& msg)
 {
     const bool outgoing = m_client->isOnThisPc(msg.fromUserId);
-    if (!outgoing && !msg.fromAdmin && isIgnored(msg.fromUsername))
+    if (!outgoing && !msg.fromAdmin && ignoresMessages(msg.fromUsername))
         return;
     const quint64 local = outgoing ? msg.fromUserId : msg.toUserId;
     const quint64 remote = outgoing ? msg.toUserId : msg.fromUserId;
@@ -1605,10 +1774,11 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
             m_spectateChatLines.remove(m_playerChatMatchId);
             m_playerChatMatchId = 0;
             m_playerChatLive = false;
-            m_spectatorStrip->setVisible(false);
             // Streams being watched keep the tab.
             refreshSpectatorChatAvailability();
         }
+        // A stream watched from the lobby: its count changes with the list.
+        refreshSpectatorStrip();
         return;
     }
     const auto room = m_client->rooms().constFind(m_currentRoomId);
@@ -1643,9 +1813,7 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
     }
     const bool changed = live != wasLive;
     m_playerChatLive = live;
-    m_spectatorStrip->setVisible(m_playerChatMatchId != 0 && m_chatStreamShown == m_playerChatMatchId);
-    const QString audience = tr("%1 watching").arg(room->viewerCount);
-    m_spectatorCount->setText(audience);
+    refreshSpectatorStrip();
     refreshRoomTitleTip();
     if (changed)
     {
@@ -1687,9 +1855,122 @@ void RollbackLobbyDialog::refreshSpectatorTab()
     }
 }
 
+void RollbackLobbyDialog::refreshSpectatorStrip()
+{
+    if (!m_spectatorStrip || !m_client || !m_spectatorChatToggle)
+        return;
+    // A player's own match (live, or over until the next), or a match watched.
+    const bool own = m_playerChatMatchId != 0 && m_chatStreamShown == m_playerChatMatchId;
+    const bool watching = !own && m_chatStreamShown != 0 && watchingStream(m_chatStreamShown);
+    int viewers = -1;
+    QList<quint64> viewerIds;
+    const auto& rooms = m_client->rooms();
+    if (own)
+    {
+        const auto room = rooms.constFind(m_currentRoomId);
+        if (room != rooms.constEnd())
+        {
+            viewers = room->viewerCount;
+            viewerIds = room->viewerIds;
+        }
+    }
+    else if (watching)
+    {
+        for (const auto& room : rooms)
+        {
+            if (room.matchId == m_chatStreamShown)
+            {
+                viewers = room.viewerCount;
+                viewerIds = room.viewerIds;
+                break;
+            }
+        }
+    }
+    m_spectatorStrip->setVisible(own || watching);
+    m_spectatorCount->setText(tr("%1 watching").arg(std::max(viewers, 0)));
+    m_spectatorListToggle->setVisible(viewers >= 0);
+    // Comments over the game are a player's; with the chat hidden there are none.
+    m_spectatorOverlayToggle->setVisible(own);
+    m_spectatorOverlayToggle->setEnabled(!m_spectatorChatHidden);
+    {
+        const QSignalBlocker blocker(m_spectatorChatToggle);
+        m_spectatorChatToggle->setChecked(!m_spectatorChatHidden);
+    }
+    m_chatViewSpectate->setVisible(!m_spectatorChatHidden);
+    m_spectatorChatHiddenNote->setVisible(m_spectatorChatHidden);
+
+    // Who's watching, where the server names them: with the chat hidden, the
+    // tab's main content; over the chat, a few rows the count opens and closes.
+    const bool named = m_client->viewerListSupported() && (own || watching) && viewers >= 0;
+    const bool fill = named && m_spectatorChatHidden;
+    const bool listed = fill || (named && m_spectatorListOpen && viewers > 0);
+    const bool collapsible = named && !m_spectatorChatHidden && viewers > 0;
+    m_spectatorListChevron->setVisible(collapsible);
+    m_spectatorListChevron->setIconName(m_spectatorListOpen ? QStringLiteral("arrow-up-s-line")
+                                                            : QStringLiteral("arrow-down-s-line"));
+    m_spectatorListToggle->setAttribute(Qt::WA_TransparentForMouseEvents, !collapsible);
+    m_spectatorListToggle->setCursor(collapsible ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    m_spectatorListBox->setVisible(listed);
+    if (listed)
+    {
+        refreshSpectatorList(viewerIds, viewers);
+        const int rows = m_spectatorList->topLevelItemCount();
+        m_spectatorList->setVisible(rows > 0);
+        m_spectatorListEmpty->setVisible(rows == 0 && !m_spectatorListMore->isVisibleTo(m_spectatorListBox));
+        m_spectatorListRule->setVisible(!fill);
+        if (fill)
+        {
+            m_spectatorList->setMinimumHeight(0);
+            m_spectatorList->setMaximumHeight(QWIDGETSIZE_MAX);
+        }
+        else
+        {
+            const int rowHeight = rows > 0 ? m_spectatorList->sizeHintForRow(0) : 0;
+            m_spectatorList->setFixedHeight(std::min(rows, kSpectatorListRows) * rowHeight);
+        }
+    }
+    if (auto* pageLay = qobject_cast<QBoxLayout*>(m_spectatorListBox->parentWidget()->layout()))
+    {
+        pageLay->setStretchFactor(m_spectatorListBox, fill ? 1 : 0);
+        pageLay->setStretchFactor(m_spectatorChatHiddenNote, fill ? 0 : 1);
+    }
+
+    // By its width even while its tab isn't shown: the stack its page is in
+    // sizes it then too. Short of room the switches go one over the other,
+    // then the count drops its word (the eye and the tooltip say it).
+    bool countShort = false;
+    if (m_spectatorToggles)
+    {
+        const QMargins margins = m_spectatorStrip->layout()->contentsMargins();
+        const int spacing = m_spectatorStrip->layout()->spacing();
+        const int count = m_spectatorListToggle->sizeHint().width();
+        const bool overlay = m_spectatorOverlayToggle->isVisibleTo(m_spectatorStrip);
+        int wanted = margins.left() + margins.right() + count + spacing + m_spectatorChatToggle->sizeHint().width();
+        if (overlay)
+            wanted += spacing + m_spectatorOverlayToggle->sizeHint().width();
+        const auto direction = m_spectatorStrip->width() >= wanted ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        if (m_spectatorToggles->direction() != direction)
+            m_spectatorToggles->setDirection(direction);
+        const int stacked = margins.left() + margins.right() + count + spacing +
+                            std::max(m_spectatorChatToggle->sizeHint().width(),
+                                     overlay ? m_spectatorOverlayToggle->sizeHint().width() : 0);
+        countShort = m_spectatorStrip->width() < stacked;
+        if (countShort)
+            m_spectatorCount->setText(QString::number(std::max(viewers, 0)));
+    }
+    // Where the count can't be clicked, the strip under it has its tooltip.
+    const QString countWords = countShort ? tr("%1 watching").arg(std::max(viewers, 0)) : QString();
+    m_spectatorStrip->setToolTip(countWords);
+    QStringList tip;
+    if (countShort)
+        tip << countWords;
+    tip << (m_spectatorListOpen ? tr("Hide who's watching") : tr("Show who's watching"));
+    m_spectatorListToggle->setToolTip(collapsible ? tip.join(QLatin1Char('\n')) : QString());
+}
+
 void RollbackLobbyDialog::showSpectatorCommentOverGame(const LobbyClient::ChatMessage& msg)
 {
-    if (!m_spectatorOverlayToggle->isChecked() || m_client->isOnThisPc(msg.fromUserId))
+    if (!m_spectatorOverlayToggle->isChecked() || m_spectatorChatHidden || m_client->isOnThisPc(msg.fromUserId))
         return;
     QString text = msg.message.simplified();
     if (text.size() > kOverlayCommentChars)

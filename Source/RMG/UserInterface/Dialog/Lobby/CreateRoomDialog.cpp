@@ -20,13 +20,42 @@
 #include <QLabel>
 #include <QSettings>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QIcon>
 #include <QPainter>
 #include <QSignalBlocker>
+#include <QStyle>
 
 #include <algorithm>
 
 using namespace UserInterface::Dialog;
+
+namespace
+{
+    // Red text under a field, and its red border, or neither.
+    void showFieldError(QLineEdit* field, QLabel* label, const QString& error)
+    {
+        label->setText(error);
+        label->setVisible(!error.isEmpty());
+        const QString state = error.isEmpty() ? QString() : QStringLiteral("error");
+        if (field->property("state").toString() != state)
+        {
+            field->setProperty("state", state);
+            field->style()->unpolish(field);
+            field->style()->polish(field);
+        }
+    }
+
+    QLabel* fieldErrorLabel(QWidget* parent)
+    {
+        auto* label = new QLabel(parent);
+        label->setFont(LobbyTheme::uiFont(11));
+        label->setProperty("role", "bad");
+        label->setWordWrap(true);
+        label->setVisible(false);
+        return label;
+    }
+} // namespace
 
 CreateRoomDialog::CreateRoomDialog(const QString& defaultUsername, const QString& defaultRoomName,
                                    const QString& gameName, const QString& gameMd5,
@@ -148,6 +177,9 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     else
         m_nameEdit->setPlaceholderText(tr("My Room"));
     nameBox->addWidget(m_nameEdit);
+    m_nameError = fieldErrorLabel(this);
+    m_nameError->setObjectName("RoomNameError");
+    nameBox->addWidget(m_nameError);
     body->addLayout(nameBox);
 
     auto* choices = new QHBoxLayout;
@@ -196,11 +228,18 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     choices->addLayout(joinBox, 1);
     body->addLayout(choices);
 
+    auto* passwordBox = new QVBoxLayout;
+    passwordBox->setSpacing(6);
     m_passwordEdit = new QLineEdit(this);
+    m_passwordEdit->setObjectName("RoomPasswordEdit");
     m_passwordEdit->setPlaceholderText(tr("Room password"));
     m_passwordEdit->setEnabled(false);
     m_passwordEdit->setVisible(false);
-    body->addWidget(m_passwordEdit);
+    passwordBox->addWidget(m_passwordEdit);
+    m_passwordError = fieldErrorLabel(this);
+    m_passwordError->setObjectName("RoomPasswordError");
+    passwordBox->addWidget(m_passwordError);
+    body->addLayout(passwordBox);
 
     // Who the room takes, by connection. The server checks both on every join.
     auto* limits = new QHBoxLayout;
@@ -284,12 +323,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_liveReplaySwitch = new ToggleSwitch(tr("Allow spectators"), this);
     m_liveReplaySwitch->setObjectName("LiveReplaySwitch");
     body->addWidget(m_liveReplaySwitch);
-
-    m_statusLabel = new QLabel(this);
-    m_statusLabel->setFont(LobbyTheme::uiFont(11));
-    m_statusLabel->setProperty("role", "bad");
-    m_statusLabel->setWordWrap(true);
-    body->addWidget(m_statusLabel);
     root->addLayout(body);
     // a taller window keeps the form together, its buttons at the bottom
     root->addStretch(1);
@@ -301,7 +334,17 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     auto* footer = new QHBoxLayout;
     footer->setContentsMargins(18, 11, 18, 15);
     footer->setSpacing(10);
-    footer->addStretch(1);
+    // Beside the button: what's in the way of creating, or how it's going.
+    m_statusLabel = new QLabel(this);
+    m_statusLabel->setObjectName("CreateRoomStatus");
+    m_statusLabel->setFont(LobbyTheme::uiFont(11));
+    m_statusLabel->setProperty("role", "bad");
+    m_statusLabel->setWordWrap(true);
+    m_statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_statusLabel->setVisible(false);
+    footer->addWidget(m_statusLabel, 1);
+    // Takes the room only while the line is hidden.
+    footer->addStretch(0);
     m_cancelButton = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Ghost, this);
     m_createButton = new LobbyButton(tr("Create"), LobbyButton::Kind::Primary, this);
     m_createButton->setObjectName("CreateButton");
@@ -321,6 +364,40 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     connect(m_nameEdit,       &QLineEdit::textChanged, this, &CreateRoomDialog::validateInput);
     connect(m_passwordButton, &QPushButton::toggled,   this, &CreateRoomDialog::onPasswordToggled);
     connect(m_passwordEdit,   &QLineEdit::textChanged, this, &CreateRoomDialog::validateInput);
+    m_nameEdit->installEventFilter(this);
+    m_passwordEdit->installEventFilter(this);
+}
+
+bool CreateRoomDialog::eventFilter(QObject* watched, QEvent* event)
+{
+    // Leaving a field empty is when it says what it needs; switching to
+    // another window isn't.
+    if (event->type() == QEvent::FocusOut && isVisible() && (watched == m_nameEdit || watched == m_passwordEdit))
+    {
+        const Qt::FocusReason reason = static_cast<QFocusEvent*>(event)->reason();
+        if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason)
+        {
+            if (watched == m_nameEdit && m_nameEdit->text().trimmed().isEmpty())
+                m_nameChecked = true;
+            if (watched == m_passwordEdit && m_passwordEdit->text().isEmpty())
+                m_passwordChecked = true;
+            validateInput();
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void CreateRoomDialog::setStatus(const QString& text, bool bad)
+{
+    m_statusLabel->setText(text);
+    m_statusLabel->setVisible(!text.isEmpty());
+    const QString role = bad ? QStringLiteral("bad") : QStringLiteral("muted");
+    if (m_statusLabel->property("role").toString() != role)
+    {
+        m_statusLabel->setProperty("role", role);
+        m_statusLabel->style()->unpolish(m_statusLabel);
+        m_statusLabel->style()->polish(m_statusLabel);
+    }
 }
 
 QString CreateRoomDialog::displayGameName(const QString& goodName, const QString& filePath)
@@ -356,9 +433,13 @@ void CreateRoomDialog::onPasswordToggled(bool enabled)
 {
     m_passwordEdit->setEnabled(enabled);
     m_passwordEdit->setVisible(enabled);
+    // A fresh field: nothing to say until it's left empty or Create is pressed.
+    m_passwordChecked = false;
     if (!enabled)
         m_passwordEdit->clear();
     validateInput();
+    if (enabled)
+        m_passwordEdit->setFocus();
 }
 
 void CreateRoomDialog::validateInput()
@@ -368,22 +449,37 @@ void CreateRoomDialog::validateInput()
     const bool passwordRequired = m_passwordButton->isChecked();
     const QString pwd  = m_passwordEdit->text();
 
-    QString reason;
-    if (name.isEmpty())
-        reason = tr("Room name is required.");
-    else if (!hasRom)
-        reason = tr("Add a ROM to your library before creating a room.");
-    else if (passwordRequired && pwd.isEmpty())
-        reason = tr("Password cannot be empty when enabled.");
-
-    m_statusLabel->setText(reason);
-    m_statusLabel->setVisible(!reason.isEmpty());
-    m_createButton->setEnabled(reason.isEmpty());
+    // A field's problem goes under it, once it was left empty or Create was
+    // pressed; Create then points at it. What the form can't fix goes by the
+    // button, which stays off.
+    showFieldError(m_nameEdit, m_nameError,
+                   m_nameChecked && name.isEmpty() ? tr("Room name is required.") : QString());
+    showFieldError(m_passwordEdit, m_passwordError,
+                   m_passwordChecked && passwordRequired && pwd.isEmpty() ? tr("Password cannot be empty when enabled.")
+                                                                          : QString());
+    setStatus(hasRom ? QString() : tr("Add a ROM to your library before creating a room."), true);
+    m_createButton->setEnabled(hasRom);
     adjustSize();
 }
 
 void CreateRoomDialog::onCreateClicked()
 {
+    m_nameChecked = true;
+    m_passwordChecked = m_passwordButton->isChecked();
+    validateInput();
+    if (!m_nameError->text().isEmpty())
+    {
+        m_nameEdit->setFocus();
+        return;
+    }
+    if (!m_passwordError->text().isEmpty())
+    {
+        m_passwordEdit->setFocus();
+        return;
+    }
+    if (!m_createButton->isEnabled())
+        return;
+
     // The legacy room seeds stay at their loadDefaults() values.
     m_name = m_nameEdit->text().trimmed();
     // m_romName / m_romMd5 were set from the lobby picker in the constructor.
@@ -394,8 +490,7 @@ void CreateRoomDialog::onCreateClicked()
     m_wiredOnly  = m_wiredOnlyButton->isChecked();
 
     setFormEnabled(false);
-    m_statusLabel->setText(tr("Creating room..."));
-    m_statusLabel->show();
+    setStatus(tr("Creating room..."), false);
     adjustSize();
     emit createRequested();
 }
@@ -418,8 +513,7 @@ void CreateRoomDialog::showCreateFailure(const QString& reason)
     if (reason == "already_in_room") human = tr("You're already in a room. Leave it first.");
     else if (reason == "invalid_payload") human = tr("Server rejected the room settings.");
     else if (reason == "not_enough_seats") human = tr("It needs a seat for everyone on this PC.");
-    m_statusLabel->setText(QString(tr("Couldn't create room: %1")).arg(human));
-    m_statusLabel->show();
+    setStatus(QString(tr("Couldn't create room: %1")).arg(human), true);
     adjustSize();
 }
 

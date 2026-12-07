@@ -130,6 +130,11 @@ bool CorePluginsApplyNetplayMode(bool synced);
 // every write. False for plugins it doesn't know.
 bool CorePluginsGfxRdramWritesTracked(void);
 
+// The shape of the picture the loaded graphics plugin draws, centered in its
+// window: its width over its height, 0 when it fills the whole window, or -1
+// for a plugin whose placement isn't known.
+float CorePluginsGetGfxPictureAspect(void);
+
 bool CoreRaphnetAutoUsesCache(void);
 bool CoreHasRaphnetLatencyWarning(void);
 using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);

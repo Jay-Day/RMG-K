@@ -84,9 +84,10 @@ void RomLibrary::MarkPlayed(const QString& md5)
 
 QString RomLibrary::LastPlayedText(qint64 secondsSinceEpoch)
 {
+    // never played: nothing, so the dates stand out
     if (secondsSinceEpoch <= 0)
     {
-        return tr("Never");
+        return QString();
     }
 
     const QDate date = QDateTime::fromSecsSinceEpoch(secondsSinceEpoch).date();
@@ -99,14 +100,25 @@ QString RomLibrary::LastPlayedText(qint64 secondsSinceEpoch)
     {
         return tr("Yesterday");
     }
-    return QLocale().toString(date, QLocale::ShortFormat);
+
+    // "Nov 28" this year, "Nov 28, 2025" before it: the month's short name,
+    // with the day before it where the locale writes dates that way
+    const QLocale locale;
+    const QString shortFormat = locale.dateFormat(QLocale::ShortFormat);
+    const bool dayFirst = shortFormat.indexOf(QLatin1Char('d')) < shortFormat.indexOf(QLatin1Char('M'));
+    QString format = dayFirst ? QStringLiteral("d MMM") : QStringLiteral("MMM d");
+    if (date.year() != today.year())
+    {
+        format += dayFirst ? QStringLiteral(" yyyy") : QStringLiteral(", yyyy");
+    }
+    return locale.toString(date, format);
 }
 
 QString RomLibrary::LastPlayedToolTip(qint64 secondsSinceEpoch)
 {
     if (secondsSinceEpoch <= 0)
     {
-        return tr("Never played");
+        return QString();
     }
     return QLocale().toString(QDateTime::fromSecsSinceEpoch(secondsSinceEpoch), QLocale::LongFormat);
 }

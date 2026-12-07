@@ -94,6 +94,9 @@ class UnifiedInputDialog : public QDialog
         USB
     };
 
+    // a controller type's name in the type list
+    static QString backendName(InputPluginType type);
+
     void setupUi(void);
     QWidget* createControllerPage(int playerIndex);
     void refreshDetection(void);
@@ -179,6 +182,8 @@ class UnifiedInputDialog : public QDialog
         QPushButton* removeProfileButton = nullptr;
         QPushButton* usbOptionsButton = nullptr;
         QPushButton* usbHotkeysButton = nullptr;
+        // Options and Hotkeys, stacked beside the profile's frame
+        QWidget* profileActions = nullptr;
         QString usbProfileName;
         QString usbFallbackProfileName;
         QString gamecubeProfileName;

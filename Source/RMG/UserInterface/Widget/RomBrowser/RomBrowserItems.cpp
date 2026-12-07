@@ -8,8 +8,12 @@
 #include <QCursor>
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QHelpEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QStyleOption>
+#include <QTimer>
+#include <QToolTip>
 
 #include <algorithm>
 #include <utility>
@@ -135,6 +139,17 @@ QVariant RomBrowserSortProxy::headerData(int section, Qt::Orientation orientatio
 
 bool RomBrowserSortProxy::lessThan(const QModelIndex& left, const QModelIndex& right) const
 {
+    // Favorites stay at the top whatever the list is sorted by, and whichever
+    // way: the sort applies among the favorites and among the rest.
+    const int favoriteColumn = this->grid ? 0 : static_cast<int>(RomBrowserColumn::Favorite);
+    const bool leftFavorite = left.siblingAtColumn(favoriteColumn).data(RomBrowserFavoriteRole).toBool();
+    const bool rightFavorite = right.siblingAtColumn(favoriteColumn).data(RomBrowserFavoriteRole).toBool();
+    if (leftFavorite != rightFavorite)
+    {
+        // a descending sort puts what's "greater" first
+        return this->sortOrder() == Qt::AscendingOrder ? leftFavorite : rightFavorite;
+    }
+
     RomBrowserSortField field;
     if (this->grid)
     {
@@ -199,6 +214,243 @@ LobbyListHeader::LobbyListHeader(QWidget* parent) : QHeaderView(Qt::Horizontal, 
 {
     // what QTableView sets on the header it makes itself (clicks sort)
     this->setSectionsClickable(true);
+
+    // (filled after the change that set it off has settled: a column being
+    // hidden reports its new width before it's marked hidden)
+    this->fillTimer = new QTimer(this);
+    this->fillTimer->setSingleShot(true);
+    this->fillTimer->setInterval(0);
+    QObject::connect(this->fillTimer, &QTimer::timeout, this, [this]() { this->fill(); });
+    QObject::connect(this, &QHeaderView::sectionResized, this, [this](int logical, int oldSize, int newSize) {
+        this->onSectionResized(logical, oldSize, newSize);
+    });
+    QObject::connect(this, &QHeaderView::sectionMoved, this, [this]() { this->scheduleFill(); });
+    QObject::connect(this, &QHeaderView::sectionCountChanged, this, [this]() { this->scheduleFill(); });
+}
+
+void LobbyListHeader::SetFillLastSection(bool fill)
+{
+    if (QHeaderView::stretchLastSection())
+    {
+        QHeaderView::setStretchLastSection(false);
+    }
+    if (this->fillLast == fill)
+    {
+        return;
+    }
+    this->fillLast = fill;
+    if (fill)
+    {
+        this->fill();
+        return;
+    }
+    // the filling column back to its own width and mode
+    if (this->filled >= 0 && this->filled < this->count())
+    {
+        this->filling = true;
+        this->setSectionResizeMode(this->filled, this->filledMode);
+        this->resizeSection(this->filled, this->NaturalSize(this->filled));
+        this->filling = false;
+    }
+    this->filled = -1;
+}
+
+int LobbyListHeader::NaturalSize(int logicalIndex) const
+{
+    if (logicalIndex == this->filled)
+    {
+        return this->naturalSizes.value(logicalIndex, this->defaultSectionSize());
+    }
+    return this->sectionSize(logicalIndex);
+}
+
+int LobbyListHeader::lastVisibleSection(void) const
+{
+    for (int visual = this->count() - 1; visual >= 0; visual--)
+    {
+        const int logical = this->logicalIndex(visual);
+        if (!this->isSectionHidden(logical))
+        {
+            return logical;
+        }
+    }
+    return -1;
+}
+
+int LobbyListHeader::handleAt(int x) const
+{
+    int visual = this->visualIndexAt(x);
+    if (visual < 0)
+    {
+        return -1;
+    }
+    const int logical = this->logicalIndex(visual);
+    const int start = this->sectionViewportPosition(logical);
+    const int grip = this->style()->pixelMetric(QStyle::PM_HeaderGripMargin, nullptr, this);
+    if (x < start + grip)
+    {
+        // the edge it shares with the visible column before it
+        while (--visual >= 0)
+        {
+            const int before = this->logicalIndex(visual);
+            if (!this->isSectionHidden(before))
+            {
+                return before;
+            }
+        }
+        return -1;
+    }
+    if (x > start + this->sectionSize(logical) - grip)
+    {
+        return logical;
+    }
+    return -1;
+}
+
+void LobbyListHeader::takeOverStretch(void)
+{
+    if (QHeaderView::stretchLastSection())
+    {
+        QHeaderView::setStretchLastSection(false);
+        this->fillLast = true;
+    }
+}
+
+void LobbyListHeader::scheduleFill(void)
+{
+    if (this->fillLast || QHeaderView::stretchLastSection())
+    {
+        this->fillTimer->start();
+    }
+}
+
+void LobbyListHeader::fill(void)
+{
+    if (this->filling)
+    {
+        return;
+    }
+    this->takeOverStretch();
+    if (!this->fillLast)
+    {
+        return;
+    }
+
+    this->filling = true;
+    const int last = this->lastVisibleSection();
+    if (this->filled != last)
+    {
+        // the one that filled goes back to its own width; the new last one
+        // keeps its width to go back to, and loses its right edge's handle
+        if (this->filled >= 0 && this->filled < this->count())
+        {
+            this->setSectionResizeMode(this->filled, this->filledMode);
+            this->resizeSection(this->filled, this->naturalSizes.value(this->filled, this->defaultSectionSize()));
+        }
+        this->filled = last;
+        if (last >= 0)
+        {
+            this->filledMode = this->sectionResizeMode(last);
+            this->naturalSizes[last] = this->sectionSize(last);
+            this->setSectionResizeMode(last, QHeaderView::Fixed);
+        }
+    }
+    if (last >= 0)
+    {
+        int others = 0;
+        for (int visual = 0; visual < this->count(); visual++)
+        {
+            const int logical = this->logicalIndex(visual);
+            if (logical != last && !this->isSectionHidden(logical))
+            {
+                others += this->sectionSize(logical);
+            }
+        }
+        const int width = std::max(this->minimumSectionSize(), this->viewport()->width() - others);
+        if (this->sectionSize(last) != width)
+        {
+            this->resizeSection(last, width);
+        }
+    }
+    this->filling = false;
+}
+
+void LobbyListHeader::onSectionResized(int logicalIndex, int oldSize, int newSize)
+{
+    if (this->filling || !(this->fillLast || QHeaderView::stretchLastSection()))
+    {
+        return;
+    }
+    if (logicalIndex == this->filled && newSize > 0 && !this->isSectionHidden(logicalIndex))
+    {
+        // sized by its owner (a saved width, fitted to its contents): what it
+        // goes back to
+        this->naturalSizes[logicalIndex] = newSize;
+    }
+    else if (logicalIndex == this->dragged && newSize > oldSize && this->filled >= 0 && this->filled != logicalIndex)
+    {
+        // a column dragged wider stops where the last one is at its narrowest
+        // (or where the drag began, if they didn't fit even then)
+        int others = 0;
+        for (int visual = 0; visual < this->count(); visual++)
+        {
+            const int logical = this->logicalIndex(visual);
+            if (logical != this->filled && !this->isSectionHidden(logical))
+            {
+                others += this->sectionSize(logical);
+            }
+        }
+        const int excess = others + this->minimumSectionSize() - this->viewport()->width();
+        if (excess > 0)
+        {
+            const int capped = std::max({ this->minimumSectionSize(), newSize - excess, std::min(newSize, this->draggedStartSize) });
+            if (capped < newSize)
+            {
+                this->filling = true;
+                this->resizeSection(logicalIndex, capped);
+                this->filling = false;
+            }
+        }
+    }
+    this->scheduleFill();
+}
+
+void LobbyListHeader::resizeEvent(QResizeEvent* event)
+{
+    QHeaderView::resizeEvent(event);
+    this->takeOverStretch();
+    if (this->fillLast)
+    {
+        this->fill();
+    }
+}
+
+void LobbyListHeader::showEvent(QShowEvent* event)
+{
+    QHeaderView::showEvent(event);
+    this->takeOverStretch();
+    this->scheduleFill();
+}
+
+void LobbyListHeader::mousePressEvent(QMouseEvent* event)
+{
+    this->dragged = -1;
+    if (event->button() == Qt::LeftButton)
+    {
+        const int handle = this->handleAt(event->position().toPoint().x());
+        if (handle >= 0 && this->sectionResizeMode(handle) == QHeaderView::Interactive)
+        {
+            this->dragged = handle;
+            this->draggedStartSize = this->sectionSize(handle);
+        }
+    }
+    QHeaderView::mousePressEvent(event);
+}
+
+void LobbyListHeader::mouseReleaseEvent(QMouseEvent* event)
+{
+    QHeaderView::mouseReleaseEvent(event);
+    this->dragged = -1;
 }
 
 void LobbyListHeader::initStyleOptionForIndex(QStyleOptionHeader* option, int logicalIndex) const
@@ -314,7 +566,14 @@ void RomListDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     {
         painter->fillRect(rect, t.accentTint);
     }
-    painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), rowRule(t));
+    // the favorites sit at the top (RomBrowserSortProxy); a firmer rule under
+    // the last of them sets them off from the rest
+    const auto favoriteAt = [&index](int row) {
+        return index.model()->index(row, RomBrowserColumn::Favorite).data(RomBrowserFavoriteRole).toBool();
+    };
+    const bool lastFavorite = index.row() + 1 < index.model()->rowCount() &&
+                              favoriteAt(index.row()) && !favoriteAt(index.row() + 1);
+    painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), lastFavorite ? t.line2 : rowRule(t));
 
     switch (index.column())
     {
@@ -326,8 +585,9 @@ void RomListDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
             {
                 color.setAlphaF(0.55);
             }
-            // centered under the header's star, on the pixel grid
-            const int side = 14;
+            // centered under the header's star, on the pixel grid; a size
+            // smaller in compact rows
+            const int side = rect.height() < 36 ? 12 : 14;
             const QPixmap star = LobbyTheme::icon(favorite ? kStarFill : kStarLine, color, side, painter->device()->devicePixelRatioF());
             const QSizeF size = star.deviceIndependentSize();
             painter->drawPixmap(LobbyTheme::snapToDevice(*painter,
@@ -380,6 +640,31 @@ QSize RomListDelegate::sizeHint(const QStyleOptionViewItem& option, const QModel
             return QSize(QFontMetrics(font).horizontalAdvance(cellText(index)) + kCellPadding * 2 + 2, RowHeight);
         }
     }
+}
+
+bool RomListDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                                const QModelIndex& index)
+{
+    // A cell's own tooltip (the star's, last played's full date) as usual;
+    // otherwise its text, only when it's cut short.
+    if (event == nullptr || event->type() != QEvent::ToolTip || !index.isValid() ||
+        index.column() == RomBrowserColumn::Favorite || !index.data(Qt::ToolTipRole).toString().isEmpty())
+    {
+        return QStyledItemDelegate::helpEvent(event, view, option, index);
+    }
+
+    const QString text = cellText(index);
+    const QFontMetrics metrics(cellFont(option.font, index.column()));
+    const QRect area = option.rect.adjusted(kCellPadding, 0, -kCellPadding, -1);
+    if (!text.isEmpty() && metrics.elidedText(text, Qt::ElideRight, area.width()) != text)
+    {
+        QToolTip::showText(event->globalPos(), text, view->viewport(), option.rect);
+    }
+    else
+    {
+        QToolTip::hideText();
+    }
+    return true;
 }
 
 //
@@ -448,6 +733,36 @@ void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     painter->drawPixmap(LobbyTheme::snapToDevice(*painter, QPointF(badge.center().x() - size.width() / 2.0,
                                                                    badge.center().y() - size.height() / 2.0)), star);
     painter->restore();
+}
+
+bool RomGridDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                                const QModelIndex& index)
+{
+    // The name as a tooltip only when the tile cuts it short (same-size tiles
+    // give every name one tile's room).
+    if (event == nullptr || event->type() != QEvent::ToolTip || !index.isValid())
+    {
+        return QStyledItemDelegate::helpEvent(event, view, option, index);
+    }
+
+    QStyleOptionViewItem laidOut(option);
+    this->initStyleOption(&laidOut, index);
+    const QWidget* widget = option.widget;
+    QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
+    const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &laidOut, widget);
+    const bool wrap = laidOut.features.testFlag(QStyleOptionViewItem::WrapText);
+    const int flags = int(Qt::AlignHCenter) | int(Qt::AlignTop) | (wrap ? int(Qt::TextWordWrap) : 0);
+    // the style keeps a small margin either side of the text
+    const QRect needed = laidOut.fontMetrics.boundingRect(textRect.adjusted(3, 0, -3, 0), flags, laidOut.text);
+    if (!laidOut.text.isEmpty() && (needed.height() > textRect.height() || needed.width() > textRect.width()))
+    {
+        QToolTip::showText(event->globalPos(), laidOut.text, view->viewport(), option.rect);
+    }
+    else
+    {
+        QToolTip::hideText();
+    }
+    return true;
 }
 
 //

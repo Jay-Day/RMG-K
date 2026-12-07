@@ -47,7 +47,7 @@ signals:
     void raiseRequested();
     void muteRequested(bool muted);
     void closeRequested();
-    // The lobby's color scheme (a LobbyTheme::ColorScheme) changed.
+    // The accent (a LobbyTheme::accentCode()) changed.
     void colorSchemeRequested(int scheme);
     // The appearance (an AppTheme::Appearance) changed.
     void appearanceRequested(int appearance);

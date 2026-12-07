@@ -14,6 +14,7 @@
 #include <functional>
 
 class QHBoxLayout;
+class QHelpEvent;
 class QLabel;
 class QSvgRenderer;
 class QTimer;
@@ -24,9 +25,23 @@ namespace UserInterface
 namespace Dialog
 {
 
+// Tooltips that only repeat text already on screen show only while that text is
+// cut off. Tooltips that add something (details, a reason) show as usual.
+//
+// Whether text in font is wider than width, so drawing it there elides it.
+bool textElided(const QFont& font, const QString& text, int width);
+// For a widget drawing text it may cut off (a QLabel, a painted box): its
+// tooltip (or fullText, when it has none) shows only while elided() says the
+// text is cut off. The widget keeps the filter.
+void setToolTipWhenElided(QWidget* widget, std::function<bool()> elided, const QString& fullText = QString());
+// For a view's or delegate's QEvent::ToolTip: shows text when it doesn't fit
+// in width, hides any tooltip when it does. Always handles the event.
+bool showToolTipWhenElided(QHelpEvent* event, QWidget* widget, const QString& text, const QFont& font, int width);
+
 // A single line of text that elides instead of pushing its layout wider, so a
 // long name can never raise a column's minimum width. An optional lead is drawn
-// first in a stronger colour ("<lead> · the rest").
+// first in a stronger colour ("<lead> · the rest"). With no tooltip of its own,
+// it shows its whole text as one while it's cut off.
 class ElidedLabel : public QWidget
 {
     Q_OBJECT
@@ -39,11 +54,14 @@ public:
     QString text() const { return m_text; }
     void setRole(LobbyTheme::Role role);
     void setAlignment(Qt::Alignment alignment);
+    // Whether the lead and text don't fit as it's sized now.
+    bool isElided() const;
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
 private:
@@ -72,10 +90,11 @@ public:
     void setButtonSize(Size size);
     // A dashed outline: there's a reason you can't, not just "not now".
     void setDashed(bool dashed);
-    // For the main window's own windows (the Replays window): the chrome
-    // button colors (Secondary paints as Chrome), and put the
-    // label's capitals and the icon on one middle line on the pixel grid, as
-    // the main window's header does. The lobby's buttons don't set it.
+    // For the main window's own windows (the Replays window): the app's
+    // colors (Secondary paints as Chrome), and a disabled button keeps its
+    // lip. The lobby's buttons don't set it. (Every button's label without a
+    // subtext is placed by LobbyTheme::paintButtonContent: the capitals and
+    // the icon on one middle line on the pixel grid.)
     void setAppChrome(bool appChrome);
 
     QSize sizeHint() const override;
@@ -179,6 +198,12 @@ public:
     // A translucent wash over the panel, so a state's color fills the card
     // and not just its edge. An invalid color removes it.
     void setFillTint(const QColor& color);
+    // The lobby's Docked layout: square, edge to edge with the panels around
+    // it, whose dividers draw the lines between them. It has no border of its
+    // own then, only a 1 px rule on each of the edges given (the play bar's
+    // foot), in the border's color.
+    void setDocked(bool docked, Qt::Edges rules = {});
+    bool isDocked() const { return m_docked; }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -187,6 +212,8 @@ private:
     bool m_scanlines;
     QColor m_borderColor;
     QColor m_fillTint;
+    bool m_docked = false;
+    Qt::Edges m_rules;
 };
 
 // The top bar's background.
@@ -440,6 +467,8 @@ public:
     void setConnection(const QString& connection);
 
     static QString displayName(const QString& connection);
+    // The lobby icon for a connection ("ethernet-line", "wifi-line"), or none.
+    static QString iconName(const QString& connection);
     static void paintSymbol(QPainter& painter, const QRectF& rect, const QString& connection, const QColor& color);
 
 protected:
@@ -540,6 +569,10 @@ public:
     explicit ToggleSwitch(const QString& title, QWidget* parent = nullptr);
 
     void setSubText(const QString& text);
+    // As a row of a lobby menu: the icon and the words in the menu's columns,
+    // the switch at the right, and the row lit like a menu item under the
+    // pointer or keyboard focus.
+    void setMenuRow(const QString& iconName);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -551,14 +584,69 @@ protected:
     // Space ends in nextCheckState, which Qt runs with checkStateSet held back.
     void checkStateSet() override;
     void nextCheckState() override;
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+    // A menu row flips on Return too, and keeps the menu open.
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void slideKnob();
+    void paintMenuRow(QPainter& painter);
 
     QString m_subText;
+    QString m_menuIcon;      // set: a menu row
+    bool m_keyFocus = false; // reached with the keyboard, so lit
     // Where the knob is drawn: 0 off, 1 on, in between while it slides.
     qreal m_knob = 0.0;
     QVariantAnimation* m_slide = nullptr;
+};
+
+// One of a few choices as a segmented control, for a row of a lobby menu
+// (System / Dark / Light): an icon and a word each, the chosen one raised.
+// A click or Left / Right picks; Up and Down go on to the menu.
+class SegmentedChoice : public QWidget
+{
+    Q_OBJECT
+    Q_PROPERTY(QString current READ current)
+
+public:
+    explicit SegmentedChoice(QWidget* parent = nullptr);
+
+    void addChoice(const QString& key, const QString& iconName, const QString& text);
+    // Without a signal.
+    void setCurrent(const QString& key);
+    QString current() const;
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+signals:
+    void picked(const QString& key);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+
+private:
+    struct Choice
+    {
+        QString key;
+        QString icon;
+        QString text;
+    };
+    QRect segmentRect(int index) const;
+    int segmentAt(const QPoint& pos) const;
+    void pick(int index);
+
+    QList<Choice> m_choices;
+    int m_current = -1;
+    int m_hover = -1;
+    bool m_keyFocus = false;
 };
 
 // The room's state as an LED and a word in a soft pill.

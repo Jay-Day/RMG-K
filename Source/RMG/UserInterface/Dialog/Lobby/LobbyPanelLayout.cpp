@@ -60,11 +60,26 @@ namespace
     using Zone = PanelLayout::Zone;
 
     // The lobby's spacing, as RollbackLobbyDialog lays it out.
-    constexpr int kOuter        = 14; // inside the window's edge
-    constexpr int kStageInner   = 8;  // the stage's side of a divider beside it
-    constexpr int kStageHandle  = 6;  // a divider beside the stage: 14 px between cards with kStageInner
-    constexpr int kSideGap      = 12; // a divider between two other panels
-    constexpr int kSideShare    = 3;  // each side of such a gap, where the divider is kStageHandle wide
+    struct Spacing
+    {
+        int outer;       // inside the window's edge
+        int stageInner;  // the stage's side of a divider beside it
+        int stageHandle; // a divider beside the stage
+        int sideGap;     // a divider between two other panels
+        int sideShare;   // each side of such a gap, where the divider is stageHandle wide
+    };
+    // Cards: 14 px between the stage's cards and the next (stageInner and
+    // stageHandle), 12 between any other two, 14 inside the window's edge.
+    constexpr Spacing kCards = { 14, 8, 6, 12, 3 };
+    // Docked: the panels meet the window's edges and each other, with the
+    // divider's rule between them: 2 px beside the stage, 1 between others.
+    constexpr Spacing kDocked = { 0, 0, kDockedStructuralRule, 1, 0 };
+    // How far a docked divider grabs either side of its rule: 7 px in all.
+    // Beside a rule that runs down, the panel on the left has its scroll bar
+    // along it, so all but a pixel of that goes to the right.
+    constexpr QMargins kDockedGrabAcross(1, 0, 5, 0);
+    constexpr QMargins kDockedGrabAlong(0, 3, 0, 3);
+    constexpr int kDockedSlack  = 3;  // Live and Open rooms' drop targets reach this far past them
     constexpr int kSidebarWidth = 300;
     constexpr int kPlayersHeight = 256;
     constexpr int kChatHeight   = 400;
@@ -85,6 +100,11 @@ namespace
     // splitter there, and both read the same settings.
     const char* const kSideBySideSetting   = "RollbackLobby/LiveRoomsSideBySide";
     const char* const kStackedSetting      = "RollbackLobby/LiveRoomsStacked";
+    // Docked, the same divider's sizes ("340,500"). Not a splitter state: one
+    // carries its 1 px handle, which a build without docking would take for
+    // the gap between the cards.
+    const char* const kSideBySideDockedSetting = "RollbackLobby/LiveRoomsSideBySideDocked";
+    const char* const kStackedDockedSetting    = "RollbackLobby/LiveRoomsStackedDocked";
     constexpr int kLayoutVersion = 1;
 
     const char* const kPanelNames[] = { "stage", "players", "chat", "live", "rooms" };
@@ -132,9 +152,14 @@ namespace
         return node->sizes.size() == qsizetype(node->children.size());
     }
 
-    int handleOf(const Node* split)
+    const Spacing& spacingFor(bool docked)
     {
-        return holds(split, PanelLayout::Stage) ? kStageHandle : kSideGap;
+        return docked ? kDocked : kCards;
+    }
+
+    int handleOf(const Node* split, const Spacing& spacing)
+    {
+        return holds(split, PanelLayout::Stage) ? spacing.stageHandle : spacing.sideGap;
     }
 
     void adopt(Node* parent)
@@ -276,7 +301,7 @@ namespace
     }
 
     // Takes a panel out; the space it had goes to the stage's side, or a neighbor.
-    NodePtr takeLeaf(NodePtr& root, int panel)
+    NodePtr takeLeaf(NodePtr& root, int panel, const Spacing& spacing)
     {
         Node* leaf = findLeaf(root.get(), panel);
         if (!leaf || !leaf->parent)
@@ -289,7 +314,7 @@ namespace
         taken->parent = nullptr;
         if (hadSizes)
         {
-            const int freed = parent->sizes.takeAt(index) + handleOf(parent);
+            const int freed = parent->sizes.takeAt(index) + handleOf(parent, spacing);
             int to = -1;
             for (int k = 0; k < int(parent->children.size()); ++k)
             {
@@ -315,7 +340,7 @@ namespace
 
     // Puts moving beside the target panel, on the zone's side of it. need is
     // the room the stage keeps where it can: the room window, and its padding.
-    void insertBeside(NodePtr& root, int targetPanel, NodePtr moving, Zone zone, const QSize& need)
+    void insertBeside(NodePtr& root, int targetPanel, NodePtr moving, Zone zone, const QSize& need, const Spacing& spacing)
     {
         Node* target = findLeaf(root.get(), targetPanel);
         if (!target)
@@ -333,7 +358,7 @@ namespace
             const int at = before ? index : index + 1;
             if (sized(parent) && size > 0)
             {
-                const int handle = handleOf(parent);
+                const int handle = handleOf(parent, spacing);
                 int share = 0;
                 int rest = 0;
                 if (targetPanel == PanelLayout::Stage)
@@ -377,7 +402,7 @@ namespace
         NodePtr targetNode = replaceNode(root, target, std::move(split));
         if (size > 0)
         {
-            const int handle = targetPanel == PanelLayout::Stage ? kStageHandle : kSideGap;
+            const int handle = targetPanel == PanelLayout::Stage ? spacing.stageHandle : spacing.sideGap;
             const int share = targetPanel == PanelLayout::Stage
                 ? stageShare(size, axis, handle, stageNeed, std::min(kPreferred[axis], size / 2))
                 : (size - handle) / 2;
@@ -398,7 +423,8 @@ namespace
     }
 
     // Puts moving along a whole edge of the window.
-    void insertAtEdge(NodePtr& root, NodePtr moving, Zone zone, const QSize& host, const QSize& need)
+    void insertAtEdge(NodePtr& root, NodePtr moving, Zone zone, const QSize& host, const QSize& need,
+                      const Spacing& spacing)
     {
         const Qt::Orientation orientation = across(zone) ? Qt::Horizontal : Qt::Vertical;
         const int axis = axisOf(orientation);
@@ -416,8 +442,8 @@ namespace
                 {
                     if (holds(root->children[size_t(k)].get(), PanelLayout::Stage))
                     {
-                        share = stageShare(root->sizes[k], axis, kStageHandle, stageNeed, most);
-                        root->sizes[k] = std::max(0, root->sizes[k] - share - kStageHandle);
+                        share = stageShare(root->sizes[k], axis, spacing.stageHandle, stageNeed, most);
+                        root->sizes[k] = std::max(0, root->sizes[k] - share - spacing.stageHandle);
                     }
                 }
                 root->sizes.insert(before ? 0 : root->sizes.size(), share);
@@ -427,8 +453,8 @@ namespace
             return;
         }
 
-        const int share = stageShare(total, axis, kStageHandle, stageNeed, most);
-        const int rest = std::max(0, total - share - kStageHandle);
+        const int share = stageShare(total, axis, spacing.stageHandle, stageNeed, most);
+        const int rest = std::max(0, total - share - spacing.stageHandle);
         NodePtr old = std::move(root);
         root = before ? makeSplit(orientation, std::move(moving), std::move(old), { share, rest })
                       : makeSplit(orientation, std::move(old), std::move(moving), { rest, share });
@@ -554,17 +580,41 @@ namespace
     }
 
     // Players over chat, to the right of the stage: the lobby as it always was.
-    NodePtr defaultTree(int width)
+    NodePtr defaultTree(int width, const Spacing& spacing)
     {
         NodePtr side = makeSplit(Qt::Vertical, makeLeaf(PanelLayout::Players), makeLeaf(PanelLayout::Chat),
                                  { kPlayersHeight, kChatHeight });
         return makeSplit(Qt::Horizontal, makeLeaf(PanelLayout::Stage), std::move(side),
-                         { width - kSidebarWidth - kStageHandle, kSidebarWidth });
+                         { width - kSidebarWidth - spacing.stageHandle, kSidebarWidth });
+    }
+
+    // Sizes saved as "340,500", or none when they don't fit count panes.
+    QList<int> parseSizes(const QString& text, int count)
+    {
+        QList<int> sizes;
+        for (const QString& part : text.split(QLatin1Char(','), Qt::SkipEmptyParts))
+        {
+            bool ok = false;
+            const int size = part.trimmed().toInt(&ok);
+            if (!ok || size <= 0 || size > 100000)
+                return {};
+            sizes.append(size);
+        }
+        return sizes.size() == count ? sizes : QList<int>();
+    }
+
+    QString sizesText(const QList<int>& sizes)
+    {
+        QStringList parts;
+        for (int size : sizes)
+            parts << QString::number(size);
+        return parts.join(QLatin1Char(','));
     }
 
     // A splitter state the lobby saved before panels could move. One whose
-    // direction doesn't match is someone else's: the defaults stay.
-    void restoreSplitterState(QSplitter* splitter, const QByteArray& state, const QList<int>& defaults)
+    // direction doesn't match is someone else's: the defaults stay. Docked,
+    // the divider keeps its own width: a state carries the cards' gap.
+    void restoreSplitterState(QSplitter* splitter, const QByteArray& state, const QList<int>& defaults, bool docked)
     {
         if (!splitter || state.isEmpty())
             return;
@@ -576,6 +626,10 @@ namespace
             splitter->setHandleWidth(handleWidth);
             splitter->setChildrenCollapsible(false);
             splitter->setSizes(defaults);
+        }
+        else if (docked && splitter->handleWidth() != handleWidth)
+        {
+            splitter->setHandleWidth(handleWidth);
         }
     }
 
@@ -591,11 +645,12 @@ namespace
         return nearest == left ? Zone::Left : nearest == right ? Zone::Right : nearest == top ? Zone::Top : Zone::Bottom;
     }
 
-    // The zone's side of rect, share pixels of it (half when share is 0).
-    QRect sideOf(const QRect& rect, Zone zone, int share = 0)
+    // The zone's side of rect, share pixels of it (half, less half the gap,
+    // when share is 0).
+    QRect sideOf(const QRect& rect, Zone zone, int share, int gap)
     {
-        const int width = share > 0 ? std::min(share, rect.width()) : (rect.width() - kSideGap) / 2;
-        const int height = share > 0 ? std::min(share, rect.height()) : (rect.height() - kSideGap) / 2;
+        const int width = share > 0 ? std::min(share, rect.width()) : (rect.width() - gap) / 2;
+        const int height = share > 0 ? std::min(share, rect.height()) : (rect.height() - gap) / 2;
         switch (zone)
         {
         case Zone::Left:
@@ -666,6 +721,9 @@ public:
 
     const Scene& scene() const { return m_scene; }
 
+    // Square, like the docked panels it's drawn over.
+    void setDocked(bool docked) { m_docked = docked; }
+
 protected:
     void paintEvent(QPaintEvent*) override
     {
@@ -677,16 +735,19 @@ protected:
             path.addRoundedRect(rect, radius, radius);
             return path;
         };
+        // A card's corner, and the corner just inside it.
+        const qreal corner = m_docked ? 0 : 12;
+        const qreal inner = m_docked ? 0 : 11;
 
         if (!m_scene.source.isEmpty())
         {
             const QRectF rect = QRectF(m_scene.source).adjusted(0.5, 0.5, -0.5, -0.5);
             QColor wash = t.bg;
             wash.setAlpha(t.dark ? 160 : 140);
-            painter.fillPath(rounded(rect, 12), wash);
+            painter.fillPath(rounded(rect, corner), wash);
             painter.setPen(QPen(t.line2, 1.5, Qt::DashLine));
             painter.setBrush(Qt::NoBrush);
-            painter.drawPath(rounded(rect.adjusted(1, 1, -1, -1), 11));
+            painter.drawPath(rounded(rect.adjusted(1, 1, -1, -1), inner));
             if (!m_scene.sourceLabel.isEmpty())
                 drawTag(painter, rect.center(), m_scene.sourceLabel);
         }
@@ -697,7 +758,7 @@ protected:
             ring.setAlpha(120);
             painter.setPen(QPen(ring, 1.0));
             painter.setBrush(Qt::NoBrush);
-            painter.drawPath(rounded(QRectF(m_scene.outline).adjusted(0.5, 0.5, -0.5, -0.5), 12));
+            painter.drawPath(rounded(QRectF(m_scene.outline).adjusted(0.5, 0.5, -0.5, -0.5), corner));
         }
 
         if (!m_scene.indicator.isEmpty())
@@ -705,10 +766,10 @@ protected:
             const QRectF rect = QRectF(m_scene.indicator).adjusted(1, 1, -1, -1);
             QColor fill = t.accent;
             fill.setAlphaF(t.dark ? 0.24 : 0.17);
-            painter.fillPath(rounded(rect, 11), fill);
+            painter.fillPath(rounded(rect, inner), fill);
             painter.setPen(QPen(t.accent, 2.0));
             painter.setBrush(Qt::NoBrush);
-            painter.drawPath(rounded(rect, 11));
+            painter.drawPath(rounded(rect, inner));
         }
 
         // The panel's name at the pointer, off to the side so the drop shows.
@@ -770,10 +831,165 @@ private:
     }
 
     Scene m_scene;
+    bool m_docked = false;
+};
+
+// As cards, the style sheet's gap. Docked, a 1 px rule in its contents rect:
+// the margins either side are grab area over the panels' edges, which takes
+// the mouse (Qt::WA_MouseNoMask) but isn't drawn (the mask).
+class PanelSplitterHandle : public QSplitterHandle
+{
+public:
+    PanelSplitterHandle(Qt::Orientation orientation, PanelSplitter* parent)
+        : QSplitterHandle(orientation, parent)
+    {
+        if (parent->isDocked())
+            applyDocked();
+    }
+
+    void applyDocked()
+    {
+        const bool docked = isDocked();
+        setAttribute(Qt::WA_MouseNoMask, docked);
+        if (docked)
+        {
+            setGrabMargins();
+            setMask(QRegion(contentsRect()));
+        }
+        else
+        {
+            setContentsMargins(0, 0, 0, 0);
+            clearMask();
+        }
+        update();
+    }
+
+protected:
+    bool isDocked() const
+    {
+        auto* owner = qobject_cast<PanelSplitter*>(splitter());
+        return owner != nullptr && owner->isDocked();
+    }
+
+    // Across the divider, whichever way it runs (the splitter can turn).
+    void setGrabMargins()
+    {
+        const QMargins margins = orientation() == Qt::Horizontal ? kDockedGrabAcross : kDockedGrabAlong;
+        if (contentsMargins() != margins)
+            setContentsMargins(margins);
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        if (!isDocked())
+        {
+            QSplitterHandle::resizeEvent(event);
+            return;
+        }
+        // QSplitter sizes a handle to the divider plus its margins, either
+        // side, and lays out again when they change.
+        setGrabMargins();
+        setMask(QRegion(contentsRect()));
+        QWidget::resizeEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (!isDocked())
+        {
+            QSplitterHandle::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        const Tokens& t = LobbyTheme::tokens();
+        // The accent while it's dragged, a step toward it under the pointer.
+        // Beside the stage the rule is heavier and a step darker.
+        auto* owner = qobject_cast<PanelSplitter*>(splitter());
+        const QColor rule = owner && owner->isStructural() ? t.line2 : t.line;
+        const QColor color = m_pressed ? t.accent : underMouse() ? LobbyTheme::mix(t.accent, rule, 0.5) : rule;
+        painter.fillRect(contentsRect(), color);
+    }
+
+    void enterEvent(QEnterEvent* event) override
+    {
+        QSplitterHandle::enterEvent(event);
+        if (isDocked())
+            update();
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QSplitterHandle::leaveEvent(event);
+        if (isDocked())
+            update();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            m_pressed = true;
+        if (!isDocked())
+        {
+            QSplitterHandle::mousePressEvent(event);
+            return;
+        }
+        // QSplitterHandle keeps where in it the press was, and places the
+        // divider at the pointer less that: from the rule, not from the edge
+        // of the grab area, or the divider would jump by the margin.
+        const QMargins margins = contentsMargins();
+        QMouseEvent fromRule(event->type(), event->position() - QPointF(margins.left(), margins.top()),
+                             event->scenePosition(), event->globalPosition(), event->button(), event->buttons(),
+                             event->modifiers(), event->pointingDevice());
+        QSplitterHandle::mousePressEvent(&fromRule);
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            m_pressed = false;
+        QSplitterHandle::mouseReleaseEvent(event);
+        if (isDocked())
+            update();
+    }
+
+private:
+    bool m_pressed = false;
 };
 
 } // namespace Dialog
 } // namespace UserInterface
+
+// ── PanelSplitter ────────────────────────────────────────────────────
+
+PanelSplitter::PanelSplitter(Qt::Orientation orientation, QWidget* parent)
+    : QSplitter(orientation, parent)
+{
+}
+
+void PanelSplitter::setDocked(bool docked, int cardsGap, bool structural)
+{
+    const bool changed = docked != m_docked;
+    m_docked = docked;
+    m_structural = structural;
+    if (changed)
+    {
+        for (int i = 0; i < count(); ++i)
+        {
+            if (auto* handle = dynamic_cast<PanelSplitterHandle*>(this->handle(i)))
+                handle->applyDocked();
+        }
+    }
+    setHandleWidth(docked ? (structural ? kDocked.stageHandle : kDocked.sideGap) : cardsGap);
+    // The handles' margins changed, even where their width didn't.
+    if (changed)
+        refresh();
+}
+
+QSplitterHandle* PanelSplitter::createHandle()
+{
+    return new PanelSplitterHandle(orientation(), this);
+}
 
 // ── PanelLayout ──────────────────────────────────────────────────────
 
@@ -808,6 +1024,31 @@ void PanelLayout::setBrowse(QSplitter* browse, QWidget* live, QWidget* rooms)
     m_browse = browse;
     m_live = live;
     m_rooms = rooms;
+    if (browse)
+    {
+        m_browseGap = browse->handleWidth();
+        if (auto* splitter = qobject_cast<PanelSplitter*>(browse))
+            splitter->setDocked(m_docked, m_browseGap);
+    }
+}
+
+// Before the first restore it only sets how restore builds. After, the
+// panels are rebuilt where they are, at the sizes they have.
+void PanelLayout::setDocked(bool docked)
+{
+    if (docked == m_docked)
+        return;
+    if (m_dragActive)
+        endDrag(QPoint(), false);
+    m_docked = docked;
+    m_overlay->setDocked(docked);
+    if (auto* splitter = qobject_cast<PanelSplitter*>(m_browse.data()))
+        splitter->setDocked(docked, m_browseGap);
+    if (!m_root)
+        return;
+    captureSizes(m_root.get());
+    rebuild();
+    finishChange();
 }
 
 void PanelLayout::setSidePanel(Panel panel, QWidget* card)
@@ -868,7 +1109,7 @@ void PanelLayout::restore()
     const bool saved = tree != nullptr;
     if (!saved)
     {
-        tree = defaultTree(window()->width());
+        tree = defaultTree(window()->width(), spacingFor(m_docked));
         roomsFirst[0] = kDefaultRoomsFirst[0];
         roomsFirst[1] = kDefaultRoomsFirst[1];
     }
@@ -889,8 +1130,8 @@ void PanelLayout::applyLegacySizes()
         return;
     QSettings settings("RMG-K", "n02");
     Node* side = m_root->children[1].get();
-    restoreSplitterState(m_root->splitter, settings.value(kMainSetting).toByteArray(), m_root->sizes);
-    restoreSplitterState(side->splitter, settings.value(kSidebarSetting).toByteArray(), side->sizes);
+    restoreSplitterState(m_root->splitter, settings.value(kMainSetting).toByteArray(), m_root->sizes, m_docked);
+    restoreSplitterState(side->splitter, settings.value(kSidebarSetting).toByteArray(), side->sizes, m_docked);
 }
 
 void PanelLayout::rebuild()
@@ -923,7 +1164,8 @@ void PanelLayout::rebuild()
         m_rootBox = nullptr;
     }
 
-    m_rootBox = build(m_root.get(), QMargins(kOuter, kOuter, kOuter, kOuter));
+    const int outer = spacingFor(m_docked).outer;
+    m_rootBox = build(m_root.get(), QMargins(outer, outer, outer, outer));
     m_layout->addWidget(m_rootBox);
     for (int i = 0; i < 3; ++i)
         panels[i]->setVisible(!hidden[i]);
@@ -969,12 +1211,14 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
 
     // Beside the stage a divider is narrow, the stage keeps its side of the
     // gap and grows with the window. Elsewhere it's the whole gap, and chat
-    // takes what's left.
+    // takes what's left. Docked, a divider is a rule: 2 px beside the stage,
+    // where the panel groups meet, 1 px elsewhere.
+    const Spacing& spacing = spacingFor(m_docked);
     const bool stageHere = holds(node, Stage);
-    auto* splitter = new QSplitter(node->orientation, this);
+    auto* splitter = new PanelSplitter(node->orientation, this);
     splitter->setObjectName("PanelSplitter");
     splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(stageHere ? kStageHandle : kSideGap);
+    splitter->setDocked(m_docked, stageHere ? kCards.stageHandle : kCards.sideGap, stageHere);
     node->splitter = splitter;
     const bool horizontal = node->orientation == Qt::Horizontal;
     const int count = int(node->children.size());
@@ -988,10 +1232,10 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
                 const bool stageA = holds(node->children[size_t(a)].get(), Stage);
                 const bool stageB = holds(node->children[size_t(b)].get(), Stage);
                 if (stageA)
-                    return firstSide ? kStageInner : 0;
+                    return firstSide ? spacing.stageInner : 0;
                 if (stageB)
-                    return firstSide ? 0 : kStageInner;
-                return kSideShare;
+                    return firstSide ? 0 : spacing.stageInner;
+                return spacing.sideShare;
             };
             if (i > 0)
             {
@@ -1072,7 +1316,9 @@ void PanelLayout::save()
     captureSizes(m_root.get());
     QSettings settings("RMG-K", "n02");
     const bool defaultShape = shape(m_root.get()) == QLatin1String(kDefaultShape);
-    if (defaultShape)
+    // Docked, a divider's state would carry its 1 px width to a build that
+    // only has cards: the arrangement below keeps the sizes instead.
+    if (defaultShape && !m_docked)
     {
         // What the lobby saved before panels could move, so older builds and
         // this one agree about it.
@@ -1081,7 +1327,7 @@ void PanelLayout::save()
         if (QSplitter* side = m_root->children[1]->splitter)
             settings.setValue(kSidebarSetting, side->saveState());
     }
-    if (defaultShape && m_roomsFirst[0] == kDefaultRoomsFirst[0] && m_roomsFirst[1] == kDefaultRoomsFirst[1])
+    if (defaultShape && !m_docked && m_roomsFirst[0] == kDefaultRoomsFirst[0] && m_roomsFirst[1] == kDefaultRoomsFirst[1])
     {
         settings.remove(kLayoutSetting);
     }
@@ -1096,9 +1342,24 @@ void PanelLayout::save()
         object[QStringLiteral("roomsFirst")] = first;
         settings.setValue(kLayoutSetting, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)));
     }
-    if (m_browse)
-        settings.setValue(m_browse->orientation() == Qt::Vertical ? kStackedSetting : kSideBySideSetting,
-                          m_browse->saveState());
+    saveBrowseSplit(settings);
+}
+
+// Live and Open rooms' divider, in the setting for its direction: a splitter
+// state as cards, its sizes docked.
+void PanelLayout::saveBrowseSplit(QSettings& settings) const
+{
+    if (!m_browse)
+        return;
+    const bool stacked = m_browse->orientation() == Qt::Vertical;
+    if (!m_docked)
+    {
+        settings.setValue(stacked ? kStackedSetting : kSideBySideSetting, m_browse->saveState());
+        return;
+    }
+    const QList<int> sizes = m_browse->sizes();
+    if (std::all_of(sizes.begin(), sizes.end(), [](int size) { return size > 0; }))
+        settings.setValue(stacked ? kStackedDockedSetting : kSideBySideDockedSetting, sizesText(sizes));
 }
 
 void PanelLayout::reset()
@@ -1106,12 +1367,18 @@ void PanelLayout::reset()
     if (m_dragActive)
         endDrag(QPoint(), false);
     QSettings settings("RMG-K", "n02");
-    for (const char* key : { kLayoutSetting, kMainSetting, kSidebarSetting, kSideBySideSetting, kStackedSetting })
+    for (const char* key : { kLayoutSetting, kMainSetting, kSidebarSetting, kSideBySideSetting, kStackedSetting,
+                             kSideBySideDockedSetting, kStackedDockedSetting })
         settings.remove(key);
     m_roomsFirst[0] = kDefaultRoomsFirst[0];
     m_roomsFirst[1] = kDefaultRoomsFirst[1];
-    m_root = defaultTree(width() > 0 && isVisible() ? width() : window()->width());
+    m_root = defaultTree(width() > 0 && isVisible() ? width() : window()->width(), spacingFor(m_docked));
     rebuild();
+    // Live beside Open rooms again: dropping one on the other's top or bottom
+    // is the only other way to set it now.
+    if (m_browse && m_browse->orientation() != Qt::Horizontal)
+        m_browse->setOrientation(Qt::Horizontal);
+    settings.remove(kBrowseLayoutSetting);
     restoreBrowseSplit();
     finishChange();
     emit layoutReset();
@@ -1167,8 +1434,20 @@ void PanelLayout::restoreBrowseSplit()
     applyBrowseOrder();
     const Qt::Orientation orientation = m_browse->orientation();
     const int handleWidth = m_browse->handleWidth();
-    const QByteArray state = QSettings("RMG-K", "n02")
-        .value(orientation == Qt::Vertical ? kStackedSetting : kSideBySideSetting).toByteArray();
+    QSettings settings("RMG-K", "n02");
+    if (m_docked)
+    {
+        // Docked sizes of its own, or else the cards' state.
+        const QList<int> sizes = parseSizes(
+            settings.value(orientation == Qt::Vertical ? kStackedDockedSetting : kSideBySideDockedSetting).toString(),
+            m_browse->count());
+        if (!sizes.isEmpty())
+        {
+            m_browse->setSizes(sizes);
+            return;
+        }
+    }
+    const QByteArray state = settings.value(orientation == Qt::Vertical ? kStackedSetting : kSideBySideSetting).toByteArray();
     if (state.isEmpty() || !m_browse->restoreState(state) || m_browse->orientation() != orientation)
     {
         // A rejected state has already set its own handle width and collapsing.
@@ -1181,6 +1460,11 @@ void PanelLayout::restoreBrowseSplit()
         else
             m_browse->setSizes({ 1, 1 });
     }
+    else if (m_docked && m_browse->handleWidth() != handleWidth)
+    {
+        // The state carries the cards' gap.
+        m_browse->setHandleWidth(handleWidth);
+    }
 }
 
 // Live beside the open rooms, or one above the other. Each way keeps its own
@@ -1191,7 +1475,7 @@ void PanelLayout::setBrowseStacked(bool stacked)
     if (!m_browse || m_browse->orientation() == orientation)
         return;
     QSettings settings("RMG-K", "n02");
-    settings.setValue(browseStacked() ? kStackedSetting : kSideBySideSetting, m_browse->saveState());
+    saveBrowseSplit(settings);
     m_browse->setOrientation(orientation);
     restoreBrowseSplit();
     settings.setValue(kBrowseLayoutSetting, stacked ? QStringLiteral("stacked") : QStringLiteral("side"));
@@ -1201,7 +1485,6 @@ void PanelLayout::setBrowseStacked(bool stacked)
 
 void PanelLayout::addMenuItems(LobbyMenu& menu)
 {
-    menu.addDisabledItem(QStringLiteral("draggable"), tr("Move a panel"), tr("Drag its header"));
     QAction* reset = menu.addItem(QStringLiteral("arrow-go-back-line"), tr("Reset layout"));
     reset->setObjectName("ResetLayoutAction");
     // Queued: the panels are rebuilt once the menu has closed.
@@ -1487,13 +1770,14 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
     }
     else
     {
-        NodePtr moving = takeLeaf(tree, m_dragPanel);
+        const Spacing& spacing = spacingFor(m_docked);
+        NodePtr moving = takeLeaf(tree, m_dragPanel, spacing);
         if (!moving)
             return nullptr;
         if (target.kind == Target::Kind::Edge)
-            insertAtEdge(tree, std::move(moving), target.zone, size(), stageNeed());
+            insertAtEdge(tree, std::move(moving), target.zone, size(), stageNeed(), spacing);
         else
-            insertBeside(tree, target.panel, std::move(moving), target.zone, stageNeed());
+            insertBeside(tree, target.panel, std::move(moving), target.zone, stageNeed(), spacing);
     }
     if (shape(tree.get()) == shape(m_root.get()))
         return nullptr;
@@ -1510,7 +1794,8 @@ QSize PanelLayout::stageNeed() const
         if (auto* room = m_stage->findChild<QWidget*>("RoomWindow", Qt::FindDirectChildrenOnly))
             window = room->minimumSize();
     }
-    return window + QSize(kOuter + kStageInner, kOuter + kStageInner);
+    const Spacing& spacing = spacingFor(m_docked);
+    return window + QSize(spacing.outer + spacing.stageInner, spacing.outer + spacing.stageInner);
 }
 
 bool PanelLayout::browseChangeFor(const Target& target, bool* stacked, bool* roomsFirst) const
@@ -1534,6 +1819,7 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
     const QRect host = rect();
     if (!host.contains(pos))
         return Target();
+    const Spacing& spacing = spacingFor(m_docked);
 
     // Along a whole edge of the window, when that's somewhere new.
     const int left = pos.x() - host.left(), right = host.right() - pos.x();
@@ -1546,8 +1832,9 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
         edge.zone = nearest == left ? Zone::Left : nearest == right ? Zone::Right : nearest == top ? Zone::Top : Zone::Bottom;
         if (NodePtr next = arrangementFor(edge))
         {
-            const QRect inner = host.adjusted(kOuter, kOuter, -kOuter, -kOuter);
-            edge.indicator = sideOf(inner, edge.zone, std::max(1, sizeAfter(next.get(), m_dragPanel) - kOuter));
+            const QRect inner = host.adjusted(spacing.outer, spacing.outer, -spacing.outer, -spacing.outer);
+            edge.indicator = sideOf(inner, edge.zone, std::max(1, sizeAfter(next.get(), m_dragPanel) - spacing.outer),
+                                    spacing.sideGap);
             return edge;
         }
     }
@@ -1570,9 +1857,10 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
         if (target.zone == Zone::Center)
             target.indicator = target.outline;
         else if (panel == Stage)
-            target.indicator = sideOf(target.outline, target.zone, std::max(1, sizeAfter(next.get(), m_dragPanel) - kStageInner));
+            target.indicator = sideOf(target.outline, target.zone,
+                                      std::max(1, sizeAfter(next.get(), m_dragPanel) - spacing.stageInner), spacing.sideGap);
         else
-            target.indicator = sideOf(target.outline, target.zone);
+            target.indicator = sideOf(target.outline, target.zone, 0, spacing.sideGap);
         return target;
     }
     // On a divider: keep showing what was there.
@@ -1584,7 +1872,8 @@ PanelLayout::Target PanelLayout::browseTargetAt(const QPoint& pos) const
     const int other = m_dragPanel == Live ? Rooms : Live;
     const QRect otherRect = panelRect(other);
     const QRect both = panelRect(Live) | panelRect(Rooms);
-    constexpr int slack = 6; // half the divider between them
+    // Half the gap between them, or about what a docked divider grabs.
+    const int slack = m_docked ? kDockedSlack : 6;
     if (otherRect.isEmpty() || !both.adjusted(-slack, -slack, slack, slack).contains(pos))
         return Target();
     if (!otherRect.adjusted(-slack, -slack, slack, slack).contains(pos))
@@ -1599,7 +1888,7 @@ PanelLayout::Target PanelLayout::browseTargetAt(const QPoint& pos) const
     bool roomsFirst = false;
     if (!browseChangeFor(target, &stacked, &roomsFirst))
         return Target();
-    target.indicator = target.zone == Zone::Center ? otherRect : sideOf(both, target.zone);
+    target.indicator = target.zone == Zone::Center ? otherRect : sideOf(both, target.zone, 0, spacingFor(m_docked).sideGap);
     return target;
 }
 

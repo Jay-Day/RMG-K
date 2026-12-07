@@ -16,7 +16,6 @@
 #include "RomBrowserListViewWidget.hpp"
 #include "RomBrowserGridViewWidget.hpp"
 #include "RomBrowserLoadingWidget.hpp"
-#include "RomBrowserSearchWidget.hpp"
 #include "RomBrowserEmptyWidget.hpp"
 #include "RomBrowserItems.hpp"
 
@@ -59,15 +58,12 @@ class RomBrowserWidget : public QWidget
     void ShowGrid(void);
 
     void SetGridViewUniformSizes(bool value);
-    void SetToggleSearch(void);
-    bool IsSearchBarVisible(void);
 
-    // Filters the games by name, as the search bar under the list does (the
-    // two show the same text).
+    // Filters the games by name (the main window's search field).
     void SetSearchText(const QString& text);
     QString GetSearchText(void) const;
 
-    // Name, Last Played and Favorites First, for the View menu.
+    // Name and Last Played, for the View menu.
     QMenu* GetSortMenu(void);
 
     // Restyles the list and grid for the application's light or dark.
@@ -93,9 +89,6 @@ class RomBrowserWidget : public QWidget
     QString searchText;
     // The theme the list and grid were last styled for.
     int styledDark = -1;
-
-    Widget::RomBrowserSearchWidget* searchWidget = nullptr;
-    bool showSearchWidget = false;
 
     QWidget* currentViewWidget = nullptr;
 
@@ -131,7 +124,13 @@ class RomBrowserWidget : public QWidget
     QActionGroup* sortActionGroup         = nullptr;
     QAction*      action_SortByName       = nullptr;
     QAction*      action_SortByLastPlayed = nullptr;
-    QAction*      action_SortByFavorites  = nullptr;
+
+    // The header's Row Height menu: three sizes; Ctrl+scroll over the list
+    // steps between them (RomListDelegate's limits)
+    QMenu*   menu_RowHeight         = nullptr;
+    QAction* action_RowHeightCompact = nullptr;
+    QAction* action_RowHeightDefault = nullptr;
+    QAction* action_RowHeightRoomy   = nullptr;
 
     QString coversDirectory;
 
@@ -153,7 +152,11 @@ class RomBrowserWidget : public QWidget
     // the original nine columns, and the twelve of an earlier test build
     // that had a cartridge column in front.
     void migrateColumnSettings(void);
+    // Moves a list still on the old default columns onto the new default.
+    void applyColumnDefaults(void);
     void fixStarColumnWidth(void);
+    // The list's rows this tall (within RomListDelegate's limits), saved.
+    void setListRowHeight(int height);
     void applyStyleSheet(void);
 
     void toggleFavorite(const QString& md5);
@@ -221,7 +224,7 @@ class RomBrowserWidget : public QWidget
 
     void RomListRefreshFinished(bool canceled);
 
-    // Typed in the search bar under the list.
+    // The filter's text changed.
     void SearchTextChanged(const QString& text);
     // How many games the list shows (after the search) of how many it has.
     void GameCountChanged(int shown, int total);

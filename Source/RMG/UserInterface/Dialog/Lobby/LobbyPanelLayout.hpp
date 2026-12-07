@@ -6,12 +6,13 @@
 #include <QMargins>
 #include <QPointer>
 #include <QRect>
+#include <QSplitter>
 #include <QWidget>
 
 #include <memory>
 
 class QLayout;
-class QSplitter;
+class QSettings;
 class QVBoxLayout;
 
 namespace UserInterface
@@ -22,10 +23,41 @@ namespace Dialog
 class LobbyMenu;
 class PanelDropOverlay;
 
+// A divider between the lobby's panels. As cards, its handle is the gap
+// between them, drawn by the style sheet. Docked, the handle is a rule that
+// still grabs a few pixels either side of it, over the panels' edges: 1 px
+// between panels of one group, a heavier 2 px where the stage meets the rest.
+class PanelSplitter : public QSplitter
+{
+    Q_OBJECT
+
+public:
+    explicit PanelSplitter(Qt::Orientation orientation, QWidget* parent = nullptr);
+
+    // cardsGap: the handle's width as cards. structural: a divider beside the
+    // stage, drawn heavier when docked.
+    void setDocked(bool docked, int cardsGap, bool structural = false);
+    bool isDocked() const { return m_docked; }
+    bool isStructural() const { return m_structural; }
+
+protected:
+    QSplitterHandle* createHandle() override;
+
+private:
+    bool m_docked = false;
+    bool m_structural = false;
+};
+
+// Docked, the width of a divider beside the stage and of the rule under the
+// top bar, and their color (LobbyTheme's line2, a step stronger than the 1 px
+// rules' line).
+inline constexpr int kDockedStructuralRule = 2;
+
 // The lobby's panels, which the player arranges by dragging them by their
 // headers. Two groups of them:
 //
-//   - The stage: the play bar above Live and Open rooms. A room opens as a
+//   - The stage: Live and Open rooms (the launcher is in the top bar, and
+//     doesn't move). A room opens as a
 //     window over it, so the stage moves as one piece and its two lists only
 //     move within it: beside each other or one above the other, in either order.
 //   - Players and Chat go anywhere around the stage, beside each other, or
@@ -64,20 +96,25 @@ public:
     // Builds the saved arrangement, or today's when there's none or it can't be used.
     void restore();
     void save();
-    // Today's arrangement, sizes and order of Live and Open rooms; they keep
-    // their direction.
+    // Today's arrangement, sizes and order of Live and Open rooms, side by side.
     void reset();
 
-    // The account menu's "Side by side" / "Vertical": Live and Open rooms
-    // beside each other or one above the other. Each way keeps its divider
-    // and the order the lists were dropped in.
+    // Live and Open rooms beside each other or one above the other, as they
+    // were last dropped (by their headers). Each way keeps its divider and
+    // the order the lists were dropped in.
     bool browseStacked() const;
     void setBrowseStacked(bool stacked);
+
+    // The account menu's "Cards" / "Docked": the panels float as cards with
+    // gaps around them, or meet each other and the window's edges with a 1 px
+    // divider between them. Either way keeps the arrangement and its sizes.
+    bool docked() const { return m_docked; }
+    void setDocked(bool docked);
 
     // Where the stage's cards sit inside it, for the room window.
     QMargins stageMargins() const { return m_stageMargins; }
 
-    // Adds the layout items (how to move a panel, Reset layout) to a menu.
+    // Adds the layout items (Reset layout) to a menu.
     void addMenuItems(LobbyMenu& menu);
 
     // For tests and the overlay.
@@ -121,6 +158,7 @@ private:
     void finishChange();
 
     void restoreBrowseSplit();
+    void saveBrowseSplit(QSettings& settings) const;
     void applyBrowseOrder();
 
     // Which movable panel's header is at pos in widget, or -1. A press on a
@@ -152,7 +190,9 @@ private:
     QPointer<QWidget> m_stage;
     QLayout* m_stagePadding = nullptr;
     QMargins m_stageMargins;
+    bool m_docked = false;
     QPointer<QSplitter> m_browse;
+    int m_browseGap = 0; // the browse divider's width as cards
     QPointer<QWidget> m_live;
     QPointer<QWidget> m_rooms;
     QPointer<QWidget> m_players;

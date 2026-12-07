@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QChildEvent>
 #include <QContextMenuEvent>
 #include <QDateTime>
@@ -316,28 +317,182 @@ namespace
 {
     const char* const kTabFaceProperty = "chatTabFace";
     const char* const kTabAttentionProperty = "chatTabAttention";
+    // A face's least width while its tab is the current one.
+    const char* const kTabFaceCurrentMinimumProperty = "chatTabFaceCurrentMinimum";
     // Shorter than the tab, so it never makes the tab taller.
     constexpr int kTabFaceHeight = 22;
+    constexpr int kOverflowWidth = 26;
+
+    // "⋯", for the tabs out of the row; a dot when one of them has something unread.
+    class TabOverflowButton : public QToolButton
+    {
+    public:
+        explicit TabOverflowButton(QWidget* parent)
+            : QToolButton(parent)
+        {
+            setAttribute(Qt::WA_Hover);
+            setCursor(Qt::PointingHandCursor);
+            setFocusPolicy(Qt::NoFocus);
+        }
+
+        QColor dot; // invalid: none
+
+    protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            const Tokens& t = LobbyTheme::tokens();
+            const bool hover = underMouse() || isDown();
+            if (hover)
+            {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(t.raise);
+                painter.drawRoundedRect(QRectF(rect()).adjusted(1.5, 3.5, -1.5, -3.5), 5, 5);
+            }
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(hover ? t.ink : t.muted);
+            const QPointF middle = QRectF(rect()).center();
+            for (int i = -1; i <= 1; ++i)
+                painter.drawEllipse(QPointF(middle.x() + i * 5.0, middle.y() + 1.0), 1.6, 1.6);
+            if (dot.isValid())
+            {
+                painter.setBrush(dot);
+                painter.drawEllipse(QPointF(width() - 5.5, 7.5), 3.0, 3.0);
+            }
+        }
+    };
 } // namespace
 
 ChatTabBar::ChatTabBar(QWidget* parent)
     : QTabBar(parent)
 {
-    connect(this, &QTabBar::currentChanged, this, &ChatTabBar::positionBadges);
+    // Tabs shrink, then the ones that don't fit go to the overflow menu: the
+    // bar never scrolls (scrolling took Lobby and Room out of view with it).
+    setUsesScrollButtons(false);
+    setElideMode(Qt::ElideNone);
+    connect(this, &QTabBar::currentChanged, this, [this]() {
+        // The current tab is always in the row, with room for its close
+        // button: which tabs fit can change with it.
+        if (count() > 0)
+            refreshTab(currentIndex() >= 0 ? currentIndex() : 0);
+        positionBadges();
+    });
 
-    // QTabBar's own scroll buttons, drawn to match the lobby instead of the platform.
-    for (const char* name : { "ScrollLeftButton", "ScrollRightButton" })
+    m_overflow = new TabOverflowButton(this);
+    m_overflow->setObjectName("ChatTabOverflow");
+    m_overflow->setToolTip(tr("More tabs"));
+    m_overflow->setAccessibleName(tr("More tabs"));
+    m_overflow->hide();
+    connect(m_overflow, &QToolButton::clicked, this, &ChatTabBar::showOverflowMenu);
+}
+
+QSize ChatTabBar::minimumSizeHint() const
+{
+    return QSize(kOverflowWidth * 2, QTabBar::minimumSizeHint().height());
+}
+
+int ChatTabBar::naturalWidth(int index) const
+{
+    if (const QWidget* face = tabFace(index))
+        return face->sizeHint().width() + 2;
+    if (tabText(index).isEmpty())
     {
-        if (auto* button = findChild<QToolButton*>(QLatin1String(name), Qt::FindDirectChildrenOnly))
-            m_scrollButtons << button;
+        const QWidget* badge = tabButton(index, QTabBar::RightSide);
+        return 38 + (badge ? badge->width() + 2 : 0);
     }
-    for (QToolButton* button : std::as_const(m_scrollButtons))
+    return QTabBar::tabSizeHint(index).width();
+}
+
+int ChatTabBar::leastWidth(int index) const
+{
+    const QWidget* face = tabFace(index);
+    if (!face)
+        return naturalWidth(index);
+    int least = face->minimumSizeHint().width();
+    if (index == currentIndex())
+        least = std::max(least, face->property(kTabFaceCurrentMinimumProperty).toInt());
+    return std::min(least, face->sizeHint().width()) + 2;
+}
+
+// As they'd sit with room to spare; short of it, the faces shrink alike and
+// the other tabs keep their width; past that, tabs leave the row from the end,
+// conversations first, never the current tab, and the "⋯" takes a place.
+QList<int> ChatTabBar::fittedWidths() const
+{
+    const int n = count();
+    QList<int> natural(n, 0);
+    QList<int> least(n, 0);
+    QList<bool> inRow(n, false);
+    int naturalSum = 0;
+    for (int i = 0; i < n; ++i)
     {
-        button->installEventFilter(this);
-        button->setAttribute(Qt::WA_Hover);
-        button->setCursor(Qt::PointingHandCursor);
-        connect(button, &QToolButton::clicked, this, &ChatTabBar::positionBadges);
+        if (!isTabVisible(i))
+            continue;
+        natural[i] = naturalWidth(i);
+        least[i] = leastWidth(i);
+        inRow[i] = true;
+        naturalSum += natural[i];
     }
+    if (width() <= 0 || naturalSum <= width())
+        return natural;
+
+    const auto fitsIn = [&](int room) {
+        int sum = 0;
+        for (int i = 0; i < n; ++i)
+            sum += inRow[i] ? least[i] : 0;
+        return sum <= room;
+    };
+    int room = width();
+    if (!fitsIn(room))
+    {
+        room = width() - kOverflowWidth;
+        // Conversations from the last, then the fixed tabs from the last.
+        for (bool faces : { true, false })
+        {
+            for (int i = n - 1; i >= 0 && !fitsIn(room); --i)
+            {
+                if (inRow[i] && i != currentIndex() && (tabFace(i) != nullptr) == faces)
+                    inRow[i] = false;
+            }
+        }
+    }
+
+    // The faces' share: as wide as they'd like, up to a width they all get.
+    int fixed = 0;
+    int widest = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (!inRow[i])
+            continue;
+        if (tabFace(i))
+            widest = std::max(widest, natural[i]);
+        else
+            fixed += natural[i];
+    }
+    const auto facesAt = [&](int cap) {
+        int sum = 0;
+        for (int i = 0; i < n; ++i)
+            sum += inRow[i] && tabFace(i) ? std::clamp(cap, least[i], natural[i]) : 0;
+        return sum;
+    };
+    int low = 0;
+    int high = widest;
+    while (low < high)
+    {
+        const int middle = (low + high + 1) / 2;
+        if (facesAt(middle) <= room - fixed)
+            low = middle;
+        else
+            high = middle - 1;
+    }
+    QList<int> widths(n, 0);
+    for (int i = 0; i < n; ++i)
+    {
+        if (inRow[i])
+            widths[i] = tabFace(i) ? std::clamp(low, least[i], natural[i]) : natural[i];
+    }
+    return widths;
 }
 
 void ChatTabBar::showTab(int index, bool visible)
@@ -364,8 +519,7 @@ void ChatTabBar::setTabAttention(int index, bool attention)
 {
     if (QWidget* face = tabFace(index))
         face->setProperty(kTabAttentionProperty, attention);
-    for (QToolButton* button : std::as_const(m_scrollButtons))
-        button->update();
+    positionBadges();
 }
 
 void ChatTabBar::refreshTab(int index)
@@ -374,27 +528,17 @@ void ChatTabBar::refreshTab(int index)
     setTabText(index, tabText(index));
 }
 
+// The width fittedWidths gives it, both ways, so QTabBar lays the tabs out
+// exactly so: 0 for a tab out of the row.
 QSize ChatTabBar::tabSizeHint(int index) const
 {
     QSize size = QTabBar::tabSizeHint(index);
-    if (const QWidget* face = tabFace(index))
-    {
-        size.setWidth(face->sizeHint().width() + 2);
-        return size;
-    }
-    if (tabText(index).isEmpty())
-    {
-        const QWidget* badge = tabButton(index, QTabBar::RightSide);
-        size.setWidth(38 + (badge ? badge->width() + 2 : 0));
-    }
+    size.setWidth(fittedWidths().value(index));
     return size;
 }
 
 QSize ChatTabBar::minimumTabSizeHint(int index) const
 {
-    // Only tabs with a face give way. The others keep their size, and the bar scrolls.
-    if (const QWidget* face = tabFace(index))
-        return QSize(face->minimumSizeHint().width() + 2, tabSizeHint(index).height());
     return tabSizeHint(index);
 }
 
@@ -402,6 +546,44 @@ void ChatTabBar::tabLayoutChange()
 {
     QTabBar::tabLayoutChange();
     positionBadges();
+}
+
+void ChatTabBar::showOverflowMenu()
+{
+    LobbyMenu menu(this);
+    for (int index = 0; index < count(); ++index)
+    {
+        if (!isTabVisible(index) || tabRect(index).width() > 0)
+            continue;
+        const QString name = !accessibleTabName(index).isEmpty() ? accessibleTabName(index) : tabText(index);
+        const QWidget* face = tabFace(index);
+        const QWidget* badge = tabButton(index, QTabBar::RightSide);
+        const bool unread = face ? face->property(kTabAttentionProperty).toBool() : badge != nullptr;
+        QAction* item = menu.addItem(QString(), unread ? name + QStringLiteral("  •") : name);
+        connect(item, &QAction::triggered, this, [this, index]() { setCurrentIndex(index); });
+    }
+    // Under the button, its right edge in line with the button's.
+    const QSize size = menu.sizeHint();
+    menu.exec(m_overflow->mapToGlobal(QPoint(m_overflow->width() - size.width(), m_overflow->height())));
+}
+
+ChatTabBar::HiddenUnread ChatTabBar::unreadOutOfRow() const
+{
+    HiddenUnread found = HiddenUnread::None;
+    for (int index = 0; index < count(); ++index)
+    {
+        if (!isTabVisible(index) || tabRect(index).width() > 0)
+            continue;
+        const QWidget* face = tabFace(index);
+        const QWidget* badge = tabButton(index, QTabBar::RightSide);
+        if (face ? !face->property(kTabAttentionProperty).toBool() : !badge)
+            continue;
+        // A fixed tab's badge is amber for a mention; the dot matches it.
+        if (face || !badge->property("mention").toBool())
+            return HiddenUnread::Message;
+        found = HiddenUnread::Mention;
+    }
+    return found;
 }
 
 void ChatTabBar::childEvent(QChildEvent* event)
@@ -415,19 +597,7 @@ void ChatTabBar::childEvent(QChildEvent* event)
 
 bool ChatTabBar::eventFilter(QObject* watched, QEvent* event)
 {
-    for (QToolButton* button : std::as_const(m_scrollButtons))
-    {
-        if (watched == button)
-        {
-            if (event->type() == QEvent::Paint)
-            {
-                paintScrollButton(button);
-                return true;
-            }
-            return QTabBar::eventFilter(watched, event);
-        }
-    }
-    if (event->type() == QEvent::Move && watched->parent() == this)
+    if (event->type() == QEvent::Move && watched->parent() == this && watched != m_overflow)
     {
         for (int index = 0; index < count(); ++index)
         {
@@ -479,29 +649,59 @@ void ChatTabBar::contextMenuEvent(QContextMenuEvent* event)
 
 void ChatTabBar::positionBadges()
 {
+    int rowEnd = 0;
+    int outOfRow = 0;
     for (int index = 0; index < count(); ++index)
+    {
         placeTabButtons(index);
-    // Any layout or scroll can move a tab with a badge into view or out of it.
-    for (QToolButton* button : std::as_const(m_scrollButtons))
+        if (!isTabVisible(index))
+            continue;
+        const QRect rect = tabRect(index);
+        if (rect.width() > 0)
+            rowEnd = std::max(rowEnd, rect.right() + 1);
+        else
+            ++outOfRow;
+    }
+    // The "⋯" right after the last tab in the row, with a dot for anything
+    // unread among the tabs out of it.
+    m_overflow->setVisible(outOfRow > 0);
+    if (outOfRow > 0)
+    {
+        const int height = std::min(this->height(), 30);
+        m_overflow->setGeometry(std::min(rowEnd, width() - kOverflowWidth), (this->height() - height) / 2,
+                                kOverflowWidth, height);
+        const HiddenUnread unread = unreadOutOfRow();
+        auto* button = static_cast<TabOverflowButton*>(m_overflow);
+        const Tokens& t = LobbyTheme::tokens();
+        button->dot = unread == HiddenUnread::None ? QColor() : unread == HiddenUnread::Mention ? t.warn : t.liveBg;
+        button->setToolTip(outOfRow == 1 ? tr("1 more tab") : tr("%1 more tabs").arg(outOfRow));
+        button->raise();
         button->update();
+    }
 }
 
 void ChatTabBar::placeTabButtons(int index)
 {
     if (!isTabVisible(index))
         return;
+    // A tab out of the row shows none of its parts.
+    const bool inRow = tabRect(index).width() > 0;
     if (QWidget* face = tabFace(index))
     {
+        if (face->isHidden() == inRow)
+            face->setVisible(inRow);
         // Across the whole tab, inside its border.
         const QRect tab = tabRect(index).adjusted(1, 0, -1, 0);
         const QRect rect(tab.left(), tab.top() + (tab.height() - kTabFaceHeight + 1) / 2, tab.width(), kTabFaceHeight);
-        if (face->geometry() != rect)
+        if (inRow && face->geometry() != rect)
             face->setGeometry(rect);
     }
 
     constexpr int gap = 5;
     QWidget* badge = tabButton(index, QTabBar::RightSide);
-    if (!badge || tabText(index).isEmpty())
+    if (badge && badge->isHidden() == inRow)
+        badge->setVisible(inRow);
+    if (!badge || tabText(index).isEmpty() || !inRow)
         return;
 
     QStyleOptionTab option;
@@ -511,80 +711,6 @@ void ChatTabBar::placeTabButtons(int index)
     const QPoint pos(std::min(button.left(), text.right() + 1 + gap), button.top());
     if (text.isValid() && badge->pos() != pos)
         badge->move(pos);
-}
-
-QRect ChatTabBar::tabArea() const
-{
-    // The style puts the scroll buttons at either end or both at one end.
-    QRect area = rect();
-    for (const QToolButton* button : m_scrollButtons)
-    {
-        if (!button->isVisible())
-            continue;
-        if (button->geometry().center().x() < width() / 2)
-            area.setLeft(std::max(area.left(), button->geometry().right() + 1));
-        else
-            area.setRight(std::min(area.right(), button->x() - 1));
-    }
-    return area;
-}
-
-ChatTabBar::HiddenUnread ChatTabBar::unreadOutOfView(bool left) const
-{
-    const QRect area = tabArea();
-    HiddenUnread found = HiddenUnread::None;
-    for (int index = 0; index < count(); ++index)
-    {
-        if (!isTabVisible(index))
-            continue;
-        const QWidget* face = tabFace(index);
-        const QWidget* badge = tabButton(index, QTabBar::RightSide);
-        if (face ? !face->property(kTabAttentionProperty).toBool() : !badge)
-            continue;
-        const QRect rect = tabRect(index);
-        if (!(left ? rect.left() < area.left() : rect.right() > area.right()))
-            continue;
-        // A fixed tab's badge is amber for a mention; the dot matches it.
-        if (face || !badge->property("mention").toBool())
-            return HiddenUnread::Message;
-        found = HiddenUnread::Mention;
-    }
-    return found;
-}
-
-void ChatTabBar::paintScrollButton(QToolButton* button)
-{
-    QPainter painter(button);
-    painter.setRenderHint(QPainter::Antialiasing);
-    const Tokens& t = LobbyTheme::tokens();
-    const bool left = button == m_scrollButtons.value(0);
-    // Opaque: the tabs scroll underneath. A rule on the side the tabs are.
-    painter.fillRect(button->rect(), t.panel);
-    const QRect area = tabArea();
-    if (button->geometry().right() < area.left())
-        painter.fillRect(QRect(button->width() - 1, 5, 1, button->height() - 10), t.line);
-    else
-        painter.fillRect(QRect(0, 5, 1, button->height() - 10), t.line);
-    const bool hover = button->isEnabled() && button->underMouse();
-    if (hover || button->isDown())
-    {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(t.raise);
-        painter.drawRoundedRect(QRectF(button->rect()).adjusted(2.5, 4, -2.5, -4), 5, 5);
-    }
-    const QColor color = !button->isEnabled() ? t.faint : hover ? t.ink : t.muted;
-    constexpr int side = 16;
-    const QPixmap arrow = LobbyTheme::icon(left ? QStringLiteral("arrow-left-s-line") : QStringLiteral("arrow-right-s-line"),
-                                           color, side, button->devicePixelRatioF());
-    painter.drawPixmap(QRect((button->width() - side) / 2, (button->height() - side) / 2, side, side), arrow);
-    // Something unread that way: a dot on the arrow's outer corner.
-    const HiddenUnread unread = unreadOutOfView(left);
-    if (unread != HiddenUnread::None)
-    {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(unread == HiddenUnread::Mention ? t.warn : t.liveBg);
-        painter.drawEllipse(QPointF(left ? 5.5 : button->width() - 5.5, 7.5), 3.0, 3.0);
-    }
 }
 
 // ── PlayerTile ───────────────────────────────────────────────────────
@@ -868,6 +994,11 @@ QColor UserInterface::Dialog::presenceColor(const QString& state)
     if (state == QLatin1String("spectating")) return t.stateWatch;
     if (state == QLatin1String("idle") || state == QLatin1String("browsing")) return t.ok;
     return t.muted;
+}
+
+void UserInterface::Dialog::tipOnlyWhenElided(ElidedLabel* label)
+{
+    setToolTipWhenElided(label, [label]() { return label->isElided(); });
 }
 
 MentionPopup::MentionPopup(QWidget* parent)

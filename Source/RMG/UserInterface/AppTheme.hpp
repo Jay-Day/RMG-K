@@ -5,8 +5,9 @@
 // tokens) on every window, the lobby's own and the plugins' alike.
 //
 // The appearance (System, Dark or Light) is stored in SettingsID::GUI_Theme;
-// the color scheme (Green or Cream) is LobbyTheme's, stored by
-// LobbyTheme::setColorScheme. Either one changes the whole application live:
+// the accent (Green, Cream, a preset or a custom color: LobbyTheme's
+// ColorScheme) is LobbyTheme's, stored by LobbyTheme::setColorScheme and
+// setCustomAccent. Either one changes the whole application live:
 // the application palette and style sheet are rebuilt from the tokens and
 // every top-level window is sent a QEvent::PaletteChange.
 //
@@ -19,11 +20,19 @@
 //   * A palette from the tokens: Window bg, Base well, Text/WindowText ink,
 //     Highlight accent, HighlightedText onAccent, Link accentInk,
 //     PlaceholderText muted, disabled text faint.
-//   * Push buttons: the lobby's raised button with a lip (chrome face,
-//     line border, 7px corners). A default button (QPushButton::isDefault,
-//     e.g. a QDialogButtonBox's Ok) takes the primary look: the accent fill
-//     with onAccent text. As in any Qt dialog, an autoDefault button becomes
-//     the default while it has focus, so the primary look follows the focus.
+//   * Push buttons: drawn by the style, not the sheet, as the lobby's raised
+//     button (LobbyTheme::paintButton, the painter the lobby's and the main
+//     window's header buttons use: secondary face, line border, 7px corners,
+//     a 3px lip, 34px tall, the icon and label centered by their ink). The
+//     default button the code chose (setDefault(true), a QDialogButtonBox's
+//     accept button such as its Ok, a message box's default) takes the
+//     primary look: the accent fill with onAccent text. It keeps that look
+//     while another button has the focus. A button Qt makes the default by
+//     itself (an autoDefault button while it has the focus, the first one in
+//     a dialog that shows without a default) stays as it is: clicking a
+//     button never turns it primary. Enter still works as in any Qt dialog.
+//     A style sheet rule that gives a push button a border or background
+//     draws it itself instead.
 //   * Inputs (QLineEdit, QComboBox, spin boxes, QKeySequenceEdit,
 //     QTextEdit/QPlainTextEdit): wells with a 1px line border, 6px corners, an
 //     accent border while focused, the lobby's chevrons. A combo box's list
@@ -33,9 +42,19 @@
 //     tree or table): 16px boxes, filled with the accent and a
 //     check (or dot) when on. An item with a check box gets a 23px row, the
 //     box 6px in from its edge and its text 8px after the box. Group boxes: a
-//     9px rounded line border with the title above it in the heading color.
-//   * Tabs: the lobby chat's tabs (selected tab joined to a panel-colored
-//     pane, accent line on top). Item views: wells with a line border;
+//     9px rounded line border with the title on its top line (centered on
+//     the line, which breaks behind it) in the heading color, the text in
+//     line with rows laid out 8px in.
+//   * Tabs: the lobby chat's tabs (7px rounded top corners, the selected tab
+//     joined to a panel-colored pane, the pane's corner under the first tab
+//     square whichever tab is current, where the row of tabs starts, accent
+//     bar on top; the app's one selection mark, which the Settings list
+//     follows too: the surface of what it shows, ink, a 2px accent bar on the
+//     outer edge, a faint tint on hover). The accent bar is painted over every
+//     tab bar with its tabs on top, clipped to the selected tab's rounded
+//     corners, not drawn by the sheet: a sheet that styles tabs of its own
+//     keeps 7px top corners and a 2px right margin, and gives the selected
+//     tab no accent border. Item views: wells with a line border;
 //     header sections in panel2 with muted text and the lobby's sort chevrons.
 //   * Menus, menu bars, tool tips, scroll bars, sliders, progress bars,
 //     splitter handles and the status bar as the lobby draws them.
@@ -51,17 +70,21 @@
 //     widget->style()->polish(widget);
 //
 //   QPushButton / QToolButton   "kind"
-//       "primary"    the main action: accent fill, onAccent text (a default
-//                    button gets this look by itself)
+//       "primary"    the main action: accent fill, onAccent text (the default
+//                    button the code chose gets this look by itself)
 //       "secondary"  the plain raised button, also on a default button
 //       "danger"     destructive: red ink, red edge, no fill
-//       "ghost"      quiet: no box until hovered (also suits icon-only
-//                    buttons and bindings in a dense grid); a QToolButton
-//                    is drawn this way without any kind
+//       "ghost"      quiet: no box until hovered, then the lobby's ghost (a
+//                    tint and a line border; also suits icon-only buttons
+//                    and bindings in a dense grid); a flat QPushButton and a
+//                    QToolButton are drawn this way without any kind
 //       "field"      (QPushButton) a value set by clicking it, such as a key
 //                    or controller binding: an input's well, as Settings
 //                    shows shortcuts. Make it autoDefault(false) as well, so
 //                    Enter doesn't press the binding that has focus
+//   QPushButton                 "dangerOnHover" = true   the plain raised button
+//                                                  whose label turns red while
+//                                                  hovered (delete beside add)
 //   QPushButton                 "chip" = true      small filter chip (checkable)
 //   QPushButton                 "seg" = true       one part of a segmented
 //                                                  control (checkable), inside
@@ -96,8 +119,9 @@
 // A widget's own setStyleSheet() (or its window's) outranks every rule here
 // for whatever it sets, so an old per-dialog sheet keeps winning until it's
 // removed; prefer the properties above to new per-widget sheets. The sheet
-// sets no fonts (but title/section) and no minimum sizes, so a dialog laid
-// out for the platform style keeps its layout; give a narrow button a minimum
+// sets no fonts (but title/section) and no minimum sizes (but a slider's 20px
+// thickness, which its handle needs), so a dialog laid out for the platform
+// style keeps its layout; give a narrow button a minimum
 // width yourself if it needs one (setMinimumWidth, not a sheet's min-width,
 // which lets a layout squeeze the button below its label).
 //
@@ -155,9 +179,9 @@ const Dialog::LobbyTheme::Tokens& tokens();
 // window, which stored it).
 void setAppearance(Appearance appearance, bool store = true);
 
-// Rebuilds the palette and style sheet from the current appearance and color
-// scheme and tells every window. LobbyTheme::setColorScheme calls it; nothing
-// else needs to.
+// Rebuilds the palette and style sheet from the current appearance and accent
+// and tells every window. LobbyTheme::setColorScheme and setCustomAccent call
+// it; nothing else needs to.
 void refresh();
 
 // What initialize() and refresh() apply, for the current tokens.

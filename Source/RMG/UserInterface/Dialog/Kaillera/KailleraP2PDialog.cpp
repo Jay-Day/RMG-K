@@ -493,9 +493,14 @@ static QString buildP2PStyleSheet()
         QLabel#KailleraP2PSectionLabel { color: @heading; padding: 2px 0px 0px 0px; font-weight: 700; }
         QTextBrowser#KailleraP2PSurface { border: none; background-color: transparent; padding: 6px; }
         QComboBox#KailleraP2PCombo { min-height: 24px; }
-        /* the groups: the application's, as cards */
-        QGroupBox#KailleraP2PGroup { background-color: @panel; border-color: @line; border-radius: 10px; }
-        QGroupBox#KailleraP2PGroup::title { color: @heading; font-weight: 600; background: transparent; }
+        /* the groups: the application's, as cards (the title above the card,
+           not on its line as the theme's group titles sit; the font is the
+           title's, the rows keep theirs, and changing it has the box measure
+           its frame again once it has its name, as the top margin needs) */
+        QGroupBox#KailleraP2PGroup {
+            background-color: @panel; border-color: @line; border-radius: 10px; margin-top: 22px; font-weight: 600;
+        }
+        QGroupBox#KailleraP2PGroup::title { color: @heading; background: transparent; left: 4px; padding: 0 2px 5px 2px; }
 
         /* the chat line: a well like the lobby's message box */
         QWidget#KailleraChatComposer { border: 1px solid @line2; border-radius: 7px; background-color: @well; }

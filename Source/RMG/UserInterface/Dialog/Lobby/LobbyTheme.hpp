@@ -35,7 +35,7 @@ struct Tokens
     QColor line, line2;
     QColor ink, ink2, muted, faint;
     QColor port1, port2, port3, port4;
-    // The color scheme's (see ColorScheme). A primary button is accentHi over
+    // The accent's (see ColorScheme). A primary button is accentHi over
     // primaryFill, bordered accentLo, on an accentLip lip, labelled onAccent.
     // accent marks focus, selection and the like; accentInk is text in it;
     // onAccent is also the text on any other accent fill.
@@ -73,16 +73,34 @@ struct Tokens
 // Text colours a widget can follow across a theme change.
 enum class Role { Ink, Ink2, Muted, Faint, Accent, Ok, Warn, Bad, Live, Watch };
 
-// The color of primary buttons, selection and focus, in every window: green,
-// or cream (cream on dark, ink on light). Read from the settings on first use;
-// setColorScheme stores it and restyles the whole application
-// (AppTheme::refresh), every window the way it does for a palette change.
-enum class ColorScheme { Green, Cream };
+// The accent: the color of primary buttons, selection and focus, in every
+// window. Green (the default) and Cream (cream on dark, ink on light) are
+// drawn by hand. The others, a custom color among them, are each derived from
+// one color, separately for light and dark: a fill that stands 3:1 off the
+// window (so focus rings, checks and selection marks show), labelled white or
+// near-black, whichever reads better, at 4.5:1 or more (the fill moves until
+// it does), text in the accent at 4.5:1 on light's darkest surface and as
+// bright as Green's on dark, and the hover, border, lip and tints around them.
+// Read from the settings on first use; setColorScheme and setCustomAccent
+// store it and restyle the whole application (AppTheme::refresh), every
+// window the way it does for a palette change.
+enum class ColorScheme { Green, Cream, Blue, Teal, Purple, Pink, Red, Orange, Gold, Custom };
 // store false: only this process restyles (a preview in Settings, or a live
 // replay viewer window told by the main window, which stored the choice).
+// Custom takes customAccent(), or is Green while no color was ever picked.
 void setColorScheme(ColorScheme scheme, bool store = true);
 ColorScheme colorScheme();
-// Changes whenever light or dark or the color scheme does: for widgets that
+// Custom, with this color (opaque).
+void setCustomAccent(const QColor& color, bool store = true);
+// The custom color last picked, kept while a preset is chosen; invalid when
+// none ever was.
+QColor customAccent();
+// The choice as one number, for the live replay viewer windows' pipe: the
+// ColorScheme, or for a custom color kCustomAccentFlag | 0xRRGGBB.
+constexpr int kCustomAccentFlag = 0x01000000;
+int accentCode();
+void setAccentCode(int code, bool store = true);
+// Changes whenever light or dark or the accent does: for widgets that
 // remember what they styled.
 int styleKey(bool dark);
 
@@ -94,6 +112,7 @@ const Tokens& tokens();
 bool appIsDark();
 const Tokens& appTokens();
 const Tokens& tokensFor(bool dark);
+// Built on first use and kept for the whole run, so a reference stays good.
 const Tokens& tokensFor(bool dark, ColorScheme scheme);
 QColor roleColor(Role role);
 QColor portColor(int slot);
@@ -135,10 +154,31 @@ QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixel
 // with a press), and sets ink to the label's color.
 // Chrome is a secondary button in the app's own windows (chromeA and chromeB).
 // Alert is a solid red button with white ink (the main window's Shutdown).
+// Every button in the application is drawn by it (the push buttons of the
+// app's own windows by AppTheme's style, the lobby's and the main window's
+// header by their own widgets), so they share one radius (kButtonRadius, or
+// less when asked), one lip (a raised kind keeps its lip when disabled, so it
+// doesn't change shape), one top highlight and one set of states. Chrome is
+// drawn as Secondary: one secondary look everywhere.
 enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome, Alert };
+constexpr qreal kButtonRadius = 7.0;
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
                    QColor* ink);
+// A button's lip for its height: 3 px, or 2 on a button under 30 px.
+int buttonLip(qreal height);
+
+// The ink of a pixmap (its pixels that aren't transparent), in its device
+// independent coordinates; an empty rect for a blank one.
+QRectF inkBounds(const QPixmap& pixmap);
+// A button's content, an icon (may be null) and a label (may be empty), as
+// one block centered on the face by what's drawn: as much room left and
+// right of the ink (not of the icon's box or the text's advance), the icon's
+// ink and the middle of the label's capitals on the face's middle line, on
+// the device's pixel grid. gap is the room between the icon's ink and the
+// label's. The label is elided to the face less minPadding a side.
+void paintButtonContent(QPainter& painter, const QRectF& face, const QPixmap& icon, const QString& text,
+                        const QFont& font, const QColor& ink, qreal gap, qreal minPadding);
 
 // The bundled country flag at 15x10, or a null pixmap when there isn't one.
 QPixmap flag(const QString& country, qreal devicePixelRatio);

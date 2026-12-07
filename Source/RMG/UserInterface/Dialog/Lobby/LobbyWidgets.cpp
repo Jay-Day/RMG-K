@@ -6,15 +6,20 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
+#include <QFocusEvent>
 #include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSignalBlocker>
 #include <QSvgRenderer>
 #include <QTextLayout>
 #include <QTimer>
+#include <QToolTip>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 
@@ -94,6 +99,73 @@ namespace
     }
 } // namespace
 
+// ── Tooltips while cut off ───────────────────────────────────────────
+
+namespace
+{
+    // Shows its widget's tooltip, or the full text, only while elided() says
+    // the text is cut off.
+    class ElidedToolTip : public QObject
+    {
+    public:
+        ElidedToolTip(QWidget* widget, std::function<bool()> elided, const QString& fullText)
+            : QObject(widget), m_widget(widget), m_elided(std::move(elided)), m_fullText(fullText)
+        {
+            setObjectName(QStringLiteral("ElidedToolTipFilter"));
+        }
+
+        void set(std::function<bool()> elided, const QString& fullText)
+        {
+            m_elided = std::move(elided);
+            m_fullText = fullText;
+        }
+
+    protected:
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (watched != m_widget || event->type() != QEvent::ToolTip)
+                return false;
+            auto* help = static_cast<QHelpEvent*>(event);
+            const QString tip = m_widget->toolTip().isEmpty() ? m_fullText : m_widget->toolTip();
+            if (!tip.isEmpty() && m_elided && m_elided())
+                QToolTip::showText(help->globalPos(), tip, m_widget);
+            else
+                QToolTip::hideText();
+            return true;
+        }
+
+    private:
+        QWidget* m_widget;
+        std::function<bool()> m_elided;
+        QString m_fullText;
+    };
+} // namespace
+
+bool UserInterface::Dialog::textElided(const QFont& font, const QString& text, int width)
+{
+    return QFontMetrics(font).horizontalAdvance(text) > width;
+}
+
+void UserInterface::Dialog::setToolTipWhenElided(QWidget* widget, std::function<bool()> elided, const QString& fullText)
+{
+    if (auto* existing = widget->findChild<QObject*>(QStringLiteral("ElidedToolTipFilter"), Qt::FindDirectChildrenOnly))
+    {
+        static_cast<ElidedToolTip*>(existing)->set(std::move(elided), fullText);
+        return;
+    }
+    widget->installEventFilter(new ElidedToolTip(widget, std::move(elided), fullText));
+}
+
+bool UserInterface::Dialog::showToolTipWhenElided(QHelpEvent* event, QWidget* widget, const QString& text,
+                                                  const QFont& font, int width)
+{
+    if (!text.isEmpty() && textElided(font, text, width))
+        QToolTip::showText(event->globalPos(), text, widget);
+    else
+        QToolTip::hideText();
+    return true;
+}
+
 // ── ElidedLabel ──────────────────────────────────────────────────────
 
 ElidedLabel::ElidedLabel(Role role, QWidget* parent)
@@ -144,6 +216,28 @@ QSize ElidedLabel::sizeHint() const
 QSize ElidedLabel::minimumSizeHint() const
 {
     return QSize(std::min(sizeHint().width(), 24), QFontMetrics(font()).height());
+}
+
+bool ElidedLabel::isElided() const
+{
+    return sizeHint().width() - 1 > width();
+}
+
+bool ElidedLabel::event(QEvent* event)
+{
+    // No tooltip of its own: the whole text, while it's cut off. Otherwise a
+    // tooltip on something under it (the row) still shows.
+    if (event->type() == QEvent::ToolTip && toolTip().isEmpty())
+    {
+        if (isVisible() && isElided())
+        {
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), m_lead + m_text, this);
+            return true;
+        }
+        event->ignore();
+        return false;
+    }
+    return QWidget::event(event);
 }
 
 void ElidedLabel::paintEvent(QPaintEvent*)
@@ -293,8 +387,9 @@ void LobbyButton::paintEvent(QPaintEvent*)
 
     if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
     {
+        // dotted in the label's color, as every push button's (AppTheme)
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(t.ink2, 1.0, Qt::DotLine));
+        painter.setPen(QPen(ink, 1.0, Qt::DotLine));
         painter.drawRoundedRect(face.adjusted(2, 2, -2, -2), radius - 2, radius - 2);
     }
 
@@ -305,30 +400,20 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const QFont font = labelFont();
     const QFont subFont = LobbyTheme::uiFont(10, QFont::DemiBold);
     const int padding = small ? 6 : 10;
+    if (m_subText.isEmpty())
+    {
+        // The icon and the label as one block centered on the face by their
+        // ink, the capitals' middle on the face's middle line (the rule every
+        // button follows: LobbyTheme::paintButtonContent).
+        const QPixmap pixmap = m_iconName.isEmpty() ? QPixmap() : LobbyTheme::icon(m_iconName, ink, iconSide, devicePixelRatioF());
+        LobbyTheme::paintButtonContent(painter, face, pixmap, labelText(), font, ink, small ? 5 : 7, padding);
+        return;
+    }
     const int iconWidth = m_iconName.isEmpty() ? 0 : iconSide + gap;
-    int textWidth = QFontMetrics(font).horizontalAdvance(labelText());
-    if (!m_subText.isEmpty())
-        textWidth = std::max(textWidth, QFontMetrics(subFont).horizontalAdvance(m_subText));
+    int textWidth = std::max(QFontMetrics(font).horizontalAdvance(labelText()), QFontMetrics(subFont).horizontalAdvance(m_subText));
     textWidth = std::min(textWidth, std::max(0, static_cast<int>(face.width()) - padding * 2 - iconWidth));
 
     const qreal x = face.left() + (face.width() - iconWidth - textWidth) / 2.0;
-    if (m_appChrome && m_subText.isEmpty())
-    {
-        // the middle line on the pixel grid first, then the icon and the
-        // capitals from it, so they can't round a pixel apart
-        const qreal center = LobbyTheme::snapToDevice(painter, QPointF(0, face.center().y())).y();
-        if (!m_iconName.isEmpty())
-        {
-            const QPixmap pixmap = LobbyTheme::icon(m_iconName, ink, iconSide, devicePixelRatioF());
-            painter.drawPixmap(LobbyTheme::snapToDevice(painter,
-                QPointF(x, center - pixmap.deviceIndependentSize().height() / 2.0)), pixmap);
-        }
-        painter.setPen(ink);
-        painter.setFont(font);
-        const QString label = QFontMetrics(font).elidedText(labelText(), Qt::ElideRight, textWidth + 1);
-        painter.drawText(LobbyTheme::snapToDevice(painter, QPointF(x + iconWidth, LobbyTheme::capBaseline(font, center))), label);
-        return;
-    }
     if (!m_iconName.isEmpty())
     {
         const QPixmap pixmap = LobbyTheme::icon(m_iconName, ink, iconSide, devicePixelRatioF());
@@ -340,25 +425,17 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const QRectF textArea(x + iconWidth, face.top(), textWidth + 1, face.height());
     painter.setPen(ink);
     painter.setFont(font);
-    if (m_subText.isEmpty())
-    {
-        const QString label = QFontMetrics(font).elidedText(labelText(), Qt::ElideRight, textWidth + 1);
-        painter.drawText(textArea.translated(0, drop), Qt::AlignLeft | Qt::AlignVCenter, label);
-    }
-    else
-    {
-        const int labelHeight = QFontMetrics(font).height();
-        const int subHeight = QFontMetrics(subFont).height();
-        const qreal y = face.top() + (face.height() - labelHeight - subHeight) / 2.0;
-        painter.drawText(QRectF(textArea.left(), y + drop, textArea.width(), labelHeight),
-                         Qt::AlignLeft | Qt::AlignVCenter, labelText());
-        painter.setFont(subFont);
-        QColor subInk = ink;
-        subInk.setAlphaF(0.85);
-        painter.setPen(subInk);
-        painter.drawText(QRectF(textArea.left(), y + labelHeight, textArea.width(), subHeight),
-                         Qt::AlignLeft | Qt::AlignVCenter, m_subText);
-    }
+    const int labelHeight = QFontMetrics(font).height();
+    const int subHeight = QFontMetrics(subFont).height();
+    const qreal y = face.top() + (face.height() - labelHeight - subHeight) / 2.0;
+    painter.drawText(QRectF(textArea.left(), y + drop, textArea.width(), labelHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, labelText());
+    painter.setFont(subFont);
+    QColor subInk = ink;
+    subInk.setAlphaF(0.85);
+    painter.setPen(subInk);
+    painter.drawText(QRectF(textArea.left(), y + labelHeight, textArea.width(), subHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, m_subText);
 }
 
 QSize LayoutButton::sizeHint() const
@@ -490,11 +567,41 @@ void LobbyCard::setFillTint(const QColor& color)
     update();
 }
 
+void LobbyCard::setDocked(bool docked, Qt::Edges rules)
+{
+    if (docked == m_docked && rules == m_rules)
+        return;
+    m_docked = docked;
+    m_rules = rules;
+    update();
+}
+
 void LobbyCard::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
+    if (m_docked)
+    {
+        // Square and flat: the same fill, edge to edge.
+        const QRectF all(rect());
+        painter.fillRect(all, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
+        if (m_fillTint.isValid())
+            painter.fillRect(all, m_fillTint);
+        if (m_scanlines)
+            LobbyTheme::paintScanlines(painter, all, t.scan);
+        const QColor rule = m_borderColor.isValid() ? m_borderColor : t.line;
+        if (m_rules & Qt::TopEdge)
+            painter.fillRect(QRect(0, 0, width(), 1), rule);
+        if (m_rules & Qt::BottomEdge)
+            painter.fillRect(QRect(0, height() - 1, width(), 1), rule);
+        if (m_rules & Qt::LeftEdge)
+            painter.fillRect(QRect(0, 0, 1, height()), rule);
+        if (m_rules & Qt::RightEdge)
+            painter.fillRect(QRect(width() - 1, 0, 1, height()), rule);
+        return;
+    }
+
+    painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     const QPainterPath path = roundedPath(box, 12);
 
@@ -927,7 +1034,8 @@ void SeatPips::setSeats(int filled, int total)
 {
     m_filled = filled;
     m_total = total;
-    setFixedSize(std::max(0, total * 12 - 3), 10);
+    // The last pip's outline reaches 10 px past its left: 12 a pip, less 2.
+    setFixedSize(std::max(0, total * 12 - 2), 10);
     update();
 }
 
@@ -993,6 +1101,15 @@ QString ConnectionGlyph::displayName(const QString& connection)
     return QString();
 }
 
+QString ConnectionGlyph::iconName(const QString& connection)
+{
+    if (connection == QLatin1String("wifi"))
+        return QStringLiteral("wifi-line");
+    if (connection == QLatin1String("lan"))
+        return QStringLiteral("ethernet-line");
+    return QString();
+}
+
 void ConnectionGlyph::paintSymbol(QPainter& painter, const QRectF& rect, const QString& connection, const QColor& color)
 {
     const QPointF center = rect.center();
@@ -1001,33 +1118,14 @@ void ConnectionGlyph::paintSymbol(QPainter& painter, const QRectF& rect, const Q
     painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
 
-    if (connection == QLatin1String("wifi"))
+    // Wired: an Ethernet port. Wi-Fi: the usual arcs. Unknown: nothing.
+    const QString icon = iconName(connection);
+    if (!icon.isEmpty())
     {
-        // Two arcs and a dot.
-        const qreal baseY = center.y() + 4.0;
-        painter.drawArc(QRectF(center.x() - 7.5, baseY - 7.5, 15.0, 15.0), 45 * 16, 90 * 16);
-        painter.drawArc(QRectF(center.x() - 4.5, baseY - 4.5, 9.0, 9.0), 45 * 16, 90 * 16);
-        painter.setBrush(color);
-        painter.setPen(Qt::NoPen);
-        painter.drawEllipse(QPointF(center.x(), baseY), 1.4, 1.4);
-    }
-    else if (connection == QLatin1String("lan"))
-    {
-        // An RJ45 plug: connector body, tab, and four pins.
-        QPainterPath plug;
-        plug.moveTo(center.x() - 5.5, center.y() - 5.0);
-        plug.lineTo(center.x() + 5.5, center.y() - 5.0);
-        plug.lineTo(center.x() + 5.5, center.y() + 2.0);
-        plug.lineTo(center.x() + 2.5, center.y() + 2.0);
-        plug.lineTo(center.x() + 2.5, center.y() + 5.5);
-        plug.lineTo(center.x() - 2.5, center.y() + 5.5);
-        plug.lineTo(center.x() - 2.5, center.y() + 2.0);
-        plug.lineTo(center.x() - 5.5, center.y() + 2.0);
-        plug.closeSubpath();
-        painter.drawPath(plug);
-        painter.setPen(QPen(color, 1.0));
-        for (int i = -3; i <= 3; i += 2)
-            painter.drawLine(QPointF(center.x() + i, center.y() - 3.5), QPointF(center.x() + i, center.y() - 1.0));
+        const int side = std::clamp(int(std::min(rect.width(), rect.height())), 10, 14);
+        const qreal ratio = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+        painter.drawPixmap(QPointF(std::round(center.x() - side / 2.0), std::round(center.y() - side / 2.0)),
+                           LobbyTheme::icon(icon, color, side, ratio));
     }
     else if (!connection.isEmpty())
     {
@@ -1309,6 +1407,12 @@ void FrameStepper::refresh()
 // ── ToggleSwitch ─────────────────────────────────────────────────────
 
 static constexpr int kToggleTrackHeight = 18;
+// A lobby menu's columns (LobbyMenu): the icon's left and size, the words' left,
+// and an item's height.
+static constexpr int kMenuRowIconLeft = 11;
+static constexpr int kMenuRowIconSize = 15;
+static constexpr int kMenuRowTextLeft = 36;
+static constexpr int kMenuRowHeight = 28;
 
 namespace
 {
@@ -1385,11 +1489,20 @@ void ToggleSwitch::setSubText(const QString& text)
     update();
 }
 
+void ToggleSwitch::setMenuRow(const QString& iconName)
+{
+    m_menuIcon = iconName;
+    updateGeometry();
+    update();
+}
+
 QSize ToggleSwitch::sizeHint() const
 {
     const QFontMetrics title(LobbyTheme::uiFont(12));
     const QFontMetrics sub(LobbyTheme::uiFont(11));
     const int width = std::max(title.horizontalAdvance(text()), sub.horizontalAdvance(m_subText));
+    if (!m_menuIcon.isEmpty())
+        return QSize(kMenuRowTextLeft + width + 18 + 32 + kMenuRowIconLeft, kMenuRowHeight);
     const int textHeight = title.height() + (m_subText.isEmpty() ? 0 : sub.height());
     return QSize(32 + 9 + width + 1, std::max(kToggleTrackHeight, textHeight));
 }
@@ -1397,6 +1510,74 @@ QSize ToggleSwitch::sizeHint() const
 QSize ToggleSwitch::minimumSizeHint() const
 {
     return QSize(100, sizeHint().height());
+}
+
+void ToggleSwitch::focusInEvent(QFocusEvent* event)
+{
+    QCheckBox::focusInEvent(event);
+    // A menu hands its rows focus as the arrow keys reach them.
+    m_keyFocus = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason;
+    update();
+}
+
+void ToggleSwitch::focusOutEvent(QFocusEvent* event)
+{
+    QCheckBox::focusOutEvent(event);
+    m_keyFocus = false;
+    update();
+}
+
+void ToggleSwitch::keyPressEvent(QKeyEvent* event)
+{
+    if (!m_menuIcon.isEmpty() && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter))
+    {
+        if (isEnabled())
+            click();
+        event->accept();
+        return;
+    }
+    QCheckBox::keyPressEvent(event);
+}
+
+// The lobby menu's columns: the icon at 11, the words at 36; the switch at the right.
+void ToggleSwitch::paintMenuRow(QPainter& painter)
+{
+    const Tokens& t = LobbyTheme::tokens();
+    const bool enabled = isEnabled();
+    const bool lit = enabled && (underMouse() || (hasFocus() && m_keyFocus));
+    if (lit)
+        painter.fillRect(rect().adjusted(1, 0, -1, 0), t.raise);
+
+    const QColor iconColor = !enabled ? t.faint : lit ? t.ink2 : t.muted;
+    painter.drawPixmap(kMenuRowIconLeft, (height() - kMenuRowIconSize) / 2,
+                       LobbyTheme::icon(m_menuIcon, iconColor, kMenuRowIconSize, devicePixelRatioF()));
+
+    const QRectF track(width() - kMenuRowIconLeft - 32, (height() - kToggleTrackHeight) / 2.0, 32, kToggleTrackHeight);
+    const QFont font = LobbyTheme::uiFont(12);
+    painter.setFont(font);
+    painter.setPen(!enabled ? t.faint : lit ? t.ink : t.ink2);
+    const QRect textArea(kMenuRowTextLeft, 0, int(track.left()) - 12 - kMenuRowTextLeft, height());
+    painter.drawText(textArea, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextHideMnemonic,
+                     QFontMetrics(font).elidedText(text(), Qt::ElideRight, textArea.width()));
+
+    const qreal on = m_knob;
+    painter.save();
+    painter.setOpacity(enabled ? 1.0 : 0.45);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(LobbyTheme::mix(t.switchOn, t.switchOff, on));
+    painter.drawRoundedRect(track, kToggleTrackHeight / 2.0, kToggleTrackHeight / 2.0);
+    painter.setBrush(LobbyTheme::mix(t.switchKnob, t.panel, on));
+    const QPointF knob(track.left() + 9 + 14 * on, track.center().y());
+    if (t.switchKnobEdge.alpha() > 0)
+    {
+        painter.setPen(QPen(t.switchKnobEdge, 1.0));
+        painter.drawEllipse(knob, 5.5, 5.5);
+    }
+    else
+    {
+        painter.drawEllipse(knob, 6, 6);
+    }
+    painter.restore();
 }
 
 bool ToggleSwitch::hitButton(const QPoint& pos) const
@@ -1413,6 +1594,11 @@ void ToggleSwitch::paintEvent(QPaintEvent*)
     // A state change that skipped checkStateSet (setCheckState) shows at once.
     if (m_slide->state() != QAbstractAnimation::Running)
         m_knob = isChecked() ? 1.0 : 0.0;
+    if (!m_menuIcon.isEmpty())
+    {
+        paintMenuRow(painter);
+        return;
+    }
     const qreal on = m_knob;
     const qreal opacity = isEnabled() ? 1.0 : 0.45;
     const QRectF track(0, (height() - kToggleTrackHeight) / 2.0, 32, kToggleTrackHeight);
@@ -1454,6 +1640,207 @@ void ToggleSwitch::paintEvent(QPaintEvent*)
         painter.drawText(QRect(x, y, width() - x, sub.height()), Qt::AlignLeft | Qt::AlignVCenter,
                          sub.elidedText(m_subText, Qt::ElideRight, width() - x));
     }
+}
+
+// ── SegmentedChoice ──────────────────────────────────────────────────
+
+namespace
+{
+    constexpr int kSegmentFrameHeight = 30;
+    constexpr int kSegmentInset = 3;
+    constexpr int kSegmentIconSize = 14;
+    constexpr int kSegmentRowMargin = 3; // above and below, in the menu
+} // namespace
+
+SegmentedChoice::SegmentedChoice(QWidget* parent)
+    : QWidget(parent)
+{
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setAttribute(Qt::WA_Hover);
+    setCursor(Qt::PointingHandCursor);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void SegmentedChoice::addChoice(const QString& key, const QString& iconName, const QString& text)
+{
+    m_choices.append({ key, iconName, text });
+    if (m_current < 0)
+        m_current = 0;
+    setAccessibleName(text);
+    updateGeometry();
+    update();
+}
+
+void SegmentedChoice::setCurrent(const QString& key)
+{
+    for (int i = 0; i < m_choices.size(); ++i)
+    {
+        if (m_choices.at(i).key == key)
+        {
+            m_current = i;
+            setAccessibleName(m_choices.at(i).text);
+            update();
+            return;
+        }
+    }
+}
+
+QString SegmentedChoice::current() const
+{
+    return m_current >= 0 && m_current < m_choices.size() ? m_choices.at(m_current).key : QString();
+}
+
+QSize SegmentedChoice::sizeHint() const
+{
+    const QFontMetrics fm(LobbyTheme::uiFont(12));
+    int widest = 0;
+    for (const Choice& choice : m_choices)
+        widest = std::max(widest, kSegmentIconSize + 6 + fm.horizontalAdvance(choice.text));
+    const int segments = int(m_choices.size());
+    return QSize(kMenuRowIconLeft * 2 + 2 * kSegmentInset + segments * (widest + 20), kSegmentFrameHeight + 2 * kSegmentRowMargin);
+}
+
+QSize SegmentedChoice::minimumSizeHint() const
+{
+    return QSize(int(m_choices.size()) * 40 + 2 * kMenuRowIconLeft, sizeHint().height());
+}
+
+QRect SegmentedChoice::segmentRect(int index) const
+{
+    const QRect frame(kMenuRowIconLeft, kSegmentRowMargin, width() - 2 * kMenuRowIconLeft, kSegmentFrameHeight);
+    const QRect inner = frame.adjusted(kSegmentInset, kSegmentInset, -kSegmentInset, -kSegmentInset);
+    const int count = std::max(1, int(m_choices.size()));
+    const int left = inner.left() + inner.width() * index / count;
+    const int right = inner.left() + inner.width() * (index + 1) / count;
+    return QRect(left, inner.top(), right - left, inner.height());
+}
+
+int SegmentedChoice::segmentAt(const QPoint& pos) const
+{
+    for (int i = 0; i < m_choices.size(); ++i)
+    {
+        if (segmentRect(i).adjusted(0, -kSegmentInset, 0, kSegmentInset).contains(pos))
+            return i;
+    }
+    return -1;
+}
+
+void SegmentedChoice::pick(int index)
+{
+    if (index < 0 || index >= m_choices.size() || index == m_current)
+        return;
+    m_current = index;
+    setAccessibleName(m_choices.at(index).text);
+    update();
+    emit picked(m_choices.at(index).key);
+}
+
+void SegmentedChoice::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const Tokens& t = LobbyTheme::tokens();
+    const QRectF frame = QRectF(kMenuRowIconLeft, kSegmentRowMargin, width() - 2 * kMenuRowIconLeft, kSegmentFrameHeight)
+                             .adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(QPen(t.line2, 1.0));
+    painter.setBrush(t.well);
+    painter.drawRoundedRect(frame, 8, 8);
+
+    const QFont font = LobbyTheme::uiFont(12);
+    const QFontMetrics fm(font);
+    painter.setFont(font);
+    for (int i = 0; i < m_choices.size(); ++i)
+    {
+        const Choice& choice = m_choices.at(i);
+        const QRect segment = segmentRect(i);
+        const bool current = i == m_current;
+        const bool hot = isEnabled() && (current || i == m_hover);
+        if (current)
+        {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(t.raise);
+            painter.drawRoundedRect(QRectF(segment), 6, 6);
+            if (hasFocus() && m_keyFocus)
+            {
+                painter.setPen(QPen(t.accent, 1.5));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRoundedRect(QRectF(segment).adjusted(0.75, 0.75, -0.75, -0.75), 6, 6);
+            }
+        }
+        const QColor ink = !isEnabled() ? t.faint : hot ? t.ink : t.muted;
+        const QString text = fm.elidedText(choice.text, Qt::ElideRight, segment.width() - kSegmentIconSize - 14);
+        const int contentWidth = kSegmentIconSize + 5 + fm.horizontalAdvance(text);
+        const int x = segment.left() + std::max(4, (segment.width() - contentWidth) / 2);
+        painter.drawPixmap(x, segment.center().y() - kSegmentIconSize / 2 + 1,
+                           LobbyTheme::icon(choice.icon, ink, kSegmentIconSize, devicePixelRatioF()));
+        painter.setPen(ink);
+        painter.drawText(QRect(x + kSegmentIconSize + 5, segment.top(), segment.right() - x - kSegmentIconSize - 4, segment.height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, text);
+    }
+}
+
+void SegmentedChoice::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton)
+        pick(segmentAt(event->position().toPoint()));
+    event->accept();
+}
+
+void SegmentedChoice::mouseMoveEvent(QMouseEvent* event)
+{
+    const int hover = segmentAt(event->position().toPoint());
+    if (hover != m_hover)
+    {
+        m_hover = hover;
+        update();
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void SegmentedChoice::leaveEvent(QEvent* event)
+{
+    m_hover = -1;
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void SegmentedChoice::keyPressEvent(QKeyEvent* event)
+{
+    const bool rtl = layoutDirection() == Qt::RightToLeft;
+    switch (event->key())
+    {
+    case Qt::Key_Left:
+        pick(m_current + (rtl ? 1 : -1));
+        return;
+    case Qt::Key_Right:
+        pick(m_current + (rtl ? -1 : 1));
+        return;
+    case Qt::Key_Home:
+        pick(0);
+        return;
+    case Qt::Key_End:
+        pick(int(m_choices.size()) - 1);
+        return;
+    default:
+        // Up, Down, Escape and the rest are the menu's.
+        event->ignore();
+        return;
+    }
+}
+
+void SegmentedChoice::focusInEvent(QFocusEvent* event)
+{
+    QWidget::focusInEvent(event);
+    m_keyFocus = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason;
+    update();
+}
+
+void SegmentedChoice::focusOutEvent(QFocusEvent* event)
+{
+    QWidget::focusOutEvent(event);
+    m_keyFocus = false;
+    update();
 }
 
 // ── StatePill ────────────────────────────────────────────────────────
@@ -1604,6 +1991,15 @@ public:
     void setCentered(bool centered)
     {
         m_centered = centered;
+    }
+
+    // A value with no unit that's wider than the box: drawn elided.
+    bool valueElided() const
+    {
+        if (!m_centered && !m_unit.isEmpty())
+            return false;
+        const QFont valueFont = m_pixel ? LobbyTheme::pixelFont(16) : LobbyTheme::uiFont(11, QFont::Bold);
+        return textElided(valueFont, m_value, width() - 14);
     }
 
 protected:
@@ -1879,6 +2275,8 @@ PortCard::PortCard(int slot, QWidget* parent)
     statsLay->setContentsMargins(0, 0, 0, 0);
     statsLay->setSpacing(6);
     m_linkStat = new StatBox(tr("Link"), m_stats);
+    // A status word (setLinkStatus) as its tooltip, while the box cuts it off.
+    setToolTipWhenElided(m_linkStat, [box = m_linkStat]() { return box->valueElided(); });
     m_delayStat = new StatBox(tr("Delay"), m_stats);
     m_waitingStat = new StatBox(tr("Status"), m_stats);
     m_waitingStat->setCentered(true);

@@ -119,6 +119,9 @@ class SaveNetplaySaveDialog : public QDialog
                           QWidget* parent = nullptr);
 
     void setCoverPath(const QString& coverPath);
+    // Before the first match: the file is only picked now, to be kept
+    // updated from the match's start.
+    void setBeforeMatch(void);
     QString filePath(void) const;
     bool keepUpdated(void) const;
 
@@ -128,9 +131,11 @@ class SaveNetplaySaveDialog : public QDialog
   private:
     QString m_gameName;
     CartridgeTile* m_tile = nullptr;
+    QLabel* m_intro = nullptr;
     QLineEdit* m_name = nullptr;
     QLineEdit* m_folder = nullptr;
     ToggleSwitch* m_keepCheck = nullptr;
+    LobbyButton* m_saveButton = nullptr;
 };
 
 } // namespace Dialog

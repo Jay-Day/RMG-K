@@ -1135,8 +1135,14 @@ static QString buildLauncherStyleSheet()
 {
     return kailleraThemedSheet(QStringLiteral(R"(
         QDialog#KailleraLauncherDialog { background-color: @bg; }
-        QGroupBox#KailleraPane { background-color: @panel; border-color: @line; border-radius: 10px; }
-        QGroupBox#KailleraPane::title { color: @heading; font-weight: 600; background: transparent; }
+        /* a card's title above it, not on its line as the theme's group titles
+           sit; its font is the title's (the rows keep theirs), and changing it
+           has the box measure its frame again once it has its name, as the
+           top margin here needs */
+        QGroupBox#KailleraPane {
+            background-color: @panel; border-color: @line; border-radius: 10px; margin-top: 22px; font-weight: 600;
+        }
+        QGroupBox#KailleraPane::title { color: @heading; background: transparent; left: 4px; padding: 0 2px 5px 2px; }
         QWidget#KailleraPaneGameList {
             border: 1px solid @line; border-radius: 10px; background-color: @panel;
         }

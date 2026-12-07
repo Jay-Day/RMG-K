@@ -186,11 +186,8 @@ void MainWindow::connectStreamViewer(void)
     connect(client, &StreamViewerClient::closeRequested, this, [this]() { this->closeStreamViewer(); });
     // The color scheme or the appearance changed: restyle as the main window
     // does. The main window stored the choice; this window keeps writing nothing.
-    connect(client, &StreamViewerClient::colorSchemeRequested, this, [](int scheme) {
-        Dialog::LobbyTheme::setColorScheme(scheme == int(Dialog::LobbyTheme::ColorScheme::Cream)
-                                               ? Dialog::LobbyTheme::ColorScheme::Cream
-                                               : Dialog::LobbyTheme::ColorScheme::Green,
-                                           false);
+    connect(client, &StreamViewerClient::colorSchemeRequested, this, [](int accent) {
+        Dialog::LobbyTheme::setAccentCode(accent, false);
     });
     connect(client, &StreamViewerClient::appearanceRequested, this, [](int appearance) {
         AppTheme::setAppearance(appearance == int(AppTheme::Appearance::Dark)    ? AppTheme::Appearance::Dark

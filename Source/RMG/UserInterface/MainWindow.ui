@@ -38,7 +38,7 @@
       <string>&amp;Reset</string>
      </property>
      <property name="icon">
-      <iconset theme="restart-line"/>
+      <iconset theme="header-reset"/>
      </property>
      <addaction name="action_System_SoftReset"/>
      <addaction name="action_System_HardReset"/>
@@ -116,6 +116,7 @@
     <addaction name="action_Settings_Rsp"/>
     <addaction name="action_Settings_Input"/>
     <addaction name="separator"/>
+    <addaction name="action_Settings_Plugins"/>
     <addaction name="action_Settings_Settings"/>
    </widget>
    <widget class="QMenu" name="menuView">
@@ -220,7 +221,7 @@
     <iconset theme="file-line"/>
    </property>
    <property name="text">
-    <string>&amp;Start ROM</string>
+    <string>&amp;Open ROM...</string>
    </property>
   </action>
   <action name="action_System_OpenCombo">
@@ -233,7 +234,7 @@
   </action>
   <action name="action_System_Shutdown">
    <property name="icon">
-    <iconset theme="shut-down-line"/>
+    <iconset theme="header-power"/>
    </property>
    <property name="text">
     <string>S&amp;hutdown</string>
@@ -249,7 +250,7 @@
   </action>
   <action name="action_System_SoftReset">
    <property name="icon">
-    <iconset theme="restart-line"/>
+    <iconset theme="header-reset"/>
    </property>
    <property name="text">
     <string>&amp;Soft Reset</string>
@@ -257,7 +258,7 @@
   </action>
   <action name="action_System_HardReset">
    <property name="icon">
-    <iconset theme="restart-line"/>
+    <iconset theme="header-reset"/>
    </property>
    <property name="text">
     <string>&amp;Hard Reset</string>
@@ -276,7 +277,7 @@
   </action>
   <action name="action_System_Screenshot">
    <property name="icon">
-    <iconset theme="screenshot-2-line"/>
+    <iconset theme="header-camera"/>
    </property>
    <property name="text">
     <string>Scree&amp;nshot</string>
@@ -503,7 +504,7 @@
   </action>
   <action name="action_View_Fullscreen">
    <property name="icon">
-    <iconset theme="fullscreen-line"/>
+    <iconset theme="header-fullscreen"/>
    </property>
    <property name="text">
     <string>&amp;Fullscreen</string>
@@ -603,7 +604,7 @@
     <iconset theme="function-line"/>
    </property>
    <property name="text">
-    <string>&amp;Uniform Size (Grid View)</string>
+    <string>&amp;Same-Size Tiles</string>
    </property>
   </action>
   <action name="actionSpeed25">
@@ -678,13 +679,16 @@
    </property>
   </action>
   <action name="action_Netplay_BrowseSessions">
+   <property name="icon">
+    <iconset theme="netplay-server"/>
+   </property>
    <property name="text">
     <string>Legacy Server</string>
    </property>
   </action>
   <action name="action_Netplay_P2P">
    <property name="icon">
-    <iconset theme="links-line"/>
+    <iconset theme="netplay-p2p"/>
    </property>
    <property name="text">
     <string>Peer to Peer</string>

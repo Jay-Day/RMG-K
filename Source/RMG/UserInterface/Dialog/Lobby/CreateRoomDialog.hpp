@@ -100,6 +100,10 @@ public:
     // remembered then, not when the room couldn't be made.
     void accept() override;
 
+protected:
+    // A field left empty says so under it from then on.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 signals:
     // Emitted when user clicks Create with valid input. The dialog stays
     // open in a "Creating..." state until either showCreateFailure() is
@@ -116,6 +120,9 @@ private:
     void loadDefaults();
     void saveDefaults();
     void setFormEnabled(bool enabled);
+    // The line by the Create button: what's in the way of creating, or how
+    // it's going. bad is for what went wrong.
+    void setStatus(const QString& text, bool bad);
     // Game settings: the list's entries around the choice made, the choice,
     // and the Custom view that Customize... opens on it.
     void fillGameSettings(const GameSettingsChoice& current);
@@ -150,7 +157,13 @@ private:
     std::function<bool(const QStringList&, const QMap<QString, QString>&, QString&)> m_gameOptionsCheck;
     LobbyButton* m_createButton   = nullptr;
     LobbyButton* m_cancelButton   = nullptr;
-    QLabel*      m_statusLabel    = nullptr;
+    QLabel*      m_statusLabel    = nullptr;   // beside Create
+    // What's wrong with a field, under it: shown once the field was left
+    // empty or Create was pressed.
+    QLabel*      m_nameError      = nullptr;
+    QLabel*      m_passwordError  = nullptr;
+    bool         m_nameChecked    = false;
+    bool         m_passwordChecked = false;
 
     // Accessor backing
     QString m_name;

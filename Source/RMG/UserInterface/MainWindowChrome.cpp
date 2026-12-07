@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLinearGradient>
@@ -18,6 +19,7 @@
 #include <QStyle>
 #include <QStyleOptionFrame>
 #include <QTimer>
+#include <QToolTip>
 #include <QtMath>
 
 #include <algorithm>
@@ -32,8 +34,9 @@ namespace
 // The band is no taller than the old toolbar was (see BandHeight).
 constexpr int kBandHeight = 42;
 constexpr int kButtonHeight = 34;
-constexpr int kLip = 2;
-constexpr qreal kRadius = 7.0;
+// the lip and radius every button has (LobbyTheme::paintButton)
+constexpr int kLip = 3;
+constexpr qreal kRadius = LobbyTheme::kButtonRadius;
 constexpr int kPadX = 12;
 constexpr int kGap = 6;
 // A divider: a 1px rule with this much room either side of it.
@@ -41,8 +44,11 @@ constexpr int kDividerMargin = 6;
 // Room between the left group and the right one.
 constexpr int kMinSpacer = 12;
 constexpr int kIconSide = 16;
-// A labeled button is spaced as the lobby's small button is.
+// A labeled button is spaced as the lobby's small button is: its width has
+// this between the icon's box and the label; drawn, the icon's ink and the
+// label's are kContentGap apart, as on every push button.
 constexpr int kLabelGap = 6;
+constexpr int kContentGap = 7;
 constexpr int kRaisedPadding = 11;
 // The buttons at the right. Without room for its label one is a box a little
 // wider than tall, with an icon larger than a labeled button's, as it has no
@@ -66,9 +72,11 @@ QFont labelFont(void)
     return LobbyTheme::pixelFont(12, 0.8);
 }
 
+// The slot picker's "Slot 6": semibold in the ink, so it reads as part of the
+// group beside Save and Load rather than as a disabled label.
 QFont pickerFont(void)
 {
-    return LobbyTheme::uiFont(12);
+    return LobbyTheme::uiFont(12, QFont::DemiBold);
 }
 
 // Every control in the band is a box this tall at the same y, enabled or not:
@@ -235,6 +243,11 @@ void HeaderButton::SetLabel(const QString& label)
     this->update();
 }
 
+void HeaderButton::SetHint(const QString& hint)
+{
+    this->hint = hint;
+}
+
 void HeaderButton::SetIconName(const QString& iconName)
 {
     if (this->iconName == iconName)
@@ -304,11 +317,12 @@ QString HeaderButton::Label(void) const
         return QString();
     }
 
-    // the menu text without its mnemonic: "&Start ROM", or the Japanese
-    // style "ROM(&S)", where QAction::iconText() would leave "(S)"
+    // the menu text without its mnemonic: "&Open ROM...", or the Japanese
+    // style "ROM(&O)", where QAction::iconText() would leave "(O)"; an
+    // ellipsis stays, as one character (OPEN ROM…: it opens a file dialog)
     QString text = action->text();
     text.remove(QRegularExpression(QStringLiteral("\\(&[^)]\\)")));
-    text.remove(QStringLiteral("..."));
+    text.replace(QStringLiteral("..."), QString(QChar(0x2026)));
     text.replace(QStringLiteral("&&"), QStringLiteral("\x01"));
     text.remove(QLatin1Char('&'));
     text.replace(QStringLiteral("\x01"), QStringLiteral("&"));
@@ -404,6 +418,48 @@ void HeaderButton::leaveEvent(QEvent* event)
     this->update();
 }
 
+QString HeaderButton::toolTipText(void) const
+{
+    // Nothing that only repeats the label: what the button does when its
+    // label doesn't say it all, its name when it shows only its icon, and
+    // its shortcut as it's set now (Settings > Shortcuts can change it).
+    QString text = this->hint;
+    if (text.isEmpty() && !this->labelShown)
+    {
+        text = this->Label();
+    }
+
+    QAction* action = this->defaultAction();
+    const QKeySequence shortcut = action != nullptr ? action->shortcut() : QKeySequence();
+    if (!shortcut.isEmpty())
+    {
+        if (text.isEmpty())
+        {
+            text = this->Label();
+        }
+        text = tr("%1 (%2)").arg(text, shortcut.toString(QKeySequence::NativeText));
+    }
+    return text;
+}
+
+bool HeaderButton::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip)
+    {
+        const QString text = this->toolTipText();
+        if (text.isEmpty())
+        {
+            QToolTip::hideText();
+        }
+        else
+        {
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text, this);
+        }
+        return true;
+    }
+    return QToolButton::event(event);
+}
+
 void HeaderButton::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
@@ -453,7 +509,7 @@ void HeaderButton::paintEvent(QPaintEvent*)
             {
                 painter.fillRect(this->rect(), t.tint);
             }
-            ink = !enabled ? t.faint : picker ? t.ink2 : t.ink;
+            ink = !enabled ? t.faint : t.ink;
             break;
     }
     // The face's middle line, put on the device's pixel grid first. The icon
@@ -465,8 +521,9 @@ void HeaderButton::paintEvent(QPaintEvent*)
 
     if (this->hasFocus() && this->window()->testAttribute(Qt::WA_KeyboardFocusChange))
     {
+        // dotted in the label's color, as every push button's (AppTheme)
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(t.ink2, 1.0, Qt::DotLine));
+        painter.setPen(QPen(ink, 1.0, Qt::DotLine));
         painter.drawRoundedRect(face.adjusted(2, 2, -2, -2), kRadius - 2, kRadius - 2);
     }
 
@@ -501,35 +558,14 @@ void HeaderButton::paintEvent(QPaintEvent*)
     const bool showIcon = !icon.isEmpty() && (this->kind != Kind::Segment || !this->labelShown);
     // (a flat button's larger icon is for when it has no label)
     const int iconSide = this->kind == Kind::Flat && !showLabel ? kFlatIconSide : kIconSide;
-    const QFont font = labelFont();
     const QString text = showLabel ? this->Label().toUpper() : QString();
-    const int textWidth = showLabel ? QFontMetrics(font).horizontalAdvance(text) : 0;
-    const int contentWidth = (showIcon ? iconSide : 0) + (showIcon && showLabel ? kLabelGap : 0) + textWidth;
 
-    // the icon's middle and the capitals' middle both on the face's middle
-    qreal x = face.left() + (face.width() - contentWidth) / 2.0;
-    if (showIcon)
-    {
-        // (the pixmap's own height: 14 px at 125% is 18 device pixels, not 17.5)
-        const QPixmap pixmap = LobbyTheme::icon(icon, iconColor, iconSide, dpr);
-        qreal top = centerY - pixmap.deviceIndependentSize().height() / 2.0;
-        // An icon-only button's icon can be an odd number of device pixels
-        // tall (20 px at 125% is 25); its spare row goes above the middle
-        // line, where it keeps the ink on the line the other controls share
-        // (the half would otherwise round down the page).
-        if (this->kind == Kind::Flat && !showLabel && pixmap.height() % 2 != 0)
-        {
-            top -= 0.5 / dpr;
-        }
-        painter.drawPixmap(snapToDevice(painter, QPointF(x, top)), pixmap);
-        x += iconSide + (showLabel ? kLabelGap : 0);
-    }
-    if (showLabel)
-    {
-        painter.setFont(font);
-        painter.setPen(ink);
-        painter.drawText(snapToDevice(painter, QPointF(x, capBaseline(font, centerY))), text);
-    }
+    // The icon and the capitals as one block centered on the face by their
+    // ink (the rule every button follows: LobbyTheme::paintButtonContent),
+    // so the room either side is what the eye sees, whatever blank the icon
+    // has in its box or the label's last letter after it.
+    const QPixmap pixmap = showIcon ? LobbyTheme::icon(icon, iconColor, iconSide, dpr) : QPixmap();
+    LobbyTheme::paintButtonContent(painter, face, pixmap, text, labelFont(), ink, kContentGap, 4);
 }
 
 //
@@ -543,14 +579,17 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
     this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     this->setFixedHeight(kBandHeight);
 
-    this->startRom = new HeaderButton(actions.startRom, "header-play", HeaderButton::Kind::Raised, this);
-    this->startRom->SetIconTint(HeaderButton::IconTint::Ok);
+    // Open ROM... opens a file dialog: the menu's file icon, not a play
+    // triangle (a game in the list starts with a double-click)
+    this->startRom = new HeaderButton(actions.startRom, QStringLiteral(":/icons/white/svg/file-line.svg"),
+                                      HeaderButton::Kind::Raised, this);
+    this->startRom->SetMenuIcon(true);
+    this->startRom->SetHint(tr("Choose a ROM file to play"));
     // the power symbol alone: its tooltip and accessible name are the
     // action's text (Shutdown, or Stop Watching)
     this->shutdown = new HeaderButton(actions.shutdown, "header-power", HeaderButton::Kind::Alert, this);
     this->netplay = new HeaderButton(actions.netplay, "header-globe", HeaderButton::Kind::Primary, this);
-    // a play button, as the old toolbar's Playback had (Start ROM's is the
-    // bare green triangle, so this one sits in a circle)
+    // a play button in a circle, as the old toolbar's Playback had
     this->replays = new HeaderButton(actions.replays, "header-play-circle", HeaderButton::Kind::Raised, this);
     // Pause draws the menu's icon (its action's); paused, it's Resume with
     // that set's play icon, as the action's own icon doesn't change
@@ -562,16 +601,19 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
     {
         this->reset->SetLabel(actions.resetLabel);
     }
-    // the menu's framed camera, here and in a viewer window's row
+    // its action is System > Reset > Soft Reset
+    this->reset->SetHint(tr("Soft reset"));
+    // the menu's camera, here and in a viewer window's row
     this->screenshot = new HeaderButton(actions.screenshot, "header-camera", HeaderButton::Kind::Raised, this);
     this->screenshot->SetMenuIcon(true);
+    this->screenshot->SetHint(tr("Take a screenshot"));
 
     this->saveGroup = new SaveGroupFrame(this);
     this->saveGroup->setObjectName("HeaderSaveGroup");
     QAction* slotAction = actions.saveSlotMenu != nullptr ? actions.saveSlotMenu->menuAction() : nullptr;
     this->saveSlotButton = new HeaderButton(slotAction, QString(), HeaderButton::Kind::Segment, this->saveGroup);
     this->saveSlotButton->setPopupMode(QToolButton::InstantPopup);
-    this->saveSlotButton->setToolTip(tr("Save state slot"));
+    this->saveSlotButton->SetHint(tr("Choose the slot Save and Load use"));
     this->saveState = new HeaderButton(actions.saveState, QString(), HeaderButton::Kind::Segment, this->saveGroup);
     this->saveState->SetLabel(tr("Save"));
     this->saveState->SetCompactIcon(QStringLiteral(":/icons/white/svg/save-3-line.svg"));
@@ -583,7 +625,8 @@ MainHeader::MainHeader(const Actions& actions, QWidget* parent)
     // Input and Settings draw their menu icons (the gamepad and the cog)
     this->input = new HeaderButton(actions.input, "header-controller", HeaderButton::Kind::Flat, this);
     this->input->SetMenuIcon(true);
-    this->plugins = new HeaderButton(actions.plugins, "header-plug", HeaderButton::Kind::Flat, this);
+    // (no Plugins button: Settings > Plugins and the status bar's plugin
+    // names lead to the plugins)
     this->settings = new HeaderButton(actions.settings, "header-sliders", HeaderButton::Kind::Flat, this);
     this->settings->SetMenuIcon(true);
     // a viewer window's: not checkable, its label and icon say what it does
@@ -664,6 +707,8 @@ void MainHeader::updateSlotLabel(void)
     // without room, just the number
     this->saveSlotButton->SetCompactLabel(QString::number(this->saveSlot));
     this->saveSlotButton->SetLabel(tr("Slot %1").arg(this->saveSlot));
+    this->saveState->SetHint(tr("Save state to slot %1").arg(this->saveSlot));
+    this->loadState->SetHint(tr("Load state from slot %1").arg(this->saveSlot));
 }
 
 void MainHeader::SetSearchText(const QString& text)
@@ -732,7 +777,7 @@ bool MainHeader::dividerAfter(HeaderButton* button) const
 QList<HeaderButton*> MainHeader::leftButtons(void) const
 {
     // Shutdown only while a game runs: idle, it could only ever be disabled
-    // (Start ROM is in its place). A viewer window's row is the same whether
+    // (Open ROM is in its place). A viewer window's row is the same whether
     // its game runs yet or not: Stop Watching works while it connects too.
     QList<HeaderButton*> buttons;
     const QList<HeaderButton*> all = this->viewer
@@ -754,12 +799,31 @@ QList<HeaderButton*> MainHeader::rightButtons(void) const
 {
     QList<HeaderButton*> buttons;
     // Fullscreen only with a game on screen: the ROM list has none to fill it
-    const QList<HeaderButton*> all = this->viewer
+    // (the search field is the ROM list's own, at the right too)
+    const QList<HeaderButton*> all = this->viewer || this->playing
         ? QList<HeaderButton*>{ this->fullscreen }
-        : this->playing
-        ? QList<HeaderButton*>{ this->fullscreen, this->input, this->plugins, this->settings }
-        : QList<HeaderButton*>{ this->input, this->plugins, this->settings };
+        : QList<HeaderButton*>{};
     for (HeaderButton* button : all)
+    {
+        if (this->isShown(button))
+        {
+            buttons << button;
+        }
+    }
+    return buttons;
+}
+
+QList<HeaderButton*> MainHeader::toolButtons(void) const
+{
+    // Input and Settings follow the left group, set off by a divider, so
+    // every button reads from the left and the right holds only what's the
+    // view's own (the search field, Fullscreen)
+    QList<HeaderButton*> buttons;
+    if (this->viewer)
+    {
+        return buttons;
+    }
+    for (HeaderButton* button : { this->input, this->settings })
     {
         if (this->isShown(button))
         {
@@ -791,8 +855,9 @@ QList<MainHeader::Step> MainHeader::steps(void) const
     // The order things give way in as the window narrows. With the ROM list,
     // the search field goes down to a row of its own before any label drops;
     // then the least used labels, the Netplay button's last. In a game (or
-    // watching one) the labels at the right go first, as the game's own
-    // controls matter more. Shutdown has no label to drop (see layoutAfter).
+    // watching one) Input's, Settings' and Fullscreen's labels go first, as
+    // the game's own controls matter more. Shutdown has no label to drop
+    // (see layoutAfter).
     QList<Step> steps;
     const auto label = [&](HeaderButton* button)
     {
@@ -810,7 +875,6 @@ QList<MainHeader::Step> MainHeader::steps(void) const
     }
     else if (this->playing)
     {
-        label(this->plugins);
         label(this->input);
         label(this->settings);
         label(this->fullscreen);
@@ -825,7 +889,6 @@ QList<MainHeader::Step> MainHeader::steps(void) const
     else
     {
         steps << Step{ Drop::SearchRow };
-        label(this->plugins);
         label(this->input);
         label(this->settings);
         label(this->replays);
@@ -850,6 +913,7 @@ MainHeader::Layout MainHeader::layoutAfter(int stepCount) const
     {
         layout.labeled << button;
     }
+    layout.labeled << this->toolButtons();
     layout.labeled << this->rightButtons();
 
     const QList<Step> all = this->steps();
@@ -893,7 +957,7 @@ int MainHeader::requiredWidth(const Layout& layout) const
     {
         HeaderButton* button = buttons[i];
         left += button->WidthFor(layout.labeled.contains(button));
-        // a divider after the first (Start ROM, or Shutdown in a game), a gap
+        // a divider after the first (Open ROM, or Shutdown in a game), a gap
         // after the others
         const bool last = i == buttons.size() - 1;
         if (!last)
@@ -905,6 +969,15 @@ int MainHeader::requiredWidth(const Layout& layout) const
     if (saveGroup > 0)
     {
         left += kDividerMargin * 2 + 1 + saveGroup;
+    }
+    const QList<HeaderButton*> tools = this->toolButtons();
+    if (!tools.isEmpty())
+    {
+        left += kDividerMargin * 2 + 1;
+        for (int i = 0; i < tools.size(); i++)
+        {
+            left += tools[i]->WidthFor(layout.labeled.contains(tools[i])) + (i > 0 ? kFlatSpacing : 0);
+        }
     }
 
     int right = kPadX;
@@ -985,6 +1058,22 @@ void MainHeader::applyLayout(const Layout& layout, int extra)
     else
     {
         this->saveGroup->hide();
+    }
+
+    const QList<HeaderButton*> tools = this->toolButtons();
+    if (!tools.isEmpty())
+    {
+        x += group.isEmpty() ? 0 : this->saveGroupWidth(layout.saveGroupCompact);
+        this->dividers << x + kDividerMargin;
+        x += kDividerMargin * 2 + 1;
+        for (int i = 0; i < tools.size(); i++)
+        {
+            tools[i]->SetLabelShown(layout.labeled.contains(tools[i]));
+            const int width = tools[i]->WidthFor(tools[i]->IsLabelShown());
+            tools[i]->setGeometry(x, y, width, kButtonHeight);
+            placed << tools[i];
+            x += width + kFlatSpacing;
+        }
     }
 
     int right = this->width() - kPadX;

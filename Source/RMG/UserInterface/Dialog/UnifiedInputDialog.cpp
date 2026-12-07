@@ -42,7 +42,9 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
+#include <QStyleOption>
 #include <QStyleOptionSlider>
+#include <QStylePainter>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -890,6 +892,64 @@ QWidget* create_slider_value_row(QWidget* parent, QSlider* slider, QLabel* value
     return row;
 }
 
+// How much narrower a combo box's label is than its edit field (Qt's styles
+// inset it 2px on either side).
+constexpr int kComboTextInset = 4;
+
+// How wide a combo box's current entry can be and still show whole: its edit
+// field as the style lays it out, less the label's inset.
+int combo_text_room(const QComboBox* combo)
+{
+    QStyleOptionComboBox option;
+    option.initFrom(combo);
+    const QRect field = combo->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
+    return std::max(0, field.width() - kComboTextInset);
+}
+
+// A width for combo boxes that shows each of these texts whole (the style's
+// padding, frame and arrow around it), at most maxWidth.
+int combo_width_for(QComboBox* combo, const QStringList& texts, int maxWidth)
+{
+    combo->ensurePolished();
+    const QFontMetrics metrics = combo->fontMetrics();
+    int textWidth = 0;
+    for (const QString& text : texts)
+    {
+        textWidth = std::max(textWidth, metrics.horizontalAdvance(text));
+    }
+    QStyleOptionComboBox option;
+    option.initFrom(combo);
+    const QSize contents(textWidth + kComboTextInset, metrics.height());
+    return std::min(maxWidth, combo->style()->sizeFromContents(QStyle::CT_ComboBox, &option, contents, combo).width());
+}
+
+// A combo box whose current entry, when it's too long for the box, ends in
+// "…" (Qt's own cuts it off at the edge). Its list shows the entries whole,
+// widening past the box for them.
+class ElidingComboBox final : public QComboBox
+{
+  public:
+    using QComboBox::QComboBox;
+
+  protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        // QComboBox::paintEvent, with the label elided
+        QStylePainter painter(this);
+        painter.setPen(palette().color(QPalette::Text));
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        painter.drawComplexControl(QStyle::CC_ComboBox, option);
+        if (currentIndex() < 0 && !placeholderText().isEmpty())
+        {
+            option.palette.setBrush(QPalette::ButtonText, option.palette.placeholderText());
+            option.currentText = placeholderText();
+        }
+        option.currentText = fontMetrics().elidedText(option.currentText, Qt::ElideRight, combo_text_room(this));
+        painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+    }
+};
+
 } // namespace
 
 using namespace UserInterface::Dialog;
@@ -975,6 +1035,7 @@ void UnifiedInputDialog::setupUi(void)
 
     this->detectedDevicesGroupBox = new QGroupBox(tr("Device details"), this);
     auto* detectedLayout = new QVBoxLayout(this->detectedDevicesGroupBox);
+    detectedLayout->setContentsMargins(8, 8, 8, 8);
     this->detectedDevicesPlainTextEdit = new QPlainTextEdit(this->detectedDevicesGroupBox);
     this->detectedDevicesPlainTextEdit->setReadOnly(true);
     this->detectedDevicesPlainTextEdit->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -1010,6 +1071,10 @@ void UnifiedInputDialog::setupUi(void)
     }
     // a plain button beside the primary one, as Settings' Reset page
     this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
+    // as tall as every other button in this dialog (Options and Hotkeys, the
+    // profile's + and delete), not the app's 34, so the dialog stays as short
+    for (QAbstractButton* button : this->buttonBox->buttons())
+        button->setFixedHeight(30);
     mainLayout->addWidget(this->buttonBox);
 
     this->pollTimer = new QTimer(this);
@@ -1077,9 +1142,17 @@ void UnifiedInputDialog::setupUi(void)
     connect(this->buttonBox->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this,
         &UnifiedInputDialog::restoreCurrentPageDefaults);
 
-    // Colors come from the app theme (the warning notes are card="warn");
-    // this only lays the two outer group boxes flat, without their titles.
+    // Colors come from the app theme (the warning notes are card="warn"), and
+    // so does where a group's title sits (on its frame's top line, in line
+    // with rows laid out 8px in, as the groups here are); this gives the
+    // titles a heading's weight, lays the two outer group boxes flat, without
+    // their titles, and draws the profile's Options and Hotkeys column (a
+    // group box only for its title space, see createControllerPage) without
+    // a frame. A group box's own font draws only its title: its rows keep
+    // theirs.
     this->setStyleSheet(
+        "QGroupBox { font-weight: 600; }"
+        "QGroupBox[frameless=\"true\"] { border: 0; padding: 0; }"
         "QGroupBox[plainSurface=\"true\"] {"
         "  border: 0;"
         "  margin-top: 0;"
@@ -1115,13 +1188,38 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->portGroupBox->setProperty("plainSurface", true);
     auto* portLayout = new QFormLayout(page->portGroupBox);
     portLayout->setContentsMargins(0, 0, 0, 0);
-
-    if (playerIndex == 0)
+    // The rows above the bindings: semibold labels, and both fields one width
+    // so the type and the device line up, on every tab alike: room for the
+    // longest type, up to headerFieldMaxWidth. A longer device name ends in
+    // "…" (its tip and the list show it whole).
+    constexpr int headerFieldMaxWidth = 240;
+    const auto headerLabel = [page](const QString& text)
     {
-        page->backendComboBox = new QComboBox(page->portGroupBox);
-        page->backendComboBox->setObjectName("controllerType");
-        page->backendComboBox->setMaximumWidth(420);
-        portLayout->addRow(tr("Controller type:"), page->backendComboBox);
+        auto* label = new QLabel(text, page->portGroupBox);
+        QFont font = label->font();
+        font.setWeight(QFont::DemiBold);
+        label->setFont(font);
+        return label;
+    };
+
+    // The type picks the input plugin, so it's one for all four players: set
+    // on Player 1's tab, shown greyed out on the others.
+    page->backendComboBox = new ElidingComboBox(page->portGroupBox);
+    page->backendComboBox->setObjectName(playerIndex == 0 ? QStringLiteral("controllerType") :
+        QStringLiteral("controllerType%1").arg(playerIndex));
+    const int headerFieldWidth = combo_width_for(page->backendComboBox,
+        { backendName(InputPluginType::Raphnet), backendName(InputPluginType::Gamecube),
+          backendName(InputPluginType::USB) },
+        headerFieldMaxWidth);
+    page->backendComboBox->setFixedWidth(headerFieldWidth);
+    portLayout->addRow(headerLabel(tr("Controller type:")), page->backendComboBox);
+    if (playerIndex > 0)
+    {
+        page->backendComboBox->setEnabled(false);
+        page->backendComboBox->setToolTip(tr("Set on the Player 1 tab. It applies to all players."));
+    }
+    else
+    {
         page->backendComboBox->setToolTip(tr("The controller type applies to all four players."));
         connect(page->backendComboBox, &QComboBox::activated, this, [this](int)
         {
@@ -1136,25 +1234,35 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         });
     }
 
-    page->deviceComboBox = new QComboBox(page->portGroupBox);
+    page->deviceComboBox = new ElidingComboBox(page->portGroupBox);
     page->deviceComboBox->setObjectName(QStringLiteral("device%1").arg(playerIndex));
     page->deviceComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     page->deviceComboBox->setMinimumContentsLength(24);
-    page->deviceComboBox->setMaximumWidth(420);
+    page->deviceComboBox->setFixedWidth(headerFieldWidth);
     page->pluggedInCheckBox = new QCheckBox(tr("Enable Port"), page->portGroupBox);
     page->pluggedInCheckBox->setObjectName(QStringLiteral("enablePort%1").arg(playerIndex));
     auto* deviceRowWidget = new QWidget(page->portGroupBox);
     auto* deviceRowLayout = new QHBoxLayout(deviceRowWidget);
     deviceRowLayout->setContentsMargins(0, 0, 0, 0);
     deviceRowLayout->setSpacing(12);
-    deviceRowLayout->addWidget(page->deviceComboBox, 1);
-    deviceRowLayout->addWidget(page->pluggedInCheckBox, 0);
-    portLayout->addRow(playerIndex == 0 ? tr("Device / port:") : tr("Device:"), deviceRowWidget);
+    deviceRowLayout->addWidget(page->deviceComboBox);
+    deviceRowLayout->addWidget(page->pluggedInCheckBox);
+    deviceRowLayout->addStretch(1);
+    portLayout->addRow(headerLabel(playerIndex == 0 ? tr("Device / port:") : tr("Device:")), deviceRowWidget);
     page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
     page->mappingsGroupBox->setProperty("plainSurface", true);
+    // The profile in its frame (the list, new and delete), and beside it what
+    // a profile keeps besides the bindings: Options and Hotkeys stacked, as
+    // tall as the frame, Options' top on its top line and Hotkeys' bottom on
+    // its bottom line. The column is a group box drawn without a frame, so it
+    // leaves the same title space above it as the profile's, whatever the
+    // theme makes that; both are stretched to the taller one's height, and
+    // the profile's row sits in the middle of its frame.
     page->profileControls = new QGroupBox(tr("Profile"), page->mappingsGroupBox);
     page->profileControls->setObjectName(QStringLiteral("profileBox%1").arg(playerIndex));
     auto* profileLayout = new QHBoxLayout(page->profileControls);
+    profileLayout->setContentsMargins(8, 6, 8, 8);
+    profileLayout->setSpacing(6);
     page->profileComboBox = new QComboBox(page->profileControls);
     page->profileComboBox->setObjectName(QStringLiteral("profile%1").arg(playerIndex));
     page->profileComboBox->setMinimumContentsLength(12);
@@ -1168,8 +1276,8 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->removeProfileButton->setObjectName(QStringLiteral("removeProfile%1").arg(playerIndex));
     page->removeProfileButton->setToolTip(tr("Delete the selected profile."));
     page->removeProfileButton->setAccessibleName(tr("Delete profile"));
-    // deleting a profile is destructive: the app's danger look
-    page->removeProfileButton->setProperty("kind", "danger");
+    // deleting a profile is destructive: the same button as add's, red only while hovered
+    page->removeProfileButton->setProperty("dangerOnHover", true);
     for (auto* button : {addProfile, page->removeProfileButton})
     {
         button->setIconSize(QSize(20, 16));
@@ -1179,14 +1287,28 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     }
     profileLayout->addWidget(addProfile);
     profileLayout->addWidget(page->removeProfileButton);
-    page->usbHotkeysButton = new QPushButton(QIcon::fromTheme("gamepad-line"), tr("Hotkeys"), page->mappingsGroupBox);
-    page->usbHotkeysButton->setObjectName(QStringLiteral("usbHotkeys%1").arg(playerIndex));
-    page->usbOptionsButton = new QPushButton(QIcon::fromTheme("settings-3-line"), tr("Options"), page->mappingsGroupBox);
+    auto* profileActionsBox = new QGroupBox(page->mappingsGroupBox);
+    profileActionsBox->setObjectName(QStringLiteral("profileActions%1").arg(playerIndex));
+    profileActionsBox->setProperty("frameless", true);
+    page->profileActions = profileActionsBox;
+    auto* profileActionsLayout = new QVBoxLayout(profileActionsBox);
+    profileActionsLayout->setContentsMargins(0, 0, 0, 0);
+    profileActionsLayout->setSpacing(6);
+    page->usbOptionsButton = new QPushButton(QIcon::fromTheme("settings-3-line"), tr("Options"), profileActionsBox);
     page->usbOptionsButton->setObjectName(QStringLiteral("usbOptions%1").arg(playerIndex));
-    page->usbHotkeysButton->setIconSize(QSize(20, 16));
-    page->usbOptionsButton->setIconSize(QSize(20, 16));
-    page->usbHotkeysButton->setAutoDefault(false);
-    page->usbOptionsButton->setAutoDefault(false);
+    page->usbHotkeysButton = new QPushButton(QIcon::fromTheme("gamepad-line"), tr("Hotkeys"), profileActionsBox);
+    page->usbHotkeysButton->setObjectName(QStringLiteral("usbHotkeys%1").arg(playerIndex));
+    for (auto* button : {page->usbOptionsButton, page->usbHotkeysButton})
+    {
+        button->setIconSize(QSize(20, 16));
+        button->setAutoDefault(false);
+        button->setFixedHeight(30);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    // one at the top and one at the bottom, should the frame be the taller
+    profileActionsLayout->addWidget(page->usbOptionsButton);
+    profileActionsLayout->addStretch(1);
+    profileActionsLayout->addWidget(page->usbHotkeysButton);
     connect(page->profileComboBox, &QComboBox::activated, this, [this, playerIndex] { this->selectProfile(playerIndex); });
     connect(addProfile, &QPushButton::clicked, this, [this, playerIndex] { this->addProfile(playerIndex); });
     connect(page->removeProfileButton, &QPushButton::clicked, this, [this, playerIndex] { this->removeProfile(playerIndex); });
@@ -1241,14 +1363,17 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->messages = messageArea->Messages();
     topLayout->addWidget(messageArea, 1);
     rootLayout->addLayout(topLayout);
+    // set the rows above apart from the bindings
+    rootLayout->addSpacing(8);
 
     auto* mappingsLayout = new QGridLayout(page->mappingsGroupBox);
     mappingsLayout->setContentsMargins(0, 0, 0, 0);
+    mappingsLayout->setVerticalSpacing(10);
     auto* leftColumn = new QVBoxLayout();
-    leftColumn->setSpacing(6);
+    leftColumn->setSpacing(10);
     auto* centerColumn = new QVBoxLayout();
     auto* rightColumn = new QVBoxLayout();
-    rightColumn->setSpacing(6);
+    rightColumn->setSpacing(10);
 
     auto* dpadGroup = new QGroupBox(tr("Digital Pad"), page->mappingsGroupBox);
     auto* dpadLayout = new QGridLayout(dpadGroup);
@@ -1276,6 +1401,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     axisGroup->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     axisGroup->setMaximumWidth(120);
     auto* axisLayout = new QGridLayout(axisGroup);
+    axisLayout->setContentsMargins(8, 8, 8, 8);
     axisLayout->setHorizontalSpacing(8);
     axisLayout->setVerticalSpacing(4);
     page->axisXLabel = new QLabel(QStringLiteral("0"), axisGroup);
@@ -1310,16 +1436,14 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     }
     rightColumn->addWidget(cButtonGroup);
     rightColumn->addStretch();
+    // (no alignment: the frame and the column both take the row's height)
     auto* profileActions = new QHBoxLayout();
+    profileActions->setSpacing(8);
     profileActions->addStretch();
-    profileActions->addWidget(page->profileControls, 0, Qt::AlignBottom);
-    page->profileControls->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    auto* usbActions = new QVBoxLayout();
-    usbActions->addWidget(page->usbOptionsButton);
-    usbActions->addWidget(page->usbHotkeysButton);
-    page->usbOptionsButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    page->usbHotkeysButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    profileActions->addLayout(usbActions);
+    profileActions->addWidget(page->profileControls);
+    profileActions->addWidget(page->profileActions);
+    page->profileControls->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    page->profileActions->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
 
     mappingsLayout->addLayout(leftColumn, 0, 0, 2, 1);
     // Let the preview use the full height. The compact footer occupies the
@@ -1332,14 +1456,13 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     mappingsLayout->setColumnStretch(2, 1);
     mappingsLayout->setRowStretch(0, 1);
     page->profileControls->raise();
-    page->usbOptionsButton->raise();
-    page->usbHotkeysButton->raise();
+    page->profileActions->raise();
     rootLayout->addWidget(page->mappingsGroupBox, 1);
 
     page->usbStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
     page->usbStickGroupBox->setMaximumWidth(560);
     auto* usbStickLayout = new QGridLayout(page->usbStickGroupBox);
-    usbStickLayout->setContentsMargins(6, 6, 6, 6);
+    usbStickLayout->setContentsMargins(8, 8, 8, 8);
     usbStickLayout->setHorizontalSpacing(8);
     usbStickLayout->setVerticalSpacing(4);
     usbStickLayout->setColumnStretch(1, 1);
@@ -1359,17 +1482,33 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     // Leave enough travel for every axis unit and reserve the full readout width on both rows.
     const int handleWidth = page->usbRangeSlider->style()->pixelMetric(QStyle::PM_SliderLength, nullptr, page->usbRangeSlider);
     usbStickLayout->setColumnMinimumWidth(1, USB_STICK_RANGE_MAX + handleWidth);
-    const auto maxReadout = tr("%1 %2").arg(QString::number(USB_STICK_RANGE_MAX), tr("(%1%)").arg(100));
+    // The range reads as its share of the N64's maximum, with the axis value
+    // the stick sends at full tilt after it in parentheses; right-aligned in a
+    // column as wide as the widest ("100% (127)"), so it doesn't shift while
+    // dragging.
+    const auto maxReadout = tr("%1% %2").arg(100).arg(tr("(%1)").arg(USB_STICK_RANGE_MAX));
     usbStickLayout->setColumnMinimumWidth(2, page->usbRangeValueLabel->fontMetrics().horizontalAdvance(maxReadout) + 4);
     for (auto* label : {page->usbDeadzoneValueLabel, page->usbRangeValueLabel})
     {
         label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     }
-    usbStickLayout->addWidget(new QLabel(tr("Deadzone:"), page->usbStickGroupBox), 0, 0);
+    auto* deadzoneLabel = new QLabel(tr("Deadzone:"), page->usbStickGroupBox);
+    auto* rangeLabel = new QLabel(tr("Range:"), page->usbStickGroupBox);
+    const QString deadzoneTip = tr("How far from the center the stick must move before it counts,\n"
+                                   "as a share of its full travel.");
+    const QString rangeTip = tr("How far the N64 stick reaches at full tilt, as a share of the N64's maximum,\n"
+                                "with the value it sends (out of %1) in parentheses. A real N64 controller reaches about %2% (%3).")
+                                 .arg(USB_STICK_RANGE_MAX).arg(GetUsbStickRangePercent(USB_STICK_REAL_N64_RANGE))
+                                 .arg(USB_STICK_REAL_N64_RANGE);
+    for (QWidget* widget : std::initializer_list<QWidget*>{deadzoneLabel, page->usbDeadzoneSlider, page->usbDeadzoneValueLabel})
+        widget->setToolTip(deadzoneTip);
+    for (QWidget* widget : std::initializer_list<QWidget*>{rangeLabel, page->usbRangeSlider})
+        widget->setToolTip(rangeTip);
+    usbStickLayout->addWidget(deadzoneLabel, 0, 0);
     usbStickLayout->addWidget(page->usbDeadzoneSlider, 0, 1);
     usbStickLayout->addWidget(page->usbDeadzoneValueLabel, 0, 2);
-    usbStickLayout->addWidget(new QLabel(tr("Range:"), page->usbStickGroupBox), 1, 0);
+    usbStickLayout->addWidget(rangeLabel, 1, 0);
     usbStickLayout->addWidget(page->usbRangeSlider, 1, 1);
     usbStickLayout->addWidget(page->usbRangeValueLabel, 1, 2);
     usbStickLayout->addWidget(page->realN64RangeCheckBox, 2, 1, 1, 2);
@@ -1378,6 +1517,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->gamecubeStickGroupBox = new QGroupBox(tr("Stick Settings"), page->mappingsGroupBox);
     page->gamecubeStickGroupBox->setMaximumWidth(560);
     auto* gamecubeStickLayout = new QFormLayout(page->gamecubeStickGroupBox);
+    gamecubeStickLayout->setContentsMargins(8, 8, 8, 8);
     page->gamecubeDeadzoneSlider = new QSlider(Qt::Horizontal, page->gamecubeStickGroupBox);
     page->gamecubeDeadzoneSlider->setObjectName(QStringLiteral("gamecubeDeadzone%1").arg(playerIndex));
     page->gamecubeDeadzoneSlider->setRange(0, 100);
@@ -1395,6 +1535,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     page->gamecubeTriggerGroupBox = new QGroupBox(tr("Trigger Settings"), page->mappingsGroupBox);
     page->gamecubeTriggerGroupBox->setMaximumWidth(560);
     auto* gamecubeTriggerLayout = new QFormLayout(page->gamecubeTriggerGroupBox);
+    gamecubeTriggerLayout->setContentsMargins(8, 8, 8, 8);
     auto* leftTriggerModeWidget = new QWidget(page->gamecubeTriggerGroupBox);
     auto* leftTriggerModeLayout = new QHBoxLayout(leftTriggerModeWidget);
     leftTriggerModeLayout->setContentsMargins(0, 0, 0, 0);
@@ -1726,6 +1867,20 @@ void UnifiedInputDialog::updateAllPages(void)
 
 
 
+QString UnifiedInputDialog::backendName(InputPluginType type)
+{
+    switch (type)
+    {
+    case InputPluginType::Raphnet:
+        return tr("N64 Controller (Raphnet)");
+    case InputPluginType::Gamecube:
+        return tr("GameCube Controller (Native)");
+    case InputPluginType::USB:
+        break;
+    }
+    return tr("USB Controller / Keyboard");
+}
+
 void UnifiedInputDialog::updateBackendChoices(void)
 {
     if (this->controllerPages.isEmpty() || this->controllerPages[0]->backendComboBox == nullptr)
@@ -1739,15 +1894,15 @@ void UnifiedInputDialog::updateBackendChoices(void)
 
     if (this->detectionReport.foundRaphnet || this->selectedPlugin == InputPluginType::Raphnet)
     {
-        comboBox->addItem(tr("N64 Controller (Raphnet)"), static_cast<int>(InputPluginType::Raphnet));
+        comboBox->addItem(backendName(InputPluginType::Raphnet), static_cast<int>(InputPluginType::Raphnet));
     }
     if (this->detectionReport.foundNativeGamecube || this->selectedPlugin == InputPluginType::Gamecube)
     {
-        comboBox->addItem(tr("GameCube Controller (Native)"), static_cast<int>(InputPluginType::Gamecube));
+        comboBox->addItem(backendName(InputPluginType::Gamecube), static_cast<int>(InputPluginType::Gamecube));
     }
     if (!this->inGame || this->selectedPlugin == InputPluginType::USB)
     {
-        comboBox->addItem(tr("USB Controller / Keyboard"), static_cast<int>(InputPluginType::USB));
+        comboBox->addItem(backendName(InputPluginType::USB), static_cast<int>(InputPluginType::USB));
     }
 
     const int targetIndex = comboBox->findData(static_cast<int>(this->selectedPlugin));
@@ -1756,6 +1911,17 @@ void UnifiedInputDialog::updateBackendChoices(void)
     {
         comboBox->setEnabled(false);
         comboBox->setToolTip(tr("Controller type can be changed after the game ends."));
+    }
+
+    // the other tabs show the same type, greyed out
+    for (int i = 1; i < this->controllerPages.size(); ++i)
+    {
+        QComboBox* mirror = this->controllerPages[i]->backendComboBox;
+        if (mirror == nullptr) continue;
+        QSignalBlocker mirrorBlocker(mirror);
+        mirror->clear();
+        mirror->addItem(comboBox->currentText());
+        if (this->inGame) mirror->setToolTip(comboBox->toolTip());
     }
 }
 
@@ -1777,6 +1943,7 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
     page->profileControls->setVisible(usbMode || gamecubeMode);
     page->usbOptionsButton->setVisible(usbMode);
     page->usbHotkeysButton->setVisible(usbMode);
+    page->profileActions->setVisible(usbMode);
     this->updateProfileChoices(pageIndex);
     page->usbStickGroupBox->setVisible(usbMode);
     page->gamecubeStickGroupBox->setVisible(gamecubeMode);
@@ -1839,10 +2006,17 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
             const UsbDeviceChoice& device = this->usbDevices[i];
             const QString name = device.type == InputDeviceType::Keyboard ? tr("Keyboard") :
                 (device.displayName.isEmpty() ? usb_device_label(device) : device.displayName);
-            page->deviceComboBox->addItem(device.connected ? name : tr("%1 (disconnected)").arg(name), i);
-            if (device.type == InputDeviceType::Joystick)
-                page->deviceComboBox->setItemData(page->deviceComboBox->count() - 1,
-                    tr("%1\nUSB %2\n%3").arg(name, format_usb_id(device.vendorId, device.productId), device.path), Qt::ToolTipRole);
+            const QString text = device.connected ? name : tr("%1 (disconnected)").arg(name);
+            page->deviceComboBox->addItem(text, i);
+            // A controller's tip: its whole name, which the list may cut short,
+            // and its USB id; never the raw system path
+            QString tip;
+            if (device.type == InputDeviceType::Joystick && (device.vendorId != 0 || device.productId != 0))
+                tip = tr("%1\nUSB %2").arg(text, format_usb_id(device.vendorId, device.productId));
+            else if (page->deviceComboBox->fontMetrics().horizontalAdvance(text) > combo_text_room(page->deviceComboBox))
+                tip = text;
+            if (!tip.isEmpty())
+                page->deviceComboBox->setItemData(page->deviceComboBox->count() - 1, tip, Qt::ToolTipRole);
             if (i == matchedDevice)
                 selectedIndex = page->deviceComboBox->count() - 1;
         }
@@ -1918,20 +2092,23 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
     {
         page->usbDeadzoneValueLabel->setText(tr("%1%").arg(page->usbDeadzoneSlider->value()));
         const int range = page->usbRangeSlider->value();
-        QString percentage = tr("(%1%)").arg(GetUsbStickRangePercent(range));
-        QString format = tr("%1 %2");
+        const int percent = GetUsbStickRangePercent(range);
+        // the percentage, then the value sent in the app's muted text
+        // (changeEvent redoes it for a new theme)
+        QString value = tr("(%1)").arg(range);
+        QString format = tr("%1% %2");
         auto* rangeLabel = page->usbRangeValueLabel;
         const bool enabled = rangeLabel->isEnabled();
         rangeLabel->setTextFormat(enabled ? Qt::RichText : Qt::PlainText);
         if (enabled)
         {
-            // the app's muted text (changeEvent redoes it for a new theme)
             const QColor muted = UserInterface::AppTheme::tokens().muted;
-            percentage = QStringLiteral("<span style=\"color:%1\">%2</span>")
-                .arg(muted.name(), percentage.toHtmlEscaped());
+            value = QStringLiteral("<span style=\"color:%1\">%2</span>").arg(muted.name(), value.toHtmlEscaped());
             format = format.toHtmlEscaped();
         }
-        rangeLabel->setText(format.arg(QString::number(range), percentage));
+        rangeLabel->setText(format.arg(percent).arg(value));
+        rangeLabel->setToolTip(tr("%1% of the N64's maximum: %2 of %3.\nA real N64 controller reaches about %4.")
+            .arg(percent).arg(range).arg(USB_STICK_RANGE_MAX).arg(USB_STICK_REAL_N64_RANGE));
     }
 
     if (page->gamecubeDeadzoneValueLabel != nullptr &&

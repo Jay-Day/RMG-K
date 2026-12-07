@@ -7,6 +7,7 @@
 #include "LobbyWidgets.hpp"
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -767,6 +768,7 @@ void ModerationDialog::setSanctions(const QJsonArray& bans, const QJsonArray& mu
             reasonLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             reasonLabel->setText(reason.isEmpty() ? tr("None given") : reason);
             reasonLabel->setToolTip(reason);
+            tipOnlyWhenElided(reasonLabel);
             lay->addWidget(reasonLabel, 1);
 
             auto* by = new QLabel(o.value("by").toString(), row);
@@ -815,6 +817,7 @@ void ModerationDialog::addLogEntry(const QString& text)
     label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     label->setText(text);
     label->setToolTip(text);
+    tipOnlyWhenElided(label);
     lay->addWidget(label, 1);
     m_logRows->insertWidget(0, row);
     ++m_logCount;
@@ -824,19 +827,21 @@ void ModerationDialog::addLogEntry(const QString& text)
 
 // ── IgnoredPlayersDialog ─────────────────────────────────────────────
 
-IgnoredPlayersDialog::IgnoredPlayersDialog(const QStringList& names, QWidget* parent)
+IgnoredPlayersDialog::IgnoredPlayersDialog(const QList<IgnoredPlayer>& players, QWidget* parent)
     : QDialog(parent)
 {
     setWindowTitle(tr("Ignored players"));
     setWindowIcon(QIcon(":Resource/RMG.png"));
     setModal(true);
-    resize(340, 320);
+    resize(470, 330);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
     auto* mark = new IconLabel(QStringLiteral("forbid-line"), Role::Muted, 22, this);
-    root->addWidget(makeHeader(mark, tr("Ignored players"), tr("You don't see their chat, messages or challenges."), this));
+    root->addWidget(makeHeader(mark, tr("Ignored players"),
+                               tr("You don't see what's checked: their challenges, or their messages and chat lines."),
+                               this));
     root->addWidget(rule(this));
 
     QWidget* body = nullptr;
@@ -848,26 +853,50 @@ IgnoredPlayersDialog::IgnoredPlayersDialog(const QStringList& names, QWidget* pa
     m_empty->setAlignment(Qt::AlignCenter);
     root->addWidget(m_empty, 1);
 
-    for (const QString& name : names)
-        addRow(name);
+    for (const IgnoredPlayer& player : players)
+        addRow(player);
     m_empty->setVisible(m_count == 0);
 }
 
-void IgnoredPlayersDialog::addRow(const QString& name)
+void IgnoredPlayersDialog::addRow(const IgnoredPlayer& player)
 {
     auto* row = new QFrame(m_rows->parentWidget());
     row->setObjectName("ModerationRow");
     auto* lay = new QHBoxLayout(row);
     lay->setContentsMargins(18, 6, 12, 6);
+    lay->setSpacing(12);
     auto* label = new ElidedLabel(Role::Ink, row);
     label->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-    label->setText(name);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    label->setText(player.name);
+    label->setToolTip(player.name);
+    tipOnlyWhenElided(label);
     lay->addWidget(label, 1);
+    // Each one on its own; both off, the row stays until the dialog closes,
+    // so it can be turned back on.
+    auto* challenges = new QCheckBox(tr("Challenges"), row);
+    challenges->setObjectName("IgnoreChallengesCheck");
+    challenges->setFont(LobbyTheme::uiFont(12));
+    challenges->setChecked(player.challenges);
+    challenges->setToolTip(tr("Their challenges and room invites don't reach you."));
+    lay->addWidget(challenges);
+    auto* messages = new QCheckBox(tr("Messages"), row);
+    messages->setObjectName("IgnoreMessagesCheck");
+    messages->setFont(LobbyTheme::uiFont(12));
+    messages->setChecked(player.messages);
+    messages->setToolTip(tr("You don't see their private messages or their lines in the chat."));
+    lay->addWidget(messages);
+    const QString name = player.name;
+    const auto changed = [this, name, challenges, messages]() {
+        emit ignoreChanged(name, challenges->isChecked(), messages->isChecked());
+    };
+    connect(challenges, &QCheckBox::toggled, this, changed);
+    connect(messages, &QCheckBox::toggled, this, changed);
     auto* stop = new LobbyButton(tr("Stop ignoring"), LobbyButton::Kind::Secondary, row);
     stop->setButtonSize(LobbyButton::Size::Small);
     stop->setAutoDefault(false);
     connect(stop, &QPushButton::clicked, this, [this, row, name]() {
-        emit unignoreRequested(name);
+        emit ignoreChanged(name, false, false);
         row->hide();
         row->deleteLater();
         --m_count;

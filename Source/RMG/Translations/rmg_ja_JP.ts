@@ -252,10 +252,6 @@
             <translation>ディスパッチャーURL</translation>
         </message>
         <message>
-            <source>Start ROM</source>
-            <translation>ROMを開く</translation>
-        </message>
-        <message>
             <source>Start Combo</source>
             <translation>ROMと64DDディスクを開く</translation>
         </message>
@@ -767,10 +763,6 @@
             <translation>ツールバー</translation>
         </message>
         <message>
-            <source>&amp;Start ROM</source>
-            <translation>ROMを開く (&amp;S)</translation>
-        </message>
-        <message>
             <source>&amp;P2P</source>
             <translation>P2P(&amp;P)</translation>
         </message>
@@ -941,10 +933,6 @@
         <message>
             <source>&amp;Clear ROM Cache</source>
             <translation>ROMキャッシュを削除(&amp;C)</translation>
-        </message>
-        <message>
-            <source>&amp;Uniform Size (Grid View)</source>
-            <translation>均一サイズ（グリッド表示）(&amp;U)</translation>
         </message>
         <message>
             <source>&amp;25%</source>
@@ -2008,14 +1996,6 @@ Choose N64 Controller (Raphnet) for better support.</source>
             <translation>%1（切断中）</translation>
         </message>
         <message>
-            <source>%1
-USB %2
-%3</source>
-            <translation>%1
-USB %2
-%3</translation>
-        </message>
-        <message>
             <source>Adapter port %1</source>
             <translation>アダプターポート%1</translation>
         </message>
@@ -2038,10 +2018,6 @@ USB %2
         <message>
             <source>%1 %2</source>
             <translation>%1 %2</translation>
-        </message>
-        <message>
-            <source>(%1%)</source>
-            <translation>(%1%)</translation>
         </message>
         <message>
             <source>Player %1 settings</source>
@@ -4749,10 +4725,6 @@ Turn this off to leave the file as it is: every match then starts from it as it 
             <translation>ルーム</translation>
         </message>
         <message>
-            <source>player</source>
-            <translation>人</translation>
-        </message>
-        <message>
             <source>players</source>
             <translation>人</translation>
         </message>
@@ -6194,10 +6166,6 @@ A local replay is saved only if Save replay is on.</source>
             <translation>無視中のプレイヤー</translation>
         </message>
         <message>
-            <source>You don't see their chat, messages or challenges.</source>
-            <translation>チャット、メッセージ、対戦の申し込みが表示されません。</translation>
-        </message>
-        <message>
             <source>You aren't ignoring anyone.</source>
             <translation>無視しているプレイヤーはいません。</translation>
         </message>
@@ -7018,14 +6986,6 @@ A local replay is saved only if Save replay is on.</source>
         <translation>ルーム一覧</translation>
     </message>
     <message>
-        <source>Move a panel</source>
-        <translation>パネルを移動</translation>
-    </message>
-    <message>
-        <source>Drag its header</source>
-        <translation>ヘッダーをドラッグ</translation>
-    </message>
-    <message>
         <source>Reset layout</source>
         <translation>レイアウトをリセット</translation>
     </message>
@@ -7086,16 +7046,12 @@ A local replay is saved only if Save replay is on.</source>
         <translation>レイアウト</translation>
     </message>
     <message>
-        <source>Side by side</source>
-        <translation>横に並べる</translation>
+        <source>Cards</source>
+        <translation>カード表示</translation>
     </message>
     <message>
-        <source>Vertical</source>
-        <translation>縦に並べる</translation>
-    </message>
-    <message>
-        <source>Minimal</source>
-        <translation>コンパクト表示</translation>
+        <source>Docked</source>
+        <translation>ドッキング表示</translation>
     </message>
     <message>
         <source>Drag to move the chat</source>
@@ -7197,16 +7153,8 @@ A local replay is saved only if Save replay is on.</source>
             <translation>一時停止して1フレーム進める</translation>
         </message>
         <message>
-            <source>Bookmark this moment of the recording</source>
-            <translation>録画のこの場面をブックマークする</translation>
-        </message>
-        <message>
             <source>Speed</source>
             <translation>速度</translation>
-        </message>
-        <message>
-            <source>Playback speed</source>
-            <translation>再生速度</translation>
         </message>
         <message>
             <source>Close</source>
@@ -7295,14 +7243,6 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Watch from the beginning</source>
             <translation>最初から見る</translation>
-        </message>
-        <message>
-            <source>Watch from %1 (%2). Right-click to rename or delete it.</source>
-            <translation>%1 から見る (%2)。右クリックで名前の変更や削除ができます。</translation>
-        </message>
-        <message>
-            <source>Watch from %1 (%2)</source>
-            <translation>%1 から見る (%2)</translation>
         </message>
         <message>
             <source>Rename...</source>
@@ -8340,10 +8280,6 @@ The save you picked comes back when it's off.</source>
             <translation>並べ替え</translation>
         </message>
         <message>
-            <source>Favorites First</source>
-            <translation>お気に入りを先頭に</translation>
-        </message>
-        <message>
             <source>Add to Favorites</source>
             <translation>お気に入りに追加</translation>
         </message>
@@ -8351,13 +8287,29 @@ The save you picked comes back when it's off.</source>
             <source>Remove from Favorites</source>
             <translation>お気に入りから削除</translation>
         </message>
+        <message>
+            <source>Row Height</source>
+            <translation>行の高さ</translation>
+        </message>
+        <message>
+            <source>Compact</source>
+            <translation>コンパクト</translation>
+        </message>
+        <message>
+            <source>Default</source>
+            <translation>既定</translation>
+        </message>
+        <message>
+            <source>Roomy</source>
+            <translation>ゆったり</translation>
+        </message>
+        <message>
+            <source>Ctrl+Scroll over the list to fine-tune</source>
+            <translation>リストの上で Ctrl+スクロールすると細かく調整できます</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Widget::RomLibrary</name>
-        <message>
-            <source>Never</source>
-            <translation>未プレイ</translation>
-        </message>
         <message>
             <source>Today</source>
             <translation>今日</translation>
@@ -8366,20 +8318,12 @@ The save you picked comes back when it's off.</source>
             <source>Yesterday</source>
             <translation>昨日</translation>
         </message>
-        <message>
-            <source>Never played</source>
-            <translation>まだプレイしていません</translation>
-        </message>
     </context>
     <context>
         <name>UserInterface::MainHeader</name>
         <message>
             <source>Resume</source>
             <translation>再開</translation>
-        </message>
-        <message>
-            <source>Save state slot</source>
-            <translation>セーブステートのスロット</translation>
         </message>
         <message>
             <source>Save</source>
@@ -8427,6 +8371,459 @@ The save you picked comes back when it's off.</source>
         <message>
             <source>RSP plugin: %1</source>
             <translation>RSPプラグイン: %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>KailleraPlaybackDialog</name>
+        <message>
+            <source>Mark this moment on the timeline, to jump back to it later</source>
+            <translation>タイムラインのこの場面に印を付けて、あとでここに戻れるようにします</translation>
+        </message>
+        <message>
+            <source>Right-click to rename or delete this bookmark</source>
+            <translation>右クリックでこのブックマークの名前の変更や削除ができます</translation>
+        </message>
+    </context>
+    <context>
+        <name>MainWindow</name>
+        <message>
+            <source>&amp;Open ROM...</source>
+            <translation>ROMを開く(&amp;O)...</translation>
+        </message>
+        <message>
+            <source>&amp;Same-Size Tiles</source>
+            <translation>同じサイズのタイル(&amp;S)</translation>
+        </message>
+    </context>
+    <context>
+        <name>SettingsDialog</name>
+        <message>
+            <source>Font</source>
+            <translation>フォント</translation>
+        </message>
+        <message>
+            <source>Default</source>
+            <translation>既定</translation>
+        </message>
+        <message>
+            <source>Choose...</source>
+            <translation>選択...</translation>
+        </message>
+        <message>
+            <source>Use Default</source>
+            <translation>既定に戻す</translation>
+        </message>
+        <message>
+            <source>When the game picture doesn&apos;t fill the window, keep messages, chat, player labels
+and the viewer count on the picture instead of at the window&apos;s edges. Works with
+GLideN64 and paraLLEl-RDP; other graphics plugins keep the window&apos;s edges.</source>
+            <translation>ゲーム画面がウィンドウいっぱいに表示されないとき、メッセージ、チャット、プレイヤーラベル、
+視聴者数をウィンドウの端ではなくゲーム画面の上に表示します。GLideN64と
+paraLLEl-RDPで動作します。ほかのグラフィックスプラグインでは、ウィンドウの端に表示されます。</translation>
+        </message>
+        <message>
+            <source>Align the overlay with the game picture</source>
+            <translation>オーバーレイをゲーム画面に合わせる</translation>
+        </message>
+        <message>
+            <source>Open ROM</source>
+            <translation>ROMを開く</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::ChallengeCard</name>
+        <message>
+            <source>Ignore</source>
+            <translation>無視</translation>
+        </message>
+        <message>
+            <source>Decline, and ignore challenges and invites from %1 from now on.
+Undo it in Ignored players… in your account menu.</source>
+            <translation>断って、今後は%1からの対戦の申し込みと招待を無視します。
+アカウントメニューの「無視中のプレイヤー…」で元に戻せます。</translation>
+        </message>
+        <message>
+            <source>Decline, and ignore challenges from %1 from now on.
+Undo it in Ignored players… in your account menu.</source>
+            <translation>断って、今後は%1からの対戦の申し込みを無視します。
+アカウントメニューの「無視中のプレイヤー…」で元に戻せます。</translation>
+        </message>
+        <message>
+            <source>Ignore %1&apos;s challenges</source>
+            <translation>%1からの対戦の申し込みを無視</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::ChatTabBar</name>
+        <message>
+            <source>More tabs</source>
+            <translation>その他のタブ</translation>
+        </message>
+        <message>
+            <source>1 more tab</source>
+            <translation>ほかに1個のタブ</translation>
+        </message>
+        <message>
+            <source>%1 more tabs</source>
+            <translation>ほかに%1個のタブ</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::IgnoredPlayersDialog</name>
+        <message>
+            <source>You don&apos;t see what&apos;s checked: their challenges, or their messages and chat lines.</source>
+            <translation>チェックした項目は表示されません: 対戦の申し込み、またはメッセージとチャットの発言。</translation>
+        </message>
+        <message>
+            <source>Challenges</source>
+            <translation>対戦の申し込み</translation>
+        </message>
+        <message>
+            <source>Their challenges and room invites don&apos;t reach you.</source>
+            <translation>対戦の申し込みとルームへの招待が届かなくなります。</translation>
+        </message>
+        <message>
+            <source>Messages</source>
+            <translation>メッセージ</translation>
+        </message>
+        <message>
+            <source>You don&apos;t see their private messages or their lines in the chat.</source>
+            <translation>プライベートメッセージとチャットでの発言が表示されなくなります。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::RollbackLobbyDialog</name>
+        <message>
+            <source>Spectator chat is hidden</source>
+            <translation>観戦者チャットは非表示です</translation>
+        </message>
+        <message>
+            <source>%1 needs a blank save, so there&apos;s no save data to sync. It comes back with other game settings.</source>
+            <translation>%1には空のセーブが必要なため、同期するセーブデータはありません。ほかのゲーム設定にすると元に戻ります。</translation>
+        </message>
+        <message>
+            <source>kept in %1 from the start of the match</source>
+            <translation>対戦の開始時から%1に保存</translation>
+        </message>
+        <message>
+            <source>The starting save can be changed between matches.</source>
+            <translation>開始時のセーブは対戦と対戦の間に変更できます。</translation>
+        </message>
+        <message>
+            <source>Nothing to save yet: the last match didn&apos;t change the save.</source>
+            <translation>まだ保存するものはありません。前回の対戦でセーブは変わっていません。</translation>
+        </message>
+        <message>
+            <source>Saves the game&apos;s save data to a file on your PC, once a match has started.</source>
+            <translation>対戦が始まると、ゲームのセーブデータをPCのファイルに保存できます。</translation>
+        </message>
+        <message>
+            <source>Pick a file now: the match&apos;s save goes into it from the start, and it&apos;s rewritten each time the game saves.</source>
+            <translation>今ファイルを選ぶと、対戦の開始時からそのファイルに対戦のセーブが入り、ゲームがセーブするたびに書き換えます。</translation>
+        </message>
+        <message>
+            <source>Show chat</source>
+            <translation>チャットを表示</translation>
+        </message>
+        <message>
+            <source>Show what spectators write. Off, you still see how many are watching.</source>
+            <translation>観戦者の書き込みを表示します。オフでも観戦者数は表示されます。</translation>
+        </message>
+        <message>
+            <source>Spectator chat is hidden. Turn on Show chat to read it.</source>
+            <translation>観戦者チャットは非表示です。読むには「チャットを表示」をオンにしてください。</translation>
+        </message>
+        <message>
+            <source>Who&apos;s watching</source>
+            <translation>観戦している人</translation>
+        </message>
+        <message>
+            <source>No one is watching yet.</source>
+            <translation>まだ誰も観戦していません。</translation>
+        </message>
+        <message>
+            <source>+%1 more</source>
+            <translation>他%1人</translation>
+        </message>
+        <message>
+            <source>Hide who&apos;s watching</source>
+            <translation>観戦している人を隠す</translation>
+        </message>
+        <message>
+            <source>Show who&apos;s watching</source>
+            <translation>観戦している人を表示</translation>
+        </message>
+        <message>
+            <source>Ignore challenges</source>
+            <translation>対戦の申し込みを無視</translation>
+        </message>
+        <message>
+            <source>Ignore messages</source>
+            <translation>メッセージを無視</translation>
+        </message>
+        <message>
+            <source>Hide my location</source>
+            <translation>国旗・国名を隠す</translation>
+        </message>
+        <message>
+            <source>Remember input delay</source>
+            <translation>入力遅延を記憶する</translation>
+        </message>
+        <message>
+            <source>Show spectator count in game</source>
+            <translation>ゲーム中に観戦者数を表示</translation>
+        </message>
+        <message>
+            <source>Appearance</source>
+            <translation>外観</translation>
+        </message>
+        <message>
+            <source>Compact lists</source>
+            <translation>リストをコンパクト表示</translation>
+        </message>
+        <message>
+            <source>Ignoring %1&apos;s challenges</source>
+            <translation>%1からの対戦の申し込みを無視しています</translation>
+        </message>
+        <message>
+            <source>To undo it, open Ignored players… in your account menu.</source>
+            <translation>元に戻すには、アカウントメニューの「無視中のプレイヤー…」を開いてください。</translation>
+        </message>
+        <message>
+            <source>System</source>
+            <translation>システム</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::RoomWindow</name>
+        <message>
+            <source>Put the room back in the lobby window</source>
+            <translation>ルームをロビーのウィンドウに戻す</translation>
+        </message>
+        <message>
+            <source>Pop the room out into a window of its own</source>
+            <translation>ルームを別ウィンドウで開く</translation>
+        </message>
+        <message>
+            <source>Put room back</source>
+            <translation>ルームを戻す</translation>
+        </message>
+        <message>
+            <source>Pop out room</source>
+            <translation>ルームを別ウィンドウに</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::SaveNetplaySaveDialog</name>
+        <message>
+            <source>The match&apos;s save goes into this file when the match starts, and the file is rewritten each time the game saves. Only your copy is written.</source>
+            <translation>対戦が始まるとこのファイルに対戦のセーブが入り、ゲームがセーブするたびにファイルを書き換えます。書き込まれるのはあなたのコピーだけです。</translation>
+        </message>
+        <message>
+            <source>Keep Updated</source>
+            <translation>自動更新する</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::SettingsDialog</name>
+        <message>
+            <source>The overlay uses this font from the next game you start.
+Characters it lacks, such as Japanese names, still come from the default and system fonts.</source>
+            <translation>オーバーレイは次に開始するゲームからこのフォントを使います。
+このフォントにない文字（日本語の名前など）は、既定のフォントとシステムフォントで表示されます。</translation>
+        </message>
+        <message>
+            <source>Choose Overlay Font</source>
+            <translation>オーバーレイのフォントを選択</translation>
+        </message>
+        <message>
+            <source>Fonts (*.ttf *.otf *.ttc)</source>
+            <translation>フォント (*.ttf *.otf *.ttc)</translation>
+        </message>
+        <message>
+            <source>Overlay Font</source>
+            <translation>オーバーレイのフォント</translation>
+        </message>
+        <message>
+            <source>This file isn&apos;t a font the overlay can use.</source>
+            <translation>このファイルはオーバーレイで使えるフォントではありません。</translation>
+        </message>
+        <message>
+            <source>Accent color</source>
+            <translation>アクセントカラー</translation>
+        </message>
+        <message>
+            <source>Blue</source>
+            <translation>ブルー</translation>
+        </message>
+        <message>
+            <source>Teal</source>
+            <translation>ティール</translation>
+        </message>
+        <message>
+            <source>Purple</source>
+            <translation>パープル</translation>
+        </message>
+        <message>
+            <source>Pink</source>
+            <translation>ピンク</translation>
+        </message>
+        <message>
+            <source>Red</source>
+            <translation>レッド</translation>
+        </message>
+        <message>
+            <source>Orange</source>
+            <translation>オレンジ</translation>
+        </message>
+        <message>
+            <source>Gold</source>
+            <translation>ゴールド</translation>
+        </message>
+        <message>
+            <source>Custom…</source>
+            <translation>カスタム…</translation>
+        </message>
+        <message>
+            <source>Pick another color</source>
+            <translation>別の色を選ぶ</translation>
+        </message>
+        <message>
+            <source>Custom accent color</source>
+            <translation>カスタムのアクセントカラー</translation>
+        </message>
+        <message>
+            <source>This mode shows it a little lighter, so it stays readable.</source>
+            <translation>このモードでは、読みやすさを保つため少し明るく表示されます。</translation>
+        </message>
+        <message>
+            <source>This mode shows it a little darker, so it stays readable.</source>
+            <translation>このモードでは、読みやすさを保つため少し暗く表示されます。</translation>
+        </message>
+        <message>
+            <source>Replays in this folder use %1.</source>
+            <translation>このフォルダーのリプレイは%1を使用しています。</translation>
+        </message>
+        <message numerus="yes">
+            <source>%n minutes</source>
+            <translation>
+                <numerusform>%n分</numerusform>
+            </translation>
+        </message>
+        <message numerus="yes">
+            <source>%n hours</source>
+            <translation>
+                <numerusform>%n時間</numerusform>
+            </translation>
+        </message>
+        <message>
+            <source>Using %1 of %2.</source>
+            <translation>%2のうち%1を使用中。</translation>
+        </message>
+        <message>
+            <source>%1 holds about %2 of two-player matches, or %3 with four players.</source>
+            <translation>%1あれば、2人対戦を約%2、4人対戦なら約%3保存できます。</translation>
+        </message>
+        <message>
+            <source>Theme</source>
+            <translation>テーマ</translation>
+        </message>
+        <message>
+            <source>Appearance</source>
+            <translation>外観</translation>
+        </message>
+        <message>
+            <source>System</source>
+            <translation>システム</translation>
+        </message>
+        <message>
+            <source>Dark</source>
+            <translation>ダーク</translation>
+        </message>
+        <message>
+            <source>Light</source>
+            <translation>ライト</translation>
+        </message>
+        <message>
+            <source>Green</source>
+            <translation>グリーン</translation>
+        </message>
+        <message>
+            <source>Cream</source>
+            <translation>クリーム</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::UnifiedInputDialog</name>
+        <message>
+            <source>Set on the Player 1 tab. It applies to all players.</source>
+            <translation>プレイヤー1のタブで設定します。全プレイヤーに適用されます。</translation>
+        </message>
+        <message>
+            <source>%1% %2</source>
+            <translation>%1%%2</translation>
+        </message>
+        <message>
+            <source>(%1)</source>
+            <translation>（%1）</translation>
+        </message>
+        <message>
+            <source>How far from the center the stick must move before it counts,
+as a share of its full travel.</source>
+            <translation>スティックを中心からどれだけ動かすと入力として扱うかを、
+いっぱいに倒したときに対する割合で指定します。</translation>
+        </message>
+        <message>
+            <source>How far the N64 stick reaches at full tilt, as a share of the N64&apos;s maximum,
+with the value it sends (out of %1) in parentheses. A real N64 controller reaches about %2% (%3).</source>
+            <translation>いっぱいに倒したときにN64スティックが届く範囲を、N64の最大値に対する割合で表します。
+括弧内は送られる値です（最大%1）。実機のN64コントローラーは約%2%（%3）まで届きます。</translation>
+        </message>
+        <message>
+            <source>%1
+USB %2</source>
+            <translation>%1
+USB %2</translation>
+        </message>
+        <message>
+            <source>%1% of the N64&apos;s maximum: %2 of %3.
+A real N64 controller reaches about %4.</source>
+            <translation>N64の最大値の%1%です（%3のうち%2）。
+実機のN64コントローラーは約%4まで届きます。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::HeaderButton</name>
+        <message>
+            <source>%1 (%2)</source>
+            <translation>%1（%2）</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::MainHeader</name>
+        <message>
+            <source>Choose a ROM file to play</source>
+            <translation>プレイするROMファイルを選びます</translation>
+        </message>
+        <message>
+            <source>Soft reset</source>
+            <translation>ソフトリセット</translation>
+        </message>
+        <message>
+            <source>Take a screenshot</source>
+            <translation>スクリーンショットを撮影</translation>
+        </message>
+        <message>
+            <source>Choose the slot Save and Load use</source>
+            <translation>保存と読み込みに使うスロットを選択</translation>
+        </message>
+        <message>
+            <source>Save state to slot %1</source>
+            <translation>スロット%1にステートを保存</translation>
+        </message>
+        <message>
+            <source>Load state from slot %1</source>
+            <translation>スロット%1からステートを読み込み</translation>
         </message>
     </context>
 </TS>

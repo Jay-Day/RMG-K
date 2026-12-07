@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QFont>
 #include <QIcon>
+#include <QStyle>
 
 using namespace UserInterface::Dialog;
 
@@ -180,8 +181,18 @@ void LobbyConnectDialog::validateInput()
         reason = tr("That name is too long. The limit is 15 Greek or Cyrillic characters, "
                     "or 10 Japanese, Chinese or Korean characters.");
 
-    const QString message = reason.isEmpty() ? m_statusMessage : reason;
+    // An empty box has its rule in the placeholder and Connect off; red text
+    // waits until there's a name to say something about.
+    const QString message = reason.isEmpty() ? m_statusMessage : user.isEmpty() ? QString() : reason;
     m_validationLbl->setText(message);
+    m_validationLbl->setVisible(!message.isEmpty());
+    const QString state = message.isEmpty() ? QString() : QStringLiteral("error");
+    if (m_usernameEdit->property("state").toString() != state)
+    {
+        m_usernameEdit->setProperty("state", state);
+        m_usernameEdit->style()->unpolish(m_usernameEdit);
+        m_usernameEdit->style()->polish(m_usernameEdit);
+    }
     m_connectButton->setEnabled(reason.isEmpty());
     // The message can wrap, which the dialog has to grow for. The label only marks
     // the top layout dirty, so its own stays stale without the activate.

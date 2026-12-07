@@ -122,6 +122,9 @@ public:
         bool    broadcasting = false; // a player is streaming this match for spectators
         quint64 matchId = 0;          // current match id (set only while broadcasting)
         int viewerCount = 0;
+        // Who viewerCount counts, by presence id, where the server names them
+        // (viewerListSupported); empty otherwise.
+        QList<quint64> viewerIds;
         bool lateJoin = false;        // in game with a free seat a late joiner may take
         bool privateRoom = false;     // made for a challenge; nobody else can join
         // Who the room takes: the highest ping to the host (0 for any), and
@@ -253,6 +256,10 @@ public:
 
     // A match's players share its spectators' chat on this server.
     bool spectatorChatSupported() const { return m_spectatorChatSupported; }
+
+    // This server says who watches a live replay (LobbyRoomSummary::viewerIds),
+    // not only how many.
+    bool viewerListSupported() const { return m_viewerListSupported; }
 
     // Challenges. From inside a room the server makes this an invite to it and
     // ignores the ROM.
@@ -729,6 +736,7 @@ private:
     bool m_socialSupported = false;
     bool m_pingCheckSupported = false;
     bool m_spectatorChatSupported = false;
+    bool m_viewerListSupported = false;
     bool m_challengeSettingsSupported = false;
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;

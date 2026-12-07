@@ -67,6 +67,12 @@
   <file alias="icons/computer-line.svg">Resource/lobby/icons/computer-line.svg</file>
   <file alias="icons/layout-column-line.svg">Resource/lobby/icons/layout-column-line.svg</file>
   <file alias="icons/layout-row-line.svg">Resource/lobby/icons/layout-row-line.svg</file>
+  <file alias="icons/panels-cards.svg">Resource/lobby/icons/panels-cards.svg</file>
+  <file alias="icons/panels-docked.svg">Resource/lobby/icons/panels-docked.svg</file>
+  <file alias="icons/ethernet-line.svg">Resource/lobby/icons/ethernet-line.svg</file>
+  <file alias="icons/map-pin-line.svg">Resource/lobby/icons/map-pin-line.svg</file>
+  <file alias="icons/notification-line.svg">Resource/lobby/icons/notification-line.svg</file>
+  <file alias="icons/price-tag-line.svg">Resource/lobby/icons/price-tag-line.svg</file>
   <file alias="icons/moon-line.svg">Resource/lobby/icons/moon-line.svg</file>
   <file alias="icons/palette-line.svg">Resource/lobby/icons/palette-line.svg</file>
   <file alias="icons/sun-line.svg">Resource/lobby/icons/sun-line.svg</file>

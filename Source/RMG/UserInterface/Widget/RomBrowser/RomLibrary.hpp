@@ -29,9 +29,9 @@ class RomLibrary : public QObject
     qint64 LastPlayed(const QString& md5);
     void MarkPlayed(const QString& md5);
 
-    // "Today", "Yesterday", the date, or "Never".
+    // "Today", "Yesterday", a short date ("Nov 28"), or nothing when never.
     static QString LastPlayedText(qint64 secondsSinceEpoch);
-    // The date and time in full, for a tooltip.
+    // The date and time in full, for a tooltip (nothing when never).
     static QString LastPlayedToolTip(qint64 secondsSinceEpoch);
 
   signals:

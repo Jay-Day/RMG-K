@@ -140,7 +140,6 @@ public:
         m_flag->setVisible(m_hasFlag && m_flagShown);
         m_name->setFont(font);
         m_name->setText(player.name);
-        m_name->setToolTip(player.name);
         setProperty("playerName", player.name);
     }
 
@@ -806,7 +805,6 @@ public:
         const int namePx = view.players.size() > 2 ? 12 : 13;
         m_players->set(view.players, view.roomName, LobbyTheme::uiFont(namePx, QFont::DemiBold));
         m_game->setText(view.game);
-        m_game->setToolTip(view.game);
 
         const bool joinable = canJoin();
         applyGameOptionsTag(m_gameOptionsTag, view.gameOptions, view.gameOptionsTip);
@@ -849,7 +847,6 @@ public:
             const LiveMatchView::Player& player = view.players.at(i);
             d.flag->setCountry(player.country);
             d.name->setText(player.name);
-            d.name->setToolTip(player.name);
             d.name->setProperty("playerName", player.name);
             d.country->setText(countryName(player.country));
             d.connectionIcon->setConnection(player.connection);
@@ -867,14 +864,12 @@ public:
         m_roomLine->setLead(named ? view.roomName : QString());
         m_roomLine->setText((named && !room.isEmpty() ? QStringLiteral(" · ") : QString()) +
                             room.join(QStringLiteral(" · ")));
-        m_roomLine->setToolTip(named ? view.roomName : QString());
         m_roomLine->setVisible(named || !room.isEmpty());
 
         m_compactBadge->setGame(view.game, view.coverPath);
         m_compactBadge->setToolTip(view.game);
         m_compactPlayers->set(view.players, view.roomName, LobbyTheme::uiFont(12, QFont::DemiBold));
         m_compactGame->setText(view.game);
-        m_compactGame->setToolTip(view.game);
         m_compactSeats->setVisible(view.openSeats > 0);
         m_compactSeats->setText(m_seats->text());
         m_compactViewerIcon->setVisible(m_streaming);
@@ -1153,7 +1148,6 @@ public:
         m_mark->setText((view.watching ? tr("Watching") : tr("Most watched")).toUpper());
         m_game->setText(view.roomName.isEmpty() || view.roomName == view.game
             ? view.game : view.game + QStringLiteral(" · ") + view.roomName);
-        m_game->setToolTip(m_game->text());
         applyGameOptionsTag(m_gameOptionsTag, view.gameOptions, view.gameOptionsTip);
         m_players->set(view.players, view.roomName, LobbyTheme::uiFont(17, QFont::Bold));
         m_viewers->setText(tr("%1 watching").arg(view.viewers));
@@ -1600,37 +1594,21 @@ public:
         QHBoxLayout* nameRow = m_nameLine->lineLayout();
         nameRow->setSpacing(5);
         m_lock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_nameLine);
-        m_inGame = new StatusTag(StatusTag::Kind::Red, m_nameLine);
-        m_inGame->setTag(StatusTag::Kind::Red, tr("In game"));
+        // in the accent: news about the room, not the red of something live
+        m_inGame = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
+        m_inGame->setTag(StatusTag::Kind::Accent, tr("In game"));
         m_name = new ElidedLabel(Role::Ink, m_nameLine);
         m_name->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
         m_name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        // The room's join limits, when it has any.
-        m_wired = new IconLabel(QStringLiteral("router-line"), Role::Muted, 13, m_nameLine);
-        m_wired->setToolTip(tr("Wired only: players on Wi-Fi can't join."));
-        // The ping limit's icon and number come and go together.
-        m_pingLimitBox = new QWidget(m_nameLine);
-        auto* pingLimit = new QHBoxLayout(m_pingLimitBox);
-        pingLimit->setContentsMargins(2, 0, 0, 0);
-        pingLimit->setSpacing(5);
-        m_pingLimitBars = new QLabel(m_pingLimitBox);
-        m_pingLimit = new QLabel(m_pingLimitBox);
-        m_pingLimit->setFont(LobbyTheme::uiFont(11));
-        m_pingLimit->setProperty("role", "muted");
-        pingLimit->addWidget(m_pingLimitBars);
-        pingLimit->addWidget(m_pingLimit);
         m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
         m_gameOptionsTag->setVisible(false);
         nameRow->addWidget(m_lock);
         nameRow->addWidget(m_inGame);
         nameRow->addWidget(m_name, 1);
         nameRow->addWidget(m_gameOptionsTag);
-        nameRow->addWidget(m_wired);
-        nameRow->addWidget(m_pingLimitBox);
         // Short of room, the room's name always stays, then In game and the
-        // lock, then a few words more of the name, then the limits (Join says
-        // so when one turns you away); the game's settings go first.
-        m_nameLine->setRanking({ m_name, m_inGame, m_lock, m_name, m_wired, m_pingLimitBox, m_gameOptionsTag });
+        // lock, then a few words more of the name; the game's settings go first.
+        m_nameLine->setRanking({ m_name, m_inGame, m_lock, m_name, m_gameOptionsTag });
         m_nameLine->setReadable(m_name, kNameReadable);
         m_nameLine->setWanted(m_name, true);
         // Never shorter than the name, whatever gives way.
@@ -1642,16 +1620,41 @@ public:
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         grid->addWidget(m_game, 1, 0);
 
+        // The room's join limits, when it has any, level with Join: wired
+        // only (an Ethernet port, as the players list shows a wired player),
+        // and the ping limit's bars and number. Short of room they go (Join
+        // says so when one turns you away; refreshLimits).
+        m_limits = new QWidget(this);
+        auto* limits = new QHBoxLayout(m_limits);
+        limits->setContentsMargins(0, 0, 0, 0);
+        limits->setSpacing(6);
+        m_wired = new IconLabel(ConnectionGlyph::iconName(QStringLiteral("lan")), Role::Muted, 14, m_limits);
+        m_wired->setToolTip(tr("Wired only: players on Wi-Fi can't join."));
+        // The ping limit's icon and number come and go together.
+        m_pingLimitBox = new QWidget(m_limits);
+        auto* pingLimit = new QHBoxLayout(m_pingLimitBox);
+        pingLimit->setContentsMargins(0, 0, 0, 0);
+        pingLimit->setSpacing(5);
+        m_pingLimitBars = new QLabel(m_pingLimitBox);
+        m_pingLimit = new QLabel(m_pingLimitBox);
+        m_pingLimit->setFont(LobbyTheme::uiFont(11));
+        m_pingLimit->setProperty("role", "muted");
+        pingLimit->addWidget(m_pingLimitBars, 0, Qt::AlignVCenter);
+        pingLimit->addWidget(m_pingLimit, 0, Qt::AlignVCenter);
+        limits->addWidget(m_wired, 0, Qt::AlignVCenter);
+        limits->addWidget(m_pingLimitBox, 0, Qt::AlignVCenter);
+        grid->addWidget(m_limits, 0, 1, 2, 1, Qt::AlignVCenter | Qt::AlignRight);
+
         m_join = new LobbyButton(tr("Join"), LobbyButton::Kind::Secondary, this);
         m_join->setObjectName("RoomJoinButton");
         m_join->setButtonSize(LobbyButton::Size::Small);
-        grid->addWidget(m_join, 0, 1, 2, 1, Qt::AlignVCenter | Qt::AlignRight);
+        grid->addWidget(m_join, 0, 2, 2, 1, Qt::AlignVCenter | Qt::AlignRight);
         // The minimal list's way to close the row again.
         m_less = new IconButton(QStringLiteral("arrow-down-s-line"), 22, this);
         m_less->setObjectName("RoomMoreButton");
         m_less->setToolTip(tr("Hide details"));
         m_less->setVisible(false);
-        grid->addWidget(m_less, 0, 2, 2, 1, Qt::AlignVCenter);
+        grid->addWidget(m_less, 0, 3, 2, 1, Qt::AlignVCenter);
 
         auto* meta = new QHBoxLayout;
         meta->setSpacing(6);
@@ -1675,7 +1678,7 @@ public:
         meta->addWidget(m_seats);
         meta->addWidget(m_bars);
         meta->addWidget(m_ping);
-        grid->addLayout(meta, 2, 0, 1, 2);
+        grid->addLayout(meta, 2, 0, 1, 3);
         grid->setColumnStretch(0, 1);
 
         connect(m_join, &QPushButton::clicked, this, [this]() {
@@ -1698,8 +1701,8 @@ public:
         nameLine->setSpacing(5);
         m_compactLock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_compactNameBox);
         nameLine->addWidget(m_compactLock);
-        m_compactInGame = new StatusTag(StatusTag::Kind::Red, m_compactNameBox);
-        m_compactInGame->setTag(StatusTag::Kind::Red, tr("In game"));
+        m_compactInGame = new StatusTag(StatusTag::Kind::Accent, m_compactNameBox);
+        m_compactInGame->setTag(StatusTag::Kind::Accent, tr("In game"));
         nameLine->addWidget(m_compactInGame);
         m_compactName = new ElidedLabel(Role::Ink, m_compactNameBox);
         m_compactName->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
@@ -1764,8 +1767,8 @@ public:
     void apply(const RoomRowView& view)
     {
         m_view = view;
+        // Names show whole as tooltips only while cut off (ElidedLabel).
         m_name->setText(view.name);
-        m_name->setToolTip(view.name);
         applyGameOptionsTag(m_gameOptionsTag, view.gameOptions, view.gameOptionsTip);
         if (view.maxPing > 0)
         {
@@ -1778,11 +1781,9 @@ public:
         m_nameLine->setWanted(m_lock, view.hasPassword);
         m_nameLine->setWanted(m_inGame, view.inGame);
         m_nameLine->setWanted(m_gameOptionsTag, !view.gameOptions.isEmpty());
-        m_nameLine->setWanted(m_wired, view.wiredOnly);
-        m_nameLine->setWanted(m_pingLimitBox, view.maxPing > 0);
         m_nameLine->fit();
+        refreshLimits();
         m_game->setText(view.game);
-        m_game->setToolTip(view.game);
         m_flag->setCountry(view.hostCountry);
         m_host->setText(view.host);
         m_host->setProperty("playerName", view.host);
@@ -1802,13 +1803,10 @@ public:
         m_compactLock->setVisible(view.hasPassword);
         m_compactInGame->setVisible(view.inGame);
         m_compactName->setText(view.name);
-        m_compactName->setToolTip(view.name);
         m_compactFlag->setCountry(view.hostCountry);
         m_compactHost->setText(view.host);
-        m_compactHost->setToolTip(view.host);
         m_compactHost->setProperty("playerName", view.host);
         m_compactGame->setText(view.game);
-        m_compactGame->setToolTip(view.game);
         m_compactSeats->setText(m_seats->text());
         m_compactBars->setPing(view.pingMs, !view.pingMeasured);
         m_compactPing->setText(m_ping->text());
@@ -1955,6 +1953,7 @@ protected:
     {
         QFrame::resizeEvent(event);
         refreshCompactColumns();
+        refreshLimits();
     }
 
     void enterEvent(QEnterEvent* event) override
@@ -1978,6 +1977,27 @@ protected:
         else
             emit joinRequested(m_view.roomId);
     }
+
+private:
+    // The join limits beside Join, while the room's name keeps a readable
+    // width: the ping limit's number goes first, then the limits.
+    void refreshLimits()
+    {
+        const bool wired = m_view.wiredOnly;
+        const bool ping = m_view.maxPing > 0;
+        const int w = width();
+        const bool all = w >= kLimitsAllFrom;
+        const bool some = w >= kLimitsFrom;
+        m_wired->setVisible(wired && some);
+        m_pingLimitBox->setVisible(ping && some);
+        m_pingLimit->setVisible(all);
+        m_limits->setVisible((wired || ping) && some);
+    }
+
+    static constexpr int kLimitsFrom = 300;    // narrower, the limits go
+    static constexpr int kLimitsAllFrom = 360; // narrower, the ping limit's number goes
+
+protected:
 
     void contextMenuEvent(QContextMenuEvent* event) override
     {
@@ -2063,6 +2083,7 @@ private:
     StatusTag* m_inGame = nullptr;
     ElidedLabel* m_name = nullptr;
     StatusTag* m_gameOptionsTag = nullptr;
+    QWidget* m_limits = nullptr;
     IconLabel* m_wired = nullptr;
     QWidget* m_pingLimitBox = nullptr;
     QLabel* m_pingLimitBars = nullptr;

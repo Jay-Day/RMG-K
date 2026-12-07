@@ -64,7 +64,9 @@
 #include <QLocale>
 #include <QMenu>
 #include <QScrollBar>
+#include <QHelpEvent>
 #include <QStyledItemDelegate>
+#include <QToolTip>
 
 #include <algorithm>
 #include <climits>
@@ -197,20 +199,15 @@ class PlaybackListDelegate final : public QStyledItemDelegate
         }
         painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), t.line);
 
-        QFont font = option.font;
-        font.setPixelSize(13);
+        const QFont font = cellFont(option, index.column());
         QColor color = t.ink2;
         switch (index.column())
         {
             case 1: // players
-                font.setWeight(QFont::DemiBold);
-                color = t.ink;
-                break;
             case 2: // game
                 color = t.ink;
                 break;
             case 5: // file name
-                font.setPixelSize(12);
                 color = t.muted;
                 break;
             default:
@@ -229,6 +226,66 @@ class PlaybackListDelegate final : public QStyledItemDelegate
         QSize size = QStyledItemDelegate::sizeHint(option, index);
         size.setHeight(kPlaybackRowHeight);
         return size;
+    }
+
+    // A cell's text as its tooltip, only where it's cut short.
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                   const QModelIndex& index) override
+    {
+        if (event == nullptr || event->type() != QEvent::ToolTip || !index.isValid())
+        {
+            return QStyledItemDelegate::helpEvent(event, view, option, index);
+        }
+        const QString text = index.data(Qt::DisplayRole).toString();
+        const QRect area = option.rect.adjusted(8, 0, -8, -1);
+        if (!text.isEmpty() && QFontMetrics(cellFont(option, index.column())).horizontalAdvance(text) > area.width())
+        {
+            QToolTip::showText(event->globalPos(), text, view->viewport(), option.rect);
+        }
+        else
+        {
+            QToolTip::hideText();
+        }
+        return true;
+    }
+
+  private:
+    static QFont cellFont(const QStyleOptionViewItem& option, int column)
+    {
+        QFont font = option.font;
+        font.setPixelSize(column == 5 ? 12 : 13); // the file name smaller
+        if (column == 1) // the players
+        {
+            font.setWeight(QFont::DemiBold);
+        }
+        return font;
+    }
+};
+
+// An ElidedLabel's text as its tooltip, only when it's cut short.
+class ElidedToolTipFilter final : public QObject
+{
+  public:
+    using QObject::QObject;
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        auto* label = qobject_cast<ElidedLabel*>(watched);
+        if (label == nullptr || event->type() != QEvent::ToolTip)
+        {
+            return QObject::eventFilter(watched, event);
+        }
+        const QString text = label->text();
+        if (!text.isEmpty() && QFontMetrics(label->font()).horizontalAdvance(text) > label->width())
+        {
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text, label);
+        }
+        else
+        {
+            QToolTip::hideText();
+        }
+        return true;
     }
 };
 
@@ -703,6 +760,10 @@ void KailleraPlaybackDialog::setupUI()
     m_subtitleLabel = new ElidedLabel(LobbyTheme::Role::Muted, playerCard);
     m_subtitleLabel->setFont(LobbyTheme::uiFont(11));
     nowWords->addWidget(m_subtitleLabel);
+    // the players and the game in full, when they're cut short
+    auto* elidedToolTips = new ElidedToolTipFilter(this);
+    m_titleLabel->installEventFilter(elidedToolTips);
+    m_subtitleLabel->installEventFilter(elidedToolTips);
     nowRow->addLayout(nowWords, 1);
     // Where the playback is (time first, the frames it comes from after),
     // where a drag would jump, or the selected recording's length
@@ -738,14 +799,14 @@ void KailleraPlaybackDialog::setupUI()
     m_btnPBDelete = makePlaybackButton(tr("Delete"), LobbyButton::Kind::Danger,
                                        QStringLiteral(":/icons/white/svg/delete-bin-line.svg"), this);
     m_btnExport = makePlaybackButton(tr("Export MP4"), LobbyButton::Kind::Secondary,
-                                     QStringLiteral(":/icons/white/svg/movie-2-line.svg"), this);
+                                     QStringLiteral(":/icons/white/svg/clapperboard-line.svg"), this);
     m_btnOpenFolder = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
                                          QStringLiteral(":/icons/white/svg/folder-open-line.svg"), this);
 
     m_btnBack->setToolTip(tr("Jump back 10 seconds"));
     m_btnForward->setToolTip(tr("Jump forward 10 seconds"));
     m_btnStepForward->setToolTip(tr("Pause, then advance one frame"));
-    m_btnAddBookmark->setToolTip(tr("Bookmark this moment of the recording"));
+    m_btnAddBookmark->setToolTip(tr("Mark this moment on the timeline, to jump back to it later"));
 
     m_speedLabel = makePlaybackCaption(tr("Speed"), kPlaybackFaceHeight + 3, 3, playerCard);
     m_speedCombo = new QComboBox(playerCard);
@@ -754,7 +815,7 @@ void KailleraPlaybackDialog::setupUI()
         m_speedCombo->addItem(QString("%1%").arg(speed), speed);
     }
     m_speedCombo->setCurrentIndex(m_speedCombo->findData(m_speed));
-    m_speedCombo->setToolTip(tr("Playback speed"));
+    // (no tooltip: the Speed caption beside it says what it is)
     m_speedCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_speedCombo->setCursor(Qt::PointingHandCursor);
     m_speedLabel->setBuddy(m_speedCombo);
@@ -880,7 +941,6 @@ void KailleraPlaybackDialog::updateNowShowing()
     m_titleLabel->setRole(LobbyTheme::Role::Ink);
     m_subtitleLabel->setText(game);
     m_subtitleLabel->setRole(LobbyTheme::Role::Muted);
-    m_subtitleLabel->setToolTip(game);
 }
 
 void KailleraPlaybackDialog::updateListState()
@@ -1348,10 +1408,9 @@ void KailleraPlaybackDialog::populatePlaybackList()
         QString gameStr = QString::fromUtf8(gameName);
         if (!gameOptionLabels.isEmpty())
             gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameOptionLabels.join(QStringLiteral(", ")));
+        // (the column is narrow: cut short, the whole name shows as the
+        // cell's tooltip, see PlaybackListDelegate)
         auto* gameItem = new QTableWidgetItem(gameStr);
-        // The column is narrow: the options often only fit in the tooltip.
-        if (!gameOptionLabels.isEmpty())
-            gameItem->setToolTip(gameStr);
         m_playbackTable->setItem(row, 2, gameItem);
         auto* durationItem = new QTableWidgetItem(durationStr);
         durationItem->setData(Qt::UserRole, frames);
@@ -1504,7 +1563,7 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
     footer->addStretch(1);
     QPushButton* cancelButton = makePlaybackButton(tr("Cancel"), LobbyButton::Kind::Ghost, QString(), &dialog);
     QPushButton* exportButton = makePlaybackButton(tr("Export"), LobbyButton::Kind::Primary,
-                                                   QStringLiteral(":/icons/white/svg/movie-2-line.svg"), &dialog);
+                                                   QStringLiteral(":/icons/white/svg/clapperboard-line.svg"), &dialog);
     footer->addWidget(cancelButton);
     footer->addWidget(exportButton);
     mainLayout->addLayout(footer);
@@ -1830,7 +1889,7 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     QPushButton* openFolderButton = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
                                                        QStringLiteral(":/icons/white/svg/folder-open-line.svg"), &dialog);
     QPushButton* openFileButton = makePlaybackButton(tr("Open File"), LobbyButton::Kind::Secondary,
-                                                     QStringLiteral(":/icons/white/svg/movie-2-line.svg"), &dialog);
+                                                     QStringLiteral(":/icons/white/svg/clapperboard-line.svg"), &dialog);
     QPushButton* okButton = makePlaybackButton(tr("OK"), LobbyButton::Kind::Primary,
                                                QStringLiteral("check-line"), &dialog);
 
@@ -2500,10 +2559,10 @@ void KailleraPlaybackDialog::refreshBookmarks()
         for (const Bookmark& bookmark : m_bookmarks)
         {
             const QString time = PlaybackTimeText(bookmark.record);
+            // the button says where it jumps; only a bookmark of one's own
+            // has more to say
             QPushButton* button = addButton(bookmark.label + "  " + time,
-                bookmark.kind == "user"
-                    ? tr("Watch from %1 (%2). Right-click to rename or delete it.").arg(bookmark.label, time)
-                    : tr("Watch from %1 (%2)").arg(bookmark.label, time),
+                bookmark.kind == "user" ? tr("Right-click to rename or delete this bookmark") : QString(),
                 bookmark.record);
             if (bookmark.kind == "user")
             {

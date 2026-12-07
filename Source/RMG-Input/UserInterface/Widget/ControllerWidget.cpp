@@ -805,11 +805,9 @@ void ControllerWidget::on_deadZoneSlider_valueChanged(int value)
 
 void ControllerWidget::on_analogStickRangeSlider_valueChanged(int value)
 {
-    QString title = tr("Analog Stick Range: ");
-    title += QString::number(value);
-    title += " (";
-    title += QString::number(GetUsbStickRangePercent(value));
-    title += "%)";
+    // its share of the N64's maximum, then the N64 axis value the stick sends
+    // at full tilt (short enough to fit on the group's top line, which it sits on)
+    const QString title = tr("Stick Range: %1% (%2)").arg(GetUsbStickRangePercent(value)).arg(value);
 
     this->analogStickRangeGroupBox->setTitle(title);
     this->controllerImageWidget->SetRange(value);
