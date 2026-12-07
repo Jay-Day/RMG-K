@@ -340,7 +340,6 @@ namespace
             m_title->setToolTip(title);
             m_detail->setText(detail);
             m_detail->setVisible(!detail.isEmpty());
-            m_close->setToolTip(dismissText);
             m_close->setAccessibleName(dismissText);
             setAccessibleName(title);
             setAccessibleDescription(detail);
@@ -412,7 +411,6 @@ namespace
             m_names->setText(names);
             m_names->setToolTip(names);
             m_view->setText(viewText);
-            m_close->setToolTip(dismissText);
             m_close->setAccessibleName(dismissText);
             setAccessibleName(title);
             setAccessibleDescription(names);
@@ -679,7 +677,7 @@ ChallengesButton::ChallengesButton(QWidget* parent)
     : QPushButton(parent)
 {
     setObjectName("ChallengesButton");
-    setAccessibleName(tr("Challenges"));
+    setAccessibleName(tr("Challenge log"));
     setAutoDefault(false);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::NoFocus);
@@ -707,7 +705,7 @@ void ChallengesButton::setOpen(bool open)
 
 void ChallengesButton::refreshTip()
 {
-    const QString tip = m_unseen > 0 ? tr("Challenges: %1 missed").arg(m_unseen) : tr("Challenges");
+    const QString tip = m_unseen > 0 ? tr("Challenge log: %1 missed").arg(m_unseen) : tr("Challenge log");
     setToolTip(tip);
     setAccessibleDescription(tip);
 }

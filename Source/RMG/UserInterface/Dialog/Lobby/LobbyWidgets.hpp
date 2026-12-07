@@ -703,10 +703,6 @@ public:
     int slotNumber() const { return m_slot; }
     bool isOpen() const { return m_open; }
 
-    // What the Delay stat says on hover: how the delay was picked, and what
-    // Auto would pick.
-    void setDelayTip(const QString& tip);
-
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;

@@ -8105,12 +8105,12 @@ The save you picked comes back when it's off.</source>
     <context>
         <name>UserInterface::Dialog::ChallengesButton</name>
         <message>
-            <source>Challenges</source>
-            <translation>対戦の申し込み</translation>
+            <source>Challenge log</source>
+            <translation>対戦の申し込み履歴</translation>
         </message>
         <message>
-            <source>Challenges: %1 missed</source>
-            <translation>対戦の申し込み: 見逃し%1件</translation>
+            <source>Challenge log: %1 missed</source>
+            <translation>対戦の申し込み履歴: 見逃し%1件</translation>
         </message>
     </context>
     <context>

@@ -434,14 +434,14 @@ protected:
             button->setEnabled(false);
             button->setDashed(true);
             button->setToolTip(noReplay ? tr("Live replay is off in this room, so the match can't be watched.")
-                                        : tr("You don't have the ROM this match is using."));
+                                        : QString());
         }
         else if (m_view.watching)
         {
             button->setText(tr("Stop"));
             button->setIconName(QStringLiteral("stop-fill"));
             button->setToolTip(m_view.watchingInWindow ? tr("Stop watching this match and close its window.")
-                                                       : tr("Stop watching this match."));
+                                                       : QString());
         }
         else if (m_view.mine)
         {
@@ -592,6 +592,7 @@ public:
         m_watchingTag = new StatusTag(StatusTag::Kind::Purple, m_sub);
         m_watchingTag->setTag(StatusTag::Kind::Purple, tr("Watching"));
         m_game = new ElidedLabel(Role::Muted, m_sub);
+        setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_noReplayTag = new StatusTag(StatusTag::Kind::Neutral, m_sub);
         m_noReplayTag->setTag(StatusTag::Kind::Neutral, tr("No replay"));
@@ -665,7 +666,7 @@ public:
         actions->addWidget(m_watchWindow);
         m_more = new IconButton(QStringLiteral("arrow-right-s-line"), 22, this);
         m_more->setObjectName("MatchMoreButton");
-        m_more->setToolTip(tr("Show details"));
+        m_more->setAccessibleName(tr("Show details"));
         actions->addWidget(m_more);
         line->addLayout(actions);
         // In the minimal list this line is part of what a click opens; until
@@ -691,6 +692,7 @@ public:
         gameLine->setContentsMargins(0, 0, 0, 0);
         gameLine->setSpacing(8);
         m_compactGame = new ElidedLabel(Role::Muted, m_compactGameBox);
+        setToolTipWhenElided(m_compactBadge, [this]() { return !m_compactGame->isVisible() || m_compactGame->isElided(); });
         m_compactGame->setFont(LobbyTheme::uiFont(11));
         m_compactGame->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         gameLine->addWidget(m_compactGame, 1);
@@ -743,7 +745,7 @@ public:
         compact->addWidget(m_compactMeta);
         m_compactMore = new IconButton(QStringLiteral("arrow-right-s-line"), 22, m_compact);
         m_compactMore->setObjectName("MatchMoreButton");
-        m_compactMore->setToolTip(tr("Show details"));
+        m_compactMore->setAccessibleName(tr("Show details"));
         compact->addWidget(m_compactMore);
         root->addWidget(m_compact);
         m_compact->setVisible(false);
@@ -821,7 +823,6 @@ public:
         m_viewers->setText(QString::number(view.viewers));
         m_viewerIcon->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
         m_viewers->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
-        m_viewerBox->setToolTip(m_streaming ? tr("%1 watching").arg(view.viewers) : QString());
         updateDuration();
 
         applyWatchButton(m_watch);
@@ -877,7 +878,6 @@ public:
         m_compactViewers->setText(QString::number(view.viewers));
         m_compactViewerIcon->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
         m_compactViewers->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
-        m_compactMeta->setToolTip(m_viewerBox->toolTip());
 
         m_hoverWatch->setText(m_watch->text());
         m_hoverWatch->setIconName(m_view.watching ? QStringLiteral("stop-fill") : QStringLiteral("eye-line"));
@@ -900,7 +900,7 @@ public:
         m_expanded = expanded;
         m_details->setVisible(expanded);
         m_more->setIconName(expanded ? QStringLiteral("arrow-down-s-line") : QStringLiteral("arrow-right-s-line"));
-        m_more->setToolTip(expanded ? tr("Hide details") : tr("Show details"));
+        m_more->setAccessibleName(expanded ? tr("Hide details") : tr("Show details"));
         refreshDensity();
         update();
     }
@@ -992,6 +992,7 @@ private:
     void refreshColumns()
     {
         m_meta->setVisible(width() >= 360);
+        m_full->setToolTip(m_streaming && m_meta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
         // The minimal line: the game's name goes first (the badge still says
         // which), then the numbers.
         const bool roomy = width() >= 520;
@@ -1002,6 +1003,7 @@ private:
             static_cast<QBoxLayout*>(m_compact->layout())->setStretchFactor(m_compactGameBox, roomy ? 2 : 0);
         }
         m_compactMeta->setVisible(width() >= 300);
+        m_compact->setToolTip(m_streaming && m_compactMeta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
     }
 
     void refreshDensity()
@@ -1091,6 +1093,7 @@ public:
         m_mark = new ElidedLabel(Role::Accent, this);
         m_mark->setFont(LobbyTheme::pixelFont(10, 1.0));
         m_game = new ElidedLabel(Role::Muted, this);
+        setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, this);
@@ -1652,7 +1655,7 @@ public:
         // The minimal list's way to close the row again.
         m_less = new IconButton(QStringLiteral("arrow-down-s-line"), 22, this);
         m_less->setObjectName("RoomMoreButton");
-        m_less->setToolTip(tr("Hide details"));
+        m_less->setAccessibleName(tr("Hide details"));
         m_less->setVisible(false);
         grid->addWidget(m_less, 0, 3, 2, 1, Qt::AlignVCenter);
 
@@ -1753,7 +1756,7 @@ public:
         compact->addWidget(m_compactPing);
         m_more = new IconButton(QStringLiteral("arrow-right-s-line"), 22, m_compact);
         m_more->setObjectName("RoomMoreButton");
-        m_more->setToolTip(tr("Show details"));
+        m_more->setAccessibleName(tr("Show details"));
         compact->addWidget(m_more);
         pages->addWidget(m_compact);
         m_compact->setVisible(false);
@@ -1833,7 +1836,7 @@ public:
         if (view.mine)
         {
             m_join->setText(tr("Return"));
-            m_join->setToolTip(tr("Back to your room."));
+            m_join->setToolTip(QString());
         }
         else if (view.measuring && !blocked && !full)
         {
@@ -1843,7 +1846,7 @@ public:
         else if (!view.hasRom)
         {
             m_join->setText(tr("No ROM"));
-            m_join->setToolTip(tr("You don't have the ROM this room is using."));
+            m_join->setToolTip(QString());
         }
         else if (full)
         {
@@ -2147,7 +2150,6 @@ RoomsColumn::RoomsColumn(QWidget* parent)
     head->addWidget(m_filterButton);
     m_searchButton = new IconButton(QStringLiteral("search-line"), 26, header);
     m_searchButton->setCheckable(true);
-    m_searchButton->setToolTip(tr("Search rooms"));
     m_searchButton->setAccessibleName(tr("Search rooms"));
     head->addWidget(m_searchButton);
     root->addWidget(header);

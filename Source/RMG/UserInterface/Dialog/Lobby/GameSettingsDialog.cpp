@@ -867,7 +867,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
         return out;
     };
     QList<GameSettingsListItem> items;
-    items.append({ tr("Default"), QStringLiteral("default"), tr("The game plays unchanged.") });
+    items.append({ tr("Default"), QStringLiteral("default"), QString() });
     for (const CoreGameOptionPresetInfo& info : Presets)
     {
         const bool fits = int(info.Options.size()) <= limit;
@@ -990,6 +990,10 @@ bool GameSettingsCombo::setItems(const QString& romMd5, const QList<GameSettings
             auto* button = new IconButton(icon, buttonSize, actions);
             button->setAccessibleName(label);
             button->setToolTip(label);
+            if (remove)
+                setToolTipWhenElided(button, [this, i]() {
+                    return m_list->sizeHintForIndex(model()->index(i, 0)).width() > m_list->columnWidth(0);
+                });
             button->setFocusPolicy(Qt::StrongFocus);
             layout->addWidget(button);
             connect(button, &QToolButton::clicked, this, [this, id, remove]() { manageSaved(id, remove); });

@@ -1497,7 +1497,6 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pGameCombo->setObjectName("KailleraInputCombo");
     configureLauncherComboMetrics(m_p2pGameCombo);
     configureLauncherComboPopup(m_p2pGameCombo);
-    m_p2pGameCombo->setToolTip("Choose the ROM to host");
     gameLayout->addWidget(m_p2pGameCombo, 1);
     hostBodyLayout->addLayout(gameLayout);
 
@@ -1540,7 +1539,6 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pCurrentCodeEdit->setFixedWidth(
         m_p2pCurrentCodeEdit->fontMetrics().horizontalAdvance("WXYZ@12345") + 40);
     m_p2pCopyAction = m_p2pCurrentCodeEdit->addAction(themedLineIcon("copy-line"), QLineEdit::TrailingPosition);
-    m_p2pCopyAction->setToolTip("Copy connect code");
     connect(m_p2pCopyAction, &QAction::triggered, this, &KailleraNetplayDialog::onCopyP2PCode);
     codeLayout->addWidget(m_p2pCurrentCodeEdit);
     m_btnP2PConfigureCode = new QPushButton("Customize", hostBody);
@@ -1561,7 +1559,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
         }
 
         m_p2pCopyAction->setIcon(themedLineIcon("copy-line"));
-        m_p2pCopyAction->setToolTip("Copy connect code");
+        m_p2pCopyAction->setToolTip(QString());
     });
 
     // Host button
@@ -1719,7 +1717,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     // its icon is applyLauncherTheme()'s, in the theme's muted color
     m_btnP2PWaitingGamesReload->setIconSize(QSize(14, 14));
     m_btnP2PWaitingGamesReload->setFixedSize(24, 24);
-    m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
+    m_btnP2PWaitingGamesReload->setAccessibleName("Reload waiting games");
     connect(m_btnP2PWaitingGamesReload, &QPushButton::clicked, this,
             [this]() { fetchP2PWaitingGames(true); });
     waitingHeaderLayout->addWidget(m_btnP2PWaitingGamesReload);
@@ -2043,7 +2041,6 @@ void KailleraNetplayDialog::refreshServerListDisplay(bool forcePingResort)
         favoriteItem->setTextAlignment(Qt::AlignCenter);
         favoriteItem->setFlags((favoriteItem->flags() | Qt::ItemIsEnabled | Qt::ItemIsSelectable)
             & ~Qt::ItemIsEditable);
-        favoriteItem->setToolTip(favorite ? "Favorited server" : "Favorite server");
         m_serverTable->setItem(i, 0, favoriteItem);
 
         auto* nameItem = new QTableWidgetItem(server.name);
@@ -4531,7 +4528,7 @@ void KailleraNetplayDialog::handleP2PWaitingGamesReply(QNetworkReply* reply)
         if (m_btnP2PWaitingGamesReload != nullptr)
         {
             m_btnP2PWaitingGamesReload->setEnabled(true);
-            m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
+            m_btnP2PWaitingGamesReload->setToolTip(QString());
         }
         return;
     }
@@ -4559,7 +4556,7 @@ void KailleraNetplayDialog::populateP2PWaitingGames(const QByteArray& data)
         if (m_btnP2PWaitingGamesReload != nullptr)
         {
             m_btnP2PWaitingGamesReload->setEnabled(true);
-            m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
+            m_btnP2PWaitingGamesReload->setToolTip(QString());
         }
         return;
     }
@@ -4590,7 +4587,7 @@ void KailleraNetplayDialog::populateP2PWaitingGames(const QByteArray& data)
         if (m_btnP2PWaitingGamesReload != nullptr)
         {
             m_btnP2PWaitingGamesReload->setEnabled(true);
-            m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
+            m_btnP2PWaitingGamesReload->setToolTip(QString());
         }
         return;
     }
@@ -4731,7 +4728,7 @@ void KailleraNetplayDialog::populateP2PWaitingGames(const QByteArray& data)
     if (m_btnP2PWaitingGamesReload != nullptr)
     {
         m_btnP2PWaitingGamesReload->setEnabled(true);
-        m_btnP2PWaitingGamesReload->setToolTip("Reload waiting games");
+        m_btnP2PWaitingGamesReload->setToolTip(QString());
     }
 }
 

@@ -1649,11 +1649,9 @@
       "id": "skip-to-css",
       "label": "Boot to character select",
       "group": "rules",
-      "description": "Start at the VS character select screen.",
       "translations": {
         "ja": {
-          "label": "キャラ選択から開始",
-          "description": "VSのキャラクター選択画面から始まります。"
+          "label": "キャラ選択から開始"
         }
       },
       "patches": [

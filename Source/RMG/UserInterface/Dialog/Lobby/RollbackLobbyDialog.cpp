@@ -1663,6 +1663,9 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomTitle->setFont(LobbyTheme::uiFont(17, QFont::Bold));
     m_roomTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_roomWindow->titleLeft()->addWidget(m_roomTitle, 1);
+    setToolTipWhenElided(m_roomBadge, [this]() {
+        return m_roomTitle->isElided() || !m_roomTitle->text().contains(m_currentRoomGame);
+    });
 
     m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), 28, m_roomWindow);
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
@@ -1695,7 +1698,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_matchClock = new ElidedLabel(Role::Ink, m_matchBanner);
     m_matchClock->setObjectName("MatchBannerClock");
     m_matchClock->setFont(LobbyTheme::pixelFont(14, 0.4));
-    m_matchClock->setToolTip(tr("How long your game has been running"));
     m_matchClock->setVisible(false);
     bannerHead->addWidget(m_matchClock);
     bannerHead->addStretch(1);
@@ -1711,7 +1713,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_backToGameBtn->setButtonSize(LobbyButton::Size::Medium);
     m_backToGameBtn->setPixelLabel(true);
     m_backToGameBtn->setIconName(QStringLiteral("gamepad-line"));
-    m_backToGameBtn->setToolTip(tr("Bring the game window to the front."));
     connect(m_backToGameBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::gameWindowRequested);
     bannerLay->addWidget(m_backToGameBtn, 0, Qt::AlignVCenter);
     m_matchBanner->setVisible(false);
@@ -1990,7 +1991,6 @@ void RollbackLobbyDialog::buildInRoomView()
     limitsRow->addWidget(m_joinPingCombo, 1);
     m_wiredOnlyCheck = new ToggleSwitch(tr("Wired only"), m_joinLimitsBox);
     m_wiredOnlyCheck->setObjectName("WiredOnlySwitch");
-    m_wiredOnlyCheck->setToolTip(tr("Players on Wi-Fi can't join."));
     limitsRow->addWidget(m_wiredOnlyCheck);
     limitsLay->addLayout(limitsRow);
     m_joinLimitsHint = new QLabel(m_joinLimitsBox);
@@ -2049,7 +2049,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_saveDataSaveAsBtn->setObjectName("SaveDataSaveAsBtn");
     m_saveDataSaveAsBtn->setButtonSize(LobbyButton::Size::Small);
     m_saveDataSaveAsBtn->setIconName(QStringLiteral("file-copy-line"));
-    m_saveDataSaveAsBtn->setToolTip(tr("Save the game's save data to a file on your PC."));
     connect(m_saveDataSaveAsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::saveMatchSaveAs);
     saveRow->addWidget(m_saveDataSaveAsBtn);
     m_saveDataKeepCheck = new ToggleSwitch(tr("Keep updated"), m_saveDataRow);
@@ -2143,7 +2142,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_leaveBtn->setObjectName("LeaveBtn");
     m_leaveBtn->setButtonSize(LobbyButton::Size::Large);
     m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
-    m_leaveBtn->setToolTip(tr("Leave the room and return to the lobby."));
     connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
     actionRow->addWidget(m_leaveBtn);
 
@@ -2242,7 +2240,7 @@ void RollbackLobbyDialog::renderSeatEmpty(SeatRow& s)
         s.row->showOpen(QString());
         s.row->setToolTip(m_currentRoomState == QLatin1String("in_game") && m_roomLateJoin
             ? tr("Anyone who joins can be added")
-            : tr("Waiting for a player…"));
+            : QString());
     }
 }
 
@@ -2303,8 +2301,6 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     m_chatTabs->addTab(tr("Lobby").toUpper());
     m_chatTabs->addTab(tr("Room").toUpper());
     m_chatTabs->addTab(tr("Spectators").toUpper());
-    m_chatTabs->setTabToolTip(kChatTabLobby, tr("Everyone in the lobby."));
-    m_chatTabs->setTabToolTip(kChatTabRoom, tr("Everyone in your room."));
     m_chatTabs->setAccessibleTabName(kChatTabSpectators, tr("Spectators"));
     m_chatTabs->showTab(kChatTabRoom, false);
     m_chatTabs->showTab(kChatTabSpectators, false);
@@ -2456,7 +2452,6 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
         connect(edit, &QLineEdit::cursorPositionChanged, this, [this](int, int) { refreshMentionPopup(); });
         composeLay->addWidget(edit, 1);
         auto* send = new IconButton(QStringLiteral("send-plane-2-line"), 26, compose);
-        send->setToolTip(tr("Send"));
         send->setAccessibleName(tr("Send"));
         connect(send, &QToolButton::clicked, this, [this, edit]() {
             m_chatInput = edit;
@@ -2870,7 +2865,6 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     head->addWidget(m_playersFilterButton);
     auto* search = new IconButton(QStringLiteral("search-line"), 26, card);
     search->setCheckable(true);
-    search->setToolTip(tr("Find a player"));
     search->setAccessibleName(tr("Find a player"));
     head->addWidget(search);
     cardLay->addLayout(head);
@@ -3725,10 +3719,9 @@ void labelLeaveRoomButton(LobbyButton* button, bool host, bool inMatch)
     if (!button)
         return;
     button->setText(host ? RollbackLobbyDialog::tr("Close Room") : RollbackLobbyDialog::tr("Leave Room"));
-    button->setToolTip(!host    ? RollbackLobbyDialog::tr("Leave the room and return to the lobby.")
-                       : inMatch ? RollbackLobbyDialog::tr("End the match and close the room for everyone in it, "
-                                                           "then return to the lobby.")
-                                 : RollbackLobbyDialog::tr("Close the room for everyone in it and return to the lobby."));
+    button->setToolTip(host && inMatch
+        ? RollbackLobbyDialog::tr("End the match and close the room for everyone in it, then return to the lobby.")
+        : QString());
 }
 } // namespace
 
@@ -5668,7 +5661,6 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         }
         m_seats[slot - 1].userId = uid;
         m_seats[slot - 1].peerId = peerId;
-        m_seats[slot - 1].delayAuto = p.value("delayAuto").toBool();
         renderSeatFilled(m_seats[slot - 1], user, slotIsHost, slotIsSelf,
                          pingMs, frameDelay, canKick, connectionType);
         const QString seatCountry = anonymous ? QString() : country;
@@ -6199,7 +6191,7 @@ void RollbackLobbyDialog::updateSaveDataControls()
     const bool canSaveAs = m_matchSave.has_value() && (m_matchSaveActive || m_matchSaveChanged);
     m_saveDataSaveAsBtn->setVisible(true);
     m_saveDataSaveAsBtn->setEnabled(canSaveAs);
-    m_saveDataSaveAsBtn->setToolTip(canSaveAs ? tr("Save the game's save data to a file on your PC.")
+    m_saveDataSaveAsBtn->setToolTip(canSaveAs ? QString()
         : m_matchSave ? tr("Nothing to save yet: the last match didn't change the save.")
                       : tr("Saves the game's save data to a file on your PC, once a match has started."));
     m_saveDataKeepCheck->setVisible(true);
@@ -6677,8 +6669,6 @@ void RollbackLobbyDialog::updateGameOptionControls()
     const bool canEdit = editable && !catalog.isEmpty();
     m_gameSettingsButton->setText(canEdit ? tr("Customize...") : tr("View..."));
     m_gameSettingsButton->setIconName(canEdit ? QStringLiteral("edit-line") : QStringLiteral("eye-line"));
-    m_gameSettingsButton->setToolTip(canEdit ? tr("Turn the game's options on and off one by one.")
-                                             : tr("See which of the game's options are on."));
     m_gameSettingsButton->setEnabled(!catalog.isEmpty() || !on.isEmpty());
 
     // A view that's open follows the room.
@@ -7745,84 +7735,38 @@ int RollbackLobbyDialog::autoFrameDelay() const
     return m_playingAlone ? 0 : autoFrameDelayForPing(worstLocalPeerPingMs());
 }
 
-int RollbackLobbyDialog::suggestedDelayFor(quint64 userId, int* worstPing, QString* worstName, bool partial) const
-{
-    *worstPing = -1;
-    worstName->clear();
-    if (!m_client)
-        return -1;
-    quint64 peer = 0;
-    for (const auto& s : m_seats)
-    {
-        if (s.userId == userId)
-            peer = s.peerId;
-    }
-    bool others = false;
-    bool missing = false;
-    for (const auto& s : m_seats)
-    {
-        if (s.userId == 0 || s.peerId == peer)
-            continue;
-        others = true;
-        const int ping = m_client->pairPingMs(userId, s.userId);
-        if (ping < 0)
-            missing = true;
-        else if (ping > *worstPing)
-        {
-            *worstPing = ping;
-            *worstName = s.username;
-        }
-    }
-    // Everyone on one PC: there's nobody's input to wait for.
-    if (!others)
-        return 0;
-    if (*worstPing < 0 || (missing && !partial))
-        return -1;
-    return autoFrameDelayForPing(*worstPing);
-}
-
 void RollbackLobbyDialog::refreshDelaySuggestions()
 {
     if (!m_delaySuggestion || !m_client)
         return;
     const quint64 selfId = m_client->selfUserId();
-    const bool iAmHost = m_currentRoomId != 0 && m_currentRoomHostId == selfId;
-
-    // Yours, as Auto works it out: from the pings measured so far.
-    int ping = -1;
+    int worst = -1;
     QString name;
-    const int own = suggestedDelayFor(selfId, &ping, &name, true);
     bool complete = true;
-    for (const auto& s : m_seats)
+    for (const auto& seat : m_seats)
     {
-        if (s.userId != 0 && s.peerId != selfId && m_client->measuredPingMs(s.peerId) < 0)
+        if (seat.userId == 0 || seat.peerId == selfId)
+            continue;
+        const int ping = m_client->measuredPingMs(seat.peerId);
+        if (ping < 0)
             complete = false;
+        else if (ping > worst)
+        {
+            worst = ping;
+            name = seat.username;
+        }
     }
-    const QString ownLine = own < 0 ? tr("Auto suggests a delay once a ping is measured.")
-        : ping < 0 ? QString()
-        : complete ? tr("Auto suggests %1 f · %2 ms to %3").arg(own).arg(ping).arg(name)
-                   : tr("Auto suggests %1 f so far · %2 ms to %3").arg(own).arg(ping).arg(name);
+    QString ownLine;
+    if (worst >= 0)
+    {
+        ownLine = (complete ? tr("Auto suggests %1 f · %2 ms to %3")
+                            : tr("Auto suggests %1 f so far · %2 ms to %3"))
+                      .arg(autoFrameDelayForPing(worst)).arg(worst).arg(name);
+    }
+    else if (!complete)
+        ownLine = tr("Auto suggests a delay once a ping is measured.");
     m_delaySuggestion->setText(ownLine);
     m_delaySuggestion->setVisible(m_currentRoomId != 0 && !ownLine.isEmpty());
-
-    // Each seat's Delay, on hover: how it was picked, and what Auto would pick.
-    // Other players' worst pings are only all known to the host.
-    for (auto& s : m_seats)
-    {
-        if (s.userId == 0 || !s.row)
-            continue;
-        const bool self = s.peerId == selfId;
-        QStringList lines;
-        if (s.frameDelay >= 0)
-            lines << ((self ? m_delayAuto : s.delayAuto) ? tr("%1 f, picked by Auto.").arg(s.frameDelay)
-                                                         : tr("%1 f, set by hand.").arg(s.frameDelay));
-        const int suggested = suggestedDelayFor(s.userId, &ping, &name, self);
-        if (suggested >= 0 && ping >= 0)
-            lines << tr("Auto would pick %1 f: %2 ms to %3.").arg(suggested).arg(ping).arg(name);
-        else if (suggested < 0 && (self || iAmHost))
-            lines << tr("Auto's pick shows once the pings it needs are measured.");
-        s.row->setDelayTip(lines.join(QLatin1Char('\n')));
-    }
 }
 
 void RollbackLobbyDialog::applyLocalFrameDelay(bool force)
@@ -8987,7 +8931,7 @@ void RollbackLobbyDialog::refreshLocalRoster()
         combo->setEnabled(!locked);
         combo->setToolTip(locked ? lockedWhy
             : localControllerOn(player.controller)
-                ? tr("The controller %1 plays on.").arg(player.name)
+                ? QString()
                 : tr("This controller is off. Turn it on in Input settings before playing."));
         const quint64 userId = player.userId;
         connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo, userId](int) {
