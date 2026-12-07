@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
@@ -596,6 +598,26 @@ QSize ChatTabBar::tabSizeHint(int index) const
     QSize size = QTabBar::tabSizeHint(index);
     size.setWidth(fittedWidths().value(index));
     return size;
+}
+
+bool ChatTabBar::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip)
+    {
+        auto* help = static_cast<QHelpEvent*>(event);
+        const int index = tabAt(help->pos());
+        if (index >= 0 && tabToolTip(index).isEmpty() && !tabText(index).isEmpty())
+        {
+            QStyleOptionTab option;
+            initStyleOption(&option, index);
+            if (option.text.isEmpty())
+                QToolTip::showText(help->globalPos(), tabText(index), this, tabRect(index));
+            else
+                QToolTip::hideText();
+            return true;
+        }
+    }
+    return QTabBar::event(event);
 }
 
 void ChatTabBar::initStyleOption(QStyleOptionTab* option, int index) const

@@ -103,11 +103,10 @@ public:
         // Which window it's in: the main one, or its own.
         m_place->setIconName(view.mainWindow ? QStringLiteral("home-4-line") : QStringLiteral("external-link-line"));
         m_sound->setIconName(view.muted ? QStringLiteral("volume-mute-line") : QStringLiteral("volume-up-line"));
-        m_sound->setToolTip(view.muted ? tr("Turn its sound on") : tr("Mute it"));
-        m_close->setToolTip(view.mainWindow ? tr("Stop watching") : tr("Close its window"));
+        m_close->setToolTip(view.mainWindow ? tr("Stop watching") : QString());
         // Icons alone say nothing to a screen reader.
-        m_sound->setAccessibleName(m_sound->toolTip());
-        m_close->setAccessibleName(m_close->toolTip());
+        m_sound->setAccessibleName(view.muted ? tr("Turn its sound on") : tr("Mute it"));
+        m_close->setAccessibleName(view.mainWindow ? tr("Stop watching") : tr("Close its window"));
         const QString where = view.mainWindow ? tr("In the main window.") : tr("In a window of its own.");
         QString tip = view.game.isEmpty() ? view.title : tr("%1 · %2").arg(view.title, view.game);
         tip += QLatin1Char('\n') + where + QLatin1Char('\n') +
@@ -174,7 +173,6 @@ WatchTracker::WatchTracker(QWidget* parent)
     m_closeAll->setObjectName("WatchCloseAll");
     m_closeAll->setButtonSize(LobbyButton::Size::Compact);
     m_closeAll->setIconName(QStringLiteral("close-line"));
-    m_closeAll->setToolTip(tr("Stop watching all of them."));
     lay->addWidget(m_closeAll);
     connect(m_closeAll, &QPushButton::clicked, this, &WatchTracker::closeAllClicked);
     setVisible(false);

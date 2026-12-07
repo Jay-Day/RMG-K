@@ -662,7 +662,7 @@ void KailleraPlaybackDialog::setupUI()
     listHead->addWidget(m_countLabel);
     listHead->addStretch(1);
     auto* refreshButton = new IconButton(QStringLiteral(":/icons/white/svg/refresh-line.svg"), 26, listHeader);
-    refreshButton->setToolTip(tr("Refresh"));
+    refreshButton->setAccessibleName(tr("Refresh"));
     refreshButton->setAccessibleName(tr("Refresh"));
     m_btnPBRefresh = refreshButton;
     listHead->addWidget(refreshButton);
@@ -2555,7 +2555,7 @@ void KailleraPlaybackDialog::refreshBookmarks()
     {
         // level with the small buttons (28 px, a 2 px lip)
         m_bookmarkLayout->addWidget(makePlaybackCaption(tr("Jump to:"), 28, 2, m_bookmarkRow));
-        addButton(tr("Start"), tr("Watch from the beginning"), 0);
+        addButton(tr("Start"), QString(), 0);
         for (const Bookmark& bookmark : m_bookmarks)
         {
             const QString time = PlaybackTimeText(bookmark.record);

@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ControllerWidget.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
 #include "DeviceIdentity.hpp"
 #include "UsbStickRange.hpp"
 #include "UserInterface/OptionsDialog.hpp"
@@ -38,6 +39,8 @@ using namespace UserInterface::Widget;
 ControllerWidget::ControllerWidget(QWidget* parent, EventFilter* eventFilter) : QWidget(parent)
 {
     this->setupUi(this);
+    new ClippedFieldToolTip(profileComboBox);
+    new ClippedFieldToolTip(inputDeviceComboBox);
 
     // sadly Qt Designer doesn't support inserting
     // custom layouts, so just replace an existing
@@ -588,13 +591,6 @@ void ControllerWidget::addProfile(const QString& profile, const QString& section
     if (index == -1)
     {
         this->profileComboBox->addItem(profile, section);
-
-        // add tooltip to UI
-        index = this->profileComboBox->findData(section);
-        if (index != -1)
-        {
-            this->profileComboBox->setItemData(index, profile, Qt::ToolTipRole);
-        }
     }
 }
 
@@ -622,13 +618,6 @@ void ControllerWidget::AddInputDevice(const InputDevice& device, const InputProf
     }
 
     this->inputDeviceComboBox->addItem(name, QVariant::fromValue<inputDeviceData>({ device, inputProfile }));
-
-    // add tooltip to UI
-    int index = this->inputDeviceComboBox->findText(name);
-    if (index != -1)
-    {
-        this->inputDeviceComboBox->setItemData(index, name, Qt::ToolTipRole);
-    }
 }
 
 void ControllerWidget::RemoveInputDevice(const InputDevice& device)
@@ -839,9 +828,6 @@ void ControllerWidget::on_profileComboBox_currentIndexChanged(int value)
     // update previous index
     this->previousProfileComboBoxIndex = value;
 
-    // update tooltip
-    this->profileComboBox->setToolTip(this->profileComboBox->itemText(value));
-
     // reload settings from section
     this->LoadSettings(this->getCurrentSettingsSection());
     // reload input device settings
@@ -898,9 +884,6 @@ void ControllerWidget::on_inputDeviceComboBox_currentIndexChanged(int value)
 
     // set plugged in state
     this->setPluggedIn(deviceData.device.type != InputDeviceType::None);
-
-    // update tooltip
-    this->inputDeviceComboBox->setToolTip(this->inputDeviceComboBox->itemText(value));
 
     emit this->CurrentInputDeviceChanged(this, deviceData.device);
 }

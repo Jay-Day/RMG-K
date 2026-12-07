@@ -258,12 +258,10 @@ public:
         headerLay->addWidget(m_status, 1);
         m_challenge = new IconButton(QStringLiteral("sword-fill"), 24, header);
         m_challenge->setObjectName("PmChallenge");
-        m_challenge->setToolTip(PrivateChats::tr("Challenge"));
         m_challenge->setAccessibleName(PrivateChats::tr("Challenge"));
         headerLay->addWidget(m_challenge);
         m_more = new IconButton(QStringLiteral("more-2-fill"), 24, header);
         m_more->setObjectName("PmMore");
-        m_more->setToolTip(PrivateChats::tr("More"));
         m_more->setAccessibleName(PrivateChats::tr("More"));
         headerLay->addWidget(m_more);
         root->addWidget(header);

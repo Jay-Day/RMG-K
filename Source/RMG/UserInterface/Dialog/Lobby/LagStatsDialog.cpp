@@ -153,8 +153,6 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
     };
     m_recentChip = makeChip(tr("Last %1 s").arg(RollbackLagStats::RecentSeconds), QStringLiteral("LagRecent"));
     m_matchChip = makeChip(tr("Whole match"), QStringLiteral("LagMatch"));
-    m_recentChip->setToolTip(tr("The stretch of the match the numbers cover."));
-    m_matchChip->setToolTip(m_recentChip->toolTip());
     bandLay->addWidget(m_recentChip);
     bandLay->addWidget(m_matchChip);
     connect(m_recentChip, &QPushButton::clicked, this, [this]() { showWindow(false); });
@@ -214,7 +212,6 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
     m_copyButton->setObjectName("LagCopyBtn");
     m_copyButton->setIconName(QStringLiteral("file-copy-line"));
     m_copyButton->setAutoDefault(false);
-    m_copyButton->setToolTip(tr("Copy the report as text, to paste into a chat or a bug report."));
     connect(m_copyButton, &QPushButton::clicked, this, [this]() {
         QApplication::clipboard()->setText(LagStats::plainText(m_report));
         m_copyButton->setText(tr("Copied"));

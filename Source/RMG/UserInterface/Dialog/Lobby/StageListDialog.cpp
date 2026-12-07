@@ -518,7 +518,6 @@ class StageListDialog::Row : public QWidget
         if (editable)
         {
             auto* grip = new IconLabel(QStringLiteral("draggable"), LobbyTheme::Role::Faint, 14, this);
-            grip->setToolTip(StageListDialog::tr("Drag to move"));
             grip->setCursor(Qt::OpenHandCursor);
             lay->addWidget(grip, 0, Qt::AlignVCenter);
         }
@@ -540,11 +539,10 @@ class StageListDialog::Row : public QWidget
             name->setText(QStringLiteral("  ·  ") + QString::fromStdString(base->Name));
         column->addWidget(name);
         auto* switches = new FlowLayout(8, 3);
-        const auto addSwitch = [&](const QString& title, uint8_t bit, const QString& tip) {
+        const auto addSwitch = [&](const QString& title, uint8_t bit) {
             auto* toggle = new ToggleSwitch(title, this);
             toggle->setObjectName(bit == CoreStageModeHazardsOff ? "StageHazardsSwitch" : "StageMovementSwitch");
             toggle->setChecked(!(mode & bit));
-            toggle->setToolTip(tip);
             toggle->setAccessibleName(StageListDialog::tr("%1 on %2").arg(title, QString::fromStdString(stage.Name)));
             toggle->setFixedWidth(toggle->sizeHint().width());
             if (editable)
@@ -564,9 +562,9 @@ class StageListDialog::Row : public QWidget
         };
         m_mode = mode;
         if (stage.Hazards)
-            addSwitch(StageListDialog::tr("Hazards"), CoreStageModeHazardsOff, StageListDialog::tr("Off: the stage's hazards stay away."));
+            addSwitch(StageListDialog::tr("Hazards"), CoreStageModeHazardsOff);
         if (stage.Movement)
-            addSwitch(StageListDialog::tr("Movement"), CoreStageModeMovementOff, StageListDialog::tr("Off: the stage stays still."));
+            addSwitch(StageListDialog::tr("Movement"), CoreStageModeMovementOff);
         if (stage.Hazards || stage.Movement)
         {
             column->addLayout(switches);
@@ -580,17 +578,14 @@ class StageListDialog::Row : public QWidget
             const QString stageName = QString::fromStdString(stage.Name);
             m_up = new IconButton(QStringLiteral("arrow-up-s-line"), 24, this);
             m_up->setObjectName("StageMoveUp");
-            m_up->setToolTip(StageListDialog::tr("Move up"));
             m_up->setAccessibleName(StageListDialog::tr("Move %1 up").arg(stageName));
             m_up->setEnabled(position > 0);
             m_down = new IconButton(QStringLiteral("arrow-down-s-line"), 24, this);
             m_down->setObjectName("StageMoveDown");
-            m_down->setToolTip(StageListDialog::tr("Move down"));
             m_down->setAccessibleName(StageListDialog::tr("Move %1 down").arg(stageName));
             m_down->setEnabled(position < count - 1);
             m_remove = new IconButton(QStringLiteral("close-line"), 24, this);
             m_remove->setObjectName("StageRemove");
-            m_remove->setToolTip(StageListDialog::tr("Take off the list"));
             m_remove->setAccessibleName(StageListDialog::tr("Take %1 off the list").arg(stageName));
             lay->addWidget(m_up, 0, Qt::AlignVCenter);
             lay->addWidget(m_down, 0, Qt::AlignVCenter);
@@ -1050,10 +1045,13 @@ class StageListDialog::Preview : public QWidget
             const CoreStageListInfo& info = m_dialog->m_info;
             const int index = entryAt(slot);
             const CoreStageListStage* s = index >= 0 ? info.stage(m_dialog->m_entries[size_t(index)].Stage) : nullptr;
-            const QString random = StageListDialog::tr("Random");
+            if (!s && slot < info.PageStages)
+            {
+                QToolTip::hideText();
+                return true;
+            }
             QString text = s ? QStringLiteral("%1. %2").arg(index + 1).arg(QString::fromStdString(s->Name))
-                         : slot >= info.PageStages ? StageListDialog::tr("Random, on the last icon of every page")
-                                                    : random;
+                         : StageListDialog::tr("Random, on the last icon of every page");
             if (index >= 0 && m_dialog->m_editable)
                 text += QLatin1Char('\n') + StageListDialog::tr("Drag to move");
             QToolTip::showText(help->globalPos(), text, this);
@@ -1345,7 +1343,6 @@ void StageListDialog::buildTopBar(QVBoxLayout* body)
     m_copyButton->setObjectName("StageListCopy");
     m_copyButton->setFocusPolicy(Qt::StrongFocus);
     m_copyButton->setAccessibleName(tr("Copy code"));
-    m_copyButton->setToolTip(tr("Copy code"));
     bar->addWidget(m_copyButton);
     auto* copyFeedback = new QTimer(m_copyButton);
     copyFeedback->setSingleShot(true);
@@ -1361,7 +1358,7 @@ void StageListDialog::buildTopBar(QVBoxLayout* body)
         m_copyButton->setIconName(QStringLiteral("file-copy-line"));
         m_copyButton->setIconColorOverride(QColor());
         m_copyButton->setAccessibleName(tr("Copy code"));
-        m_copyButton->setToolTip(tr("Copy code"));
+        m_copyButton->setToolTip(QString());
     });
     if (m_editable)
     {
@@ -1443,9 +1440,11 @@ QWidget* StageListDialog::buildBrowsePanel()
         b->setProperty("seg", true);
         b->setCheckable(true);
         b->setChecked(i == 0);
-        b->setToolTip(kinds.at(i).second);
         if (i > 0)
+        {
+            b->setToolTip(kinds.at(i).second);
             setLayoutIcon(b, i == 1);
+        }
         b->setObjectName("StageListFilter");
         b->setAccessibleName(kinds.at(i).second);
         b->setCursor(Qt::PointingHandCursor);
@@ -1622,14 +1621,14 @@ QWidget* StageListDialog::buildListPanel()
             connect(b, &QPushButton::clicked, this, std::move(action));
             return b;
         };
-        m_hazardsOff = add(tr("All hazards off"), "StageListHazardsOff", tr("Turn hazards off on every stage that has them."),
+        m_hazardsOff = add(tr("All hazards off"), "StageListHazardsOff", QString(),
             [this]() { setAll(0, CoreStageModeHazardsOff); });
-        m_movementOff = add(tr("All movement off"), "StageListMovementOff", tr("Stop every stage that moves."),
+        m_movementOff = add(tr("All movement off"), "StageListMovementOff", QString(),
             [this]() { setAll(0, CoreStageModeMovementOff); });
         add(tr("All on"), "StageListAllOn", tr("Hazards and movement on, on every stage."),
             [this]() { setAll(CoreStageModeHazardsOff | CoreStageModeMovementOff, 0); });
         bulk->addStretch(1);
-        add(tr("Clear"), "StageListClear", tr("Take every stage off the list."),
+        add(tr("Clear"), "StageListClear", QString(),
             [this]() { replaceList({}, tr("Cleared the list.")); });
         listLayout->addLayout(bulk);
     }
@@ -2085,7 +2084,6 @@ void StageListDialog::fillStartCombo()
         {
             const int n = m_info.stageCount(stageListEntries(m_info, list.Code));
             m_startCombo->addItem(tr("%1 (%2)").arg(list.Name).arg(n), QStringLiteral("saved:") + list.Id);
-            m_startCombo->setItemData(m_startCombo->count() - 1, tr("Your saved list"), Qt::ToolTipRole);
         }
     }
     m_startCombo->setCurrentIndex(0);

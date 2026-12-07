@@ -527,12 +527,7 @@ private:
     // Both stay editable while this client plays the match; the running
     // session follows the live values handed to rmgk_gekko.
     int     worstLocalPeerPingMs() const;
-    // What Auto would pick for the seated player userId: from their worst
-    // ping to a player on another PC, as this client knows the pings. -1 when
-    // a ping it needs isn't known (with partial, only some of them).
-    int     suggestedDelayFor(quint64 userId, int* worstPing, QString* worstName, bool partial) const;
-    // The line under your delay saying what Auto would pick for this match,
-    // and every seat's Delay tooltip.
+    // The suggestion shown under your input delay.
     void    refreshDelaySuggestions();
     void    applyLocalFrameDelay(bool force);
     void    applyRoomPrediction(bool force);
@@ -614,7 +609,6 @@ private:
         quint64  peerId    = 0;           // the connection they play through, 0 when empty
         int      slot      = 0;           // 1-4, drives the per-player accent color
         int      frameDelay = -1;          // published local input delay
-        bool     delayAuto = false;          // ...and whether Auto picked it
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
     };

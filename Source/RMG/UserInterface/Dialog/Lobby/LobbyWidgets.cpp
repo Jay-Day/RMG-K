@@ -2339,11 +2339,6 @@ void PortCard::setConnection(const QString& connection)
     refreshNameLayout();
 }
 
-void PortCard::setDelayTip(const QString& tip)
-{
-    m_delayStat->setToolTip(tip);
-}
-
 void PortCard::resizeEvent(QResizeEvent* event)
 {
     QFrame::resizeEvent(event);

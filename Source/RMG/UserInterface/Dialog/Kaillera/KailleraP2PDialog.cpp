@@ -830,7 +830,7 @@ void KailleraP2PDialog::setupUI()
     m_btnCopyConnectCode->setIconSize(QSize(16, 16));
     m_btnCopyConnectCode->setFixedSize(30, 30);
     m_btnCopyConnectCode->setCursor(Qt::PointingHandCursor);
-    m_btnCopyConnectCode->setToolTip("Copy connect code");
+    m_btnCopyConnectCode->setAccessibleName("Copy connect code");
     m_btnCopyConnectCode->setVisible(m_isHost);
     m_btnCopyConnectCode->setEnabled(false);
     connect(m_btnCopyConnectCode, &QPushButton::clicked, this, &KailleraP2PDialog::onCopyConnectCode);
@@ -915,7 +915,7 @@ void KailleraP2PDialog::setupUI()
     m_btnChat = new QPushButton(chatComposer);
     m_btnChat->setObjectName("KailleraChatComposerSendButton");
     m_btnChat->setProperty("kind", "ghost");
-    m_btnChat->setToolTip("Send message");
+    m_btnChat->setAccessibleName("Send message");
     m_btnChat->setText("");
     m_btnChat->setIcon(themedP2PIcon("play-line"));
     m_btnChat->setIconSize(QSize(24, 24));
@@ -1066,12 +1066,10 @@ void KailleraP2PDialog::setupUI()
         m_standardLayerButton->setObjectName("KailleraP2PLayerLeftButton");
         m_standardLayerButton->setCheckable(true);
         m_standardLayerButton->setAutoExclusive(true);
-        m_standardLayerButton->setToolTip("Use the standard Kaillera game layer");
         m_rollbackLayerButton = new QPushButton("Rollback", layerToggle);
         m_rollbackLayerButton->setObjectName("KailleraP2PLayerRightButton");
         m_rollbackLayerButton->setCheckable(true);
         m_rollbackLayerButton->setAutoExclusive(true);
-        m_rollbackLayerButton->setToolTip("Use the rollback game layer");
         layerToggleLayout->addWidget(m_standardLayerButton);
         layerToggleLayout->addWidget(m_rollbackLayerButton);
 
@@ -1312,7 +1310,7 @@ void KailleraP2PDialog::setupUI()
         }
 
         m_btnCopyConnectCode->setIcon(themedP2PIcon("copy-line"));
-        m_btnCopyConnectCode->setToolTip("Copy connect code");
+        m_btnCopyConnectCode->setToolTip(QString());
     });
 }
 

@@ -278,7 +278,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         ConnectionGlyph::paintSymbol(painter, QRectF(0, 0, 14, 14), QStringLiteral("lan"), LobbyTheme::tokens().ink2);
     }
     m_wiredOnlyButton->setIcon(QIcon(wiredIcon));
-    m_wiredOnlyButton->setToolTip(tr("Players on Wi-Fi can't join."));
     auto* wifiGroup = new QButtonGroup(this);
     wifiGroup->addButton(m_anyConnectionButton);
     wifiGroup->addButton(m_wiredOnlyButton);

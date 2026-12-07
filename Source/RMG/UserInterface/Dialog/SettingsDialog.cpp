@@ -12,6 +12,7 @@
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
 #include "SettingsDialog.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
 #include "Lobby/LobbyTheme.hpp"
 #include "UserInterface/AppTheme.hpp"
 
@@ -738,10 +739,11 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         {
             combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             combo->setMinimumContentsLength(12);
-            connect(combo, &QComboBox::currentTextChanged, combo, &QComboBox::setToolTip);
-            combo->setToolTip(combo->currentText());
+            new ClippedFieldToolTip(combo);
         }
     }
+
+    new ClippedFieldToolTip(kailleraRecordsDirectoryLineEdit);
 
     auto* saveNames = new QWidget(this);
     auto* saveNamesLayout = new QHBoxLayout(saveNames);
@@ -1075,9 +1077,6 @@ void SettingsDialog::setupAppearanceControls(void)
            { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
              { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
              { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
-    this->appearanceGroup->button(static_cast<int>(AppTheme::Appearance::System))
-        ->setToolTip(tr("Follow the light or dark mode of your system."));
-
     // The accent: a list (each color as it shows in this light or dark), and
     // for Custom the color picked, which picks another when clicked.
     auto* accentLabel = new QLabel(tr("Accent color"), this->appearanceSection);
@@ -1107,7 +1106,6 @@ void SettingsDialog::setupAppearanceControls(void)
     this->accentSwatch->setAutoDefault(false);
     this->accentSwatch->setCursor(Qt::PointingHandCursor);
     this->accentSwatch->setIconSize(QSize(14, 14));
-    this->accentSwatch->setToolTip(tr("Pick another color"));
     this->accentSwatch->hide();
     accentRow->addWidget(this->accentSwatch);
     accentRow->addStretch();
@@ -1850,7 +1848,6 @@ void SettingsDialog::load64DDSettings(void)
     this->kailleraPortSpinBox->setValue(kailleraPort);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
@@ -2120,7 +2117,6 @@ void SettingsDialog::loadDefaultRecordingSettings(void)
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
@@ -3097,7 +3093,6 @@ void SettingsDialog::on_changeKailleraRecordsDirectoryButton_clicked(void)
     QString nativePath = QDir::toNativeSeparators(dir);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", nativePath);
     this->kailleraRecordsDirectoryLineEdit->setText(nativePath);
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(nativePath);
     // the new folder's size
     this->updateKailleraRecordingCapControls();
 }

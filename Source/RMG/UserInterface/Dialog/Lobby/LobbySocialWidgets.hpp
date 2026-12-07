@@ -114,6 +114,7 @@ signals:
     void tabMenuRequested(int index, const QPoint& globalPos);
 
 protected:
+    bool event(QEvent* event) override;
     QSize tabSizeHint(int index) const override;
     QSize minimumTabSizeHint(int index) const override;
     void initStyleOption(QStyleOptionTab* option, int index) const override;

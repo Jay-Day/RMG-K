@@ -1,4 +1,5 @@
 #include "UnifiedInputDialog.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
 
 #include <UserInterface/AppTheme.hpp>
 #include <UserInterface/Widget/ControllerImageWidget.hpp>
@@ -1235,6 +1236,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     }
 
     page->deviceComboBox = new ElidingComboBox(page->portGroupBox);
+    new ClippedFieldToolTip(page->deviceComboBox);
     page->deviceComboBox->setObjectName(QStringLiteral("device%1").arg(playerIndex));
     page->deviceComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     page->deviceComboBox->setMinimumContentsLength(24);
@@ -1264,6 +1266,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     profileLayout->setContentsMargins(8, 6, 8, 8);
     profileLayout->setSpacing(6);
     page->profileComboBox = new QComboBox(page->profileControls);
+    new ClippedFieldToolTip(page->profileComboBox);
     page->profileComboBox->setObjectName(QStringLiteral("profile%1").arg(playerIndex));
     page->profileComboBox->setMinimumContentsLength(12);
     page->profileComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -1274,7 +1277,6 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     addProfile->setAccessibleName(tr("New profile"));
     page->removeProfileButton = new QPushButton(QIcon::fromTheme("delete-bin-line"), QString(), page->profileControls);
     page->removeProfileButton->setObjectName(QStringLiteral("removeProfile%1").arg(playerIndex));
-    page->removeProfileButton->setToolTip(tr("Delete the selected profile."));
     page->removeProfileButton->setAccessibleName(tr("Delete profile"));
     // deleting a profile is destructive: the same button as add's, red only while hovered
     page->removeProfileButton->setProperty("dangerOnHover", true);
@@ -2008,15 +2010,11 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
                 (device.displayName.isEmpty() ? usb_device_label(device) : device.displayName);
             const QString text = device.connected ? name : tr("%1 (disconnected)").arg(name);
             page->deviceComboBox->addItem(text, i);
-            // A controller's tip: its whole name, which the list may cut short,
-            // and its USB id; never the raw system path
-            QString tip;
             if (device.type == InputDeviceType::Joystick && (device.vendorId != 0 || device.productId != 0))
-                tip = tr("%1\nUSB %2").arg(text, format_usb_id(device.vendorId, device.productId));
-            else if (page->deviceComboBox->fontMetrics().horizontalAdvance(text) > combo_text_room(page->deviceComboBox))
-                tip = text;
-            if (!tip.isEmpty())
+            {
+                const QString tip = tr("%1\nUSB %2").arg(text, format_usb_id(device.vendorId, device.productId));
                 page->deviceComboBox->setItemData(page->deviceComboBox->count() - 1, tip, Qt::ToolTipRole);
+            }
             if (i == matchedDevice)
                 selectedIndex = page->deviceComboBox->count() - 1;
         }
