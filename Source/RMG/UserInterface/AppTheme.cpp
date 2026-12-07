@@ -768,11 +768,6 @@ class AppProxyStyle final : public QProxyStyle
             face = LobbyTheme::paintButton(*painter, outer, t, look, enabled, hover, down, LobbyTheme::kButtonRadius,
                                            lip, false, &ink);
         }
-        // the raised button that turns to danger while hovered (delete beside add)
-        if (hover && widget != nullptr && widget->property("dangerOnHover").toBool())
-        {
-            ink = t.bad;
-        }
         if ((button->state & State_HasFocus) && (button->state & State_KeyboardFocusChange))
         {
             // dotted in the label's color, so it shows on a primary's fill too

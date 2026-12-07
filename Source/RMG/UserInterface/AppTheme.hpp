@@ -82,9 +82,6 @@
 //                    or controller binding: an input's well, as Settings
 //                    shows shortcuts. Make it autoDefault(false) as well, so
 //                    Enter doesn't press the binding that has focus
-//   QPushButton                 "dangerOnHover" = true   the plain raised button
-//                                                  whose label turns red while
-//                                                  hovered (delete beside add)
 //   QPushButton                 "chip" = true      small filter chip (checkable)
 //   QPushButton                 "seg" = true       one part of a segmented
 //                                                  control (checkable), inside

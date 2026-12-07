@@ -393,6 +393,68 @@ static float OnScreenDisplayFontLineHeightInEms(const std::vector<char>& data, i
     return static_cast<float>(ascent - descent) / static_cast<float>(unitsPerEm);
 }
 
+#ifdef _WIN32
+// The settings list fonts under any of a font's family names, while DirectWrite
+// groups a family's weights under one.
+static Microsoft::WRL::ComPtr<IDWriteFont> findInstalledFont(IDWriteFontCollection* fonts, const std::wstring& family)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDWriteFontFamily> group;
+    ComPtr<IDWriteFont> best;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (SUCCEEDED(fonts->FindFamilyName(family.c_str(), &index, &exists)) && exists &&
+        SUCCEEDED(fonts->GetFontFamily(index, &group)) &&
+        SUCCEEDED(group->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                              DWRITE_FONT_STYLE_NORMAL, &best)))
+        return best;
+
+    best.Reset();
+    int bestScore = 0;
+    std::wstring name;
+    for (const auto names : {DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES, DWRITE_INFORMATIONAL_STRING_PREFERRED_FAMILY_NAMES})
+    {
+        for (UINT32 i = 0; i < fonts->GetFontFamilyCount(); ++i)
+        {
+            if (FAILED(fonts->GetFontFamily(i, &group)))
+                continue;
+            for (UINT32 j = 0; j < group->GetFontCount(); ++j)
+            {
+                ComPtr<IDWriteFont> font;
+                ComPtr<IDWriteLocalizedStrings> strings;
+                if (FAILED(group->GetFont(j, &font)) ||
+                    FAILED(font->GetInformationalStrings(names, &strings, &exists)) || !exists)
+                    continue;
+                // upright first, then the closest to a normal width and weight
+                const int score = (font->GetStyle() == DWRITE_FONT_STYLE_NORMAL ? 0 : 100000) +
+                                  std::abs(font->GetStretch() - DWRITE_FONT_STRETCH_NORMAL) * 1000 +
+                                  std::abs(font->GetWeight() - DWRITE_FONT_WEIGHT_NORMAL);
+                if (best && score >= bestScore)
+                    continue;
+                for (UINT32 k = 0; k < strings->GetCount(); ++k)
+                {
+                    UINT32 length = 0;
+                    if (FAILED(strings->GetStringLength(k, &length)))
+                        continue;
+                    name.resize(length + 1);
+                    if (SUCCEEDED(strings->GetString(k, name.data(), length + 1)) &&
+                        CompareStringOrdinal(name.c_str(), static_cast<int>(length), family.c_str(),
+                                             static_cast<int>(family.size()), TRUE) == CSTR_EQUAL)
+                    {
+                        best = font;
+                        bestScore = score;
+                        break;
+                    }
+                }
+            }
+        }
+        if (best)
+            break;
+    }
+    return best;
+}
+#endif
+
 static std::filesystem::path installedFontFile(const std::string& family, int& faceIndex)
 {
 #ifdef _WIN32
@@ -404,17 +466,9 @@ static std::filesystem::path installedFontFile(const std::string& family, int& f
         FAILED(factory->GetSystemFontCollection(&fonts)))
         return {};
 
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    const auto name = QString::fromStdString(family).toStdWString();
-    ComPtr<IDWriteFontFamily> group;
-    ComPtr<IDWriteFont> font;
+    const ComPtr<IDWriteFont> font = findInstalledFont(fonts.Get(), QString::fromStdString(family).toStdWString());
     ComPtr<IDWriteFontFace> face;
-    if (FAILED(fonts->FindFamilyName(name.c_str(), &index, &exists)) || !exists ||
-        FAILED(fonts->GetFontFamily(index, &group)) ||
-        FAILED(group->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                           DWRITE_FONT_STYLE_NORMAL, &font)) ||
-        FAILED(font->CreateFontFace(&face)))
+    if (!font || FAILED(font->CreateFontFace(&face)))
         return {};
 
     UINT32 count = 0;

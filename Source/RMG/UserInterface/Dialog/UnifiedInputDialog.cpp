@@ -3,6 +3,7 @@
 
 #include <UserInterface/AppTheme.hpp>
 #include <UserInterface/Widget/ControllerImageWidget.hpp>
+#include <UserInterface/Widget/EditableComboBox.hpp>
 #include <RMG-Input/UserInterface/UICommon.hpp>
 #include <Utilities/QtKeyToSdl3Key.hpp>
 
@@ -21,6 +22,7 @@
 #include <libusb.h>
 
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -38,6 +40,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QResizeEvent>
 #include <QSignalBlocker>
@@ -55,6 +58,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -448,6 +452,16 @@ std::string usb_profile_section(int pageIndex)
     return "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(pageIndex);
 }
 
+std::string usb_named_profile_section(const std::string& name)
+{
+    return "Rosalie's Mupen GUI - Input Plugin User Profile \"" + name + "\"";
+}
+
+std::string named_profile_section(bool usb, const QString& name)
+{
+    return usb ? usb_named_profile_section(name.toStdString()) : GameCubeNamedProfileSection(name.toStdString());
+}
+
 std::string usb_effective_section(int pageIndex)
 {
     const std::string section = usb_profile_section(pageIndex);
@@ -455,7 +469,7 @@ std::string usb_effective_section(int pageIndex)
         return section;
     const std::string profile = CoreSettingsGetStringValue(SettingsID::Input_UseProfile, section);
     const auto profiles = CoreSettingsGetStringListValue(SettingsID::Input_Profiles);
-    const std::string userSection = "Rosalie's Mupen GUI - Input Plugin User Profile \"" + profile + "\"";
+    const std::string userSection = usb_named_profile_section(profile);
     if (!profile.empty() && std::find(profiles.begin(), profiles.end(), profile) != profiles.end() &&
         CoreSettingsSectionExists(userSection))
         return userSection;
@@ -955,6 +969,66 @@ class ElidingComboBox final : public QComboBox
 
 using namespace UserInterface::Dialog;
 
+// A player's profiles. The named ones are renamed and deleted in the list.
+class UserInterface::Dialog::ProfileComboBox final : public UserInterface::Widget::EditableComboBox
+{
+  public:
+    struct Profile
+    {
+        QString label;
+        QString section;
+        QString name; // empty when it isn't a named one
+        bool operator==(const Profile&) const = default;
+    };
+
+    using EditableComboBox::EditableComboBox;
+
+    void setProfiles(const QList<Profile>& newProfiles)
+    {
+        this->refill([&]
+        {
+            // (an open list keeps its rows when devices come and go)
+            if (newProfiles == this->profiles) return false;
+            this->profiles = newProfiles;
+            this->clear();
+            for (const auto& profile : newProfiles)
+            {
+                this->addItem(profile.label, profile.section);
+                this->setItemData(this->count() - 1, profile.name, Qt::UserRole + 1);
+            }
+            return true;
+        });
+    }
+
+    std::function<QString(const QString& name, const QString& newName)> nameError;
+    std::function<void(const QString& name, const QString& newName)> rename;
+    std::function<void(const QString& name)> remove;
+
+  protected:
+    QString editableId(int index) const override
+    {
+        return this->itemData(index, Qt::UserRole + 1).toString();
+    }
+
+    // Both fill the lists again: once the row's click or key is done with.
+    QString renameEntry(const QString& name, const QString& newText) override
+    {
+        const QString newName = newText.trimmed();
+        const QString error = this->nameError(name, newName);
+        if (error.isEmpty() && newName != name)
+            QMetaObject::invokeMethod(this, [this, name, newName] { this->rename(name, newName); }, Qt::QueuedConnection);
+        return error;
+    }
+
+    void deleteEntry(const QString& name) override
+    {
+        QMetaObject::invokeMethod(this, [this, name] { this->remove(name); }, Qt::QueuedConnection);
+    }
+
+  private:
+    QList<Profile> profiles;
+};
+
 UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame,
     ReadGameCubeControllerState readGameCubeState)
     : QDialog(parent),
@@ -1073,7 +1147,7 @@ void UnifiedInputDialog::setupUi(void)
     // a plain button beside the primary one, as Settings' Reset page
     this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
     // as tall as every other button in this dialog (Options and Hotkeys, the
-    // profile's + and delete), not the app's 34, so the dialog stays as short
+    // profile's +), not the app's 34, so the dialog stays as short
     for (QAbstractButton* button : this->buttonBox->buttons())
         button->setFixedHeight(30);
     mainLayout->addWidget(this->buttonBox);
@@ -1253,7 +1327,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     portLayout->addRow(headerLabel(playerIndex == 0 ? tr("Device / port:") : tr("Device:")), deviceRowWidget);
     page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
     page->mappingsGroupBox->setProperty("plainSurface", true);
-    // The profile in its frame (the list, new and delete), and beside it what
+    // The profile in its frame (the list and new), and beside it what
     // a profile keeps besides the bindings: Options and Hotkeys stacked, as
     // tall as the frame, Options' top on its top line and Hotkeys' bottom on
     // its bottom line. The column is a group box drawn without a frame, so it
@@ -1265,30 +1339,22 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     auto* profileLayout = new QHBoxLayout(page->profileControls);
     profileLayout->setContentsMargins(8, 6, 8, 8);
     profileLayout->setSpacing(6);
-    page->profileComboBox = new QComboBox(page->profileControls);
+    page->profileComboBox = new ProfileComboBox(page->profileControls);
     new ClippedFieldToolTip(page->profileComboBox);
     page->profileComboBox->setObjectName(QStringLiteral("profile%1").arg(playerIndex));
-    page->profileComboBox->setMinimumContentsLength(12);
+    page->profileComboBox->setMinimumContentsLength(16);
+    page->profileComboBox->view()->setMinimumWidth(240); // a name beside its buttons
     page->profileComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     profileLayout->addWidget(page->profileComboBox, 1);
     auto* addProfile = new QPushButton(QIcon::fromTheme("add-line"), QString(), page->profileControls);
     addProfile->setObjectName(QStringLiteral("addProfile%1").arg(playerIndex));
     addProfile->setToolTip(tr("Create a named profile from these settings."));
     addProfile->setAccessibleName(tr("New profile"));
-    page->removeProfileButton = new QPushButton(QIcon::fromTheme("delete-bin-line"), QString(), page->profileControls);
-    page->removeProfileButton->setObjectName(QStringLiteral("removeProfile%1").arg(playerIndex));
-    page->removeProfileButton->setAccessibleName(tr("Delete profile"));
-    // deleting a profile is destructive: the same button as add's, red only while hovered
-    page->removeProfileButton->setProperty("dangerOnHover", true);
-    for (auto* button : {addProfile, page->removeProfileButton})
-    {
-        button->setIconSize(QSize(20, 16));
-        button->setFixedSize(30, 30);
-        button->setAutoDefault(false);
-        button->setStyleSheet(QStringLiteral("padding: 0px;"));
-    }
+    addProfile->setIconSize(QSize(20, 16));
+    addProfile->setFixedSize(30, 30);
+    addProfile->setAutoDefault(false);
+    addProfile->setStyleSheet(QStringLiteral("padding: 0px;"));
     profileLayout->addWidget(addProfile);
-    profileLayout->addWidget(page->removeProfileButton);
     auto* profileActionsBox = new QGroupBox(page->mappingsGroupBox);
     profileActionsBox->setObjectName(QStringLiteral("profileActions%1").arg(playerIndex));
     profileActionsBox->setProperty("frameless", true);
@@ -1313,7 +1379,9 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     profileActionsLayout->addWidget(page->usbHotkeysButton);
     connect(page->profileComboBox, &QComboBox::activated, this, [this, playerIndex] { this->selectProfile(playerIndex); });
     connect(addProfile, &QPushButton::clicked, this, [this, playerIndex] { this->addProfile(playerIndex); });
-    connect(page->removeProfileButton, &QPushButton::clicked, this, [this, playerIndex] { this->removeProfile(playerIndex); });
+    page->profileComboBox->nameError = [this](const QString& name, const QString& newName) { return this->profileNameError(newName, name); };
+    page->profileComboBox->rename = [this](const QString& name, const QString& newName) { this->renameProfile(name, newName); };
+    page->profileComboBox->remove = [this](const QString& name) { this->removeProfile(name); };
     connect(page->usbOptionsButton, &QPushButton::clicked, this, [this, playerIndex] { this->openUsbOptions(playerIndex); });
     connect(page->usbHotkeysButton, &QPushButton::clicked, this, [this, playerIndex] { this->openUsbHotkeys(playerIndex); });
     connect(page->deviceComboBox, &QComboBox::activated, this, [this, playerIndex](int)
@@ -2339,18 +2407,14 @@ void UnifiedInputDialog::updateProfileChoices(int player)
 {
     auto* page = this->controllerPages[player];
     const bool usb = this->selectedPlugin == InputPluginType::USB;
-    QSignalBlocker blocker(page->profileComboBox);
-    page->profileComboBox->clear();
-    page->profileComboBox->addItem(tr("Player %1 settings").arg(player + 1), QString::fromStdString(usb ? usb_profile_section(player) : GameCubePlayerSection(player)));
-    if (usb && !page->usbGameSection.empty()) page->profileComboBox->addItem(tr("Current game"), QString::fromStdString(page->usbGameSection));
+    QList<ProfileComboBox::Profile> profiles;
+    profiles.append({tr("Player %1 settings").arg(player + 1), QString::fromStdString(usb ? usb_profile_section(player) : GameCubePlayerSection(player)), QString()});
+    if (usb && !page->usbGameSection.empty()) profiles.append({tr("Current game"), QString::fromStdString(page->usbGameSection), QString()});
     for (const auto& name : usb ? this->usbProfileNames : this->gamecubeProfileNames)
-    {
-        const auto section = usb ? "Rosalie's Mupen GUI - Input Plugin User Profile \"" + name.toStdString() + "\"" : GameCubeNamedProfileSection(name.toStdString());
-        page->profileComboBox->addItem(name, QString::fromStdString(section));
-        page->profileComboBox->setItemData(page->profileComboBox->count() - 1, name, Qt::UserRole + 1);
-    }
+        profiles.append({name, QString::fromStdString(named_profile_section(usb, name)), name});
+    QSignalBlocker blocker(page->profileComboBox);
+    page->profileComboBox->setProfiles(profiles);
     page->profileComboBox->setCurrentIndex(page->profileComboBox->findData(QString::fromStdString(usb ? page->usbSection : page->gamecubeSection)));
-    page->removeProfileButton->setEnabled(!(usb ? page->usbProfileName : page->gamecubeProfileName).isEmpty());
 }
 
 void UnifiedInputDialog::selectProfile(int player)
@@ -2382,14 +2446,14 @@ void UnifiedInputDialog::addProfile(int player)
     if (name.isEmpty()) return;
     const bool usb = this->selectedPlugin == InputPluginType::USB;
     auto& names = usb ? this->usbProfileNames : this->gamecubeProfileNames;
-    if (name.contains(';') || name.contains('[') || name.contains(']') || name.contains('"') || name.contains('\n') || name.contains('\r') || names.contains(name))
+    if (const QString error = this->profileNameError(name); !error.isEmpty())
     {
-        QMessageBox::warning(this, tr("Profile name"), tr("Use a unique name without quotes, semicolons, brackets, or line breaks."));
+        QMessageBox::warning(this, tr("Profile name"), error);
         return;
     }
     this->rememberProfile(player);
     auto* page = this->controllerPages[player];
-    const auto section = usb ? "Rosalie's Mupen GUI - Input Plugin User Profile \"" + name.toStdString() + "\"" : GameCubeNamedProfileSection(name.toStdString());
+    const auto section = named_profile_section(usb, name);
     (usb ? this->usbProfileEdits : this->gamecubeProfileEdits)[section] = this->captureProfile(player, usb);
     (usb ? this->removedUsbProfiles : this->removedGamecubeProfiles).remove(name);
     names.append(name);
@@ -2400,15 +2464,56 @@ void UnifiedInputDialog::addProfile(int player)
     for (int i = 0; i < this->controllerPages.size(); ++i) this->updateProfileChoices(i);
 }
 
-void UnifiedInputDialog::removeProfile(int player)
+QString UnifiedInputDialog::profileNameError(const QString& newName, const QString& name) const
+{
+    if (newName.isEmpty()) return tr("Give the profile a name.");
+    // Not told apart by case: the settings file's sections, with these in their names, aren't.
+    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    bool valid = !newName.contains(QRegularExpression(QStringLiteral("[;\\[\\]\"\\n\\r]")));
+    for (const auto& other : usb ? this->usbProfileNames : this->gamecubeProfileNames)
+        valid = valid && (other == name || other.compare(newName, Qt::CaseInsensitive) != 0);
+    return valid ? QString() : tr("Use a unique name without quotes, semicolons, brackets, or line breaks.");
+}
+
+void UnifiedInputDialog::renameProfile(const QString& name, const QString& newName)
 {
     const bool usb = this->selectedPlugin == InputPluginType::USB;
-    auto* page = this->controllerPages[player];
-    const auto name = usb ? page->usbProfileName : page->gamecubeProfileName;
-    if (name.isEmpty()) return;
+    auto& names = usb ? this->usbProfileNames : this->gamecubeProfileNames;
+    const auto index = names.indexOf(name);
+    if (index < 0) return;
     this->stopListeningForBinding(true);
-    const auto section = usb ? page->usbSection : page->gamecubeSection;
-    (usb ? this->usbProfileEdits : this->gamecubeProfileEdits).erase(section);
+    this->rememberProfile(this->currentPageIndex());
+    // The profile's section has its name in it, so it moves to another one.
+    const auto oldSection = named_profile_section(usb, name);
+    const auto section = named_profile_section(usb, newName);
+    auto& edits = usb ? this->usbProfileEdits : this->gamecubeProfileEdits;
+    auto edit = edits.extract(oldSection);
+    // (read as no player's: player 1's are always enabled)
+    edits[section] = edit.empty() ? this->readProfile(usb, oldSection, -1) : edit.mapped();
+    auto& removed = usb ? this->removedUsbProfiles : this->removedGamecubeProfiles;
+    removed.insert(name);
+    removed.remove(newName);
+    names[index] = newName;
+    for (int i = 0; i < this->controllerPages.size(); ++i)
+    {
+        auto* page = this->controllerPages[i];
+        if (usb && page->usbFallbackProfileName == name) page->usbFallbackProfileName = newName;
+        auto& profileName = usb ? page->usbProfileName : page->gamecubeProfileName;
+        if (profileName == name)
+        {
+            profileName = newName;
+            (usb ? page->usbSection : page->gamecubeSection) = section;
+        }
+        this->updateProfileChoices(i);
+    }
+    this->manualInputChoice = true;
+}
+
+void UnifiedInputDialog::removeProfile(const QString& name)
+{
+    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    this->stopListeningForBinding(true);
+    (usb ? this->usbProfileEdits : this->gamecubeProfileEdits).erase(named_profile_section(usb, name));
     (usb ? this->usbProfileNames : this->gamecubeProfileNames).removeAll(name);
     (usb ? this->removedUsbProfiles : this->removedGamecubeProfiles).insert(name);
     auto& edits = usb ? this->usbProfileEdits : this->gamecubeProfileEdits;
@@ -2566,6 +2671,10 @@ void UnifiedInputDialog::saveAllSettings(void)
             (usb ? this->usbProfileEdits : this->gamecubeProfileEdits)[usb ? page->usbSection : page->gamecubeSection] = this->captureProfile(i, usb);
         }
     }
+    // First: a renamed profile's section may differ from its old one only in
+    // case, which is the same one to the settings file.
+    for (const auto& name : this->removedUsbProfiles) CoreSettingsDeleteSection(named_profile_section(true, name));
+    for (const auto& name : this->removedGamecubeProfiles) CoreSettingsDeleteSection(named_profile_section(false, name));
     for (const auto& [section, state] : this->usbProfileEdits) this->writeProfile(true, section, state);
     for (const auto& [section, state] : this->gamecubeProfileEdits) this->writeProfile(false, section, state);
     if (!this->usbProfileEdits.empty() || !this->removedUsbProfiles.isEmpty())
@@ -2581,8 +2690,6 @@ void UnifiedInputDialog::saveAllSettings(void)
             if (!page->usbGameSection.empty() && CoreSettingsSectionExists(page->usbGameSection))
                 CoreSettingsSetValue(SettingsID::Input_UseGameProfile, page->usbGameSection, page->usbSection == page->usbGameSection);
         }
-        for (const auto& name : this->removedUsbProfiles)
-            CoreSettingsDeleteSection("Rosalie's Mupen GUI - Input Plugin User Profile \"" + name.toStdString() + "\"");
     }
     if (!this->gamecubeProfileEdits.empty() || !this->removedGamecubeProfiles.isEmpty())
     {
@@ -2595,8 +2702,6 @@ void UnifiedInputDialog::saveAllSettings(void)
             if (!name.isEmpty() || CoreSettingsSectionExists(base))
                 CoreSettingsSetValue(SettingsID::GCAInput_UseProfile, base, name.toStdString());
         }
-        for (const auto& name : this->removedGamecubeProfiles)
-            CoreSettingsDeleteSection(GameCubeNamedProfileSection(name.toStdString()));
     }
     if (this->selectedPlugin == InputPluginType::Gamecube) this->saveGamecubeSettings();
     else if (this->selectedPlugin == InputPluginType::Raphnet) this->saveRaphnetSettings();
