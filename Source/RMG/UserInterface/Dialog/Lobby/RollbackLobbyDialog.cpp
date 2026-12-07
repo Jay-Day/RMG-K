@@ -1856,7 +1856,7 @@ void RollbackLobbyDialog::buildInRoomView()
     gameSettingsLay->setSpacing(8);
     gameSettingsLay->addWidget(makeFieldLabel(tr("Game settings"), m_gameSettingsRow));
     m_gameSettingsCombo = new GameSettingsCombo(m_gameSettingsRow);
-    connect(m_gameSettingsCombo, &GameSettingsCombo::savedSetsChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
+    connect(m_gameSettingsCombo, &GameSettingsCombo::entriesChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
     m_gameSettingsCombo->setObjectName("GameSettingsCombo");
     m_gameSettingsCombo->setMinimumHeight(28);
     m_gameSettingsCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -6540,22 +6540,13 @@ QString RollbackLobbyDialog::gameOptionsTag(const QString& romMd5,
 {
     if (options.isEmpty())
         return QString();
-    QString tag = gameOptionsPresetName(romMd5, options, preset);
+    const QString presetName = gameOptionsPresetName(romMd5, options, preset);
+    if (!presetName.isEmpty())
+        return presetName;
     const QList<LobbyClient::LobbyGameOption> shown = shownGameOptions(romMd5, options);
-    if (tag.isEmpty())
-        tag = shown.size() == 1 ? gameOptionLabels(romMd5, shown).value(0)
-                                : tr("Custom (%1)", "game settings that aren't a preset, with how many options are on")
-                                      .arg(shown.size());
-    // A stage list says its name, or how many stages it has without one.
-    for (const auto& option : options)
-    {
-        CoreStageListInfo info;
-        const size_t stages = size_t(info.stageCount(roomStageList(romMd5, option, info)));
-        const QString name = stages > 0 ? roomStageListName(romMd5, option) : QString();
-        if (stages > 0)
-            tag += QStringLiteral(" · ") + (name.isEmpty() ? stageCountText(int(stages)) : name);
-    }
-    return tag;
+    return shown.size() == 1 ? gameOptionLabels(romMd5, shown).value(0)
+                             : tr("Custom (%1)", "game settings that aren't a preset, with how many options are on")
+                                   .arg(shown.size());
 }
 
 QString RollbackLobbyDialog::gameOptionsNames(const QString& romMd5,
@@ -6740,7 +6731,6 @@ void RollbackLobbyDialog::openGameSettings()
                                           gameOptionLists(m_roomGameOptions), canEdit, limit, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setProperty("editable", canEdit);
-    dialog->setCoverPath(coverPathForMd5(m_currentRoomMd5));
     dialog->setRomPath(localRomPathForMd5(m_currentRoomMd5));
     if (canEdit)
         dialog->setListsUnavailable(stageListsUnavailable());

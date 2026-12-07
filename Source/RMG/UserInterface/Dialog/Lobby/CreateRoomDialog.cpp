@@ -11,6 +11,7 @@
 #include "GameSettingsDialog.hpp"
 #include "LobbyWidgets.hpp"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QVBoxLayout>
@@ -32,11 +33,12 @@ using namespace UserInterface::Dialog;
 
 namespace
 {
+    constexpr int kFieldGap = 13;
+
     // Red text under a field, and its red border, or neither.
     void showFieldError(QLineEdit* field, QLabel* label, const QString& error)
     {
         label->setText(error);
-        label->setVisible(!error.isEmpty());
         const QString state = error.isEmpty() ? QString() : QStringLiteral("error");
         if (field->property("state").toString() != state)
         {
@@ -46,13 +48,14 @@ namespace
         }
     }
 
+    // The gap under a field's row, with the line its error goes on: nothing
+    // moves as that comes and goes.
     QLabel* fieldErrorLabel(QWidget* parent)
     {
         auto* label = new QLabel(parent);
         label->setFont(LobbyTheme::uiFont(11));
         label->setProperty("role", "bad");
-        label->setWordWrap(true);
-        label->setVisible(false);
+        label->setFixedHeight(std::max(kFieldGap, label->fontMetrics().height() + 2));
         return label;
     }
 } // namespace
@@ -80,7 +83,6 @@ CreateRoomDialog::CreateRoomDialog(const QString& defaultUsername, const QString
 
 void CreateRoomDialog::setCoverPath(const QString& coverPath)
 {
-    m_coverPath = coverPath;
     if (m_tile)
         m_tile->setGame(m_romName, coverPath);
 }
@@ -143,8 +145,9 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     root->addWidget(rule);
 
     auto* body = new QVBoxLayout;
+    m_body = body;
     body->setContentsMargins(18, 14, 18, 14);
-    body->setSpacing(13);
+    body->setSpacing(0);
 
     const auto makeFieldLabel = [this](const QString& text) {
         auto* label = new QLabel(text.toUpper(), this);
@@ -177,10 +180,10 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     else
         m_nameEdit->setPlaceholderText(tr("My Room"));
     nameBox->addWidget(m_nameEdit);
+    body->addLayout(nameBox);
     m_nameError = fieldErrorLabel(this);
     m_nameError->setObjectName("RoomNameError");
-    nameBox->addWidget(m_nameError);
-    body->addLayout(nameBox);
+    body->addWidget(m_nameError);
 
     auto* choices = new QHBoxLayout;
     choices->setSpacing(14);
@@ -215,10 +218,10 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     joinLay->setSpacing(3);
     m_anyoneButton = makeSegment(tr("Anyone"));
     m_anyoneButton->setChecked(true);
-    m_anyoneButton->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("global-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    m_anyoneButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("global-line"), 14, devicePixelRatioF()));
     m_passwordButton = makeSegment(tr("Password"));
     m_passwordButton->setObjectName("PasswordSeg");
-    m_passwordButton->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("lock-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    m_passwordButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("lock-line"), 14, devicePixelRatioF()));
     auto* joinGroup = new QButtonGroup(this);
     joinGroup->addButton(m_anyoneButton);
     joinGroup->addButton(m_passwordButton);
@@ -228,18 +231,23 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     choices->addLayout(joinBox, 1);
     body->addLayout(choices);
 
-    auto* passwordBox = new QVBoxLayout;
-    passwordBox->setSpacing(6);
-    m_passwordEdit = new QLineEdit(this);
+    // The password's own line, while the room has one. Without, its room is
+    // at the form's end (onPasswordToggled), so the window stays as it is.
+    m_passwordBox = new QWidget(this);
+    auto* passwordLay = new QVBoxLayout(m_passwordBox);
+    passwordLay->setContentsMargins(0, kFieldGap, 0, 0);
+    m_passwordEdit = new QLineEdit(m_passwordBox);
     m_passwordEdit->setObjectName("RoomPasswordEdit");
     m_passwordEdit->setPlaceholderText(tr("Room password"));
     m_passwordEdit->setEnabled(false);
-    m_passwordEdit->setVisible(false);
-    passwordBox->addWidget(m_passwordEdit);
+    passwordLay->addWidget(m_passwordEdit);
+    QSizePolicy passwordPolicy = m_passwordBox->sizePolicy();
+    passwordPolicy.setRetainSizeWhenHidden(true);
+    m_passwordBox->setSizePolicy(passwordPolicy);
+    m_passwordBox->setVisible(false);
     m_passwordError = fieldErrorLabel(this);
     m_passwordError->setObjectName("RoomPasswordError");
-    passwordBox->addWidget(m_passwordError);
-    body->addLayout(passwordBox);
+    body->addWidget(m_passwordError);
 
     // Who the room takes, by connection. The server checks both on every join.
     auto* limits = new QHBoxLayout;
@@ -249,7 +257,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     pingBox->addWidget(makeFieldLabel(tr("Max ping")));
     m_maxPingCombo = new LobbyComboBox(this);
     m_maxPingCombo->setObjectName("MaxPingCombo");
-    m_maxPingCombo->setMinimumHeight(34);
+    m_maxPingCombo->setMinimumHeight(36); // the Connection segments' height
     fillPingLimitCombo(m_maxPingCombo);
     m_maxPingCombo->setToolTip(tr("Players whose ping to you is higher can't join. "
                                   "Their own measurement is used, or an estimate from where they are."));
@@ -266,18 +274,20 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     wifiLay->setSpacing(3);
     m_anyConnectionButton = makeSegment(tr("Any"));
     m_anyConnectionButton->setChecked(true);
-    m_anyConnectionButton->setIcon(QIcon(LobbyTheme::icon(QStringLiteral("wifi-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    m_anyConnectionButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("wifi-line"), 14, devicePixelRatioF()));
     m_wiredOnlyButton = makeSegment(tr("Wired only"));
     m_wiredOnlyButton->setObjectName("WiredOnlySeg");
-    const qreal ratio = devicePixelRatioF();
-    QPixmap wiredIcon(QSize(14, 14) * ratio);
-    wiredIcon.setDevicePixelRatio(ratio);
-    wiredIcon.fill(Qt::transparent);
-    {
-        QPainter painter(&wiredIcon);
-        ConnectionGlyph::paintSymbol(painter, QRectF(0, 0, 14, 14), QStringLiteral("lan"), LobbyTheme::tokens().ink2);
-    }
-    m_wiredOnlyButton->setIcon(QIcon(wiredIcon));
+    const auto wiredIcon = [ratio = devicePixelRatioF()](const QColor& color) {
+        QPixmap icon(QSize(14, 14) * ratio);
+        icon.setDevicePixelRatio(ratio);
+        icon.fill(Qt::transparent);
+        QPainter painter(&icon);
+        ConnectionGlyph::paintSymbol(painter, QRectF(0, 0, 14, 14), QStringLiteral("lan"), color);
+        painter.end();
+        return icon;
+    };
+    m_wiredOnlyButton->setIcon(LobbyTheme::segmentIcon(wiredIcon(LobbyTheme::tokens().ink2),
+                                                       wiredIcon(LobbyTheme::tokens().accentInk)));
     auto* wifiGroup = new QButtonGroup(this);
     wifiGroup->addButton(m_anyConnectionButton);
     wifiGroup->addButton(m_wiredOnlyButton);
@@ -286,6 +296,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     wifiBox->addWidget(wifiSeg);
     limits->addLayout(wifiBox, 1);
     body->addLayout(limits);
+    body->addSpacing(kFieldGap);
 
     // What the game options packs offer for this game: a preset, a set saved
     // under a name, or one made in the Custom view, the same list and button
@@ -299,13 +310,11 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         auto* settingsRow = new QHBoxLayout;
         settingsRow->setSpacing(8);
         m_gameSettingsCombo = new GameSettingsCombo(this);
-        connect(m_gameSettingsCombo, &GameSettingsCombo::savedSetsChanged, this,
+        connect(m_gameSettingsCombo, &GameSettingsCombo::entriesChanged, this,
                 [this]() { fillGameSettings(gameSettingsChoice()); });
         m_gameSettingsCombo->setObjectName("CreateGameSettingsCombo");
         m_gameSettingsCombo->setMinimumHeight(34);
         m_gameSettingsCombo->setAccessibleName(tr("Game settings"));
-        m_gameSettingsCombo->setToolTip(tr("Every player's game is changed for the match, and so is its replay. "
-                                           "Customize... turns options on one by one, and saves them under a name."));
         settingsRow->addWidget(m_gameSettingsCombo, 1);
         m_gameSettingsButton = new LobbyButton(tr("Customize..."), LobbyButton::Kind::Secondary, this);
         m_gameSettingsButton->setObjectName("CreateGameSettingsButton");
@@ -316,6 +325,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         settingsRow->addWidget(m_gameSettingsButton);
         settingsBox->addLayout(settingsRow);
         body->addLayout(settingsBox);
+        body->addSpacing(kFieldGap);
         fillGameSettings(GameSettingsChoice());
         connect(m_gameSettingsCombo, QOverload<int>::of(&QComboBox::activated), this, &CreateRoomDialog::onGameSettingsPicked);
         connect(m_gameSettingsButton, &QPushButton::clicked, this, &CreateRoomDialog::openCustomGameSettings);
@@ -324,6 +334,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_liveReplaySwitch = new ToggleSwitch(tr("Allow spectators"), this);
     m_liveReplaySwitch->setObjectName("LiveReplaySwitch");
     body->addWidget(m_liveReplaySwitch);
+    body->addWidget(m_passwordBox);
     root->addLayout(body);
     // a taller window keeps the form together, its buttons at the bottom
     root->addStretch(1);
@@ -372,11 +383,13 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
 bool CreateRoomDialog::eventFilter(QObject* watched, QEvent* event)
 {
     // Leaving a field empty is when it says what it needs; switching to
-    // another window isn't.
+    // another window isn't, nor is pressing what does away with the field.
     if (event->type() == QEvent::FocusOut && isVisible() && (watched == m_nameEdit || watched == m_passwordEdit))
     {
         const Qt::FocusReason reason = static_cast<QFocusEvent*>(event)->reason();
-        if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason)
+        const QWidget* to = QApplication::focusWidget();
+        if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason && to != m_cancelButton &&
+            !(watched == m_passwordEdit && to == m_anyoneButton))
         {
             if (watched == m_nameEdit && m_nameEdit->text().trimmed().isEmpty())
                 m_nameChecked = true;
@@ -433,7 +446,9 @@ void CreateRoomDialog::fillPingLimitCombo(QComboBox* combo)
 void CreateRoomDialog::onPasswordToggled(bool enabled)
 {
     m_passwordEdit->setEnabled(enabled);
-    m_passwordEdit->setVisible(enabled);
+    m_body->removeWidget(m_passwordBox);
+    m_body->insertWidget(enabled ? m_body->indexOf(m_passwordError) : -1, m_passwordBox);
+    m_passwordBox->setVisible(enabled);
     // A fresh field: nothing to say until it's left empty or Create is pressed.
     m_passwordChecked = false;
     if (!enabled)
@@ -460,7 +475,6 @@ void CreateRoomDialog::validateInput()
                                                                           : QString());
     setStatus(hasRom ? QString() : tr("Add a ROM to your library before creating a room."), true);
     m_createButton->setEnabled(hasRom);
-    adjustSize();
 }
 
 void CreateRoomDialog::onCreateClicked()
@@ -601,6 +615,10 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
+    m_gameSettingsCombo->setToolTip(
+        catalog.choiceTip(current, items.at(index)) + QLatin1Char('\n') +
+        tr("Every player's game is changed for the match, and so is its replay. "
+           "Customize... turns options on one by one, and saves them under a name."));
 }
 
 GameSettingsChoice CreateRoomDialog::gameSettingsChoice() const
@@ -637,7 +655,6 @@ void CreateRoomDialog::openCustomGameSettings()
     auto* dialog = new GameSettingsDialog(m_romName, std::move(catalog), start.Options, start.Lists, true,
                                           CoreGameOptionsMaxOptions, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setCoverPath(m_coverPath);
     dialog->setRomPath(m_romPath);
     dialog->enableSavedSets(m_romMd5);
     if (m_gameOptionsCheck)

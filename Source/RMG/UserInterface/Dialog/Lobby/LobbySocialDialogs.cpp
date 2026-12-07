@@ -655,6 +655,7 @@ ModerationDialog::ModerationDialog(const QString& moderatorName, QWidget* parent
     const auto makeChip = [band](const QString& text) {
         auto* chip = new QPushButton(text, band);
         chip->setProperty("chip", true);
+        chip->setProperty("choice", true);
         chip->setCheckable(true);
         chip->setAutoDefault(false);
         chip->setCursor(Qt::PointingHandCursor);

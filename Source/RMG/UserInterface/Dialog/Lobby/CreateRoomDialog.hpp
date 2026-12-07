@@ -22,6 +22,7 @@ class QComboBox;
 class QLineEdit;
 class QPushButton;
 class QLabel;
+class QVBoxLayout;
 
 namespace UserInterface
 {
@@ -138,6 +139,8 @@ private:
     QButtonGroup* m_playersGroup  = nullptr;   // 2, 3 or 4 seats, by button id
     QPushButton* m_anyoneButton   = nullptr;
     QPushButton* m_passwordButton = nullptr;
+    QVBoxLayout* m_body           = nullptr;
+    QWidget*     m_passwordBox    = nullptr;
     QLineEdit*   m_passwordEdit   = nullptr;
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
@@ -153,7 +156,6 @@ private:
     QStringList  m_customGameOptions;
     QMap<QString, QString> m_customGameLists;
     bool         m_customGameSettingsOpen = false;
-    QString      m_coverPath;
     QString      m_romPath;
     std::function<bool(const QStringList&, const QMap<QString, QString>&, QString&)> m_gameOptionsCheck;
     LobbyButton* m_createButton   = nullptr;

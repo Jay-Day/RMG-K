@@ -15,8 +15,9 @@
 //   Pokemon    Pokemon SFX          DEFAULT -> JAPANESE
 //
 // Left out: Pokemon Announcer (the Japanese profile turns it off; that word
-// belongs to tournament-profile, which also turns it off). The characters
-// are not changed: that's j-variants.
+// belongs to tournament-profile, which also turns it off). On Remix's
+// character select, the original 12 start as their Japanese variants (edits
+// 3 and 4); with vanilla-css, j-variants does that.
 //
 // These are defaults, not locks: players can still change any of them in
 // Remix's settings (hold L on the character or stage select screen) during
@@ -52,7 +53,12 @@ endian msb
 
 constant r0(0)
 constant at(1)
+constant v0(2)
+constant v1(3)
+constant a0(4)
 constant t1(9)
+constant s0(16)
+constant s1(17)
 constant sp(29)
 constant ra(31)
 
@@ -120,6 +126,53 @@ jg_after_load:
     lui     at, 0x8047
     jr      ra
     sw      t1, -0x6F5C(at)                 // Pokemon SFX (0x804690A4)
+
+// ---------------------------------------------------------------------------
+// 3. CharacterSelect.variant_offset (RAM 0x8051FDF4): start on the J variant
+//
+// One byte per port: the d-pad direction picked on Remix's character select
+// screens (0 none, 1 up, 2 down, 3 left, 4 right). get_character_id_ reads it
+// for the fighter under that port's token, and takes the portrait's own
+// fighter when Character.variants.table has none in that direction. Left is
+// the Japanese column: in the ROM it's filled for the original 12 only.
+//
+// Only check_variant_input_ (a d-pad press) writes it, and pressing the same
+// direction again sets 0, so d-pad left goes to the normal fighter and stays
+// there for that port until it's pressed again or the game restarts.
+seek(0x8051FDF4)
+    db 3, 3, 3, 3                           // was: 0, 0, 0, 0
+
+// ---------------------------------------------------------------------------
+// 4. CharacterSelect.get_random_char_id_ (0x8051F0D8): random picks too
+//
+// The "?" portrait, new CPU panels and L-button random don't use
+// variant_offset, so they'd be the normal fighters. With Random Select on
+// DEFAULT, BONUS or VANILLA ONLY, take the J variant when the port is on it.
+// ALL VARIANTS keeps its own roll, and 12-Character Battle doesn't come here.
+constant random_recent(0x8051F2D8)          // _check_recent_randoms
+constant random_variant(0x8051F28C)         // in _check_variants: s0 = fighter, v0 = column (2 = left);
+                                            // keeps the fighter if it has no variant there
+seek(0x8051F25C)
+    bne     s0, v1, jg_random               // was: bne s0, v1, _check_recent_randoms (DEFAULT, BONUS)
+seek(0x8051F26C)
+    beq     r0, r0, jg_random               // was: b _check_recent_randoms (VANILLA ONLY)
+
+seek(0x8052724C)                            // right after jg_after_load
+jg_random:                                  // v0 = fighter, s1 = port
+    lui     at, 0x8052
+    lw      a0, -0x0C0C(at)                 // _recent_randoms_lookup.placeholder_port (0x8051F3F4):
+    bltzl   a0, _port                       // the port for a "?", otherwise -1
+    or      a0, s1, r0
+    _port:
+    sltiu   v1, a0, 4                       // s1 isn't a port when Training opens
+    beq     v1, r0, random_recent
+    addu    at, at, a0
+    lbu     at, -0x020C(at)                 // variant_offset[port] (0x8051FDF4)
+    addiu   at, at, -3
+    bne     at, r0, random_recent           // not on the J variant: the normal fighter
+    or      s0, v0, r0
+    beq     r0, r0, random_variant
+    ori     v0, r0, 2
 
 if pc() > 0x80527280 {
     error "j-gameplay code overflows force_settings_for_training_"

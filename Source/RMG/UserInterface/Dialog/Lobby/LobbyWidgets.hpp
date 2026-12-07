@@ -1,7 +1,7 @@
 #ifndef LOBBYWIDGETS_HPP
 #define LOBBYWIDGETS_HPP
 
-#ifdef NETPLAY
+// Built without netplay too, as LobbyTheme.
 
 #include "LobbyTheme.hpp"
 
@@ -30,6 +30,9 @@ namespace Dialog
 QRect lobbyPopupBounds(const QWidget* owner);
 
 QRect fitLobbyPopup(const QRect& desired, const QRect& bounds);
+
+// An open combo box's list, moved to where it fits.
+void fitLobbyPopup(QComboBox* combo);
 
 class LobbyComboBox : public QComboBox
 {
@@ -101,6 +104,8 @@ public:
     // Display-font caps, for the big calls to action.
     void setPixelLabel(bool pixel);
     void setButtonSize(Size size);
+    // The room left and right of the label, in place of the size's own.
+    void setSidePadding(int padding);
     // A dashed outline: there's a reason you can't, not just "not now".
     void setDashed(bool dashed);
     // For the main window's own windows (the Replays window): the app's
@@ -123,6 +128,7 @@ private:
 
     Kind m_kind;
     Size m_size = Size::Medium;
+    int m_sidePadding = -1; // the size's own
     QString m_iconName;
     QString m_subText;
     bool m_pixelLabel = false;
@@ -759,5 +765,4 @@ private:
 } // namespace Dialog
 } // namespace UserInterface
 
-#endif // NETPLAY
 #endif // LOBBYWIDGETS_HPP

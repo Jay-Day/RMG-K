@@ -7,6 +7,7 @@
 #include <QBrush>
 #include <QColor>
 #include <QFont>
+#include <QIcon>
 #include <QPixmap>
 #include <QRectF>
 #include <QString>
@@ -79,8 +80,8 @@ enum class Role { Ink, Ink2, Muted, Faint, Accent, Ok, Warn, Bad, Live, Watch };
 // one color, separately for light and dark: a fill that stands 3:1 off the
 // window (so focus rings, checks and selection marks show), labelled white or
 // near-black, whichever reads better, at 4.5:1 or more (the fill moves until
-// it does), text in the accent at 4.5:1 on light's darkest surface and as
-// bright as Green's on dark, and the hover, border, lip and tints around them.
+// it does), a tint of the fill, text in the accent at 4.5:1 on light's darkest
+// surface or on dark's tinted ones, and the hover, border and lip around them.
 // Read from the settings on first use; setColorScheme and setCustomAccent
 // store it and restyle the whole application (AppTheme::refresh), every
 // window the way it does for a palette change.
@@ -148,6 +149,10 @@ qreal capBaseline(const QFont& font, qreal centerY);
 // A tinted icon from the lobby's resources, sized for the given pixel ratio.
 // A name starting with ":/" is taken as the SVG's full resource path.
 QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixelRatio);
+// A segmented control's icon, which takes the accent while its segment is
+// checked, as the segment's text does: by name, or from its two pixmaps.
+QIcon segmentIcon(const QString& name, int px, qreal devicePixelRatio);
+QIcon segmentIcon(const QPixmap& plain, const QPixmap& checked);
 
 // The lobby's raised button, drawn with a lip the face presses into. lip is 0
 // for a flat button. Returns the face, where the label goes (it moves down

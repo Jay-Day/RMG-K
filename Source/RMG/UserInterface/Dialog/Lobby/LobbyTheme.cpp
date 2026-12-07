@@ -152,12 +152,13 @@ namespace
             t.accentHi = darkenTo(t.accentHi, white, 4.2);
         t.accentLo = fill.darker(t.dark ? 133 : 122);
         t.accentLip = fill.darker(t.dark ? 187 : 156);
-        // Text in the accent: on light, 4.5:1 on bg, the darkest surface it's
-        // drawn on; on dark, about as bright as Green's.
-        t.accentInk = t.dark ? lightenTo(fill, t.panel2, 7.0) : darkenTo(fill, t.bg, 4.6);
-        QColor tint = t.dark ? t.accentInk : fill;
-        tint.setAlphaF(t.dark ? 0.13 : 0.11);
-        t.accentTint = tint;
+        // The tint is the fill at this strength. Text in the accent reads at
+        // 4.5:1: on light, on bg, the darkest surface it's drawn on; on dark,
+        // on the tint over panel2, the lightest.
+        const qreal strength = t.dark ? 0.15 : 0.11;
+        t.accentTint = fill;
+        t.accentTint.setAlphaF(strength);
+        t.accentInk = t.dark ? lightenTo(fill, mix(fill, t.panel2, strength), 4.5) : darkenTo(fill, t.bg, 4.6);
         // A switch that's on is the fill; its knob stays white unless the
         // track is pale, where it takes the label's ink.
         t.switchOn = fill;
@@ -700,6 +701,18 @@ QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixel
     cached = QPixmap::fromImage(image);
     QPixmapCache::insert(key, cached);
     return cached;
+}
+
+QIcon segmentIcon(const QPixmap& plain, const QPixmap& checked)
+{
+    QIcon icon(plain);
+    icon.addPixmap(checked, QIcon::Normal, QIcon::On);
+    return icon;
+}
+
+QIcon segmentIcon(const QString& name, int px, qreal devicePixelRatio)
+{
+    return segmentIcon(icon(name, tokens().ink2, px, devicePixelRatio), icon(name, tokens().accentInk, px, devicePixelRatio));
 }
 
 int buttonLip(qreal height)
@@ -1285,6 +1298,7 @@ QString styleSheet()
         QComboBox#GameSettingsCombo:disabled { color: @ink2; background-color: @tint; }
         QComboBox#GameSettingsCombo::drop-down:disabled { width: 0; }
         QComboBox#GameSettingsCombo::down-arrow:disabled { image: none; width: 0; height: 0; }
+        QComboBox#GameSettingsStageListCombo[roomList="true"]:disabled { color: @ink2; }
 
 
         QFrame#RomPicker { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
@@ -1304,7 +1318,11 @@ QString styleSheet()
             background-color: @panel2; color: @ink; border: 1px solid @line2; outline: 0;
             selection-background-color: @accentTint; selection-color: @ink;
         }
-        QFrame#GameSettingsPopup { border: none; padding: 0; }
+        QFrame#EditableComboPopup { border: none; padding: 0; }
+        QFrame#EditableComboPopup QLineEdit { padding: 1px 6px; border-radius: 6px; }
+        QLabel#EditableComboError {
+            background-color: @panel2; color: @bad; border: 1px solid @line2; border-top: none; padding: 5px 8px;
+        }
 
         QListWidget#StartingSaveList {
             background-color: @well; border: 1px solid @line2; border-radius: 8px; padding: 4px; outline: 0;
@@ -1328,11 +1346,17 @@ QString styleSheet()
         QPushButton[chip="true"]:hover { color: @ink; }
         QPushButton[chip="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[chip="true"]:disabled { color: @faint; }
-        /* A stage list's variant on the list: as marked as its card. */
-        QPushButton#StageVariantChip:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
+        /* A stage list's variant on the list: as marked as its card, which
+           doesn't show through it. */
+        QPushButton#StageVariantChip { background-color: @panel; }
+        QPushButton#StageVariantChip:checked { background-color: @accentPanel; color: @ink; border-color: @accent; }
         QFrame#ChipSeg { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
         QFrame#ChipSeg QPushButton[chip="true"] {
             min-height: 20px; max-height: 20px; padding: 0 9px; border: none; border-radius: 6px;
+        }
+        /* chips that are a choice of one, marked as a segmented control's */
+        QFrame#ChipSeg QPushButton[chip="true"]:checked, QPushButton[chip="true"][choice="true"]:checked {
+            background-color: @accentTint; color: @accentInk;
         }
 
         QFrame#Seg { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
@@ -1341,16 +1365,11 @@ QString styleSheet()
             background: transparent; color: @muted;
         }
         QPushButton[seg="true"]:hover { color: @ink; }
-        QPushButton[seg="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
+        /* last: one that can't be changed still shows which is picked */
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @accentInk; }
+        QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 6px; }
 
-        QFrame#GameSettingPanel {
-            background-color: @panel; border: 1px solid @line2;
-            border-radius: 8px;
-        }
-        QScrollArea#GameSettingsScroll QPushButton[seg="true"]:checked {
-            background-color: @accentTint; color: @accentInk;
-        }
         QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }
         QFrame#BrandSeparator { background-color: @line2; max-width: 1px; min-width: 1px; border: none; }
@@ -1371,6 +1390,7 @@ QString styleSheet()
         // Longest names first, so @panel2 isn't half-replaced by @panel.
         {"@secondaryBorder", t.secondaryBorder}, {"@onAccent", t.onAccent},
         {"@secondaryB", t.secondaryB}, {"@accentTint", t.accentTint}, {"@liveBg", t.liveBg},
+        {"@accentPanel", mix(QColor(t.accentTint.rgb()), t.panel, t.accentTint.alphaF())},
         {"@accentInk", t.accentInk}, {"@panel2", t.panel2}, {"@accent", t.accent}, {"@panel", t.panel}, {"@raise", t.raise},
         {"@line2", t.line2}, {"@line", t.line}, {"@well", t.well}, {"@tint", t.tint},
         {"@ink2", t.ink2}, {"@ink", t.ink}, {"@muted", t.muted}, {"@faint", t.faint},
