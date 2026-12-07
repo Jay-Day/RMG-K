@@ -6984,10 +6984,6 @@ A local replay is saved only if Save replay is on.</source>
         <translation>着席している%1人より少なくはできません。</translation>
     </message>
     <message>
-        <source>Anyone in a seat you take away moves to a free one.</source>
-        <translation>なくした席のプレイヤーは空いている席に移動します。</translation>
-    </message>
-    <message>
         <source>Theme</source>
         <translation>テーマ</translation>
     </message>

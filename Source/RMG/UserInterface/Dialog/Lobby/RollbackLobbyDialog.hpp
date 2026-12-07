@@ -89,7 +89,6 @@ class RoomPopout;
 class RoomWindow;
 class SignalBars;
 class Spinner;
-class StatePill;
 class StatusTag;
 class ToggleSwitch;
 class UndoToast;
@@ -515,11 +514,6 @@ private:
     // ICE ownership or lifecycle bookkeeping.
     void    clearServerRoomSnapshot();
     void    enterRoom(quint64 roomId, const QString& greetingChatLine);
-    void    updateStatusIndicator(LobbyClient::ConnectionState s);
-    // Render the in-room state as a colored pill (Waiting / Connecting /
-    // In Game / failure). A running match's pill also shows its duration.
-    void    applyRoomStateBadge(const QString& text, const QString& colorHex);
-    void    refreshRoomBadge();
     void    updateServerMeta();
     // The play bar's state: choosing a game, searching, watching, or in a room.
     void    refreshPlayBar();
@@ -774,12 +768,9 @@ private:
     // ── Top bar ──
     LobbyBand* m_marquee   = nullptr;
     QLabel*  m_brandLabel  = nullptr;
-    LedDot*  m_statusLed   = nullptr;
-    QLabel*  m_statusText  = nullptr;
     QWidget* m_marqueeTop  = nullptr;     // the top bar's first row
     QBoxLayout* m_marqueeLayout = nullptr;
-    QGridLayout* m_launcherArea = nullptr;
-    QWidget* m_connectionStatus = nullptr;
+    QHBoxLayout* m_launcherArea = nullptr;
     QWidget* m_launcherRow = nullptr;     // the launcher's own row, in a narrow window
     bool     m_launcherFitQueued = false;
     void     fitLauncher();
@@ -959,7 +950,6 @@ private:
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
     QWidget*        m_ticketIdentity = nullptr;
-    QBoxLayout*     m_ticketLead = nullptr;
     bool            m_ticketValueWanted[2] = {};
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
@@ -977,11 +967,8 @@ private:
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
-    StatePill*   m_roomStatePill = nullptr;   // "Waiting" / "In Game"
     IconButton*  m_roomSettingsButton = nullptr;
     DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
-    QString      m_roomBadgeText;
-    QString      m_roomBadgeColor;
 
     // Delay is locally editable for every player; prediction is room-wide and
     // host-editable. Both stay editable during this client's own match.

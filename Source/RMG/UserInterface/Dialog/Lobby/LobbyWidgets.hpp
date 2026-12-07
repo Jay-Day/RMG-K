@@ -662,25 +662,6 @@ private:
     bool m_keyFocus = false;
 };
 
-// The room's state as an LED and a word in a soft pill.
-class StatePill : public QWidget
-{
-    Q_OBJECT
-
-public:
-    explicit StatePill(QWidget* parent = nullptr);
-    void setState(const QString& text, const QColor& color);
-
-    QSize sizeHint() const override;
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-
-private:
-    QString m_text;
-    QColor m_color;
-};
-
 // One player's seat in a room. The dialog owns the seat logic; this is the
 // card's look and its three moods: open, playing, and waiting to join.
 class PortCard : public QFrame
