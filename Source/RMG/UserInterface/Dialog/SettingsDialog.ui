@@ -568,14 +568,7 @@
                      <item>
                       <layout class="QHBoxLayout" name="osdFontFieldLayout">
                        <item>
-                        <widget class="QLineEdit" name="osdFontLineEdit">
-                         <property name="readOnly">
-                          <bool>true</bool>
-                         </property>
-                         <property name="placeholderText">
-                          <string>Default</string>
-                         </property>
-                        </widget>
+                        <widget class="QComboBox" name="osdFontCombo"/>
                        </item>
                        <item>
                         <widget class="QPushButton" name="osdFontChooseButton">
