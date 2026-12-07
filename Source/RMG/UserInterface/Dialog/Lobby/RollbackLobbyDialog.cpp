@@ -272,99 +272,6 @@ namespace
         std::function<void(const QPoint&, bool)> m_ended;
     };
 
-    // A line of display-font caps. On its own it's centered on the letters
-    // rather than on Josefin's line box (see LobbyTheme::pixelTextDrop); given
-    // a label beside it, its capitals stand on that label's baseline, so both
-    // lines of text end on one line. The shift goes in at paint time, fraction
-    // and all: whole-pixel margins land a pixel off at some scales.
-    class DisplayCapsLabel : public QLabel
-    {
-    public:
-        using QLabel::QLabel;
-
-        void setBaselineLabel(QLabel* label)
-        {
-            m_baselineLabel = label;
-            update();
-        }
-
-        // The middle of the capitals as painted, top to bottom in another
-        // widget's coordinates.
-        qreal capMiddle(const QWidget* in) const
-        {
-            const qreal y = textBaseline(this) + shift() - QFontMetricsF(font()).capHeight() / 2.0;
-            return mapTo(window(), QPointF(0, y)).y() - in->mapTo(window(), QPointF(0, 0)).y();
-        }
-
-    protected:
-        void paintEvent(QPaintEvent*) override
-        {
-            QPainter painter(this);
-            drawFrame(&painter);
-            painter.translate(0, shift());
-            const int flags = QStyle::visualAlignment(layoutDirection(), alignment()).toInt() | Qt::TextHideMnemonic;
-            style()->drawItemText(&painter, contentsRect(), flags, palette(), isEnabled(), text(), foregroundRole());
-        }
-
-    private:
-        // Where a one-line label, centered top to bottom, puts its baseline.
-        // QLabel starts rich text on a whole pixel, rounding toward the top.
-        static qreal textBaseline(const QLabel* label)
-        {
-            const QFontMetricsF fm(label->font());
-            const QRectF box = label->contentsRect();
-            qreal top = box.top() + std::max<qreal>(0.0, (box.height() - fm.height()) / 2.0);
-            if (label->textFormat() == Qt::RichText ||
-                (label->textFormat() == Qt::AutoText && Qt::mightBeRichText(label->text())))
-                top = std::floor(top);
-            return top + fm.ascent();
-        }
-
-        qreal shift() const
-        {
-            if (!m_baselineLabel)
-                return LobbyTheme::pixelTextDrop(font());
-            const qreal theirs = m_baselineLabel->mapTo(window(), QPointF(0, textBaseline(m_baselineLabel))).y() -
-                                 mapTo(window(), QPointF(0, 0)).y();
-            return theirs - textBaseline(this);
-        }
-
-        QPointer<QLabel> m_baselineLabel;
-    };
-
-    struct StatusColors { QString ok; QString wait; QString fail; QString idle; };
-    StatusColors statusColors()
-    {
-        const Tokens& t = LobbyTheme::tokens();
-        return StatusColors{ t.ok.name(), t.warn.name(), t.bad.name(), t.muted.name() };
-    }
-
-    QString humanState(LobbyClient::ConnectionState s)
-    {
-        switch (s)
-        {
-            case LobbyClient::ConnectionState::Disconnected:   return QCoreApplication::translate("RollbackLobbyDialog", "Offline");
-            case LobbyClient::ConnectionState::Connecting:     return QCoreApplication::translate("RollbackLobbyDialog", "Connecting");
-            case LobbyClient::ConnectionState::Authenticating: return QCoreApplication::translate("RollbackLobbyDialog", "Authenticating");
-            case LobbyClient::ConnectionState::Connected:      return QCoreApplication::translate("RollbackLobbyDialog", "Online");
-            case LobbyClient::ConnectionState::Failed:         return QCoreApplication::translate("RollbackLobbyDialog", "Connection failed");
-        }
-        return QCoreApplication::translate("RollbackLobbyDialog", "Unknown");
-    }
-
-    QString statusColor(LobbyClient::ConnectionState s)
-    {
-        const auto c = statusColors();
-        switch (s)
-        {
-            case LobbyClient::ConnectionState::Connected:      return c.ok;
-            case LobbyClient::ConnectionState::Connecting:
-            case LobbyClient::ConnectionState::Authenticating: return c.wait;
-            case LobbyClient::ConnectionState::Failed:         return c.fail;
-            default:                                           return c.idle;
-        }
-    }
-
     QString formatMatchDuration(qint64 startedAtMs)
     {
         if (startedAtMs <= 0)
@@ -390,19 +297,6 @@ namespace
     {
         QSettings settings("RMG-K", "n02");
         return settings.value("RollbackLobby/LiveReplayEnabled", true).toBool();
-    }
-
-    // Friendly label for an authoritative *room* state. Distinct from
-    // stateGlyph(), which maps per-user presence states ("playing", "in_room",
-    // …); the room state machine uses a different vocabulary ("waiting",
-    // "starting", "in_game", "finished") that stateGlyph would pass through raw.
-    QString roomStateLabel(const QString& state)
-    {
-        if (state == "waiting")  return QCoreApplication::translate("RollbackLobbyDialog", "Waiting");
-        if (state == "starting") return QCoreApplication::translate("RollbackLobbyDialog", "Starting");
-        if (state == "in_game")  return QCoreApplication::translate("RollbackLobbyDialog", "In Game");
-        if (state == "finished") return QCoreApplication::translate("RollbackLobbyDialog", "Finished");
-        return state;
     }
 
     // Color for a presence/room state string (the values stateGlyph maps).
@@ -1300,7 +1194,7 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     rows->setContentsMargins(0, 0, 0, 0);
     rows->setSpacing(0);
 
-    // The first row: the brand, the connection, the launcher, your corner.
+    // The first row: the brand, the launcher, and your account.
     m_marqueeTop = new QWidget(m_marquee);
     m_marqueeTop->setFixedHeight(MARQUEE_HEIGHT);
     m_marqueeTop->installEventFilter(this);
@@ -1329,37 +1223,8 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     brand->addLayout(words);
     h->addLayout(brand);
 
-    h->addWidget(makeSeparator("BrandSeparator", m_marquee, 22));
-
-    // Connection status: an LED and a status-coloured word (set in
-    // updateStatusIndicator).
-    m_launcherArea = new QGridLayout;
-    m_launcherArea->setContentsMargins(0, 0, 0, 0);
-    // A spanning widget suppresses Qt's automatic inter-column spacing.
-    // Give the gutter its own column so queuing keeps the launcher aligned.
-    m_launcherArea->setHorizontalSpacing(0);
-    m_launcherArea->setColumnMinimumWidth(1, MARGIN_STAGE);
-    m_launcherArea->setColumnStretch(2, 1);
+    m_launcherArea = new QHBoxLayout;
     h->addLayout(m_launcherArea, 1);
-    m_connectionStatus = new QWidget(m_marqueeTop);
-    QSizePolicy statusPolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-    statusPolicy.setRetainSizeWhenHidden(true);
-    m_connectionStatus->setSizePolicy(statusPolicy);
-    auto* status = new QHBoxLayout(m_connectionStatus);
-    status->setContentsMargins(0, 0, 0, 0);
-    status->setSpacing(6);
-    m_statusLed = new LedDot(m_marquee);
-    // Room above and below for the dot to follow the word.
-    m_statusLed->setFixedHeight(20);
-    status->addWidget(m_statusLed);
-    auto* statusText = new DisplayCapsLabel(tr("Offline"), m_marquee);
-    statusText->setFont(LobbyTheme::pixelFont(11, 0.8));
-    m_statusText = statusText;
-    status->addWidget(m_statusText);
-    m_launcherArea->addWidget(m_connectionStatus, 0, 0);
-    // How many players and rooms went: the panels' headings count them. The
-    // dot sits level with the word's capitals.
-    m_statusLed->setCenterY([led = m_statusLed, statusText]() { return statusText->capMiddle(led); });
 
     // The challenges corner opens from beside the account chip.
     auto* corner = new QHBoxLayout;
@@ -1437,8 +1302,7 @@ QWidget* RollbackLobbyDialog::buildMarquee()
 
 // The launcher sits in the top bar while everything in it fits at its least
 // (the game picker at PICKER_MIN_WIDTH), else on the row under it. It's the
-// same width in every state, so the bar never changes height as a search
-// starts or a room opens.
+// same width when searching and browsing. The room page needs no launcher row.
 void RollbackLobbyDialog::fitLauncher()
 {
     if (!m_marquee || !m_playBar || !m_marqueeLayout)
@@ -1462,9 +1326,8 @@ void RollbackLobbyDialog::fitLauncher()
         least += item->sizeHint().width();
         ++items;
     }
-    least += m_marqueeLayout->spacing() * std::max(0, items - 1);
-    least += m_connectionStatus->sizeHint().width() + m_marqueeLayout->spacing() + MARGIN_STAGE;
-    const bool fits = least + launcherLeast <= m_marquee->width();
+    least += m_marqueeLayout->spacing() * items;
+    const bool fits = m_playBarStack->isHidden() || least + launcherLeast <= m_marquee->width();
     m_ticketPage->setMaximumWidth(m_browseRomCombo->maximumWidth() + m_quickMatchBtn->sizeHint().width()
                                   + m_createRoomBtn->sizeHint().width() + 2 * m_playBarStack->widget(0)->layout()->spacing());
     if (fits == inTop && m_marquee->height() == (fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT))
@@ -1478,7 +1341,7 @@ void RollbackLobbyDialog::fitLauncher()
         if (fits)
         {
             m_playBar->setParent(m_marqueeTop);
-            m_launcherArea->addWidget(m_playBar, 0, 2, Qt::AlignVCenter);
+            m_launcherArea->addWidget(m_playBar, 1, Qt::AlignVCenter);
         }
         else
         {
@@ -1486,8 +1349,6 @@ void RollbackLobbyDialog::fitLauncher()
             static_cast<QHBoxLayout*>(m_launcherRow->layout())->addWidget(m_playBar, 1, Qt::AlignVCenter);
         }
         m_playBar->show();
-        if (m_connectionStatus->isHidden())
-            m_ticketIdentity->raise();
     }
     m_launcherRow->setVisible(!fits);
     m_marquee->setFixedHeight(fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT);
@@ -1633,14 +1494,11 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     ticketLay->setContentsMargins(0, 0, 0, 0);
     ticketLay->setSpacing(10);
 
-    m_ticketLead = new QHBoxLayout;
-    ticketLay->addLayout(m_ticketLead, 1);
     m_ticketIdentity = new QWidget(ticket);
     auto* identity = new QHBoxLayout(m_ticketIdentity);
     identity->setContentsMargins(0, 0, 0, 0);
     identity->setSpacing(ticketLay->spacing());
-    m_ticketLead->addWidget(m_ticketIdentity, 1);
-    m_ticketLead->addStretch(0);
+    ticketLay->addWidget(m_ticketIdentity, 1);
     auto* mark = new QWidget(m_ticketIdentity);
     mark->setFixedSize(30, 30);
     m_ticketBadge = new IconBadge(30, 8, 16, mark);
@@ -1724,7 +1582,7 @@ QWidget* RollbackLobbyDialog::buildBrowseView()
 
     // The launcher lives in the top bar (fitLauncher moves it to a row of its
     // own under it when the window is narrow); the stage is Live and Open rooms.
-    m_launcherArea->addWidget(buildPlayBar(), 0, 2, Qt::AlignVCenter);
+    m_launcherArea->addWidget(buildPlayBar(), 1, Qt::AlignVCenter);
 
     // ── Live gallery beside the open rooms (or one above the other, the
     //    player's choice), dividing a draggable splitter so each person can
@@ -1798,7 +1656,7 @@ void RollbackLobbyDialog::buildInRoomView()
     roster->setSpacing(0);
     lay->addWidget(m_roomRosterCard, 1);
 
-    // ── Title bar: the room's game and name, then its state and settings ──
+    // ── Title bar: the room's game and name, and settings ──
     m_roomBadge = new GameBadge(26, m_roomWindow);
     m_roomWindow->titleLeft()->addWidget(m_roomBadge);
     m_roomTitle = new ElidedLabel(Role::Ink, m_roomWindow);
@@ -1806,10 +1664,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_roomWindow->titleLeft()->addWidget(m_roomTitle, 1);
 
-    m_roomStatePill = new StatePill(m_roomWindow);
-    m_roomStatePill->setObjectName("RoomStatePill");
-    m_roomWindow->titleRight()->addWidget(m_roomStatePill, 0, Qt::AlignVCenter);
-    applyRoomStateBadge(tr("Waiting"), stateHex("waiting", isDarkTheme()));
     m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), 28, m_roomWindow);
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
     m_roomSettingsButton->setToolTip(tr("Room settings: rollback prediction, and who can join"));
@@ -3161,7 +3015,6 @@ void RollbackLobbyDialog::refreshTheme()
         updateJoinLimitControls();
     }
     updateRollbackSettingControls();
-    updateStatusIndicator(m_client->state());
     // The action bar's status badge and the match banner are colored as
     // they're set.
     refreshStartButton();
@@ -3707,9 +3560,6 @@ void RollbackLobbyDialog::showMatchConnectionLostNotice()
         m_matchConnectionLostNoticeShown = true;
     }
 
-    applyRoomStateBadge(tr("Lobby offline — game continues"),
-                        QString(statusColors().fail));
-
     // Broadcast and spectator traffic use the WebSocket, unlike gameplay.
     // Detach the recording tee and stop attempting uploads while offline.
     stopBroadcast();
@@ -3721,8 +3571,6 @@ void RollbackLobbyDialog::showMatchConnectionLostNotice()
 
 void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
 {
-    updateStatusIndicator(s);
-
     const bool connected = (s == LobbyClient::ConnectionState::Connected);
     if (connected)
         m_matchConnectionLostNoticeShown = false;
@@ -3868,55 +3716,6 @@ void RollbackLobbyDialog::onConnectError(const QString& msg)
     });
 }
 
-void RollbackLobbyDialog::updateStatusIndicator(LobbyClient::ConnectionState s)
-{
-    QString word = humanState(s);
-    QString sc = statusColor(s);
-    // Online, it's what everyone else sees by your name in their players
-    // list: the same word and the same color as your dot there.
-    if (s == LobbyClient::ConnectionState::Connected && m_client)
-    {
-        const auto self = m_client->users().constFind(m_client->selfUserId());
-        if (self != m_client->users().constEnd() && !self->state.isEmpty() && self->state != QLatin1String("searching"))
-        {
-            word = stateGlyph(self->state);
-            sc = stateHex(self->state, isDarkTheme());
-        }
-    }
-    if (m_statusLed)
-        m_statusLed->setColor(QColor(sc));
-    if (m_statusText)
-    {
-        m_statusText->setText(word.toUpper());
-        // This runs whenever your own row does; a stylesheet isn't free.
-        const QString style = QString("color: %1;").arg(sc);
-        if (m_statusText->styleSheet() != style)
-            m_statusText->setStyleSheet(style);
-    }
-}
-
-void RollbackLobbyDialog::applyRoomStateBadge(const QString& text, const QString& colorHex)
-{
-    m_roomBadgeText = text;
-    m_roomBadgeColor = colorHex;
-    refreshRoomBadge();
-}
-
-// A running match's pill also says how long it's been going.
-void RollbackLobbyDialog::refreshRoomBadge()
-{
-    if (!m_roomStatePill)
-        return;
-    QString text = m_roomBadgeText;
-    if (text == roomStateLabel(QStringLiteral("in_game")) && m_client)
-    {
-        const auto room = m_client->rooms().constFind(m_currentRoomId);
-        if (room != m_client->rooms().constEnd() && room->startedAtMs > 0)
-            text += QStringLiteral(" · ") + formatMatchDuration(room->startedAtMs);
-    }
-    m_roomStatePill->setState(text, QColor(m_roomBadgeColor));
-}
-
 namespace
 {
 // The lobby server closes a room when its host leaves, ending a match that's
@@ -3933,8 +3732,6 @@ void labelLeaveRoomButton(LobbyButton* button, bool host, bool inMatch)
 }
 } // namespace
 
-// The launcher holds one size through every state: choosing a game, searching,
-// watching, or seated in a room. The top bar never changes height for it.
 void RollbackLobbyDialog::refreshPlayBar()
 {
     if (!m_playBar || !m_client)
@@ -3966,36 +3763,23 @@ void RollbackLobbyDialog::refreshPlayBar()
         m_ticketSub->setText(rest);
     };
 
-    const bool searching = m_quickMatchActive && !m_currentRoomId && !m_pingCheck.roomId;
-    if (searching != m_connectionStatus->isHidden())
-    {
-        m_connectionStatus->setVisible(!searching);
-        if (searching)
-        {
-            m_ticketLead->removeWidget(m_ticketIdentity);
-            m_ticketIdentity->setFixedWidth(180);
-            m_launcherArea->addWidget(m_ticketIdentity, 0, 0, 1, 3, Qt::AlignLeft | Qt::AlignVCenter);
-            m_ticketIdentity->raise();
-        }
-        else
-        {
-            m_launcherArea->removeWidget(m_ticketIdentity);
-            m_ticketIdentity->setMinimumWidth(0);
-            m_ticketIdentity->setMaximumWidth(QWIDGETSIZE_MAX);
-            m_ticketLead->insertWidget(0, m_ticketIdentity, 1);
-        }
-        m_ticketIdentity->show();
-    }
-
-    // With the room's own window open, its buttons are right there.
-    m_ticketLeave->setVisible(m_currentRoomId != 0 && !roomWindowOpen());
-    m_ticketAction->setVisible(true);
-    labelLeaveRoomButton(m_ticketLeave, m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId(),
-                         m_currentRoomState == "in_game");
     refreshPlayBarButtons();
-    // The tray's cards and log go by much of what the play bar does.
     scheduleChallengeTrayRefresh();
-    if (m_currentRoomId != 0)
+
+    const bool showingRoom = m_currentRoomId != 0 && roomWindowOpen();
+    if (m_playBarStack->isHidden() != showingRoom)
+    {
+        m_playBarStack->setVisible(!showingRoom);
+        fitLauncher();
+    }
+    if (showingRoom)
+        return;
+
+    const bool inRoom = m_currentRoomId != 0;
+    const bool inGame = inRoom && m_currentRoomState == QLatin1String("in_game");
+    m_ticketLeave->setVisible(inRoom);
+    m_ticketIdentity->setVisible(!inGame);
+    if (inRoom)
     {
         QString name = tr("Your room");
         QString seats;
@@ -4016,7 +3800,6 @@ void RollbackLobbyDialog::refreshPlayBar()
         m_ticketAction->setText(tr("Return to room"));
         m_ticketAction->setKind(LobbyButton::Kind::Primary);
         m_ticketAction->setIconName(QStringLiteral("arrow-right-line"));
-        m_ticketAction->setVisible(!roomWindowOpen());
     }
     else if (m_pingCheck.roomId != 0)
     {
@@ -4086,8 +3869,7 @@ void RollbackLobbyDialog::refreshTicketFit()
     if (!m_ticketPage)
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
-    const bool identityOnOtherRow = m_connectionStatus->isHidden() && m_playBar->parentWidget() == m_launcherRow;
-    int need = identityOnOtherRow ? 0 : 30 + spacing + 150;
+    int need = m_ticketIdentity->isHidden() ? 0 : 30 + spacing + 150;
     for (const LobbyButton* button : { m_ticketLeave, m_ticketAction })
     {
         if (!button->isHidden())
@@ -4490,9 +4272,6 @@ void RollbackLobbyDialog::refreshPlayerRow(QTreeWidgetItem* item, const LobbyCli
 {
     fillPlayerItem(item, u);
     placePlayerRow(item, u);
-    // The header's status word follows your own row.
-    if (u.id == m_client->selfUserId())
-        updateStatusIndicator(m_client->state());
 }
 
 // What a player's row shows (PlayersItemDelegate), here and on the
@@ -4772,7 +4551,6 @@ void RollbackLobbyDialog::updateMatchDurations()
 {
     if (m_liveGallery)
         m_liveGallery->updateDurations();
-    refreshRoomBadge();
     refreshMatchBanner();
     refreshPlayBar();
 }
@@ -5759,6 +5537,8 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     // still had a live local match (host dropped it for everyone).
     const QString prevState = m_currentRoomState;
     m_currentRoomState = state;
+    if (state != prevState)
+        refreshPlayBar();
     // So is the room's size, while it waits.
     m_roomResizable = roomState.value("resizable").toBool();
     m_roomMaxPlayers = maxPlayers;
@@ -5791,8 +5571,6 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         : QStringLiteral("%1 — %2").arg(name, romName);
     m_roomTitle->setText(title);
     m_roomBadge->setGame(romName, coverPathForMd5(romMd5));
-
-    applyRoomStateBadge(roomStateLabel(state), stateHex(state, isDarkTheme()));
 
     const QJsonArray players = roomState.value("players").toArray();
     m_currentRoomHostName.clear();
@@ -6003,7 +5781,6 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         }
         if (selfOutOfMatch && m_roomLateJoin && m_lateJoin.role == LateJoinRole::None && !selfPlaying)
         {
-            applyRoomStateBadge(tr("Waiting to join"), stateHex("connecting", isDarkTheme()));
             if (!m_announcedWaitingSelf)
             {
                 m_announcedWaitingSelf = true;
@@ -6279,7 +6056,8 @@ void RollbackLobbyDialog::updateRoomSizeControls()
     else if (m_roomSeatedCount > 2)
         m_roomSizeHint->setText(tr("Not fewer than the %1 players seated.").arg(m_roomSeatedCount));
     else
-        m_roomSizeHint->setText(tr("Anyone in a seat you take away moves to a free one."));
+        m_roomSizeHint->clear();
+    m_roomSizeHint->setVisible(!m_roomSizeHint->text().isEmpty());
 }
 
 // ── Save data ─────────────────────────────────────────────────────────
@@ -7324,6 +7102,13 @@ void RollbackLobbyDialog::refreshStartButton()
         m_whyTitle->setToolTip(detail.isEmpty() ? QString() : title + QStringLiteral("\n") + detail);
     };
 
+    const auto clearWhy = [this]() {
+        m_whySpinner->hide();
+        m_whyBadge->hide();
+        m_whyTitle->setText(QString());
+        m_whyTitle->setToolTip(QString());
+    };
+
     if (inGame)
     {
         // Someone the host can add comes first; one on another build can only
@@ -7357,12 +7142,8 @@ void RollbackLobbyDialog::refreshStartButton()
             showWhy(QStringLiteral("error-warning-line"), t.warn, t.warnTint,
                     tr("%1 can't join this game").arg(lobbyUserName(otherBuildUser)),
                     tr("They're on a different RMG-K version. They can play in the next match."));
-        // The match being on is the banner's news, in the color scheme's
-        // color like the banner; the warnings above keep their amber.
         else if (playing)
-            showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("You're in the match"),
-                    iAmHost ? tr("Dropping ends the match for everyone in the room.")
-                            : tr("Dropping takes you out. The other players keep playing."));
+            clearWhy();
         else
             showWhy(QStringLiteral("gamepad-line"), t.accentInk, t.accentTint, tr("A match is in progress"),
                     tr("It's playing without you. You'll be back here when it ends."));
@@ -7413,12 +7194,7 @@ void RollbackLobbyDialog::refreshStartButton()
                     tr("Start unlocks when every player-to-player path has a ping."));
         }
         else
-        {
-            m_whySpinner->hide();
-            m_whyBadge->hide();
-            m_whyTitle->setText(QString());
-            m_whyTitle->setToolTip(QString());
-        }
+            clearWhy();
     }
     else
     {
@@ -7439,9 +7215,6 @@ void RollbackLobbyDialog::refreshMatchBanner()
     if (!inGame)
         return;
 
-    // Passed in as colors, so a theme change needs this to run again
-    // (refreshTheme does, through refreshStartButton). In the color scheme's
-    // color: the header's status says the match is on, in the Live red.
     const Tokens& t = LobbyTheme::tokens();
     m_matchBanner->setBorderColor(LobbyTheme::mix(t.accent, t.line, 0.7));
     m_matchBanner->setFillTint(t.accentTint);
@@ -7508,12 +7281,6 @@ void RollbackLobbyDialog::notifyEmulationStarted()
     m_matchClockStartMs = QDateTime::currentMSecsSinceEpoch();
     updateRollbackSettingControls();
     refreshStartButton();
-
-    // Emulation is live now, so retire the "Connecting…" transient that
-    // onMatchBegin painted over the badge. The room is in_game on the server;
-    // mirror that authoritative state (don't assume — read m_currentRoomState).
-    applyRoomStateBadge(roomStateLabel(m_currentRoomState),
-                        stateHex(m_currentRoomState, isDarkTheme()));
 
     if (m_currentMatchId == 0) return;
 
@@ -9947,7 +9714,6 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
         appendChatSystemLine(CHANNEL_ROOM, reason);
         CoreAddCallbackMessage(CoreDebugMessageType::Error, reason.toUtf8().constData());
     }
-    applyRoomStateBadge(tr("Pre-match start failed"), QString(statusColors().fail));
 
     const quint64 matchId = m_currentMatchId;
     m_awaitingEmulationStart = false;
@@ -10034,7 +9800,6 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
                 : tr("Match start failed: direct ICE negotiation timed out. No TURN relay is configured."));
             return;
         }
-        applyRoomStateBadge(tr("Negotiating ICE…"), stateHex("connecting", isDarkTheme()));
         QTimer::singleShot(100, this, [this, matchId, peers]() {
             if (m_iceWaitingMatchId == matchId)
                 onMatchBegin(matchId, peers);
@@ -10086,7 +9851,6 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     if (m_startBtn) m_startBtn->setEnabled(false);
     if (m_dropBtn)  m_dropBtn->setEnabled(true);
     refreshStartButton();
-    applyRoomStateBadge(tr("Connecting…"), stateHex("connecting", isDarkTheme()));
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         QString("Rollback lobby MATCH_BEGIN: match=%1 peers=%2 self=%3 roomGame='%4' delay=%5 prediction=%6 transport=ice")
@@ -10474,7 +10238,6 @@ void RollbackLobbyDialog::onMatchAdmitBegin(quint64 matchId, quint64 admitId, in
         for (const auto& peer : peers)
             m_client->ensureIcePeer(peer.peerId);
         appendChatSystemLine(CHANNEL_ROOM, tr("The host is adding you to the game…"));
-        applyRoomStateBadge(tr("Joining the game…"), stateHex("connecting", isDarkTheme()));
     }
     else if (matchId == m_currentMatchId && m_emulationActive)
     {
@@ -10986,7 +10749,6 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
             m_awaitingEmulationStart = false;
         }
         appendChatSystemLine(CHANNEL_ROOM, tr("Couldn't join the game: %1.").arg(why));
-        applyRoomStateBadge(tr("Waiting to join"), stateHex("connecting", isDarkTheme()));
     }
     else
     {

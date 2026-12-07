@@ -1875,55 +1875,6 @@ void SegmentedChoice::focusOutEvent(QFocusEvent* event)
     update();
 }
 
-// ── StatePill ────────────────────────────────────────────────────────
-
-StatePill::StatePill(QWidget* parent)
-    : QWidget(parent)
-{
-    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-}
-
-void StatePill::setState(const QString& text, const QColor& color)
-{
-    m_text = text;
-    m_color = color;
-    updateGeometry();
-    update();
-}
-
-QSize StatePill::sizeHint() const
-{
-    const QFontMetrics fm(LobbyTheme::pixelFont(10, 0.7));
-    return QSize(fm.horizontalAdvance(m_text.toUpper()) + 11 + 8 + 7 + 11, 28);
-}
-
-void StatePill::paintEvent(QPaintEvent*)
-{
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    const QColor color = m_color.isValid() ? m_color : LobbyTheme::tokens().muted;
-    QColor fill = color;
-    fill.setAlphaF(LobbyTheme::tokens().dark ? 0.15 : 0.11);
-    QColor border = color;
-    border.setAlphaF(0.36);
-    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setPen(QPen(border, 1.0));
-    painter.setBrush(fill);
-    painter.drawRoundedRect(box, box.height() / 2, box.height() / 2);
-
-    painter.setPen(Qt::NoPen);
-    QColor halo = color;
-    halo.setAlphaF(0.25);
-    painter.setBrush(halo);
-    painter.drawEllipse(QPointF(15, height() / 2.0), 6, 6);
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(15, height() / 2.0), 3.5, 3.5);
-
-    painter.setFont(LobbyTheme::pixelFont(10, 0.7));
-    painter.setPen(color);
-    painter.drawText(QRectF(26, LobbyTheme::pixelTextDrop(painter.font()), width() - 26, height()), Qt::AlignLeft | Qt::AlignVCenter, m_text.toUpper());
-}
-
 // ── PortCard ─────────────────────────────────────────────────────────
 
 // The player's initial on a tile in the port's colour.
