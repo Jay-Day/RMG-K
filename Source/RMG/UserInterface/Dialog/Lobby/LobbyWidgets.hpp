@@ -14,6 +14,7 @@
 
 #include <functional>
 
+class QBoxLayout;
 class QHBoxLayout;
 class QHelpEvent;
 class QLabel;
@@ -645,6 +646,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -701,6 +703,11 @@ public:
     void setLifted(bool lifted);
     void setDropTarget(bool target);
 
+    // Wide: the stats stacked beside the portrait and name, not under them.
+    // RoomWindow picks, for all the seats at once.
+    void setWide(bool wide);
+    int wideMinimumWidth() const;
+
     QWidget* dragHandle() const { return m_dragHandle; }
     // The whole colored cap, the grip included: a drag can start anywhere on it.
     QWidget* dragArea() const { return m_cap; }
@@ -733,6 +740,7 @@ private:
     bool m_waiting = false;
     bool m_admitVisible = false;
     bool m_dropTarget = false;
+    bool m_wide = false;
 
     QWidget* m_cap = nullptr;
     QLabel* m_capLabel = nullptr;
@@ -745,6 +753,8 @@ private:
     QLabel* m_openHint = nullptr;
 
     QWidget* m_playerPage = nullptr;
+    QBoxLayout* m_playerLayout = nullptr; // who they are, then the stats
+    QBoxLayout* m_statsLayout = nullptr;
     Portrait* m_portrait = nullptr;
     NameLabel* m_name = nullptr;
     QHBoxLayout* m_nameRow = nullptr;

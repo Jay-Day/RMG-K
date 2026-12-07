@@ -1835,6 +1835,12 @@ void SegmentedChoice::mousePressEvent(QMouseEvent* event)
     event->accept();
 }
 
+void SegmentedChoice::mouseReleaseEvent(QMouseEvent* event)
+{
+    // Left to the menu, it would count as choosing this row, and close the menu.
+    event->accept();
+}
+
 void SegmentedChoice::mouseMoveEvent(QMouseEvent* event)
 {
     const int hover = segmentAt(event->position().toPoint());
@@ -2135,6 +2141,10 @@ private:
     int m_width = 0;
 };
 
+// Between a filled seat's rows, or its columns when it's wide.
+static constexpr int kSeatRowGap = 3;
+static constexpr int kSeatColumnGap = 10;
+
 PortCard::PortCard(int slot, QWidget* parent)
     : QFrame(parent), m_slot(slot)
 {
@@ -2217,15 +2227,18 @@ PortCard::PortCard(int slot, QWidget* parent)
 
     // Filled seat.
     m_playerPage = new QWidget(this);
-    auto* playerLay = new QVBoxLayout(m_playerPage);
-    playerLay->setContentsMargins(10, 10, 10, 10);
-    playerLay->setSpacing(3);
-    playerLay->addStretch(1);
+    m_playerLayout = new QBoxLayout(QBoxLayout::TopToBottom, m_playerPage);
+    m_playerLayout->setContentsMargins(10, 10, 10, 10);
+    m_playerLayout->setSpacing(kSeatRowGap);
+    auto* identityLay = new QVBoxLayout;
+    identityLay->setSpacing(kSeatRowGap);
+    m_playerLayout->addLayout(identityLay, 1);
+    identityLay->addStretch(1);
     m_youTag = new StatusTag(StatusTag::Kind::Neutral, m_playerPage);
-    playerLay->addWidget(m_youTag, 0, Qt::AlignHCenter);
+    identityLay->addWidget(m_youTag, 0, Qt::AlignHCenter);
     m_portrait = new Portrait(slot, m_playerPage);
-    playerLay->addWidget(m_portrait, 0, Qt::AlignHCenter);
-    playerLay->addSpacing(5);
+    identityLay->addWidget(m_portrait, 0, Qt::AlignHCenter);
+    identityLay->addSpacing(5);
 
     m_nameRow = new QHBoxLayout;
     m_nameRow->setSpacing(6);
@@ -2240,13 +2253,13 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_connectionIcon = new ConnectionGlyph(m_playerPage);
     m_nameRow->addWidget(m_connectionIcon);
     m_nameRow->addStretch(1);
-    playerLay->addLayout(m_nameRow);
+    identityLay->addLayout(m_nameRow);
     // Where the badges go when they'd squeeze the name (refreshNameLayout).
     m_badgeRow = new QHBoxLayout;
     m_badgeRow->setSpacing(6);
     m_badgeRow->addStretch(1);
     m_badgeRow->addStretch(1);
-    playerLay->addLayout(m_badgeRow);
+    identityLay->addLayout(m_badgeRow);
 
     // How far a connection has got, while it isn't up yet.
     m_progress = new QWidget(m_playerPage);
@@ -2254,25 +2267,31 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_progress->setObjectName("SeatProgress");
     m_progress->setAttribute(Qt::WA_StyledBackground, true);
     m_progress->setVisible(false);
-    playerLay->addSpacing(2);
-    playerLay->addWidget(m_progress);
+    identityLay->addSpacing(2);
+    identityLay->addWidget(m_progress);
     m_progressHint = new QLabel(m_playerPage);
     m_progressHint->setFont(LobbyTheme::uiFont(11));
     m_progressHint->setAlignment(Qt::AlignCenter);
     m_progressHint->setProperty("role", "muted");
     m_progressHint->setVisible(false);
-    playerLay->addWidget(m_progressHint);
+    identityLay->addWidget(m_progressHint);
 
     m_waitingTag = new StatusTag(StatusTag::Kind::Amber, m_playerPage);
     m_waitingTag->setTag(StatusTag::Kind::Amber, tr("Waiting to join"));
     m_waitingTag->setVisible(false);
-    playerLay->addWidget(m_waitingTag, 0, Qt::AlignHCenter);
-    playerLay->addStretch(1);
+    identityLay->addWidget(m_waitingTag, 0, Qt::AlignHCenter);
+    identityLay->addStretch(1);
 
+    auto* sideLay = new QVBoxLayout;
+    sideLay->setSpacing(kSeatRowGap);
+    m_playerLayout->addLayout(sideLay);
+    m_playerLayout->setAlignment(sideLay, Qt::AlignVCenter);
     m_stats = new QWidget(m_playerPage);
-    auto* statsLay = new QHBoxLayout(m_stats);
-    statsLay->setContentsMargins(0, 0, 0, 0);
-    statsLay->setSpacing(6);
+    // No taller than its boxes, so they stay together when they're stacked.
+    m_stats->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_statsLayout = new QBoxLayout(QBoxLayout::LeftToRight, m_stats);
+    m_statsLayout->setContentsMargins(0, 0, 0, 0);
+    m_statsLayout->setSpacing(6);
     m_linkStat = new StatBox(tr("Link"), m_stats);
     // A status word (setLinkStatus) as its tooltip, while the box cuts it off.
     setToolTipWhenElided(m_linkStat, [box = m_linkStat]() { return box->valueElided(); });
@@ -2281,10 +2300,10 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_waitingStat->setCentered(true);
     m_waitingStat->setValue(tr("WAITING"), QString(), Role::Warn, false);
     m_waitingStat->setVisible(false);
-    statsLay->addWidget(m_linkStat, 1);
-    statsLay->addWidget(m_delayStat, 1);
-    statsLay->addWidget(m_waitingStat, 1);
-    playerLay->addWidget(m_stats);
+    m_statsLayout->addWidget(m_linkStat, 1);
+    m_statsLayout->addWidget(m_delayStat, 1);
+    m_statsLayout->addWidget(m_waitingStat, 1);
+    sideLay->addWidget(m_stats);
 
     m_admit = new LobbyButton(tr("Add to Game"), LobbyButton::Kind::Primary, m_playerPage);
     m_admit->setObjectName("SeatAdmitButton");
@@ -2293,7 +2312,7 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_admit->setFocusPolicy(Qt::NoFocus);
     m_admit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_admit->setVisible(false);
-    playerLay->addWidget(m_admit);
+    sideLay->addWidget(m_admit);
     root->addWidget(m_playerPage, 1);
 
     showOpen(QString());
@@ -2361,10 +2380,43 @@ void PortCard::resizeEvent(QResizeEvent* event)
     refreshNameLayout();
 }
 
+int PortCard::wideMinimumWidth() const
+{
+    // The left column fits the waiting tag and most names, the right one the
+    // Add to Game button.
+    const QMargins margins = m_playerLayout->contentsMargins();
+    return margins.left() + std::max(104, m_waitingTag->sizeHint().width()) + kSeatColumnGap
+         + m_admit->sizeHint().width() + margins.right();
+}
+
+void PortCard::setWide(bool wide)
+{
+    if (wide == m_wide)
+        return;
+    m_wide = wide;
+    m_playerLayout->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_playerLayout->setSpacing(wide ? kSeatColumnGap : kSeatRowGap);
+    m_statsLayout->setDirection(wide ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    // Wide, refreshNameLayout sets the columns' shares.
+    m_playerLayout->setStretch(0, 1);
+    m_playerLayout->setStretch(1, 0);
+    refreshNameLayout();
+}
+
 void PortCard::refreshNameLayout()
 {
-    const QMargins margins = m_playerPage->layout()->contentsMargins();
-    const int width = std::max(1, this->width() - margins.left() - margins.right());
+    const QMargins margins = m_playerLayout->contentsMargins();
+    int width = std::max(1, this->width() - margins.left() - margins.right());
+    if (m_wide)
+    {
+        // The name has the left column. The right one fits the Add to Game
+        // button even without it, so every seat is split the same.
+        width -= kSeatColumnGap;
+        const int side = std::max(m_admit->sizeHint().width(), width * 2 / 5);
+        width = std::max(1, width - side);
+        m_playerLayout->setStretch(0, width);
+        m_playerLayout->setStretch(1, side);
+    }
     int badges = 0;
     QWidget* const nameBadges[] = {m_flag, m_connectionIcon};
     for (QWidget* badge : nameBadges)

@@ -20,6 +20,7 @@ class QActionGroup;
 class QLabel;
 class QTimer;
 class QToolButton;
+class QVariantAnimation;
 
 namespace UserInterface
 {
@@ -83,13 +84,26 @@ private:
 // (the current one keeps room for its close button: a face says how much in the
 // chatTabFaceCurrentMinimum property); the other tabs keep their size. Past that,
 // the last tabs that still don't fit leave the row, never the current one, and a
-// "⋯" button at its end lists them. The bar never scrolls.
+// "⋯" button at its end lists them. The bar never scrolls. With two tabs or more
+// in the row, dragging one moves it.
 class ChatTabBar : public QTabBar
 {
     Q_OBJECT
 
 public:
     explicit ChatTabBar(QWidget* parent = nullptr);
+    ~ChatTabBar() override;
+
+    // A tab's index is its place in the bar, which dragging changes. Its id is
+    // for good: 0 for the first tab added, 1 for the next. -1: no such tab.
+    int tabId(int index) const;
+    int tabIndex(int id) const;
+    int currentTab() const { return tabId(currentIndex()); }
+    void setCurrentTab(int id) { setCurrentIndex(tabIndex(id)); }
+    // The tabs' ids as they're ordered. Ones setTabOrder isn't given go after
+    // the ones it is, in the order they're in.
+    QList<int> tabOrder() const;
+    void setTabOrder(const QList<int>& ids);
 
     // Use this, not setTabVisible: that, given a tab's current visibility,
     // also drops a relayout an earlier call still owes, so a hidden tab could
@@ -112,6 +126,8 @@ signals:
     // A right click on a tab. A middle click on one with a face asks to close
     // it (tabCloseRequested).
     void tabMenuRequested(int index, const QPoint& globalPos);
+    // A drag left the tabs in another order.
+    void tabsReordered();
 
 protected:
     bool event(QEvent* event) override;
@@ -119,9 +135,14 @@ protected:
     QSize minimumTabSizeHint(int index) const override;
     void initStyleOption(QStyleOptionTab* option, int index) const override;
     void tabLayoutChange() override;
+    void paintEvent(QPaintEvent* event) override;
+    void tabInserted(int index) override;
+    void tabRemoved(int index) override;
+    void hideEvent(QHideEvent* event) override;
     void childEvent(QChildEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
 
@@ -140,7 +161,38 @@ private:
     enum class HiddenUnread { None, Mention, Message };
     HiddenUnread unreadOutOfRow() const;
 
+    // Dragging a tab. It's drawn where the pointer holds it, on top of the
+    // others (LiftedTab); the tabs change places as it passes them, and slide
+    // there. The bar itself lays each out at its place all along: drawnShift is
+    // how far from it a tab is drawn.
+    class LiftedTab;
+    void beginDrag();
+    void dragTo(int x);
+    void endDrag();
+    // The tabs' order with the dragged tab at a place among the ones in the row.
+    QList<int> dragOrder(int slot) const;
+    QList<int> rowTabs() const; // by id
+    int drawnShift(int index) const;
+    void paintTab(QPainter& painter, int index, int shift);
+    // Where each tab in the row is drawn; and sliding them home from there.
+    QHash<int, int> drawnLefts() const;
+    void slideFrom(const QHash<int, int>& lefts);
+    void endSlide();
+    void refreshHand();
+
     QToolButton* m_overflow = nullptr;
+    LiftedTab* m_lifted = nullptr;
+    int m_liftedTab = -1;       // dragged, or sliding home after it
+    int m_pressedTab = -1;      // a press on it can turn into a drag
+    QPoint m_pressPos;
+    int m_dragTab = -1;
+    int m_dragGrab = 0;         // where on the tab the pointer holds it
+    int m_dragLeft = 0;         // where it's drawn
+    int m_dragSlot = 0;         // its place in the row, and the tabs' order,
+    QList<int> m_dragOrder;     // as the drag began
+    QVariantAnimation* m_slide = nullptr; // from 1 to 0
+    QHash<int, int> m_slideFrom;          // tab id -> its shift at 1
+    bool m_hand = false;
 };
 
 // A player's initial on a tile in the color scheme's color.

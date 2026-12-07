@@ -8,6 +8,7 @@
 #include <QRect>
 
 class QHBoxLayout;
+class QScrollArea;
 class QVBoxLayout;
 
 namespace UserInterface
@@ -29,11 +30,14 @@ public:
     // settings on the right, before the window buttons.
     QHBoxLayout* titleLeft() const { return m_titleLeft; }
     QHBoxLayout* titleRight() const { return m_titleRight; }
-    void setBody(QWidget* body, QVBoxLayout* roster);
+    // seatRow holds the seats' cards, somewhere in the body.
+    void setBody(QWidget* body, QVBoxLayout* roster, QWidget* seatRow);
 
     void setDocked(bool docked);
     bool isPoppedOut() const { return m_poppedOut; }
     void setPoppedOut(bool poppedOut);
+    // How many seats the room has (1-4): the title stripe has a color for each.
+    void setSeats(int seats);
 
 signals:
     void backToLobbyRequested();
@@ -41,11 +45,15 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void updatePageMargins();
+    void fitSeats();
     QWidget* m_header = nullptr;
     QVBoxLayout* m_roster = nullptr;
+    QScrollArea* m_scroll = nullptr;
+    QWidget* m_seatRow = nullptr;
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;
     IconButton* m_popOut = nullptr;
@@ -53,6 +61,8 @@ private:
     QVBoxLayout* m_root = nullptr;
     bool m_docked = false;
     bool m_poppedOut = false;
+    bool m_fitQueued = false;
+    int m_seats = 4;
 };
 
 // The room in a window of its own, from the room window's pop out button, so

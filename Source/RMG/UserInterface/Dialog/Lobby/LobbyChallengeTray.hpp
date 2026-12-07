@@ -250,8 +250,13 @@ public:
 
     void setIncoming(const QList<ChallengeCardView>& views);
     void setOutgoing(const OutgoingChallengeView& view);
-    // How the sent challenge went, for a few seconds. icon is the badge's.
-    void showOutcome(const QString& title, const QString& detail, LobbyTheme::Role role, const QString& icon);
+    // How the sent challenge went, or why one can't be sent, for a few seconds.
+    // icon is the badge's. Returns this outcome's number, for isOutcomeShown.
+    int showOutcome(const QString& title, const QString& detail, LobbyTheme::Role role, const QString& icon);
+    // Whether that one is still up: not gone, nor replaced by a later one.
+    bool isOutcomeShown(int outcome) const { return m_outcomeShown && outcome == m_outcomeGeneration; }
+    // New words under the title of the one that's up, which stays no longer for it.
+    void setOutcomeDetail(const QString& detail);
     void clearOutcome();
     // After a match, who challenged this PC while it played. An empty title hides it.
     void setSummary(const QString& title, const QString& names);

@@ -338,12 +338,17 @@ namespace
             m_title->setRole(role);
             m_title->setText(title.toUpper());
             m_title->setToolTip(title);
-            m_detail->setText(detail);
-            m_detail->setVisible(!detail.isEmpty());
+            setDetail(detail);
             m_close->setAccessibleName(dismissText);
             setAccessibleName(title);
-            setAccessibleDescription(detail);
             update();
+        }
+
+        void setDetail(const QString& detail)
+        {
+            m_detail->setText(detail);
+            m_detail->setVisible(!detail.isEmpty());
+            setAccessibleDescription(detail);
         }
 
     protected:
@@ -1126,7 +1131,7 @@ void ChallengeTray::setOutgoing(const OutgoingChallengeView& view)
     relayout();
 }
 
-void ChallengeTray::showOutcome(const QString& title, const QString& detail, Role role, const QString& icon)
+int ChallengeTray::showOutcome(const QString& title, const QString& detail, Role role, const QString& icon)
 {
     static_cast<OutcomeCard*>(m_outcomeCard)->setOutcome(title, detail, role, icon, tr("Dismiss"));
     m_outcomeShown = true;
@@ -1135,6 +1140,17 @@ void ChallengeTray::showOutcome(const QString& title, const QString& detail, Rol
         if (generation == m_outcomeGeneration)
             clearOutcome();
     });
+    relayout();
+    return generation;
+}
+
+void ChallengeTray::setOutcomeDetail(const QString& detail)
+{
+    auto* card = static_cast<OutcomeCard*>(m_outcomeCard);
+    if (!m_outcomeShown || card->accessibleDescription() == detail)
+        return;
+    card->setDetail(detail);
+    // It may wrap to fewer lines, or more.
     relayout();
 }
 

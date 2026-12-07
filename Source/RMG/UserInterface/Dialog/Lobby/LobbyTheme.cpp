@@ -1248,9 +1248,7 @@ QString styleSheet()
 
         QLabel#NoRomLabel { color: @muted; border: 1px dashed @line2; border-radius: 6px; padding: 3px 8px; }
 
-        QFrame#ChatTabRow { background: transparent; border: none; border-bottom: 1px solid @line; }
-        /* The split chat's lower pane: its tab row is ruled off from the pane above too. */
-        QFrame#ChatSplitRow { background: transparent; border: none; border-top: 1px solid @line; border-bottom: 1px solid @line; }
+        QFrame#ChatTabRow, QFrame#ChatSplitRow { background: transparent; border: none; border-bottom: 1px solid @line; }
         QTabBar#ChatTabs, QTabBar#ChatSplitTabs { background: transparent; qproperty-drawBase: 0; }
         /* 2px of the height on top: the display font's capitals sit high in their line. */
         QTabBar#ChatTabs::tab, QTabBar#ChatSplitTabs::tab {

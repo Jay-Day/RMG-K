@@ -13,6 +13,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -79,18 +80,64 @@ void RoomWindow::setPoppedOut(bool poppedOut)
     m_popOut->setAccessibleName(poppedOut ? tr("Put room back") : tr("Pop out room"));
 }
 
-void RoomWindow::setBody(QWidget* body, QVBoxLayout* roster)
+void RoomWindow::setBody(QWidget* body, QVBoxLayout* roster, QWidget* seatRow)
 {
     m_roster = roster;
     m_roster->insertWidget(0, m_header);
-    auto* scroll = new QScrollArea(this);
-    scroll->setObjectName("RoomPageScroll");
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    scroll->setWidget(body);
+    m_seatRow = seatRow;
+    m_scroll = new QScrollArea(this);
+    m_scroll->setObjectName("RoomPageScroll");
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setWidget(body);
     body->setAutoFillBackground(false);
-    scroll->viewport()->setAutoFillBackground(false);
-    m_root->addWidget(scroll, 1);
+    m_scroll->viewport()->setAutoFillBackground(false);
+    m_root->addWidget(m_scroll, 1);
+    // The room there is, what else is on the page, and how many seats share it.
+    m_scroll->viewport()->installEventFilter(this);
+    body->installEventFilter(this);
+    m_seatRow->installEventFilter(this);
+}
+
+bool RoomWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    // Once the layouts have settled: halfway, the page and the row disagree on
+    // how tall the row is.
+    if (!m_fitQueued && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest))
+    {
+        m_fitQueued = true;
+        QTimer::singleShot(0, this, [this]() {
+            m_fitQueued = false;
+            fitSeats();
+        });
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+// The seats go wide once they're wider than tall. Not by the size they are now:
+// on a page too tall for the window that depends on the layout they're in, so
+// they could never switch back. By the size they'd have with no scrolling.
+void RoomWindow::fitSeats()
+{
+    const QList<PortCard*> cards = m_seatRow->findChildren<PortCard*>(Qt::FindDirectChildrenOnly);
+    const int shown = int(std::count_if(cards.begin(), cards.end(), [](PortCard* card) { return !card->isHidden(); }));
+    if (shown == 0)
+        return;
+    const QWidget* page = m_scroll->widget();
+    const QSize view = m_scroll->maximumViewportSize();
+
+    const int wrapped = page->heightForWidth(view.width());
+    const int pageHeight = wrapped >= 0 ? wrapped : page->sizeHint().height();
+    const int height = view.height() - (pageHeight - m_seatRow->sizeHint().height());
+
+    const int gap = m_seatRow->layout()->spacing();
+    const int pageWidth = std::max(view.width(), page->minimumSizeHint().width());
+    const int rowWidth = pageWidth - (page->width() - m_seatRow->width());
+    const int width = (rowWidth + gap) / shown - gap;
+
+    const bool wide = width >= cards.first()->wideMinimumWidth() && width >= height * 1.1;
+    for (PortCard* card : cards)
+        card->setWide(wide);
 }
 
 void RoomWindow::setDocked(bool docked)
@@ -125,9 +172,18 @@ void RoomWindow::paintEvent(QPaintEvent*)
     painter.fillRect(rect(), LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
     painter.fillRect(QRect(0, 0, width(), kTitleHeight),
                      LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, kTitleHeight, devicePixelRatioF()));
-    const qreal quarter = width() / 4.0;
-    for (int i = 0; i < 4; ++i)
-        painter.fillRect(QRectF(i * quarter, kTitleHeight, quarter + 1, kStripe), LobbyTheme::portColor(i + 1));
+    const qreal share = width() / qreal(m_seats);
+    for (int i = 0; i < m_seats; ++i)
+        painter.fillRect(QRectF(i * share, kTitleHeight, share + 1, kStripe), LobbyTheme::portColor(i + 1));
+}
+
+void RoomWindow::setSeats(int seats)
+{
+    seats = qBound(1, seats, 4);
+    if (seats == m_seats)
+        return;
+    m_seats = seats;
+    update();
 }
 
 // ── RoomPopout ───────────────────────────────────────────────────────

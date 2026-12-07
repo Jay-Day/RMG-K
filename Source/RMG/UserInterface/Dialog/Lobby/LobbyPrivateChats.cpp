@@ -327,11 +327,11 @@ private:
 PrivateChats::PrivateChats(ChatTabBar* tabs, QStackedWidget* stack, QObject* parent)
     : QObject(parent), m_tabs(tabs), m_stack(stack)
 {
-    m_currentPage = m_stack->widget(m_tabs->currentIndex());
+    m_currentPage = m_stack->widget(m_tabs->currentTab());
     connect(m_tabs, &QTabBar::currentChanged, this, &PrivateChats::onCurrentChanged);
-    connect(m_tabs, &QTabBar::tabCloseRequested, this, &PrivateChats::close);
-    connect(m_tabs, &ChatTabBar::tabMenuRequested, this, [this](int tab, const QPoint& globalPos) {
-        if (const PrivateConversation* c = conversationAt(tab); c && !c->gone)
+    connect(m_tabs, &QTabBar::tabCloseRequested, this, [this](int index) { close(m_tabs->tabId(index)); });
+    connect(m_tabs, &ChatTabBar::tabMenuRequested, this, [this](int index, const QPoint& globalPos) {
+        if (const PrivateConversation* c = conversationAt(m_tabs->tabId(index)); c && !c->gone)
             emit menuRequested(c->remoteId, globalPos);
     });
 }
@@ -353,11 +353,11 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
     entry.face = new Face;
     m_keyOfPage.insert(entry.page, key);
 
-    // Tab and page both go last, so they keep sharing an index.
+    // Tab and page are both the newest: the tab's id is the page's index.
     m_stack->addWidget(entry.page);
-    const int tab = m_tabs->addTab(QString());
-    m_tabs->setTabFace(tab, entry.face);
-    m_tabs->showTab(tab, false);
+    const int index = m_tabs->addTab(QString());
+    m_tabs->setTabFace(index, entry.face);
+    m_tabs->showTab(index, false);
 
     entry.page->view()->setUserResolver(m_userResolver);
     connect(entry.page->view(), &ChatView::userActivated, this, &PrivateChats::userActivated);
@@ -382,9 +382,9 @@ bool PrivateChats::open(quint64 localId, quint64 remoteId)
     const auto it = m_entries.constFind(keyOf(localId, remoteId));
     if (it == m_entries.constEnd())
         return false;
-    const int tab = tabOf(*it);
-    m_tabs->showTab(tab, true);
-    m_tabs->setCurrentIndex(tab);
+    const int index = m_tabs->tabIndex(tabOf(*it));
+    m_tabs->showTab(index, true);
+    m_tabs->setCurrentIndex(index);
     emit tabsChanged();
     return true;
 }
@@ -395,10 +395,10 @@ void PrivateChats::noteMessage(quint64 localId, quint64 remoteId, qint64 timeMs,
     if (it == m_entries.end())
         return;
     it->conversation.lastMs = timeMs;
-    const int tab = tabOf(*it);
-    const bool shown = m_tabs->isTabVisible(tab);
-    m_tabs->showTab(tab, true);
-    if (incoming && m_tabs->currentIndex() != tab)
+    const int index = m_tabs->tabIndex(tabOf(*it));
+    const bool shown = m_tabs->isTabVisible(index);
+    m_tabs->showTab(index, true);
+    if (incoming && m_tabs->currentIndex() != index)
         setUnread(*it, it->conversation.unread + 1);
     if (!shown)
         emit tabsChanged();
@@ -409,41 +409,51 @@ void PrivateChats::close(int tab)
     Entry* entry = entryAt(tab);
     if (!entry)
         return;
-    if (m_tabs->currentIndex() == tab)
+    const int index = m_tabs->tabIndex(tab);
+    if (m_tabs->currentIndex() == index)
     {
-        // Back to where they were, else the nearest tab to the left. Before
-        // hiding: Qt would otherwise move on to the next visible tab.
-        int next = m_previousPage ? m_stack->indexOf(m_previousPage) : -1;
-        if (next < 0 || next == tab || !m_tabs->isTabVisible(next))
+        // Back to where they were, else the nearest tab to the left, else to
+        // the right. With none, Lobby: it comes out of the split chat's second
+        // pane. Before hiding: Qt would otherwise move on to the next visible tab.
+        int next = m_previousPage ? m_tabs->tabIndex(m_stack->indexOf(m_previousPage)) : -1;
+        if (next < 0 || next == index || !m_tabs->isTabVisible(next))
         {
-            next = tab - 1;
-            while (next > 0 && !m_tabs->isTabVisible(next))
+            next = index - 1;
+            while (next >= 0 && !m_tabs->isTabVisible(next))
                 --next;
+            for (int right = index + 1; right < m_tabs->count() && next < 0; ++right)
+            {
+                if (m_tabs->isTabVisible(right))
+                    next = right;
+            }
         }
-        m_tabs->setCurrentIndex(std::max(next, 0));
+        m_tabs->setCurrentIndex(next >= 0 ? next : m_tabs->tabIndex(0));
     }
-    m_tabs->showTab(tab, false);
+    m_tabs->showTab(index, false);
     setUnread(*entry, 0);
     emit tabsChanged();
 }
 
 void PrivateChats::clear()
 {
-    if (conversationAt(m_tabs->currentIndex()))
-        m_tabs->setCurrentIndex(0);
-    // From the end, so the tabs before keep their indexes.
-    for (int tab = m_tabs->count() - 1; tab >= 0; --tab)
+    if (conversationAt(m_tabs->currentTab()))
+        m_tabs->setCurrentTab(0); // Lobby
+    // From the end, so the tabs before keep their indexes. The pages after all
+    // the tabs: a tab finds its page by its id.
+    for (int index = m_tabs->count() - 1; index >= 0; --index)
     {
-        const Entry* entry = entryAt(tab);
+        const Entry* entry = entryAt(m_tabs->tabId(index));
         if (!entry)
             continue;
         QPointer<Face> face = entry->face;
-        Page* page = entry->page;
-        m_tabs->removeTab(tab);
+        m_tabs->removeTab(index);
         if (face)
             face->deleteLater();
-        m_stack->removeWidget(page);
-        page->deleteLater();
+    }
+    for (const Entry& entry : m_entries)
+    {
+        m_stack->removeWidget(entry.page);
+        entry.page->deleteLater();
     }
     m_entries.clear();
     m_keyOfPage.clear();
@@ -459,7 +469,7 @@ const PrivateConversation* PrivateChats::conversationAt(int tab) const
 
 bool PrivateChats::isCurrent(quint64 localId, quint64 remoteId) const
 {
-    const PrivateConversation* c = conversationAt(m_tabs->currentIndex());
+    const PrivateConversation* c = conversationAt(m_tabs->currentTab());
     return c && c->localId == localId && c->remoteId == remoteId;
 }
 
@@ -524,7 +534,7 @@ void PrivateChats::markGone(quint64 userId)
                  c.localGone ? tr("%1 left this PC. Nobody can answer as them any more.").arg(c.localName.toHtmlEscaped())
                              : tr("%1 left the lobby. Messages can't reach them.").arg(c.remoteName.toHtmlEscaped())));
         refreshTab(entry);
-        current = current || tabOf(entry) == m_tabs->currentIndex();
+        current = current || tabOf(entry) == m_tabs->currentTab();
     }
     if (current)
         emit currentChanged();
@@ -556,7 +566,7 @@ int PrivateChats::tabOf(const Entry& entry) const
 void PrivateChats::refreshTab(const Entry& entry)
 {
     const PrivateConversation& c = entry.conversation;
-    const int tab = tabOf(entry);
+    const int index = m_tabs->tabIndex(tabOf(entry));
     QString tip = c.remoteName;
     if (!c.localIsOwner)
         tip += QLatin1Char('\n') + tr("To %1").arg(c.localName);
@@ -568,13 +578,13 @@ void PrivateChats::refreshTab(const Entry& entry)
     {
         // The face shows the name alone only while the tab cuts it off.
         entry.face->setConversation(c, tip);
-        entry.face->setSelected(tab == m_tabs->currentIndex());
+        entry.face->setSelected(index == m_tabs->currentIndex());
     }
     entry.page->refresh(c);
-    m_tabs->setTabToolTip(tab, tip);
-    m_tabs->setAccessibleTabName(tab, c.remoteName);
-    m_tabs->setTabAttention(tab, c.unread > 0);
-    m_tabs->refreshTab(tab);
+    m_tabs->setTabToolTip(index, tip);
+    m_tabs->setAccessibleTabName(index, c.remoteName);
+    m_tabs->setTabAttention(index, c.unread > 0);
+    m_tabs->refreshTab(index);
 }
 
 void PrivateChats::setUnread(Entry& entry, int unread)
@@ -585,8 +595,9 @@ void PrivateChats::setUnread(Entry& entry, int unread)
     refreshTab(entry);
 }
 
-void PrivateChats::onCurrentChanged(int tab)
+void PrivateChats::onCurrentChanged(int index)
 {
+    const int tab = m_tabs->tabId(index);
     if (QWidget* page = m_stack->widget(tab); page != m_currentPage)
     {
         m_previousPage = m_currentPage;
