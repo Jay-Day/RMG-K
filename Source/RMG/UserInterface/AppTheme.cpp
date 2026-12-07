@@ -433,7 +433,7 @@ class TabAccentPainter final : public QObject
         QPainterPath shape; // square at the bottom: those corners fall below the tab
         shape.addRoundedRect(tab.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
         QPainterPath band;
-        band.addRect(QRectF(tab.left(), tab.top(), tab.width(), kTabAccentHeight));
+        band.addRoundedRect(tab.adjusted(0, kTabAccentHeight, 0, kTabRadius + kTabAccentHeight), kTabRadius, kTabRadius);
 
         QPainter painter(tabs);
         painter.setRenderHint(QPainter::Antialiasing);
@@ -447,7 +447,7 @@ class TabAccentPainter final : public QObject
             }
         }
         painter.setClipRegion(clip);
-        painter.fillPath(shape.intersected(band), AppTheme::tokens().accent);
+        painter.fillPath(shape.subtracted(band), AppTheme::tokens().accent);
     }
 
     // the tab bar whose paint event this filter is sending on

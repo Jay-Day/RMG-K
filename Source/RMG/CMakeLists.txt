@@ -268,11 +268,12 @@ install(FILES ${RMG_TRANSLATION_QM_FILES}
 )
 
 if (WIN32)
-    target_link_libraries(RMG opengl32 gdi32 user32)
+    target_link_libraries(RMG opengl32 gdi32 user32 dwrite)
 endif(WIN32)
 
 if (NOT WIN32)
-    target_link_libraries(RMG Qt6::DBus)
+    find_package(Fontconfig REQUIRED)
+    target_link_libraries(RMG Qt6::DBus Fontconfig::Fontconfig)
 endif(NOT WIN32)
 
 if (UPDATER)

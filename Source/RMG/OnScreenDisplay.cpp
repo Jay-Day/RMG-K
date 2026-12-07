@@ -19,6 +19,12 @@
 #include <backends/imgui_impl_vulkan.h>
 #include <imgui.h>
 #include <QLocale>
+#ifdef _WIN32
+#include <dwrite.h>
+#include <wrl/client.h>
+#else
+#include <fontconfig/fontconfig.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -387,6 +393,72 @@ static float OnScreenDisplayFontLineHeightInEms(const std::vector<char>& data, i
     return static_cast<float>(ascent - descent) / static_cast<float>(unitsPerEm);
 }
 
+static std::filesystem::path installedFontFile(const std::string& family, int& faceIndex)
+{
+#ifdef _WIN32
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDWriteFactory> factory;
+    ComPtr<IDWriteFontCollection> fonts;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
+        FAILED(factory->GetSystemFontCollection(&fonts)))
+        return {};
+
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    const auto name = QString::fromStdString(family).toStdWString();
+    ComPtr<IDWriteFontFamily> group;
+    ComPtr<IDWriteFont> font;
+    ComPtr<IDWriteFontFace> face;
+    if (FAILED(fonts->FindFamilyName(name.c_str(), &index, &exists)) || !exists ||
+        FAILED(fonts->GetFontFamily(index, &group)) ||
+        FAILED(group->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                           DWRITE_FONT_STYLE_NORMAL, &font)) ||
+        FAILED(font->CreateFontFace(&face)))
+        return {};
+
+    UINT32 count = 0;
+    ComPtr<IDWriteFontFile> file;
+    ComPtr<IDWriteFontFileLoader> loader;
+    ComPtr<IDWriteLocalFontFileLoader> local;
+    const void* key = nullptr;
+    UINT32 keySize = 0, length = 0;
+    if (FAILED(face->GetFiles(&count, nullptr)) || count != 1 || FAILED(face->GetFiles(&count, file.GetAddressOf())) ||
+        FAILED(file->GetLoader(&loader)) || FAILED(loader.As(&local)) ||
+        FAILED(file->GetReferenceKey(&key, &keySize)) || FAILED(local->GetFilePathLengthFromKey(key, keySize, &length)))
+        return {};
+    std::wstring path(length + 1, L'\0');
+    if (FAILED(local->GetFilePathFromKey(key, keySize, path.data(), length + 1)))
+        return {};
+    path.resize(length);
+    faceIndex = static_cast<int>(face->GetIndex());
+    return path;
+#else
+    FcPattern* query = FcPatternCreate();
+    if (!query)
+        return {};
+    FcPatternAddString(query, FC_FAMILY, reinterpret_cast<const FcChar8*>(family.c_str()));
+    FcPatternAddInteger(query, FC_WEIGHT, FC_WEIGHT_REGULAR);
+    FcConfigSubstitute(nullptr, query, FcMatchPattern);
+    FcDefaultSubstitute(query);
+    FcResult result;
+    FcPattern* match = FcFontMatch(nullptr, query, &result);
+    FcPatternDestroy(query);
+    if (!match)
+        return {};
+    FcChar8* file = nullptr;
+    std::filesystem::path path;
+    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch)
+    {
+        path = reinterpret_cast<const char*>(file);
+        FcPatternGetInteger(match, FC_INDEX, 0, &faceIndex);
+        faceIndex &= 0xffff; // The upper bits identify a named variation instance.
+    }
+    FcPatternDestroy(match);
+    return path;
+#endif
+}
+
 // Adds the font file picked in the settings as the overlay's base font, its
 // letters sized to match the bundled font's. False when none is picked, or,
 // with a log line, when the file can't be read or isn't a font: the bundled
@@ -399,13 +471,10 @@ static bool OnScreenDisplayAddCustomFont(const std::filesystem::path& bundled)
         return false;
     }
 
-    // the setting is UTF-8: build the path from it as such (the ANSI code page on Windows would mangle non-ASCII names)
-#if defined(__cpp_char8_t)
-    const std::u8string utf8Path(reinterpret_cast<const char8_t*>(path.data()), path.size());
-    std::ifstream file(std::filesystem::path(utf8Path), std::ios::binary);
-#else
-    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
-#endif
+    int faceIndex = 0;
+    const auto fontFile = path.rfind("family:", 0) == 0 ? installedFontFile(path.substr(7), faceIndex)
+                                                        : std::filesystem::path(QString::fromStdString(path).toStdU32String());
+    std::ifstream file(fontFile, std::ios::binary);
     l_CustomFontData.clear();
     if (file)
     {
@@ -426,12 +495,13 @@ static bool OnScreenDisplayAddCustomFont(const std::filesystem::path& bundled)
         if (bundledFile)
         {
             const std::vector<char> bundledData((std::istreambuf_iterator<char>(bundledFile)), std::istreambuf_iterator<char>());
-            scale = std::clamp(OnScreenDisplayFontLineHeightInEms(l_CustomFontData, 0) /
+            scale = std::clamp(OnScreenDisplayFontLineHeightInEms(l_CustomFontData, faceIndex) /
                                OnScreenDisplayFontLineHeightInEms(bundledData, 0), 0.85f, 1.25f);
         }
         ImFontConfig config;
         config.FontDataOwnedByAtlas = false;
         config.Flags |= ImFontFlags_NoLoadError;
+        config.FontNo = faceIndex;
         config.ExtraSizeScale = scale;
         font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(l_CustomFontData.data(), static_cast<int>(l_CustomFontData.size()),
                                                          l_BaseFontSize, &config);
