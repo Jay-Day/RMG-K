@@ -17,6 +17,8 @@
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFocusEvent>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -44,6 +46,7 @@
 #include <QTimer>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <QKeySequence>
 
@@ -99,6 +102,11 @@ const QHash<int, QImage>& UserInterface::Dialog::stageListIcons(const QString& r
 QString UserInterface::Dialog::stageCountText(int stages)
 {
     return stages == 1 ? StageListDialog::tr("1 stage") : StageListDialog::tr("%1 stages").arg(stages);
+}
+
+QString UserInterface::Dialog::stageListNameText(const QString& name, int stages)
+{
+    return StageListDialog::tr("%1 (%2)").arg(name, QString::number(stages));
 }
 
 static QString countText(int stages, int pages)
@@ -160,6 +168,14 @@ class FlowLayout : public QLayout
     {
         return index >= 0 && index < m_items.size() ? m_items.takeAt(index) : nullptr;
     }
+    // Adds a widget that has a line to itself.
+    void addLine(QWidget* widget)
+    {
+        addWidget(widget);
+        m_lines << widget;
+    }
+    // An only item goes in the middle.
+    void setCenterOne(bool center) { m_centerOne = center; }
     Qt::Orientations expandingDirections() const override { return {}; }
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), true); }
@@ -189,12 +205,20 @@ class FlowLayout : public QLayout
         int x = area.x();
         int y = area.y();
         int line = 0;
+        if (m_centerOne)
+        {
+            const auto shown = [](const QLayoutItem* item) { return !item->isEmpty(); };
+            const auto only = std::find_if(m_items.begin(), m_items.end(), shown);
+            if (only != m_items.end() && std::none_of(only + 1, m_items.end(), shown))
+                x += std::max(0, (area.width() - (*only)->sizeHint().width()) / 2);
+        }
         for (QLayoutItem* item : m_items)
         {
             if (item->isEmpty())
                 continue;
             const QSize hint = item->sizeHint();
-            if (x > area.x() && x + hint.width() > area.right() + 1)
+            const bool wholeLine = m_lines.contains(item->widget());
+            if (x > area.x() && (wholeLine || x + hint.width() > area.right() + 1))
             {
                 x = area.x();
                 y += line + m_v;
@@ -202,15 +226,17 @@ class FlowLayout : public QLayout
             }
             if (!testOnly)
                 item->setGeometry(QRect(QPoint(x, y), hint));
-            x += hint.width() + m_h;
+            x += (wholeLine ? area.width() : hint.width()) + m_h;
             line = std::max(line, hint.height());
         }
         return y + line - rect.y() + m.bottom();
     }
 
     QList<QLayoutItem*> m_items;
+    QList<QWidget*> m_lines;
     int m_h;
     int m_v;
+    bool m_centerOne = false;
 };
 
 QLabel* heading(const QString& text, QWidget* parent)
@@ -268,13 +294,16 @@ void setLayoutIcon(QPushButton* button, bool dreamLand)
 {
     const QString name = dreamLand ? QStringLiteral("stage-triplat") : QStringLiteral("stage-flat");
     const qreal dpr = button->devicePixelRatioF();
-    button->setIcon(QIcon(LobbyTheme::icon(name, LobbyTheme::tokens().ink, 22, dpr)));
+    const QPixmap plain = LobbyTheme::icon(name, LobbyTheme::tokens().ink, 22, dpr);
+    button->setIcon(button->property("seg").toBool()
+        ? LobbyTheme::segmentIcon(plain, LobbyTheme::icon(name, LobbyTheme::tokens().accentInk, 22, dpr))
+        : QIcon(plain));
     button->setIconSize(QSize(22, 22));
 }
 
-// An icon drawn into rect: the game's own, scaled without smoothing when it
-// can be doubled cleanly, or the stage's initials on a plain tile when the
-// ROM couldn't be read.
+// An icon drawn into rect: the game's own, its pixels kept sharp at any size
+// (repeated up to the next whole size, then smoothed down from it), or the
+// stage's initials on a plain tile when the ROM couldn't be read.
 void paintStageIcon(QPainter& painter, const QRectF& rect, const QImage& image, const QString& name)
 {
     const Tokens& t = LobbyTheme::tokens();
@@ -284,9 +313,10 @@ void paintStageIcon(QPainter& painter, const QRectF& rect, const QImage& image, 
     painter.setClipPath(clip);
     if (!image.isNull())
     {
-        const qreal scale = rect.width() / image.width() * painter.device()->devicePixelRatioF();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, scale < 1.9 || std::abs(scale - std::round(scale)) > 0.01);
-        painter.drawImage(rect, image);
+        const QSize size = (rect.size() * painter.device()->devicePixelRatioF()).toSize();
+        const int times = std::max(1, int(std::ceil(qreal(size.width()) / image.width() - 0.01)));
+        painter.drawImage(rect, image.scaled(image.size() * times)
+                                    .scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
     }
     else
     {
@@ -404,6 +434,7 @@ class StageListDialog::Card : public QAbstractButton
         auto* lay = new QVBoxLayout(this);
         lay->setContentsMargins(7, top, 7, 8);
         m_chips = new FlowLayout(4, 4);
+        m_chips->setCenterOne(true);
         lay->addLayout(m_chips);
         setFixedWidth(kCardWidth);
     }
@@ -517,9 +548,9 @@ class StageListDialog::Row : public QWidget
         lay->setSpacing(7);
         if (editable)
         {
-            auto* grip = new IconLabel(QStringLiteral("draggable"), LobbyTheme::Role::Faint, 14, this);
-            grip->setCursor(Qt::OpenHandCursor);
-            lay->addWidget(grip, 0, Qt::AlignVCenter);
+            // It's dragged from anywhere but its switches and buttons.
+            setCursor(Qt::OpenHandCursor);
+            lay->addWidget(new IconLabel(QStringLiteral("draggable"), LobbyTheme::Role::Faint, 14, this), 0, Qt::AlignVCenter);
         }
         auto* number = new QLabel(QString::number(position + 1), this);
         number->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
@@ -684,7 +715,10 @@ class StageListDialog::Row : public QWidget
     void mousePressEvent(QMouseEvent* event) override
     {
         if (m_editable && event->button() == Qt::LeftButton)
+        {
             m_pressAt = event->position().toPoint();
+            setCursor(Qt::ClosedHandCursor);
+        }
         QWidget::mousePressEvent(event);
     }
 
@@ -701,6 +735,7 @@ class StageListDialog::Row : public QWidget
         drag->setPixmap(picture);
         drag->setHotSpot(m_pressAt);
         m_pressAt = QPoint();
+        setCursor(Qt::OpenHandCursor);
         StageListDialog* dialog = m_dialog;
         dialog->setDragging(m_index);
         drag->exec(Qt::MoveAction);
@@ -711,6 +746,8 @@ class StageListDialog::Row : public QWidget
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         m_pressAt = QPoint();
+        if (m_editable)
+            setCursor(Qt::OpenHandCursor);
         QWidget::mouseReleaseEvent(event);
     }
 
@@ -828,17 +865,85 @@ class StageListDialog::ListView : public QWidget
     int m_target = 0;
 };
 
+// Over the browse panel while a stage is dragged: one held over it shows a
+// trash bin, and dropped there it's taken off the list.
+class StageListDialog::TrashOverlay : public QWidget
+{
+  public:
+    TrashOverlay(StageListDialog* dialog, QWidget* panel) : QWidget(panel), m_dialog(dialog)
+    {
+        setObjectName("StageListTrash");
+        setAcceptDrops(true);
+        hide();
+    }
+
+    void setActive(bool active)
+    {
+        setHeld(false);
+        setGeometry(parentWidget()->rect());
+        setVisible(active);
+        raise();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        if (!m_held)
+            return;
+        const Tokens& t = LobbyTheme::tokens();
+        constexpr int side = 96;
+        QPainter painter(this);
+        QColor dim = t.bg;
+        dim.setAlphaF(0.75f);
+        painter.fillRect(rect(), dim);
+        painter.drawPixmap((width() - side) / 2, (height() - side) / 2,
+                           LobbyTheme::icon(QStringLiteral(":/icons/black/svg/delete-bin-line.svg"), t.bad, side,
+                                            devicePixelRatioF()));
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override
+    {
+        if (!event->mimeData()->hasFormat(kRowMime))
+            return;
+        event->acceptProposedAction();
+        setHeld(true);
+    }
+    void dragLeaveEvent(QDragLeaveEvent*) override
+    {
+        setHeld(false);
+    }
+    void dropEvent(QDropEvent* event) override
+    {
+        setHeld(false);
+        bool ok = false;
+        const int index = event->mimeData()->data(kRowMime).toInt(&ok);
+        if (!ok)
+            return;
+        event->acceptProposedAction();
+        // After the drag returns, as the list's own drops.
+        QTimer::singleShot(0, m_dialog, [dialog = m_dialog, index]() { dialog->removeAt(index); });
+    }
+
+  private:
+    void setHeld(bool held)
+    {
+        m_held = held;
+        update();
+    }
+
+    StageListDialog* m_dialog;
+    bool m_held = false;
+};
+
 class StageListDialog::Preview : public QWidget
 {
   public:
     Preview(StageListDialog* dialog, QWidget* parent) : QWidget(parent), m_dialog(dialog)
     {
         setMouseTracking(true);
-        const CoreStageListInfo& info = dialog->m_info;
-        const int columns = std::max(1, info.PageColumns);
-        const int rows = (info.PageIcons + columns - 1) / columns;
-        // A margin all round, for the drop marker beside the outer icons.
-        setFixedSize(2 * kPad + columns * kIconW + (columns - 1) * kGap, 2 * kPad + rows * kIconH + (rows - 1) * kGap);
+        QSizePolicy policy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        policy.setHeightForWidth(true);
+        setSizePolicy(policy);
         setObjectName("StageSelectPreview");
         setAccessibleName(StageListDialog::tr("How the stage select's page looks"));
         setAcceptDrops(dialog->m_editable);
@@ -855,7 +960,36 @@ class StageListDialog::Preview : public QWidget
         update();
     }
 
+    // The page's icons fill the width, up to a size.
+    static constexpr int kPad = 6; // all round, for the drop marker beside the outer icons
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override
+    {
+        const int rows = (m_dialog->m_info.PageIcons + columns() - 1) / columns();
+        return 2 * kPad + rows * iconSize(width).height() + (rows - 1) * kGap;
+    }
+    QSize sizeHint() const override
+    {
+        const int width = 2 * kPad + columns() * kIconW + (columns() - 1) * kGap;
+        return QSize(width, heightForWidth(width));
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+    // The entry whose icon is there, or -1.
+    int stageAt(const QPoint& pos) const
+    {
+        const int slot = slotAt(pos);
+        return slot >= 0 ? entryAt(slot) : -1;
+    }
+
   protected:
+    int columns() const { return std::max(1, m_dialog->m_info.PageColumns); }
+    QSize iconSize(int width) const
+    {
+        const int w = std::clamp((width - 2 * kPad - (columns() - 1) * kGap) / columns(), kIconW, 3 * kIconW);
+        return QSize(w, qRound(w * qreal(kIconH) / kIconW));
+    }
+
     // Where a dragged entry would go: in front of the entry on an icon (or
     // after it), or onto a Random icon, which a stage takes the place of.
     struct Target
@@ -886,8 +1020,11 @@ class StageListDialog::Preview : public QWidget
     }
     QRect cell(int slot) const
     {
-        const int columns = std::max(1, m_dialog->m_info.PageColumns);
-        return QRect(kPad + (slot % columns) * (kIconW + kGap), kPad + (slot / columns) * (kIconH + kGap), kIconW, kIconH);
+        const QSize icon = iconSize(width());
+        // What the columns leave over goes between them.
+        const int across = std::min(width() - 2 * kPad, columns() * (icon.width() + kGap + 2) - kGap - 2);
+        const int x = columns() > 1 ? slot % columns() * (across - icon.width()) / (columns() - 1) : 0;
+        return QRect(QPoint((width() - across) / 2 + x, kPad + slot / columns() * (icon.height() + kGap)), icon);
     }
     int slotAt(const QPoint& pos) const
     {
@@ -901,12 +1038,19 @@ class StageListDialog::Preview : public QWidget
     // The icon nearest pos, gaps and margins included.
     int nearestSlot(const QPoint& pos) const
     {
-        const int columns = std::max(1, m_dialog->m_info.PageColumns);
-        const int rows = (m_dialog->m_info.PageIcons + columns - 1) / columns;
-        const int column = std::clamp((pos.x() - kPad + kGap / 2) / (kIconW + kGap), 0, columns - 1);
-        const int row = std::clamp((pos.y() - kPad + kGap / 2) / (kIconH + kGap), 0, rows - 1);
-        const int slot = row * columns + column;
-        return slot < m_dialog->m_info.PageIcons ? slot : -1;
+        int nearest = -1;
+        int distance = 0;
+        for (int slot = 0; slot < m_dialog->m_info.PageIcons; slot++)
+        {
+            const QPoint away = pos - cell(slot).center();
+            const int d = QPoint::dotProduct(away, away);
+            if (nearest < 0 || d < distance)
+            {
+                nearest = slot;
+                distance = d;
+            }
+        }
+        return nearest;
     }
 
     Target targetAt(const QPoint& pos, int from) const
@@ -1065,48 +1209,62 @@ class StageListDialog::Preview : public QWidget
         m_pressIndex = -1;
         if (event->button() != Qt::LeftButton)
             return QWidget::mousePressEvent(event);
-        const int slot = slotAt(event->position().toPoint());
-        m_pressIndex = slot >= 0 ? entryAt(slot) : -1;
         m_pressAt = event->position().toPoint();
+        m_pressIndex = stageAt(m_pressAt);
+        showHand(m_pressAt, m_pressIndex >= 0);
+    }
+
+    // An open hand over an icon that can be dragged, closed while it's held.
+    void showHand(const QPoint& pos, bool held)
+    {
+        const Qt::CursorShape shape = !m_dialog->m_editable || (!held && stageAt(pos) < 0) ? Qt::ArrowCursor
+                                    : held ? Qt::ClosedHandCursor : Qt::OpenHandCursor;
+        if (cursor().shape() != shape)
+            setCursor(shape);
     }
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
         if (!m_dialog->m_editable || m_pressIndex < 0 || !(event->buttons() & Qt::LeftButton) ||
             (event->position().toPoint() - m_pressAt).manhattanLength() < QApplication::startDragDistance())
+        {
+            showHand(event->position().toPoint(), m_pressIndex >= 0);
             return QWidget::mouseMoveEvent(event);
+        }
         const int index = m_pressIndex;
         m_pressIndex = -1;
         auto* mime = new QMimeData;
         mime->setData(kRowMime, QByteArray::number(index));
         auto* drag = new QDrag(this);
         drag->setMimeData(mime);
-        // The icon at its own size, see-through, held where it was picked up.
+        // The icon as it's shown, see-through, held where it was picked up.
         const qreal dpr = devicePixelRatioF();
-        QPixmap picture(QSize(kIconW, kIconH) * dpr);
+        const QSize icon = iconSize(width());
+        QPixmap picture(icon * dpr);
         picture.setDevicePixelRatio(dpr);
         picture.fill(Qt::transparent);
         {
             QPainter painter(&picture);
             painter.setOpacity(0.7);
-            paintEntry(painter, QRectF(0, 0, kIconW, kIconH), index);
+            paintEntry(painter, QRectF(QPointF(), icon), index);
         }
         drag->setPixmap(picture);
         const int slot = slotAt(m_pressAt);
-        drag->setHotSpot(slot >= 0 ? m_pressAt - cell(slot).topLeft() : QPoint(kIconW / 2, kIconH / 2));
+        drag->setHotSpot(slot >= 0 ? m_pressAt - cell(slot).topLeft() : QPoint(icon.width() / 2, icon.height() / 2));
         StageListDialog* dialog = m_dialog;
         dialog->setDragging(index);
         drag->exec(Qt::MoveAction);
         dialog->setDragging(-1);
         setTarget({});
+        showHand(mapFromGlobal(QCursor::pos()), false);
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         const int index = m_pressIndex;
         m_pressIndex = -1;
-        const int slot = slotAt(event->position().toPoint());
-        if (index >= 0 && slot >= 0 && entryAt(slot) == index)
+        showHand(event->position().toPoint(), false);
+        if (index >= 0 && stageAt(event->position().toPoint()) == index)
             m_dialog->focusRow(index, 0);
     }
 
@@ -1152,7 +1310,6 @@ class StageListDialog::Preview : public QWidget
 
   private:
     static constexpr int kGap = 4;
-    static constexpr int kPad = 6;
     StageListDialog* m_dialog;
     int m_page = 0;
     int m_highlight = -1;
@@ -1176,12 +1333,12 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     m_saved = savedLists(romMd5, m_info);
     if (editable)
     {
-        setMinimumSize(900, 560);
-        resize(1140, 720);
+        setMinimumSize(900, 600);
+        resize(1140, 760);
     }
     else
     {
-        setMinimumSize(440, 480);
+        setMinimumSize(440, 520);
         resize(500, 660);
     }
 
@@ -1295,8 +1452,8 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     root->addLayout(footer);
 
     changed();
-    if (m_search)
-        QTimer::singleShot(0, m_search, [search = m_search]() { search->setFocus(); });
+    // Not the code, the first that takes it.
+    (m_search ? static_cast<QWidget*>(m_search) : m_mainButton)->setFocus();
 }
 
 StageListDialog::~StageListDialog() = default;
@@ -1310,59 +1467,59 @@ void StageListDialog::buildTopBar(QVBoxLayout* body)
         m_startCombo = new LobbyComboBox(this);
         m_startCombo->setObjectName("StageListStartCombo");
         m_startCombo->setMinimumHeight(30);
-        m_startCombo->setMinimumWidth(240);
+        m_startCombo->setFixedWidth(240);
+        m_startCombo->setPlaceholderText(tr("Start from a list..."));
         m_startCombo->setAccessibleName(tr("Start from a list"));
         m_startCombo->setToolTip(tr("The game's preset lists and your saved lists. Picking one replaces the list (you can undo it)."));
         bar->addWidget(m_startCombo);
         connect(m_startCombo, QOverload<int>::of(&QComboBox::activated), this, &StageListDialog::startFrom);
     }
-    m_savedAs = new QLabel(this);
-    m_savedAs->setObjectName("StageListSavedAs");
-    m_savedAs->setFont(LobbyTheme::uiFont(11));
-    m_savedAs->setProperty("role", "muted");
-    bar->addWidget(m_savedAs);
-    if (m_editable)
+    else
     {
-        m_renameButton = button(tr("Rename"), LobbyButton::Kind::Ghost, LobbyButton::Size::Compact, "StageListRename", this);
-        m_deleteButton = button(tr("Delete"), LobbyButton::Kind::Ghost, LobbyButton::Size::Compact, "StageListDelete", this);
-        bar->addWidget(m_renameButton);
-        bar->addWidget(m_deleteButton);
-        connect(m_renameButton, &QPushButton::clicked, this, &StageListDialog::renameSaved);
-        connect(m_deleteButton, &QPushButton::clicked, this, &StageListDialog::deleteSaved);
+        m_savedAs = new QLabel(this);
+        m_savedAs->setObjectName("StageListSavedAs");
+        m_savedAs->setFont(LobbyTheme::uiFont(11));
+        m_savedAs->setProperty("role", "muted");
+        bar->addWidget(m_savedAs);
     }
-    bar->addStretch(1);
     m_codeEdit = new QLineEdit(this);
     m_codeEdit->setObjectName("StageListCode");
     m_codeEdit->setMinimumHeight(30);
     m_codeEdit->setAccessibleName(tr("Stage list code"));
     m_codeEdit->setPlaceholderText(tr("Stage list code"));
     m_codeEdit->setReadOnly(!m_editable);
-    m_codeEdit->setMaximumWidth(172);
-    bar->addWidget(m_codeEdit);
-    m_copyButton = new IconButton(QStringLiteral("file-copy-line"), 30, this);
-    m_copyButton->setObjectName("StageListCopy");
-    m_copyButton->setFocusPolicy(Qt::StrongFocus);
-    m_copyButton->setAccessibleName(tr("Copy code"));
+    m_codeEdit->installEventFilter(this);
+    bar->addWidget(m_codeEdit, 1);
+    m_copyButton = button(tr("Copied"), LobbyButton::Kind::Secondary, LobbyButton::Size::Small, "StageListCopy", this);
+    m_copyButton->setIconName(QStringLiteral("file-copy-line"));
+    m_copyButton->setAutoDefault(false);
+    const int copiedWidth = m_copyButton->sizeHint().width();
+    m_copyButton->setText(tr("Copy"));
+    m_copyButton->setFixedWidth(std::max(copiedWidth, m_copyButton->sizeHint().width()));
     bar->addWidget(m_copyButton);
     auto* copyFeedback = new QTimer(m_copyButton);
     copyFeedback->setSingleShot(true);
-    connect(m_copyButton, &QToolButton::clicked, this, [this, copyFeedback]() {
+    connect(m_copyButton, &QPushButton::clicked, this, [this, copyFeedback]() {
         QGuiApplication::clipboard()->setText(m_codeEdit->text());
         m_copyButton->setIconName(QStringLiteral("check-line"));
-        m_copyButton->setIconColorOverride(LobbyTheme::tokens().ok);
-        m_copyButton->setAccessibleName(tr("Copied"));
-        m_copyButton->setToolTip(tr("Copied"));
+        m_copyButton->setText(tr("Copied"));
         copyFeedback->start(1500);
     });
     connect(copyFeedback, &QTimer::timeout, this, [this]() {
         m_copyButton->setIconName(QStringLiteral("file-copy-line"));
-        m_copyButton->setIconColorOverride(QColor());
-        m_copyButton->setAccessibleName(tr("Copy code"));
-        m_copyButton->setToolTip(QString());
+        m_copyButton->setText(tr("Copy"));
     });
     if (m_editable)
     {
-        m_applyCode = button(tr("Apply"), LobbyButton::Kind::Secondary, LobbyButton::Size::Small, "StageListApplyCode", this);
+        auto* paste = button(tr("Paste"), LobbyButton::Kind::Secondary, LobbyButton::Size::Small, "StageListPaste", this);
+        paste->setIconName(QStringLiteral("clipboard-line"));
+        paste->setAutoDefault(false);
+        bar->addWidget(paste);
+        connect(paste, &QPushButton::clicked, this, [this]() {
+            m_codeEdit->setText(QGuiApplication::clipboard()->text().trimmed());
+            m_codeEdit->setCursorPosition(0);
+        });
+        m_applyCode = button(tr("Apply"), LobbyButton::Kind::Primary, LobbyButton::Size::Small, "StageListApplyCode", this);
         m_applyCode->setAutoDefault(false);
         bar->addWidget(m_applyCode);
         connect(m_applyCode, &QPushButton::clicked, this, &StageListDialog::usePastedCode);
@@ -1474,31 +1631,49 @@ QWidget* StageListDialog::buildBrowsePanel()
     std::vector<const CoreStageListStage*> sorted;
     for (const auto& stage : m_info.Stages)
         sorted.push_back(&stage);
-    const auto category = [this](const CoreStageListStage& stage) {
+    // A layout that's a chip on its stage's card has a card of its own for
+    // the layout filter, which goes where that one is.
+    const auto placedAs = [this](const CoreStageListStage& stage) -> const CoreStageListStage& {
+        const auto* base = layoutChip(stage) ? m_info.stage(stage.VariantOf) : nullptr;
+        return base ? *base : stage;
+    };
+    const bool remix = m_info.CodeSalt == "smash-remix-2.0.1";
+    const auto category = [remix, placedAs](const CoreStageListStage& card) {
+        const CoreStageListStage& stage = placedAs(card);
         if (stage.VariantOf >= 0)
             return 2;
         // The original nine VS stages retain the pack's order.
-        return m_info.CodeSalt == "smash-remix-2.0.1" && stage.Id <= 8 ? 0 : 1;
+        return remix && stage.Id <= 8 ? 0 : 1;
     };
     std::stable_sort(sorted.begin(), sorted.end(), [&](const auto* a, const auto* b) {
         const int first = category(*a);
         const int second = category(*b);
         if (first != second)
             return first < second;
-        return first != 0 && QString::localeAwareCompare(QString::fromStdString(a->Name), QString::fromStdString(b->Name)) < 0;
+        return first != 0 && QString::localeAwareCompare(QString::fromStdString(placedAs(*a).Name),
+                                                         QString::fromStdString(placedAs(*b).Name)) < 0;
     });
+    // All the cards are in one grid. A group starts on a new line, under its
+    // heading for Remix; applyFilter() hides those lines to run the groups on.
+    const QStringList groupNames = { tr("Vanilla Stages"), tr("Remix Stages"), tr("Remix Variant Stages") };
+    auto* gridHolder = new QWidget(content);
+    auto* grid = new FlowLayout(gridHolder, 8, 8);
+    sections->addWidget(gridHolder);
     int currentCategory = -1;
-    QWidget* gridHolder = nullptr;
-    FlowLayout* grid = nullptr;
     for (const auto* stage : sorted)
     {
         if (category(*stage) != currentCategory)
         {
+            const bool first = currentCategory < 0;
             currentCategory = category(*stage);
-            gridHolder = new QWidget(content);
-            grid = new FlowLayout(gridHolder, 8, 8);
-            sections->addWidget(gridHolder);
-            m_browseGroups << gridHolder;
+            if (remix || !first)
+            {
+                QWidget* line = remix ? heading(groupNames.at(currentCategory), gridHolder) : new QWidget(gridHolder);
+                if (!first)
+                    line->setContentsMargins(0, 14, 0, 0);
+                grid->addLine(line);
+                m_groupLines << line;
+            }
         }
         auto* card = new Card(*stage, m_icons.value(stage->Id), gridHolder);
         for (const auto& variant : m_info.Stages)
@@ -1522,6 +1697,7 @@ QWidget* StageListDialog::buildBrowsePanel()
     scroll->setWidget(content);
     content->setAutoFillBackground(false);
     lay->addWidget(scroll, 1);
+    m_trash = new TrashOverlay(this, panel);
     return panel;
 }
 
@@ -1536,11 +1712,14 @@ QWidget* StageListDialog::buildListPanel()
     // The stage select as it will look, a page at a time.
     auto* previewBox = new QWidget(panel);
     auto* previewLay = new QVBoxLayout(previewBox);
-    previewLay->setContentsMargins(13, 0, 9, 0);
+    // The icons start and end where the rows below do.
+    previewLay->setContentsMargins(13 - Preview::kPad, 0, 13 - Preview::kPad, 0);
     previewLay->setSpacing(5);
-    auto* previewHead = new QHBoxLayout;
-    previewHead->addWidget(heading(tr("Custom stage select"), previewBox));
-    previewHead->addStretch(1);
+    // The heading in the middle, the page arrows at the right.
+    auto* previewHead = new QGridLayout;
+    previewHead->setContentsMargins(Preview::kPad - 4, 0, Preview::kPad - 4, 0);
+    previewHead->setRowMinimumHeight(0, 22);
+    previewHead->addWidget(heading(tr("Layout"), previewBox), 0, 0, Qt::AlignCenter);
     m_pager = new QWidget(previewBox);
     auto* pagerLay = new QHBoxLayout(m_pager);
     pagerLay->setContentsMargins(0, 0, 0, 0);
@@ -1562,10 +1741,10 @@ QWidget* StageListDialog::buildListPanel()
     m_nextPage = next;
     connect(prev, &QToolButton::clicked, this, [this]() { showPage(m_page - 1); });
     connect(next, &QToolButton::clicked, this, [this]() { showPage(m_page + 1); });
-    previewHead->addWidget(m_pager);
+    previewHead->addWidget(m_pager, 0, 0, Qt::AlignRight | Qt::AlignVCenter);
     previewLay->addLayout(previewHead);
     m_preview = new Preview(this, previewBox);
-    previewLay->addWidget(m_preview, 0, Qt::AlignHCenter);
+    previewLay->addWidget(m_preview);
     if (m_editable)
     {
         // An icon dragged onto an arrow turns the page, to drop it on another.
@@ -1577,7 +1756,6 @@ QWidget* StageListDialog::buildListPanel()
             arrow->setAcceptDrops(true);
             arrow->installEventFilter(this);
         }
-
     }
     lay->addWidget(previewBox);
     lay->addWidget(rule(panel));
@@ -1613,23 +1791,27 @@ QWidget* StageListDialog::buildListPanel()
     {
         auto* bulk = new QHBoxLayout;
         bulk->setSpacing(6);
-        const auto add = [&](const QString& text, const char* name, const QString& tip, std::function<void()> action) {
+        const auto add = [&](const QString& text, const char* name) {
             auto* b = button(text, LobbyButton::Kind::Ghost, LobbyButton::Size::Compact, name, panel);
-            b->setToolTip(tip);
             bulk->addWidget(b);
-            m_bulkButtons << b;
-            connect(b, &QPushButton::clicked, this, std::move(action));
             return b;
         };
-        m_hazardsOff = add(tr("All hazards off"), "StageListHazardsOff", QString(),
-            [this]() { setAll(0, CoreStageModeHazardsOff); });
-        m_movementOff = add(tr("All movement off"), "StageListMovementOff", QString(),
-            [this]() { setAll(0, CoreStageModeMovementOff); });
-        add(tr("All on"), "StageListAllOn", tr("Hazards and movement on, on every stage."),
-            [this]() { setAll(CoreStageModeHazardsOff | CoreStageModeMovementOff, 0); });
+        m_hazards = { CoreStageModeHazardsOff, tr("All hazards off"), tr("All hazards on"), nullptr };
+        m_movement = { CoreStageModeMovementOff, tr("All movement off"), tr("All movement on"), nullptr };
+        for (BulkSwitch* all : { &m_hazards, &m_movement })
+        {
+            all->Button = add(all->OffText, all == &m_hazards ? "StageListHazards" : "StageListMovement");
+            const int width = all->Button->sizeHint().width();
+            all->Button->setText(all->OnText);
+            // As wide either way, so nothing shifts under the pointer.
+            all->Button->setFixedWidth(std::max(width, all->Button->sizeHint().width()));
+            connect(all->Button, &QPushButton::clicked, this, [this, all]() {
+                setAll(all->Off ? all->Bit : 0, all->Off ? 0 : all->Bit);
+            });
+        }
         bulk->addStretch(1);
-        add(tr("Clear"), "StageListClear", QString(),
-            [this]() { replaceList({}, tr("Cleared the list.")); });
+        m_clear = add(tr("Clear"), "StageListClear");
+        connect(m_clear, &QPushButton::clicked, this, [this]() { replaceList({}, tr("Cleared the list.")); });
         listLayout->addLayout(bulk);
     }
     return panel;
@@ -1664,9 +1846,7 @@ void StageListDialog::toggleStage(int stage)
     const int at = indexOf(stage);
     if (at >= 0)
     {
-        m_entries.erase(m_entries.begin() + at);
-        if (m_current > at)
-            m_current--;
+        takeOut(at);
         m_canUndo = false;
         m_noteBar->setVisible(false);
         changed();
@@ -1734,11 +1914,46 @@ void StageListDialog::removeAt(int index)
 {
     if (index < 0 || index >= int(m_entries.size()))
         return;
-    m_entries.erase(m_entries.begin() + index);
+    // The focus goes to the next stage, or from the last to the one before.
+    int next = adjacentStage(index, 1);
+    if (next < 0)
+        next = adjacentStage(index, -1);
+    const int stage = next >= 0 ? m_entries[size_t(next)].Stage : -1;
+    takeOut(index);
     m_noteBar->setVisible(false);
     changed();
-    const int next = adjacentStage(index - 1, 1);
-    focusRow(next >= 0 ? next : adjacentStage(int(m_entries.size()), -1), 0);
+    focusRow(indexOf(stage), 0);
+}
+
+void StageListDialog::takeOut(int index)
+{
+    // Its row on its page, left to right (not included). A page's last icon
+    // is always Random and no entry's.
+    const int n = int(m_entries.size());
+    const int page = index - index % m_info.PageStages;
+    const int left = index - (index - page) % m_info.PageColumns;
+    const int right = std::min(left + m_info.PageColumns, page + m_info.PageStages);
+    const int end = std::min(right, n);
+    const auto at = [this](int i) { return m_entries.begin() + i; };
+    const bool closeUp = end == n && std::none_of(at(left), at(end), [this](const auto& e) { return m_info.isRandom(e); });
+    if (!closeUp && index - left < right - 1 - index)
+    {
+        std::rotate(at(left), at(index), at(index + 1));
+        m_entries[size_t(left)] = { m_info.RandomStage, 0 };
+        if (m_current >= left && m_current < index)
+            m_current++;
+        else if (m_current == index)
+            m_current = -1;
+        return;
+    }
+    // At the list's end the Random icon is one after the last stage, which
+    // changed() takes off: the list closes up.
+    std::rotate(at(index), at(index + 1), at(end));
+    m_entries[size_t(end - 1)] = { m_info.RandomStage, 0 };
+    if (m_current == index)
+        m_current = -1;
+    else if (m_current > index && m_current < end)
+        m_current--;
 }
 
 void StageListDialog::setCurrent(int index)
@@ -1757,6 +1972,8 @@ void StageListDialog::setDragging(int index)
     for (Row* row : std::as_const(m_rows))
         row->setLifted(row->index() == index);
     m_preview->update();
+    if (m_trash)
+        m_trash->setActive(index >= 0);
 }
 
 void StageListDialog::replaceList(const std::vector<CoreStageListEntry>& entries, const QString& note)
@@ -1899,21 +2116,24 @@ void StageListDialog::rebuildRows()
 void StageListDialog::refreshStatus()
 {
     const int n = int(m_entries.size());
-    for (LobbyButton* b : std::as_const(m_bulkButtons))
-        b->setEnabled(n > 0);
-    if (m_hazardsOff)
+    if (m_editable)
     {
-        int hazards = 0, movement = 0;
-        for (const auto& entry : m_entries)
+        for (BulkSwitch* all : { &m_hazards, &m_movement })
         {
-            if (const auto* stage = m_info.stage(entry.Stage))
+            int have = 0, off = 0;
+            for (const auto& entry : m_entries)
             {
-                hazards += stage->Hazards;
-                movement += stage->Movement;
+                const auto* stage = m_info.stage(entry.Stage);
+                if (!stage || !(all == &m_hazards ? stage->Hazards : stage->Movement))
+                    continue;
+                have++;
+                off += (entry.Mode & all->Bit) ? 1 : 0;
             }
+            all->Off = have > 0 && off == have;
+            all->Button->setText(all->Off ? all->OnText : all->OffText);
+            all->Button->setVisible(have > 0);
         }
-        m_hazardsOff->setVisible(hazards > 1);
-        m_movementOff->setVisible(movement > 1);
+        m_clear->setEnabled(n > 0);
     }
     const QString currentCode = code();
     m_codeEdit->setText(currentCode);
@@ -1966,6 +2186,35 @@ StageListDialog::Row* StageListDialog::rowForEntry(int index) const
     return nullptr;
 }
 
+StageListDialog::Row* StageListDialog::rowHolding(const QWidget* widget) const
+{
+    for (auto* row : m_rows)
+        if (row == widget || row->isAncestorOf(widget))
+            return row;
+    return nullptr;
+}
+
+void StageListDialog::pressedOn(QWidget* target, const QPoint& pos)
+{
+    QWidget* focus = focusWidget();
+    auto* field = qobject_cast<QLineEdit*>(focus);
+    if (field && (field == m_codeEdit || field == m_search) && target != field && !field->isAncestorOf(target))
+    {
+        field->deselect();
+        field->clearFocus();
+    }
+
+    // The highlighted stage: kept by a press on one, which moves it there.
+    Row* row = rowHolding(target);
+    if (row && m_editable)
+        setCurrent(row->index());
+    if (row || (target == m_preview && m_preview->stageAt(m_preview->mapFrom(this, pos)) >= 0))
+        return;
+    if (focus && rowHolding(focus))
+        focus->clearFocus();
+    setCurrent(-1);
+}
+
 void StageListDialog::focusRow(int index, int part)
 {
     if (index < 0)
@@ -1983,8 +2232,29 @@ void StageListDialog::focusRow(int index, int part)
     });
 }
 
+void StageListDialog::showEvent(QShowEvent* event)
+{
+    QDialog::showEvent(event);
+    windowHandle()->installEventFilter(this);
+}
+
 bool StageListDialog::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == windowHandle() && event->type() == QEvent::MouseButtonPress)
+    {
+        const QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
+        pressedOn(childAt(pos), pos);
+    }
+    if (watched == m_codeEdit && event->type() == QEvent::FocusIn)
+        m_selectCode = static_cast<QFocusEvent*>(event)->reason() == Qt::MouseFocusReason;
+    if (watched == m_codeEdit && event->type() == QEvent::MouseButtonPress && m_selectCode)
+    {
+        // From the end, so the code's start stays in view.
+        m_selectCode = false;
+        const int length = int(m_codeEdit->text().size());
+        m_codeEdit->setSelection(length, -length);
+        return true;
+    }
     if (m_flipTimer && (watched == m_prevPage || watched == m_nextPage))
     {
         switch (event->type())
@@ -2024,9 +2294,11 @@ void StageListDialog::applyFilter()
         if (needle.isEmpty())
             return true;
         // A variant's kind by its id ("dl", "omega"), not its description: "dream"
-        // shouldn't find every Dream Land layout.
-        QString text = QString::fromStdString(s.Name) + QLatin1Char(' ') + QString::fromStdString(s.Short) +
-                       QLatin1Char(' ') + QString::fromStdString(s.Kind);
+        // shouldn't find every Dream Land layout. Not a base stage's: "dl"
+        // would find all of its variants too.
+        QString text = QString::fromStdString(s.Name) + QLatin1Char(' ') + QString::fromStdString(s.Short);
+        if (s.VariantOf >= 0)
+            text += QLatin1Char(' ') + QString::fromStdString(s.Kind);
         // Ω is "omega" too.
         if (text.contains(QChar(0x03A9)))
             text += QStringLiteral(" omega");
@@ -2053,8 +2325,9 @@ void StageListDialog::applyFilter()
         shown += eligible && any ? 1 : 0;
         card->updateGeometry();
     }
-    for (QWidget* group : std::as_const(m_browseGroups))
-        group->setVisible(!group->layout()->isEmpty());
+    // Narrowed, the groups run on as one.
+    for (QWidget* line : std::as_const(m_groupLines))
+        line->setVisible(m_filterKind == 0 && needle.isEmpty());
     m_noMatch->setText(needle.isEmpty() ? tr("No stages of this kind.") : tr("No stages match \"%1\".").arg(m_filter));
     m_noMatch->setVisible(shown == 0);
 }
@@ -2069,11 +2342,9 @@ void StageListDialog::fillStartCombo()
         return;
     const QSignalBlocker blocker(m_startCombo);
     m_startCombo->clear();
-    m_startCombo->addItem(QIcon(LobbyTheme::icon(QStringLiteral("magic-line"), LobbyTheme::tokens().muted, 16, devicePixelRatioF())),
-                          tr("Start from a list..."), QString());
     for (const CoreStageListPreset& preset : m_info.Presets)
     {
-        m_startCombo->addItem(tr("%1 (%2)").arg(QString::fromStdString(preset.Label)).arg(m_info.stageCount(preset.Stages)),
+        m_startCombo->addItem(stageListNameText(QString::fromStdString(preset.Label), m_info.stageCount(preset.Stages)),
                               QStringLiteral("preset:") + QString::fromStdString(preset.Id));
         m_startCombo->setItemData(m_startCombo->count() - 1, QString::fromStdString(preset.Description), Qt::ToolTipRole);
     }
@@ -2083,16 +2354,21 @@ void StageListDialog::fillStartCombo()
         for (const SavedStageList& list : std::as_const(m_saved))
         {
             const int n = m_info.stageCount(stageListEntries(m_info, list.Code));
-            m_startCombo->addItem(tr("%1 (%2)").arg(list.Name).arg(n), QStringLiteral("saved:") + list.Id);
+            m_startCombo->addItem(stageListNameText(list.Name, n), QStringLiteral("saved:") + list.Id);
         }
     }
-    m_startCombo->setCurrentIndex(0);
+    // The one the list is, if any.
+    QString current;
+    if (const CoreStageListPreset* preset = presetMatching())
+        current = QStringLiteral("preset:") + QString::fromStdString(preset->Id);
+    else if (const SavedStageList* saved = savedMatching())
+        current = QStringLiteral("saved:") + saved->Id;
+    m_startCombo->setCurrentIndex(current.isEmpty() ? -1 : m_startCombo->findData(current));
 }
 
 void StageListDialog::startFrom(int index)
 {
     const QString data = m_startCombo->itemData(index).toString();
-    m_startCombo->setCurrentIndex(0);
     if (data.startsWith(QLatin1String("preset:")))
     {
         if (const CoreStageListPreset* preset = m_info.preset(data.mid(7).toStdString()))
@@ -2262,23 +2538,19 @@ QString StageListDialog::saveBlocker() const
 void StageListDialog::refreshSavedActions()
 {
     fillStartCombo();
-    // What the list is: one of the preset lists, a saved one, or the host's.
-    const CoreStageListPreset* preset = presetMatching();
-    const SavedStageList* saved = preset ? nullptr : savedMatching();
-    QString text;
-    if (preset)
-        text = tr("Same as \"%1\"").arg(QString::fromStdString(preset->Label));
-    else if (saved)
-        text = tr("Saved as \"%1\"").arg(saved->Name);
-    else if (!m_editable && !m_roomListName.isEmpty())
-        text = m_roomSavedByHost ? tr("The host's own list, saved as \"%1\"").arg(m_roomListName)
-                                 : tr("Same as \"%1\"").arg(m_roomListName);
-    m_savedAs->setText(text);
-    m_savedAs->setVisible(!text.isEmpty());
-    if (m_renameButton)
+    if (m_savedAs)
     {
-        m_renameButton->setVisible(saved != nullptr);
-        m_deleteButton->setVisible(saved != nullptr);
+        // What the list is: one of the preset lists, a saved one, or the host's.
+        QString text;
+        if (const CoreStageListPreset* preset = presetMatching())
+            text = tr("Same as \"%1\"").arg(QString::fromStdString(preset->Label));
+        else if (const SavedStageList* saved = savedMatching())
+            text = tr("Saved as \"%1\"").arg(saved->Name);
+        else if (!m_roomListName.isEmpty())
+            text = m_roomSavedByHost ? tr("The host's own list, saved as \"%1\"").arg(m_roomListName)
+                                     : tr("Same as \"%1\"").arg(m_roomListName);
+        m_savedAs->setText(text);
+        m_savedAs->setVisible(!text.isEmpty());
     }
     const QString why = saveBlocker();
     m_saveAsButton->setEnabled(why.isEmpty());
@@ -2289,14 +2561,12 @@ void StageListDialog::refreshSavedActions()
 
 void StageListDialog::openSaveBar()
 {
-    if (m_entries.empty() || (m_renamingId.isEmpty() && !saveBlocker().isEmpty()))
+    if (!saveBlocker().isEmpty())
         return;
     m_saveBar->setVisible(true);
-    const SavedStageList* saved = m_renamingId.isEmpty() ? nullptr : savedMatching();
-    // Renaming keeps the old name to edit; a guest gets the host's name for
-    // a list the host saved, to keep or type over.
-    m_saveName->setText(saved ? saved->Name : !m_editable && m_roomSavedByHost ? m_roomListName : QString());
-    m_saveConfirm->setText(m_renamingId.isEmpty() ? tr("Save") : tr("Rename"));
+    // A guest gets the host's name for a list the host saved, to keep or type
+    // over.
+    m_saveName->setText(!m_editable && m_roomSavedByHost ? m_roomListName : QString());
     checkSaveName();
     m_saveConfirm->setDefault(true);
     m_saveName->setFocus();
@@ -2309,36 +2579,47 @@ void StageListDialog::closeSaveBar()
         return;
     m_saveBar->setVisible(false);
     m_saveName->clear();
-    m_renamingId.clear();
     m_mainButton->setDefault(true);
+}
+
+QString StageListDialog::savedNameFor(const CoreStageListInfo& info, const QString& text, QString* error)
+{
+    if (text.trimmed().isEmpty())
+    {
+        *error = tr("Give the list a name.");
+        return QString();
+    }
+    const QString name = GameSettingsCatalog::cleanSavedName(text, error);
+    // Not one of the stage lists' own entries, which it would pass for.
+    QStringList taken = { GameSettingsCatalog::tr("Off", "a stage list option that isn't on"), QStringLiteral("Off"),
+                          GameSettingsCatalog::tr("Custom"), QStringLiteral("Custom") };
+    for (const CoreStageListPreset& preset : info.Presets)
+        taken << QString::fromStdString(preset.Label) << QString::fromStdString(preset.EnglishLabel);
+    for (const QString& other : std::as_const(taken))
+    {
+        if (!name.isEmpty() && name.compare(other, Qt::CaseInsensitive) == 0)
+        {
+            *error = tr("\"%1\" is already one of the stage lists' entries.").arg(other);
+            return QString();
+        }
+    }
+    return name;
 }
 
 void StageListDialog::checkSaveName()
 {
     QString error;
-    const QString name = GameSettingsCatalog::cleanSavedName(m_saveName->text(), &error);
-    // Not one of the stage lists' own entries, which it would pass for.
-    QStringList taken = { GameSettingsCatalog::tr("Off", "a stage list option that isn't on"), QStringLiteral("Off"),
-                          GameSettingsCatalog::tr("Custom"), QStringLiteral("Custom") };
-    for (const CoreStageListPreset& preset : m_info.Presets)
-        taken << QString::fromStdString(preset.Label) << QString::fromStdString(preset.EnglishLabel);
-    QString reserved;
-    for (const QString& other : std::as_const(taken))
-    {
-        if (!name.isEmpty() && name.compare(other, Qt::CaseInsensitive) == 0)
-            reserved = other;
-    }
+    const QString name = savedNameFor(m_info, m_saveName->text(), &error);
     const SavedStageList* existing = nullptr;
     for (const SavedStageList& list : std::as_const(m_saved))
     {
-        if (!name.isEmpty() && list.Name.compare(name, Qt::CaseInsensitive) == 0 && list.Id != m_renamingId)
+        if (list.Name.compare(name, Qt::CaseInsensitive) == 0)
             existing = &list;
     }
     QString message;
     bool bad = false;
     bool ok = false;
-    const QString blocker = m_renamingId.isEmpty() ? saveBlocker() : QString();
-    if (!blocker.isEmpty())
+    if (const QString blocker = saveBlocker(); !blocker.isEmpty())
         message = blocker;
     else if (m_saveName->text().trimmed().isEmpty())
         ; // nothing typed yet
@@ -2347,22 +2628,12 @@ void StageListDialog::checkSaveName()
         message = error;
         bad = true;
     }
-    else if (!reserved.isEmpty())
-    {
-        message = tr("\"%1\" is already one of the stage lists' entries.").arg(reserved);
-        bad = true;
-    }
-    else if (existing && !m_renamingId.isEmpty())
-    {
-        message = tr("You already have a list saved as \"%1\".").arg(existing->Name);
-        bad = true;
-    }
     else if (existing)
     {
         message = tr("You already have a list saved as \"%1\". Replace it with this one?").arg(existing->Name);
         ok = true;
     }
-    else if (m_renamingId.isEmpty() && m_saved.size() >= MaxSavedLists)
+    else if (m_saved.size() >= MaxSavedLists)
     {
         message = tr("You can keep up to %1 stage lists for a game. Delete one to save another.").arg(MaxSavedLists);
         bad = true;
@@ -2370,7 +2641,7 @@ void StageListDialog::checkSaveName()
     else
         ok = true;
     const bool replace = ok && existing;
-    m_saveConfirm->setText(!m_renamingId.isEmpty() ? tr("Rename") : replace ? tr("Replace") : tr("Save"));
+    m_saveConfirm->setText(replace ? tr("Replace") : tr("Save"));
     m_saveConfirm->setKind(replace ? LobbyButton::Kind::Danger : LobbyButton::Kind::Primary);
     m_saveConfirm->setEnabled(ok);
     setRole(m_saveMessage, bad ? "bad" : "ink2");
@@ -2386,75 +2657,35 @@ void StageListDialog::saveAs()
     QString error;
     const QString name = GameSettingsCatalog::cleanSavedName(m_saveName->text(), &error);
     QString note;
-    if (!m_renamingId.isEmpty())
+    int existing = -1;
+    for (int i = 0; i < m_saved.size(); i++)
     {
-        for (SavedStageList& list : m_saved)
-        {
-            if (list.Id == m_renamingId)
-            {
-                note = tr("Renamed \"%1\" to \"%2\".").arg(list.Name, name);
-                list.Name = name;
-            }
-        }
+        if (m_saved.at(i).Name.compare(name, Qt::CaseInsensitive) == 0)
+            existing = i;
+    }
+    if (existing >= 0)
+    {
+        // Same id, so a room using it follows.
+        m_saved[existing].Name = name;
+        m_saved[existing].Code = code();
+        note = tr("Replaced \"%1\" with this list.").arg(name);
     }
     else
     {
-        int existing = -1;
-        for (int i = 0; i < m_saved.size(); i++)
-        {
-            if (m_saved.at(i).Name.compare(name, Qt::CaseInsensitive) == 0)
-                existing = i;
-        }
-        if (existing >= 0)
-        {
-            // Same id, so a room using it follows.
-            m_saved[existing].Name = name;
-            m_saved[existing].Code = code();
-            note = tr("Replaced \"%1\" with this list.").arg(name);
-        }
-        else
-        {
-            // A new id of this client's own, also for a copy of the host's list.
-            QString id;
-            do
-                id = QStringLiteral("%1").arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
-            while (std::any_of(m_saved.begin(), m_saved.end(), [&id](const SavedStageList& l) { return l.Id == id; }));
-            m_saved.append({ id, name, code() });
-            note = m_editable ? tr("Saved as \"%1\". You can pick it from the Stage list now.").arg(name)
-                              : tr("Saved as \"%1\". It's in your stage lists when you host.").arg(name);
-        }
+        // A new id of this client's own, also for a copy of the host's list.
+        QString id;
+        do
+            id = QStringLiteral("%1").arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+        while (std::any_of(m_saved.begin(), m_saved.end(), [&id](const SavedStageList& l) { return l.Id == id; }));
+        m_saved.append({ id, name, code() });
+        note = m_editable ? tr("Saved as \"%1\". You can pick it from the Stage list now.").arg(name)
+                          : tr("Saved as \"%1\". It's in your stage lists when you host.").arg(name);
     }
     storeSavedLists(m_romMd5, m_saved);
     m_saved = savedLists(m_romMd5, m_info);
     closeSaveBar();
     refreshSavedActions();
     showNote(note, false);
-    emit savedListsChanged();
-}
-
-
-void StageListDialog::renameSaved()
-{
-    const SavedStageList* saved = savedMatching();
-    if (!saved)
-        return;
-    m_renamingId = saved->Id;
-    openSaveBar();
-}
-
-void StageListDialog::deleteSaved()
-{
-    const SavedStageList* saved = savedMatching();
-    if (!saved)
-        return;
-    const QString name = saved->Name;
-    const QString id = saved->Id;
-    m_saved.erase(std::remove_if(m_saved.begin(), m_saved.end(), [&id](const SavedStageList& l) { return l.Id == id; }),
-                  m_saved.end());
-    storeSavedLists(m_romMd5, m_saved);
-    refreshSavedActions();
-    // The list itself stays; only its saved copy is gone.
-    showNote(tr("Deleted the saved list \"%1\". The list is still here.").arg(name), false);
     emit savedListsChanged();
 }
 

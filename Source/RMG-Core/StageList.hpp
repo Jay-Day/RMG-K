@@ -52,9 +52,11 @@ struct CoreStageListStage
     std::string Group;
     // A variant's base stage, or -1 for a base stage.
     int VariantOf = -1;
-    // A variant's name on its base stage's card ("DL", "World 1-1"), and its
-    // kind (an id of CoreStageListInfo::Kinds), or empty.
+    // A variant's name on its base stage's card ("DL", "World 1-1"); empty for
+    // a base stage.
     std::string Short;
+    // Its kind (an id of CoreStageListInfo::Kinds), or empty. A base stage can
+    // have one too: Dream Land is a Dream Land layout.
     std::string Kind;
     // What the stage has, so what an entry can turn off.
     bool Hazards = false;

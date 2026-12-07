@@ -145,6 +145,7 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
         auto* chip = new QPushButton(text, band);
         chip->setObjectName(name);
         chip->setProperty("chip", true);
+        chip->setProperty("choice", true);
         chip->setCheckable(true);
         chip->setAutoDefault(false);
         chip->setCursor(Qt::PointingHandCursor);

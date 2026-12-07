@@ -1176,13 +1176,13 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
             s.VariantOf = baseId;
             const std::string* shortName = string_member(entry, "short");
             s.Short = shortName != nullptr && valid_label(*shortName) ? *shortName : s.Name;
-            if (const std::string* kind = string_member(entry, "kind"))
-                s.Kind = *kind;
         }
         else if (const std::string* group = string_member(entry, "group"))
         {
             s.Group = *group;
         }
+        if (const std::string* kind = string_member(entry, "kind"))
+            s.Kind = *kind;
         const JsonValue* hazards = entry.find("hazards");
         const JsonValue* movement = entry.find("movement");
         s.Hazards = hazards != nullptr && hazards->type == JsonValue::Type::Bool && hazards->boolean;
@@ -1199,15 +1199,15 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
                 error = where + "stage \"" + s.Name + "\" is a variant of a stage that isn't a base stage on the list";
                 return false;
             }
-            if (!s.Kind.empty() && std::none_of(info.Kinds.begin(), info.Kinds.end(),
-                    [&s](const CoreStageListText& k) { return k.Id == s.Kind; }))
-                s.Kind.clear();
         }
         else if (!s.Group.empty() && std::none_of(info.Groups.begin(), info.Groups.end(),
                      [&s](const CoreStageListText& g) { return g.Id == s.Group; }))
         {
             s.Group.clear();
         }
+        if (!s.Kind.empty() && std::none_of(info.Kinds.begin(), info.Kinds.end(),
+                [&s](const CoreStageListText& k) { return k.Id == s.Kind; }))
+            s.Kind.clear();
     }
 
     // Ready-made lists with names; one that breaks the rules is left out.

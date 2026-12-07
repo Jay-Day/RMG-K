@@ -1,5 +1,3 @@
-#ifdef NETPLAY
-
 #include "LobbyWidgets.hpp"
 
 #include <QAbstractItemView>
@@ -65,12 +63,17 @@ QRect UserInterface::Dialog::fitLobbyPopup(const QRect& desired, const QRect& bo
     return QRect(QPoint(x, y), size);
 }
 
+void UserInterface::Dialog::fitLobbyPopup(QComboBox* combo)
+{
+    QWidget* popup = combo->view()->window();
+    if (popup->windowType() == Qt::Popup && popup->isVisible())
+        popup->setGeometry(fitLobbyPopup(popup->geometry(), lobbyPopupBounds(combo)));
+}
+
 void LobbyComboBox::showPopup()
 {
     QComboBox::showPopup();
-    QWidget* popup = view()->window();
-    if (popup->windowType() == Qt::Popup && popup->isVisible())
-        popup->setGeometry(fitLobbyPopup(popup->geometry(), lobbyPopupBounds(this)));
+    fitLobbyPopup(this);
 }
 
 namespace
@@ -342,6 +345,13 @@ void LobbyButton::setButtonSize(Size size)
     update();
 }
 
+void LobbyButton::setSidePadding(int padding)
+{
+    m_sidePadding = padding;
+    updateGeometry();
+    update();
+}
+
 void LobbyButton::setDashed(bool dashed)
 {
     m_dashed = dashed;
@@ -379,7 +389,8 @@ QSize LobbyButton::sizeHint() const
 {
     const bool small = m_size <= Size::Small;
     const int height = m_size == Size::Compact ? 24 : small ? 28 : m_size == Size::Medium ? 34 : 44;
-    const int padding = m_size == Size::Compact ? 6 : small ? 8 : m_size == Size::Medium ? 12 : 16;
+    const int padding = m_sidePadding >= 0 ? m_sidePadding
+                      : m_size == Size::Compact ? 6 : small ? 8 : m_size == Size::Medium ? 12 : 16;
     const int iconSide = small ? 14 : 16;
 
     int width = QFontMetrics(labelFont()).horizontalAdvance(labelText());
@@ -431,7 +442,7 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const int gap = text().isEmpty() ? 0 : (small ? 5 : 8);
     const QFont font = labelFont();
     const QFont subFont = LobbyTheme::uiFont(10, QFont::DemiBold);
-    const int padding = small ? 6 : 10;
+    const int padding = m_sidePadding >= 0 ? std::max(0, m_sidePadding - 2) : small ? 6 : 10;
     if (m_subText.isEmpty())
     {
         // The icon and the label as one block centered on the face by their
@@ -527,6 +538,12 @@ void IconButton::paintEvent(QPaintEvent*)
         painter.setPen(Qt::NoPen);
         painter.setBrush(isChecked() ? t.accentTint : t.raise);
         painter.drawRoundedRect(QRectF(rect()), 6, 6);
+    }
+    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    {
+        painter.setPen(QPen(t.accent, 1.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
     }
 
     QColor color = m_override.isValid() ? m_override
@@ -1787,11 +1804,10 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
         const Choice& choice = m_choices.at(i);
         const QRect segment = segmentRect(i);
         const bool current = i == m_current;
-        const bool hot = isEnabled() && (current || i == m_hover);
         if (current)
         {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(t.raise);
+            painter.setBrush(t.accentTint);
             painter.drawRoundedRect(QRectF(segment), 6, 6);
             if (hasFocus() && m_keyFocus)
             {
@@ -1800,7 +1816,7 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
                 painter.drawRoundedRect(QRectF(segment).adjusted(0.75, 0.75, -0.75, -0.75), 6, 6);
             }
         }
-        const QColor ink = !isEnabled() ? t.faint : hot ? t.ink : t.muted;
+        const QColor ink = current ? t.accentInk : !isEnabled() ? t.faint : i == m_hover ? t.ink : t.muted;
         const QString text = fm.elidedText(choice.text, Qt::ElideRight, segment.width() - kSegmentIconSize - 14);
         const int contentWidth = kSegmentIconSize + 5 + fm.horizontalAdvance(text);
         const int x = segment.left() + std::max(4, (segment.width() - contentWidth) / 2);
@@ -2538,5 +2554,3 @@ void PortCard::paintEvent(QPaintEvent*)
         painter.drawRoundedRect(ring, 12, 12);
     }
 }
-
-#endif // NETPLAY

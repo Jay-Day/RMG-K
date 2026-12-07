@@ -737,9 +737,9 @@ private:
     QString gameOptionsPresetName(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
                                   const LobbyClient::LobbyGameOption& preset) const;
     // What a room's or match's game settings are called, for a tag or the
-    // Game settings list: the preset, the one option, or "Custom (n)", then
-    // each stage list's name or how many stages it has. Hidden options aren't
-    // counted or named (unless only hidden ones are on). Empty with none on.
+    // Game settings list: the preset, the one option, or "Custom (n)". Its
+    // stage list is in gameOptionsTip(). Hidden options aren't counted or
+    // named (unless only hidden ones are on). Empty with none on.
     QString gameOptionsTag(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
                            const LobbyClient::LobbyGameOption& preset) const;
     // The preset's name, or the options' names: what a sentence about the

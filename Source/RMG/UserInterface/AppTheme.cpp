@@ -1087,8 +1087,9 @@ QString buildStyleSheet(const Tokens& t)
             background: transparent; color: @muted;
         }
         QPushButton[seg="true"]:hover { color: @ink; }
-        QPushButton[seg="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
+        /* last: one that can't be changed still shows which is picked */
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @accentInk; }
 
         /* a value set by clicking (a key or button binding): an input's well,
            the way Settings shows shortcuts; listed after :default and kind so
@@ -1166,6 +1167,11 @@ QString buildStyleSheet(const Tokens& t)
         }
         /* the list a combo box drops down (AppProxyStyle: below the box, menu-high rows) */
         QComboBox QAbstractItemView { padding: 3px; }
+        QFrame#EditableComboPopup { border: none; padding: 0; }
+        QFrame#EditableComboPopup QLineEdit { padding: 1px 6px; }
+        QLabel#EditableComboError {
+            background-color: @panel2; color: @bad; border: 1px solid @line2; border-top: none; padding: 5px 8px;
+        }
 
         QTextEdit, QPlainTextEdit {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 6px;

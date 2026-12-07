@@ -27,6 +27,7 @@
   <file alias="icons/external-link-line.svg">Resource/lobby/icons/external-link-line.svg</file>
   <file alias="icons/eye-line.svg">Resource/lobby/icons/eye-line.svg</file>
   <file alias="icons/file-copy-line.svg">Resource/lobby/icons/file-copy-line.svg</file>
+  <file alias="icons/clipboard-line.svg">Resource/lobby/icons/clipboard-line.svg</file>
   <file alias="icons/filter-3-line.svg">Resource/lobby/icons/filter-3-line.svg</file>
   <file alias="icons/flashlight-fill.svg">Resource/lobby/icons/flashlight-fill.svg</file>
   <file alias="icons/forbid-line.svg">Resource/lobby/icons/forbid-line.svg</file>

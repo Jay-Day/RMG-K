@@ -9,12 +9,12 @@
 
 #include "Utilities/Translation.hpp"
 
+#include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFocusEvent>
 #include <QGridLayout>
-#include <QHeaderView>
-#include <QTreeView>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QJsonArray>
@@ -23,6 +23,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -31,6 +32,8 @@
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStyle>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -583,17 +586,21 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
     {
         const QString tip = preset.Description.empty() ? stageListCountText(info, preset.Stages)
                                                        : QString::fromStdString(preset.Description);
-        items.append({ QString::fromStdString(preset.Label), QStringLiteral("preset:") + QString::fromStdString(preset.Id), tip });
+        items.append({ stageListNameText(QString::fromStdString(preset.Label), info.stageCount(preset.Stages)),
+                       QStringLiteral("preset:") + QString::fromStdString(preset.Id), tip });
     }
     // The host's own, set apart from the pack's.
     if (!saved.isEmpty())
     {
         items.append({ QString(), QString(), QString(), false, true });
         for (const SavedStageList& list : saved)
-            items.append({ list.Name, QStringLiteral("saved:") + list.Id,
-                           tr("Your saved list: %1").arg(stageListCountText(info, stageListEntries(info, list.Code))) });
+        {
+            const std::vector<CoreStageListEntry> entries = stageListEntries(info, list.Code);
+            items.append({ stageListNameText(list.Name, info.stageCount(entries)), QStringLiteral("saved:") + list.Id,
+                           tr("Your saved list: %1").arg(stageListCountText(info, entries)), true, false, list.Name });
+        }
     }
-    // A list made with Customize... that's none of the above, only while
+    // A list made with Edit... that's none of the above, only while
     // it's the one picked.
     if (current.Type == StageListChoice::Kind::Custom)
     {
@@ -854,18 +861,6 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
                                                            int* currentIndex) const
 {
     const QString tooMany = tr("This lobby server takes at most %1 game options.").arg(limit);
-    // A stage list says its name, or how many stages it has, as the room's
-    // tag does.
-    const auto withStages = [this](const QString& text, const GameOptionLists& lists) {
-        QString out = text;
-        for (auto it = lists.cbegin(); it != lists.cend(); ++it)
-        {
-            const QString list = stageListText(it.key(), it.value());
-            if (!list.isEmpty())
-                out += QStringLiteral(" · ") + list;
-        }
-        return out;
-    };
     QList<GameSettingsListItem> items;
     items.append({ tr("Default"), QStringLiteral("default"), QString() });
     for (const CoreGameOptionPresetInfo& info : Presets)
@@ -880,7 +875,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
         const QString tip = !set.Problem.isEmpty() ? tr("Can't be used: %1").arg(set.Problem)
                           : !fits ? tooMany
                                   : tr("Your saved settings: %1").arg(labels(visible(set.Options), set.Lists).join(QStringLiteral(", ")));
-        items.append({ withStages(set.Name, set.Lists), QStringLiteral("saved:") + set.Id, tip, set.Problem.isEmpty() && fits });
+        items.append({ set.Name, QStringLiteral("saved:") + set.Id, tip, set.Problem.isEmpty() && fits });
     }
     // A set made with Customize... that's none of the above, only while it's
     // the one picked.
@@ -888,8 +883,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
     {
         // Hidden options aren't counted or named.
         const QStringList shown = visible(current.Options);
-        items.append({ withStages(tr("Custom (%1)", "game settings that aren't a preset, with how many options are on")
-                                      .arg(shown.size()), current.Lists),
+        items.append({ tr("Custom (%1)", "game settings that aren't a preset, with how many options are on").arg(shown.size()),
                        QStringLiteral("custom"), labels(shown, current.Lists).join(QStringLiteral(", ")) });
     }
     if (currentIndex)
@@ -903,6 +897,23 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
         }
     }
     return items;
+}
+
+QString GameSettingsCatalog::choiceTip(const GameSettingsChoice& choice, const GameSettingsListItem& item) const
+{
+    switch (choice.Type)
+    {
+    case GameSettingsChoice::Kind::Preset:
+        return QStringLiteral("%1: %2\n%3").arg(item.Text, item.Tip,
+                                                labels(visible(choice.Options), choice.Lists).join(QStringLiteral(", ")));
+    case GameSettingsChoice::Kind::Saved:
+        return item.Tip;
+    case GameSettingsChoice::Kind::Custom:
+        return QStringLiteral("%1: %2").arg(item.Text, item.Tip);
+    case GameSettingsChoice::Kind::Default:
+        break;
+    }
+    return tr("The game plays unchanged.");
 }
 
 bool GameSettingsCatalog::fillList(QComboBox* combo, const QList<GameSettingsListItem>& items)
@@ -938,180 +949,129 @@ bool GameSettingsCatalog::fillList(QComboBox* combo, const QList<GameSettingsLis
     return true;
 }
 
-GameSettingsCombo::GameSettingsCombo(QWidget* parent)
-    : LobbyComboBox(parent), m_list(new QTreeView(this))
+//
+// GameSettingsCombo
+//
+
+// A saved entry's id: they're listed as "saved:<id>".
+static QString savedEntryId(const QComboBox* combo, int index)
 {
-    m_list->setHeaderHidden(true);
-    m_list->setRootIsDecorated(false);
-    m_list->setItemsExpandable(false);
-    m_list->setAllColumnsShowFocus(true);
-    m_list->setSelectionBehavior(QAbstractItemView::SelectRows);
-    setView(m_list);
-    // The item view draws the border. Suppress the extra native popup frame.
-    auto* popup = qobject_cast<QFrame*>(m_list->window());
-    if (popup && popup->windowType() == Qt::Popup)
-    {
-        popup->setObjectName("GameSettingsPopup");
-        popup->setFrameShape(QFrame::NoFrame);
-        popup->setWindowFlags(popup->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-    }
-    m_list->installEventFilter(this);
+    const QString data = combo->itemData(index).toString();
+    return data.startsWith(QLatin1String("saved:")) ? data.mid(6) : QString();
 }
 
 bool GameSettingsCombo::setItems(const QString& romMd5, const QList<GameSettingsListItem>& items)
 {
     m_romMd5 = romMd5;
-    if (!GameSettingsCatalog::fillList(this, items))
-        return false;
-
-    auto* rows = static_cast<QStandardItemModel*>(model());
-    rows->setColumnCount(2);
-    constexpr int buttonSize = 26;
-    bool hasActions = false;
-    for (int i = 0; i < count(); ++i)
-    {
-        const QString data = itemData(i).toString();
-        const bool saved = data.startsWith(QLatin1String("saved:"));
-        m_list->setFirstColumnSpanned(i, {}, !saved);
-        if (!saved)
-            continue;
-
-        hasActions = true;
-        const QString id = data.mid(6);
-        auto* cell = new QStandardItem;
-        cell->setFlags(Qt::ItemIsEnabled);
-        cell->setSizeHint(QSize(buttonSize * 2 + 4, buttonSize));
-        rows->setItem(i, 1, cell);
-        auto* actions = new QWidget(m_list->viewport());
-        auto* layout = new QHBoxLayout(actions);
-        layout->setContentsMargins(0, 0, 2, 0);
-        layout->setSpacing(2);
-        const auto addButton = [&](const QString& icon, const QString& label, bool remove) {
-            auto* button = new IconButton(icon, buttonSize, actions);
-            button->setAccessibleName(label);
-            button->setToolTip(label);
-            if (remove)
-                setToolTipWhenElided(button, [this, i]() {
-                    return m_list->sizeHintForIndex(model()->index(i, 0)).width() > m_list->columnWidth(0);
-                });
-            button->setFocusPolicy(Qt::StrongFocus);
-            layout->addWidget(button);
-            connect(button, &QToolButton::clicked, this, [this, id, remove]() { manageSaved(id, remove); });
-        };
-        addButton(QStringLiteral("edit-line"), GameSettingsDialog::tr("Rename %1").arg(itemText(i)), false);
-        addButton(QStringLiteral(":/icons/black/svg/delete-bin-line.svg"), GameSettingsDialog::tr("Delete %1").arg(itemText(i)), true);
-        m_list->setIndexWidget(cell->index(), actions);
-    }
-    auto* header = m_list->header();
-    header->setStretchLastSection(false);
-    header->setSectionResizeMode(0, QHeaderView::Stretch);
-    header->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_list->setColumnHidden(1, !hasActions);
-    if (hasActions)
-        m_list->setColumnWidth(1, buttonSize * 2 + 4);
-    return true;
+    return refill([&]() { return GameSettingsCatalog::fillList(this, items); });
 }
 
-bool GameSettingsCombo::eventFilter(QObject* watched, QEvent* event)
+void GameSettingsCombo::showPopup()
 {
-    if (watched == m_list && event->type() == QEvent::KeyPress)
-    {
-        const int key = static_cast<QKeyEvent*>(event)->key();
-        const QString data = itemData(m_list->currentIndex().row()).toString();
-        if ((key == Qt::Key_F2 || key == Qt::Key_Delete) && data.startsWith(QLatin1String("saved:")))
-        {
-            manageSaved(data.mid(6), key == Qt::Key_Delete);
-            return true;
-        }
-    }
-    return LobbyComboBox::eventFilter(watched, event);
+    EditableComboBox::showPopup();
+    fitLobbyPopup(this);
 }
 
-void GameSettingsCombo::manageSaved(const QString& id, bool remove)
+QString GameSettingsCombo::editableId(int index) const
 {
-    hidePopup();
-    const QString rom = m_romMd5;
-    const auto catalog = GameSettingsCatalog::forRom(rom);
-    const auto saved = catalog.savedSets(rom);
-    const auto* set = GameSettingsCatalog::findSaved(saved, id);
-    if (!set)
-        return;
-
-    auto* dialog = new QDialog(window());
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(remove ? GameSettingsDialog::tr("Delete %1").arg(set->Name)
-                                  : GameSettingsDialog::tr("Rename %1").arg(set->Name));
-    auto* layout = new QVBoxLayout(dialog);
-    QLineEdit* name = nullptr;
-    if (remove)
-    {
-        auto* question = new QLabel(GameSettingsDialog::tr("Delete \"%1\"?").arg(set->Name), dialog);
-        question->setTextFormat(Qt::PlainText);
-        layout->addWidget(question);
-    }
-    else
-    {
-        name = new QLineEdit(set->Name, dialog);
-        name->setMaxLength(GameSettingsCatalog::MaxSavedNameLength);
-        name->setMinimumWidth(240);
-        name->setAccessibleName(GameSettingsDialog::tr("New name for %1").arg(set->Name));
-        name->selectAll();
-        layout->addWidget(name);
-    }
-    auto* error = new QLabel(dialog);
-    error->setTextFormat(Qt::PlainText);
-    error->setProperty("role", "bad");
-    error->hide();
-    layout->addWidget(error);
-    auto* buttons = new QHBoxLayout;
-    buttons->addStretch();
-    auto* cancel = new LobbyButton(remove ? GameSettingsDialog::tr("Keep") : GameSettingsDialog::tr("Cancel"),
-                                   LobbyButton::Kind::Ghost, dialog);
-    auto* confirm = new LobbyButton(remove ? GameSettingsDialog::tr("Delete") : GameSettingsDialog::tr("Save"),
-                                    remove ? LobbyButton::Kind::Danger : LobbyButton::Kind::Primary, dialog);
-    buttons->addWidget(cancel);
-    buttons->addWidget(confirm);
-    layout->addLayout(buttons);
-    connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
-    connect(confirm, &QPushButton::clicked, this, [this, dialog, name, error, rom, id, remove]() {
-        const auto catalog = GameSettingsCatalog::forRom(rom);
-        auto sets = catalog.savedSets(rom);
-        auto it = std::find_if(sets.begin(), sets.end(), [&](const SavedGameSettings& s) { return s.Id == id; });
-        if (it != sets.end())
-        {
-            if (remove)
-                sets.erase(it);
-            else
-            {
-                QString why;
-                const QString value = catalog.savedNameFor(name->text(), &why);
-                for (const auto& other : std::as_const(sets))
-                {
-                    if (other.Id != id && other.Name.compare(value, Qt::CaseInsensitive) == 0)
-                        why = GameSettingsDialog::tr("You already have settings saved as \"%1\".").arg(other.Name);
-                }
-                if (value.isEmpty() || !why.isEmpty())
-                {
-                    error->setText(why);
-                    error->show();
-                    name->setFocus();
-                    return;
-                }
-                it->Name = value;
-            }
-            GameSettingsCatalog::storeSavedSets(rom, sets);
-        }
-        dialog->accept();
-        if (rom == m_romMd5)
-            emit savedSetsChanged();
-    });
-    (remove ? cancel : confirm)->setDefault(true);
-    if (name)
-        name->setFocus();
-    else
-        cancel->setFocus();
-    dialog->open();
+    return savedEntryId(this, index);
 }
+
+QString GameSettingsCombo::renameEntry(const QString& id, const QString& name)
+{
+    const auto catalog = GameSettingsCatalog::forRom(m_romMd5);
+    auto sets = catalog.savedSets(m_romMd5);
+    QString why;
+    const QString value = catalog.savedNameFor(name, &why);
+    for (const auto& other : std::as_const(sets))
+    {
+        if (other.Id != id && other.Name.compare(value, Qt::CaseInsensitive) == 0)
+            why = GameSettingsDialog::tr("You already have settings saved as \"%1\".").arg(other.Name);
+    }
+    if (!why.isEmpty())
+        return why;
+    for (auto& set : sets)
+    {
+        if (set.Id == id)
+            set.Name = value;
+    }
+    GameSettingsCatalog::storeSavedSets(m_romMd5, sets);
+    return QString();
+}
+
+void GameSettingsCombo::deleteEntry(const QString& id)
+{
+    auto sets = GameSettingsCatalog::forRom(m_romMd5).savedSets(m_romMd5);
+    sets.removeIf([&id](const SavedGameSettings& set) { return set.Id == id; });
+    GameSettingsCatalog::storeSavedSets(m_romMd5, sets);
+}
+
+// A stage list option's list. The player's saved lists are renamed and deleted
+// in their rows.
+class UserInterface::Dialog::StageListCombo : public Widget::EditableComboBox
+{
+  public:
+    StageListCombo(const QString& romMd5, const CoreStageListInfo& info, QWidget* parent)
+        : EditableComboBox(parent), m_romMd5(romMd5), m_info(info)
+    {
+    }
+
+    void setItems(const QList<GameSettingsListItem>& items)
+    {
+        m_items = items; // refilling asks for their names
+        refill([&]() { return GameSettingsCatalog::fillList(this, items); });
+    }
+
+    void showPopup() override
+    {
+        EditableComboBox::showPopup();
+        fitLobbyPopup(this);
+    }
+
+  protected:
+    QString editableId(int index) const override { return savedEntryId(this, index); }
+
+    QString nameOf(int index) const override
+    {
+        const QString name = m_items.value(index).Name;
+        return name.isEmpty() ? itemText(index) : name;
+    }
+
+    QString renameEntry(const QString& id, const QString& name) override
+    {
+        auto lists = StageListDialog::savedLists(m_romMd5, m_info);
+        QString why;
+        const QString value = StageListDialog::savedNameFor(m_info, name, &why);
+        for (const SavedStageList& other : std::as_const(lists))
+        {
+            if (other.Id != id && other.Name.compare(value, Qt::CaseInsensitive) == 0)
+                why = GameSettingsDialog::tr("You already have a list saved as \"%1\".").arg(other.Name);
+        }
+        if (!why.isEmpty())
+            return why;
+        for (SavedStageList& list : lists)
+        {
+            if (list.Id == id)
+                list.Name = value;
+        }
+        StageListDialog::storeSavedLists(m_romMd5, lists);
+        return QString();
+    }
+
+    void deleteEntry(const QString& id) override
+    {
+        auto lists = StageListDialog::savedLists(m_romMd5, m_info);
+        lists.removeIf([&id](const SavedStageList& list) { return list.Id == id; });
+        StageListDialog::storeSavedLists(m_romMd5, lists);
+    }
+
+    int maxNameLength() const override { return StageListDialog::MaxSavedNameLength; }
+
+  private:
+    QString m_romMd5;
+    CoreStageListInfo m_info;
+    QList<GameSettingsListItem> m_items;
+};
 
 //
 // GameSettingsDialog
@@ -1146,20 +1106,170 @@ QLabel* smallText(const QString& text, const char* role, QWidget* parent)
     return label;
 }
 
-// A switch that shows a state without taking clicks, for the read-only view:
-// disabled ones are drawn faded, which would hide what's on.
-void makeReadOnly(QCheckBox* toggle)
+void setLabelRole(QLabel* label, const char* role)
 {
-    toggle->setAttribute(Qt::WA_TransparentForMouseEvents);
-    toggle->setFocusPolicy(Qt::NoFocus);
-    toggle->setCursor(Qt::ArrowCursor);
+    if (label->property("role").toString() == QLatin1String(role))
+        return;
+    label->setProperty("role", role);
+    label->style()->unpolish(label);
+    label->style()->polish(label);
 }
 
 QString joinLabels(const QStringList& labels)
 {
     return labels.join(QStringLiteral(", "));
 }
+
+// The help at the bottom: an "i" and the text, centered together along the
+// bottom edge. Longer text wraps upward from there, each line centered.
+class HelpLabel : public QLabel
+{
+  public:
+    explicit HelpLabel(QWidget* parent)
+        : QLabel(parent)
+    {
+        setTextFormat(Qt::PlainText);
+        // Text of any length, in the room there is.
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        if (text().isEmpty())
+            return;
+        QFont font = this->font();
+        QTextLayout layout(QString(text()).replace(QLatin1Char('\n'), QChar(QChar::LineSeparator)), font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(option);
+        int textHeight = arrange(layout);
+        // A pack can describe an option at any length.
+        while (textHeight > height() && font.pixelSize() > 10)
+        {
+            font.setPixelSize(font.pixelSize() - 1);
+            layout.setFont(font);
+            textHeight = arrange(layout);
+        }
+
+        const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+        const QColor ink = property("role").toString() == QLatin1String("bad") ? t.bad : t.ink2;
+        QPainter painter(this);
+        painter.setPen(ink);
+        const int top = std::max(0, height() - textHeight);
+        layout.draw(&painter, QPointF(0, top));
+        // Beside the first line, on the middle of its capitals.
+        const QTextLine first = layout.lineAt(0);
+        const qreal middle = top + first.y() + first.ascent() - QFontMetricsF(font).capHeight() / 2.0;
+        painter.drawPixmap(LobbyTheme::snapToDevice(painter, QPointF(first.x() - kIcon - kGap, middle - kIcon / 2.0)),
+                           LobbyTheme::icon(QStringLiteral("information-line"), ink, kIcon, devicePixelRatioF()));
+    }
+
+  private:
+    // Returns the height of the lines.
+    int arrange(QTextLayout& layout) const
+    {
+        qreal y = 0;
+        layout.beginLayout();
+        for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+        {
+            const int icon = line.lineNumber() == 0 ? kIcon + kGap : 0;
+            line.setLineWidth(std::max(1, width() - icon));
+            line.setPosition(QPointF(icon + qRound((width() - icon - line.naturalTextWidth()) / 2.0), y));
+            y += line.height();
+        }
+        layout.endLayout();
+        return qRound(y);
+    }
+
+    static constexpr int kIcon = 16;
+    static constexpr int kGap = 5;
+};
 } // namespace
+
+// An option: a box clicked on and off, shaded with a check mark while it's
+// on. Read-only, it shows which without taking clicks, and without fading as
+// a disabled one does.
+class UserInterface::Dialog::GameOptionBox : public QCheckBox
+{
+  public:
+    GameOptionBox(const QString& id, const QString& label, bool readOnly, QWidget* parent)
+        : QCheckBox(label, parent), m_readOnly(readOnly)
+    {
+        setObjectName("GameOptionBox");
+        setProperty("gameOptionId", id);
+        setAccessibleName(label);
+        setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setAttribute(Qt::WA_Hover);
+        if (!readOnly)
+            setCursor(Qt::PointingHandCursor);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(fontMetrics().horizontalAdvance(text()) + 2 * kPadding + kGap + kMark, kHeight);
+    }
+    QSize minimumSizeHint() const override { return QSize(100, kHeight); }
+
+  protected:
+    bool hitButton(const QPoint& pos) const override { return !m_readOnly && rect().contains(pos); }
+
+    void nextCheckState() override
+    {
+        if (!m_readOnly)
+            QCheckBox::nextCheckState();
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const bool on = isChecked();
+        const bool hot = isEnabled() && !m_readOnly && underMouse();
+        const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.panel);
+        painter.drawRoundedRect(box, 8, 8);
+        if (on)
+        {
+            painter.setBrush(t.accentTint);
+            painter.drawRoundedRect(box, 8, 8);
+        }
+        if (hot)
+        {
+            painter.setBrush(t.tint);
+            painter.drawRoundedRect(box, 8, 8);
+        }
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(on && isEnabled() ? t.accent : hot ? t.faint : t.line2, 1.0));
+        painter.drawRoundedRect(box, 8, 8);
+        if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+        {
+            painter.setPen(QPen(on ? t.accentInk : t.accent, 1.0, Qt::DotLine));
+            painter.drawRoundedRect(box.adjusted(3, 3, -3, -3), 5.5, 5.5);
+        }
+
+        const int width = this->width() - 2 * kPadding - kGap - kMark;
+        painter.setPen(isEnabled() ? t.ink : on ? t.muted : t.faint);
+        painter.setFont(font());
+        painter.drawText(QRect(kPadding, 0, width, height()), Qt::AlignLeft | Qt::AlignVCenter,
+                         fontMetrics().elidedText(text(), Qt::ElideRight, width));
+        if (on)
+            painter.drawPixmap(this->width() - kPadding - kMark, (height() - kMark) / 2,
+                               LobbyTheme::icon(QStringLiteral("check-line"), isEnabled() ? t.accentInk : t.muted, kMark,
+                                                devicePixelRatioF()));
+    }
+
+  private:
+    static constexpr int kHeight = 40;
+    static constexpr int kPadding = 11;
+    static constexpr int kGap = 3;
+    static constexpr int kMark = 16;
+
+    bool m_readOnly;
+};
 
 GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCatalog catalog, const QStringList& on,
                                        const GameOptionLists& lists, bool editable, int limit, QWidget* parent)
@@ -1169,7 +1279,7 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     setWindowTitle(tr("Game Settings"));
     setWindowIcon(QIcon(":Resource/RMG.png"));
     setMinimumWidth(690);
-    resize(820, 440);
+    resize(820, 500);
 
     m_lists = lists;
     m_on = editable ? m_catalog.fromStored(on, &m_lists) : m_catalog.ordered(on);
@@ -1184,14 +1294,12 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // The band: the game's tile, the title and the game's name.
+    // The band: a gear, the title and the game's name.
     auto* header = new LobbyBand(this);
     auto* headerLay = new QHBoxLayout(header);
     headerLay->setContentsMargins(18, 12, 18, 12);
     headerLay->setSpacing(12);
-    m_tile = new CartridgeTile(CartridgeTile::Size::Small, header);
-    m_tile->setGame(gameName);
-    headerLay->addWidget(m_tile);
+    headerLay->addWidget(new IconLabel(QStringLiteral("settings-3-line"), LobbyTheme::Role::Accent, 28, header));
     auto* titles = new QVBoxLayout;
     titles->setSpacing(1);
     auto* title = new QLabel(tr("Game Settings").toUpper(), header);
@@ -1206,9 +1314,8 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     root->addWidget(rule(this));
 
     auto* body = new QVBoxLayout;
-    m_body = body;
-    body->setContentsMargins(18, 14, 18, 10);
-    body->setSpacing(10);
+    body->setContentsMargins(18, 14, 8, 6); // the scroll bar in the margin
+    body->setSpacing(6);
     auto* scroll = new QScrollArea(this);
     scroll->setObjectName("GameSettingsScroll");
     scroll->setFrameShape(QFrame::NoFrame);
@@ -1217,39 +1324,35 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     scroll->viewport()->setAutoFillBackground(false);
     auto* content = new QWidget(scroll);
     auto* sections = new QVBoxLayout(content);
-    sections->setContentsMargins(0, 4, 6, 4);
+    sections->setContentsMargins(0, 4, 10, 4);
     sections->setSpacing(16);
 
-    auto* selectors = new QGridLayout;
-    selectors->setSpacing(10);
-    selectors->setColumnStretch(2, 1);
-    auto* grid = new QGridLayout;
+    // Three columns all the way down: the choices of one, then the pack's
+    // groups of options, in its order, and the ones without a group.
+    m_grid = new QGridLayout;
+    m_grid->setHorizontalSpacing(10);
+    m_grid->setVerticalSpacing(8);
     for (int column = 0; column < 3; ++column)
-        grid->setColumnStretch(column, 1);
-    grid->setSpacing(10);
-    auto* optionsSection = new QVBoxLayout;
-    optionsSection->setSpacing(selectors->spacing());
-    optionsSection->addLayout(grid);
-    sections->addLayout(optionsSection);
+        m_grid->setColumnStretch(column, 1);
+    sections->addLayout(m_grid);
+    std::vector<const CoreGameOptionInfo*> options;
     for (const CoreGameOptionInfo& option : m_catalog.Options)
     {
-        if (option.Hidden)
-            continue;
-        addOptionRow(selectors, grid, option);
+        if (!option.Hidden && !addSelector(content, option))
+            options.push_back(&option);
     }
-    if (selectors->count())
-    {
-        sections->insertLayout(0, selectors);
-        if (grid->count())
-            optionsSection->insertWidget(0, headingLabel(tr("Other settings"), content));
-    }
-    else
-        delete selectors;
+    for (const CoreGameOptionGroupInfo& group : m_catalog.Groups)
+        addSection(content, group.Id, QString::fromStdString(group.Label), options);
+    addSection(content, std::string(), m_grid->count() ? tr("Other", "game options without a group") : QString(), options);
 
     m_otherBox = new QWidget(content);
-    m_otherSection = new QVBoxLayout(m_otherBox);
+    m_otherSection = new QGridLayout(m_otherBox);
     m_otherSection->setContentsMargins(0, 0, 0, 0);
-    m_otherSection->addWidget(headingLabel(tr("Not in your game options packs"), m_otherBox));
+    m_otherSection->setHorizontalSpacing(m_grid->horizontalSpacing());
+    m_otherSection->setVerticalSpacing(m_grid->verticalSpacing());
+    for (int column = 0; column < 3; ++column)
+        m_otherSection->setColumnStretch(column, 1);
+    m_otherSection->addWidget(headingLabel(tr("Not in your game options packs"), m_otherBox), 0, 0, 1, 3);
     sections->addWidget(m_otherBox);
     m_otherBox->setVisible(false);
     sections->addStretch(1);
@@ -1257,14 +1360,16 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     content->setAutoFillBackground(false); // setWidget turns it on
     body->addWidget(scroll, 1);
 
-    m_note = smallText(QString(), "ink2", this);
-    m_note->setObjectName("GameSettingsNote");
-    m_note->setVisible(false);
-    body->addWidget(m_note);
-    m_error = smallText(QString(), "bad", this);
-    m_error->setObjectName("GameSettingsError");
-    m_error->setVisible(false);
-    body->addWidget(m_error);
+    // Room for three lines of help, or the Save as bar in their place.
+    m_strip = new QWidget(this);
+    m_strip->setFixedHeight(60);
+    auto* stripLay = new QVBoxLayout(m_strip);
+    stripLay->setContentsMargins(0, 0, 10, 0);
+    m_help = new HelpLabel(m_strip);
+    m_help->setObjectName("GameSettingsHelp");
+    m_help->setFont(LobbyTheme::uiFont(14));
+    stripLay->addWidget(m_help);
+    body->addWidget(m_strip);
     root->addLayout(body, 1);
     root->addWidget(rule(this));
 
@@ -1304,16 +1409,17 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     refresh();
 }
 
-QButtonGroup* GameSettingsDialog::addSelectMode(QGridLayout* selectors, int row, const QString& heading, const QStringList& labels)
+QButtonGroup* GameSettingsDialog::addSelectMode(QWidget* parent, int column, const QString& heading,
+                                                const QList<std::pair<QString, QString>>& choices)
 {
-    selectors->addWidget(headingLabel(heading, selectors->parentWidget()), row, 0);
-    auto* frame = new QFrame(selectors->parentWidget());
+    m_grid->addWidget(headingLabel(heading, parent), 0, column);
+    auto* frame = new QFrame(parent);
     frame->setObjectName("Seg");
     auto* layout = new QHBoxLayout(frame);
     layout->setContentsMargins(3, 3, 3, 3);
     layout->setSpacing(3);
     auto* group = new QButtonGroup(frame);
-    for (const QString& label : labels)
+    for (const auto& [label, help] : choices)
     {
         auto* button = new QPushButton(label, frame);
         button->setCursor(m_editable ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -1321,29 +1427,45 @@ QButtonGroup* GameSettingsDialog::addSelectMode(QGridLayout* selectors, int row,
         button->setCheckable(true);
         button->setAutoDefault(false);
         button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        button->setMinimumWidth(std::max(90, button->fontMetrics().horizontalAdvance(label) + 32));
+        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(label) + 14);
         button->setEnabled(m_editable);
+        setHelp(button, help);
         group->addButton(button, int(group->buttons().size()));
-        layout->addWidget(button);
+        layout->addWidget(button, 1);
     }
-    selectors->addWidget(frame, row + 1, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    m_grid->addWidget(frame, 1, column);
     return group;
 }
 
-void GameSettingsDialog::addOptionRow(QGridLayout* selectors, QGridLayout* grid, const CoreGameOptionInfo& option)
+bool GameSettingsDialog::addSelector(QWidget* parent, const CoreGameOptionInfo& option)
 {
-    if (remixOption(&option) && option.Id == "vanilla-css")
+    if (!remixOption(&option))
+        return false;
+    if (option.Id == "vanilla-css")
     {
-        m_characterMode = addSelectMode(selectors, 0, tr("Character select"), { tr("Vanilla"), tr("Remix") });
-        m_characterMode->button(0)->setToolTip(QString::fromStdString(option.Description));
-        connect(m_characterMode, &QButtonGroup::idClicked, this, [this](int mode) {
-            toggle("vanilla-css", mode == 0);
+        m_characterMode = addSelectMode(parent, 0, tr("Character select"), {
+            { tr("Remix"), tr("Default: Smash Remix's full character select screen.") },
+            { tr("Vanilla"), tr("The original 12 characters on the original character select screen.") },
         });
-        return;
+        connect(m_characterMode, &QButtonGroup::idClicked, this, [this](int mode) { toggle("vanilla-css", mode == 1); });
+        return true;
     }
-    if (remixOption(&option) && option.Id == "vanilla-sss" && m_catalog.takesList("stage-list"))
+    if (option.Id == "j-gameplay")
     {
-        m_stageMode = addSelectMode(selectors, 2, tr("Stages"), { tr("Remix"), tr("Vanilla"), tr("Custom") });
+        m_regionMode = addSelectMode(parent, 2, tr("Region profile"), {
+            { tr("North America"), tr("Default: The North American version Smash Remix is built on.") },
+            { tr("Japan"), tr("Japanese version gameplay using Remix's built in regional settings and variants.") },
+        });
+        connect(m_regionMode, &QButtonGroup::idClicked, this, [this](int mode) { toggle("j-gameplay", mode == 1); });
+        return true;
+    }
+    if (option.Id == "vanilla-sss" && m_catalog.takesList("stage-list"))
+    {
+        m_stageMode = addSelectMode(parent, 1, tr("Stage select"), {
+            { tr("Remix"), tr("Default: Smash Remix's full stage select screen.") },
+            { tr("Vanilla"), tr("The original 9 stages on the original stage select screen.") },
+            { tr("Custom"), tr("Your own stage list and stage select screen - any way you want it!") },
+        });
         connect(m_stageMode, &QButtonGroup::idClicked, this, [this](int mode) {
             if (mode == 0)
                 toggle(m_on.contains("stage-list") ? "stage-list" : "vanilla-sss", false);
@@ -1356,90 +1478,182 @@ void GameSettingsDialog::addOptionRow(QGridLayout* selectors, QGridLayout* grid,
                 toggle("stage-list", true);
             }
         });
-        return;
+        return true;
     }
-    if (option.StageList && remixOption(&option) && option.Id == "stage-list" && m_catalog.option("vanilla-sss"))
+    if (option.Id == "stage-list" && option.StageList && m_catalog.option("vanilla-sss"))
     {
-        selectors->addWidget(buildStageListRow(selectors->parentWidget(), option, false), 3, 1, Qt::AlignVCenter);
-        return;
+        // Under Stage select, the list and its button as wide as its choices.
+        const StageRow& stage = addStageRow(parent, option);
+        stage.Combo->setFixedHeight(34); // the button's
+        stage.Button->setButtonSize(LobbyButton::Size::Medium);
+        stage.Button->setSidePadding(6); // the rest of the width is the list's
+        auto* line = new QHBoxLayout;
+        line->setContentsMargins(0, 0, 0, 0);
+        line->setSpacing(6);
+        line->addWidget(stage.Combo, 1);
+        line->addWidget(stage.Button);
+        m_grid->addLayout(line, 2, 1);
+        return true;
     }
-    const int cell = grid->count();
-    if (option.StageList)
-    {
-        grid->addWidget(buildStageListRow(grid->parentWidget(), option, true), cell / 3, cell % 3);
-        return;
-    }
-    auto* panel = new QFrame(grid->parentWidget());
-    auto* section = new QVBoxLayout(panel);
-    section->setSpacing(7);
-    grid->addWidget(panel, cell / 3, cell % 3);
-    const QString id = QString::fromStdString(option.Id);
-    section->parentWidget()->setObjectName("GameSettingPanel");
-    section->setContentsMargins(12, 10, 12, 10);
-    auto* optionSwitch = new QCheckBox(QString::fromStdString(option.Label), section->parentWidget());
-    optionSwitch->setToolTip(QString::fromStdString(option.Description));
-    section->parentWidget()->setToolTip(optionSwitch->toolTip());
-    optionSwitch->setObjectName("GameOptionCheckBox");
-    optionSwitch->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-    optionSwitch->setProperty("gameOptionId", id);
-    optionSwitch->setAccessibleName(QString::fromStdString(option.Label));
-    if (m_editable)
-    {
-        connect(optionSwitch, &QCheckBox::toggled, this, [this, id](bool checked) { toggle(id, checked); });
-    }
-    else
-    {
-        makeReadOnly(optionSwitch);
-        // Accessibility can still flip it; it shows the room's state, so it goes back.
-        connect(optionSwitch, &QCheckBox::toggled, this, &GameSettingsDialog::refresh);
-    }
-    section->addWidget(optionSwitch);
-    m_rows.push_back({ id, optionSwitch, optionSwitch->toolTip() });
+    return false;
 }
 
-QWidget* GameSettingsDialog::buildStageListRow(QWidget* parent, const CoreGameOptionInfo& option, bool showHeading)
+void GameSettingsDialog::addSection(QWidget* parent, const std::string& group, const QString& heading,
+                                    const std::vector<const CoreGameOptionInfo*>& options)
+{
+    int cell = 0;
+    int row = m_grid->count() ? m_grid->rowCount() : 0;
+    for (const CoreGameOptionInfo* option : options)
+    {
+        if (option->Group != group)
+            continue;
+        if (cell == 0 && !heading.isEmpty())
+        {
+            auto* label = headingLabel(heading, parent);
+            if (row > 0)
+                label->setContentsMargins(0, 10, 0, 0);
+            m_grid->addWidget(label, row++, 0, 1, 3);
+        }
+        m_grid->addWidget(option->StageList ? buildStageListRow(parent, *option) : buildOptionBox(parent, *option),
+                          row + cell / 3, cell % 3);
+        ++cell;
+    }
+}
+
+QWidget* GameSettingsDialog::buildOptionBox(QWidget* parent, const CoreGameOptionInfo& option)
 {
     const QString id = QString::fromStdString(option.Id);
-    const QString label = QString::fromStdString(option.Label);
+    auto* box = new GameOptionBox(id, QString::fromStdString(option.Label), !m_editable, parent);
+    if (m_editable)
+        connect(box, &QCheckBox::toggled, this, [this, id](bool checked) { toggle(id, checked); });
+    else // Accessibility can still flip it; it shows the room's state, so it goes back.
+        connect(box, &QCheckBox::toggled, this, &GameSettingsDialog::refresh);
+    m_rows.push_back({ id, box, QString::fromStdString(option.Description) });
+    return box;
+}
+
+void GameSettingsDialog::setHelp(QWidget* widget, const QString& text)
+{
+    widget->setProperty("help", text);
+    widget->installEventFilter(this);
+}
+
+bool GameSettingsDialog::eventFilter(QObject* watched, QEvent* event)
+{
+    auto* widget = qobject_cast<QWidget*>(watched);
+    switch (event->type())
+    {
+    case QEvent::Enter:
+        m_hovered = widget;
+        showHelp();
+        break;
+    case QEvent::Leave:
+        if (m_hovered == widget)
+            m_hovered = nullptr;
+        showHelp();
+        break;
+    case QEvent::FocusIn:
+    {
+        const Qt::FocusReason reason = static_cast<QFocusEvent*>(event)->reason();
+        if (reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason || reason == Qt::ShortcutFocusReason)
+            m_focused = widget;
+        showHelp();
+        break;
+    }
+    case QEvent::FocusOut:
+        if (m_focused == widget)
+            m_focused = nullptr;
+        showHelp();
+        break;
+    default:
+        break;
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void GameSettingsDialog::setNote(const QString& text)
+{
+    m_note = text;
+    showHelp();
+}
+
+void GameSettingsDialog::setError(const QString& text)
+{
+    m_error = text;
+    if (!text.isEmpty())
+        closeSaveBar(); // It's where the error shows.
+    showHelp();
+}
+
+void GameSettingsDialog::showHelp()
+{
+    const auto help = [](const QWidget* widget) { return widget ? widget->property("help").toString() : QString(); };
+    QString text = m_error;
+    for (const QString& next : { help(m_hovered), help(m_focused), m_note })
+    {
+        if (text.isEmpty())
+            text = next;
+    }
+    setLabelRole(m_help, m_error.isEmpty() ? "ink2" : "bad");
+    m_help->setText(text);
+}
+
+QString GameSettingsDialog::limitText() const
+{
+    return m_limitNote.isEmpty() ? tr("At most %1 game options can be on at once.").arg(m_limit) : m_limitNote;
+}
+
+QWidget* GameSettingsDialog::buildStageListRow(QWidget* parent, const CoreGameOptionInfo& option)
+{
     auto* row = new QWidget(parent);
     row->setObjectName("GameSettingsStageListRow");
     auto* lay = new QVBoxLayout(row);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(3);
-
-    StageRow stage;
-    stage.Id = id;
-    stage.Controls = row;
+    const StageRow& stage = addStageRow(row, option);
+    auto* title = headingLabel(QString::fromStdString(option.Label), row);
+    title->setBuddy(stage.Combo);
+    lay->addWidget(title);
     auto* line = new QHBoxLayout;
     line->setContentsMargins(0, 0, 0, 0);
     line->setSpacing(8);
-    stage.Combo = new LobbyComboBox(row);
+    line->addWidget(stage.Combo, 1);
+    line->addWidget(stage.Button);
+    lay->addLayout(line);
+    return row;
+}
+
+GameSettingsDialog::StageRow& GameSettingsDialog::addStageRow(QWidget* parent, const CoreGameOptionInfo& option)
+{
+    const QString id = QString::fromStdString(option.Id);
+    const QString label = QString::fromStdString(option.Label);
+    StageRow stage;
+    stage.Id = id;
+    CoreStageListInfo info;
+    m_catalog.stageList(id, info);
+    stage.Combo = new StageListCombo(m_catalog.RomMd5, info, parent);
     stage.Combo->setObjectName("GameSettingsStageListCombo");
     stage.Combo->setProperty("gameOptionId", id);
     stage.Combo->setMinimumHeight(28);
     stage.Combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    stage.Combo->setMinimumContentsLength(showHeading ? 6 : 18);
+    stage.Combo->setMinimumContentsLength(6);
+    stage.Combo->view()->setMinimumWidth(280); // a name beside its buttons
     stage.Combo->setAccessibleName(label);
-    if (showHeading)
-    {
-        auto* title = headingLabel(label, row);
-        title->setBuddy(stage.Combo);
-        lay->addWidget(title);
-    }
-    line->addWidget(stage.Combo, 1);
-    stage.Button = new LobbyButton(m_editable ? tr("Customize...") : tr("View..."), LobbyButton::Kind::Secondary, row);
+    stage.Button = new LobbyButton(m_editable ? tr("Edit...") : tr("View..."), LobbyButton::Kind::Secondary, parent);
     stage.Button->setObjectName("GameSettingsStagesButton");
     stage.Button->setIconName(m_editable ? QStringLiteral("edit-line") : QStringLiteral("eye-line"));
     stage.Button->setButtonSize(LobbyButton::Size::Small);
-    stage.Button->setAccessibleName(m_editable ? tr("Customize %1").arg(label) : tr("View %1").arg(label));
-    line->addWidget(stage.Button);
-    lay->addLayout(line);
-
+    stage.Button->setAccessibleName(m_editable ? tr("Edit %1").arg(label) : tr("View %1").arg(label));
     if (m_editable)
         connect(stage.Combo, QOverload<int>::of(&QComboBox::activated), this, [this, id](int index) { pickStageList(id, index); });
+    // Saved lists renamed and deleted in it show in the room's too.
+    connect(stage.Combo, &StageListCombo::entriesChanged, this, [this]() {
+        refresh();
+        emit savedSetsChanged();
+    });
     connect(stage.Button, &QPushButton::clicked, this, [this, id]() { openStageList(id); });
     m_stageRows.push_back(stage);
-    return row;
+    return m_stageRows.back();
 }
 
 QString GameSettingsDialog::roomListName(const QString& id) const
@@ -1465,9 +1679,13 @@ void GameSettingsDialog::refreshStageRows()
     for (const StageRow& stage : m_stageRows)
     {
         const bool on = m_on.contains(stage.Id);
+        // Stage select turns this one on and off.
+        const bool underMode = m_stageMode && stage.Id == QLatin1String("stage-list");
         CoreStageListInfo info;
         const bool known = m_catalog.stageList(stage.Id, info);
-        const QString code = on ? m_lists.value(stage.Id) : QString();
+        QString code = on || (underMode && m_editable) ? m_lists.value(stage.Id) : QString();
+        if (underMode && m_editable && code.isEmpty())
+            code = m_catalog.stageListPresetCode(stage.Id, "competitive"); // what Custom would use
         const std::vector<CoreStageListEntry> entries = known ? stageListEntries(info, code)
                                                               : std::vector<CoreStageListEntry>();
         // The list: every choice for the host, the room's for anyone else.
@@ -1487,35 +1705,41 @@ void GameSettingsDialog::refreshStageRows()
             if (name.isEmpty() && choice.Type == StageListChoice::Kind::Preset)
                 name = m_catalog.stageListName(stage.Id, choice, saved);
             const QString text = !on ? tr("Off", "a stage list option that isn't on")
-                               : !name.isEmpty() ? name
+                               : !name.isEmpty() ? (entries.empty() ? name : stageListNameText(name, info.stageCount(entries)))
                                : entries.empty() ? tr("The host's list")
                                                  : tr("Custom (%1)", "a stage list that isn't a preset or saved, with how many stages it has")
                                                        .arg(stageCountText(info.stageCount(entries)));
             items.append({ text, QString(), QString() });
         }
-        const bool modeControlsList = m_stageMode && stage.Id == QLatin1String("stage-list");
-        if (modeControlsList)
+        // The lobby server would drop a list; an option already on can still
+        // go off.
+        const bool blocked = !m_listsUnavailable.isEmpty() && !on;
+        if (underMode)
         {
             if (m_editable && !items.isEmpty())
             {
-                items.removeFirst(); // Remix and Vanilla are selected in the switch above.
+                items.removeFirst(); // Off: Remix and Vanilla are picked above.
                 --current;
             }
             for (GameSettingsListItem& item : items)
                 item.Tip.clear();
         }
-        GameSettingsCatalog::fillList(stage.Combo, items);
+        stage.Combo->setItems(items);
         {
             const QSignalBlocker blocker(stage.Combo);
             stage.Combo->setCurrentIndex(current);
         }
-        // The lobby server would drop a list; an option already on can still
-        // go off.
-        const bool blocked = !m_listsUnavailable.isEmpty() && !on;
-        const bool active = !modeControlsList || on;
-        stage.Controls->setVisible(active);
+        const bool active = !underMode || on;
+        if (const bool roomList = !m_editable && on; stage.Combo->property("roomList").toBool() != roomList)
+        {
+            stage.Combo->setProperty("roomList", roomList);
+            stage.Combo->style()->unpolish(stage.Combo);
+            stage.Combo->style()->polish(stage.Combo);
+        }
         stage.Combo->setEnabled(active && m_editable && known && !blocked);
         stage.Button->setEnabled(active && known && (m_editable ? m_listsUnavailable.isEmpty() : !entries.empty()));
+        setHelp(stage.Combo, blocked ? m_listsUnavailable : QString());
+        setHelp(stage.Button, m_listsUnavailable);
     }
 }
 
@@ -1527,7 +1751,7 @@ void GameSettingsDialog::pickStageList(const QString& id, int index)
     if (!stage || !m_editable)
         return;
     const QString data = stage->Combo->itemData(index).toString();
-    m_error->setVisible(false);
+    setError(QString());
     // "Custom (n stages)" is listed only while it's the choice: nothing to change.
     if (data == QLatin1String("custom"))
     {
@@ -1552,7 +1776,7 @@ void GameSettingsDialog::pickStageList(const QString& id, int index)
     m_lists.insert(id, picked.Code);
     if (m_on.contains(id))
     {
-        m_note->setVisible(false);
+        setNote(QString());
         refresh();
     }
     else
@@ -1577,8 +1801,7 @@ void GameSettingsDialog::openStageList(const QString& id)
         dialog->setRoomListName(roomListName(id), SavedGameSettings::isPresetId(m_roomListNames.value(id).first));
     m_stageDialog = dialog;
     m_stageDialogId = id;
-    // Lists saved, renamed or deleted there show in the list here, and in
-    // the room's.
+    // Lists saved there show in the list here, and in the room's.
     connect(dialog, &StageListDialog::savedListsChanged, this, [this]() {
         refresh();
         emit savedSetsChanged();
@@ -1590,7 +1813,7 @@ void GameSettingsDialog::openStageList(const QString& id)
             return;
         }
         const QString made = dialog->code();
-        m_error->setVisible(false);
+        setError(QString());
         if (!made.isEmpty())
         {
             m_lists.insert(id, made);
@@ -1599,15 +1822,14 @@ void GameSettingsDialog::openStageList(const QString& id)
                 toggle(id, true);
                 return;
             }
-            m_note->setVisible(false);
+            setNote(QString());
         }
         else if (m_on.contains(id))
         {
             // No stages: the option can't be on.
             m_lists.remove(id);
             m_on.removeAll(id);
-            m_note->setText(tr("Turned %1 off: its list has no stages.").arg(labelOf(id)));
-            m_note->setVisible(true);
+            setNote(tr("Turned %1 off: its list has no stages.").arg(labelOf(id)));
         }
         refresh();
     });
@@ -1683,18 +1905,17 @@ QStringList GameSettingsDialog::selectionAfterToggle(const QString& id, bool on)
 void GameSettingsDialog::toggle(const QString& id, bool on)
 {
     const QStringList next = selectionAfterToggle(id, on);
-    m_error->setVisible(false);
+    setError(QString());
+    // Why it didn't change goes before the help of what was just clicked.
     if (next.size() > m_limit)
     {
-        m_note->setText(m_limitNote.isEmpty() ? tr("At most %1 game options can be on at once.").arg(m_limit) : m_limitNote);
-        m_note->setVisible(true);
+        setError(limitText());
         refresh();
         return;
     }
     if (on && m_catalog.takesList(id) && !m_listsUnavailable.isEmpty())
     {
-        m_note->setText(m_listsUnavailable);
-        m_note->setVisible(true);
+        setError(m_listsUnavailable);
         refresh();
         return;
     }
@@ -1707,7 +1928,7 @@ void GameSettingsDialog::toggle(const QString& id, bool on)
         return;
     }
     m_on = next;
-    m_note->setVisible(false);
+    setNote(QString());
     refresh();
 }
 
@@ -1720,23 +1941,26 @@ void GameSettingsDialog::refresh()
         // Vanilla CSS already restricts random picks. Preserve the separate Remix preference.
         const bool implied = vanillaRoster && row.Id == QLatin1String("random-vanilla");
         {
-            const QSignalBlocker blocker(row.CheckBox);
-            row.CheckBox->setChecked(on || implied);
+            const QSignalBlocker blocker(row.Box);
+            row.Box->setChecked(on || implied);
         }
         const bool fits = !m_editable || on || selectionAfterToggle(row.Id, true).size() <= m_limit;
-        row.CheckBox->setEnabled(!implied && fits);
-        const QString tip = implied ? tr("Vanilla character select limits random picks to the original 12.")
-                          : fits ? row.Description : tr("At most %1 game options can be on at once.").arg(m_limit);
-        row.CheckBox->setToolTip(tip);
-        row.CheckBox->parentWidget()->setToolTip(tip);
+        row.Box->setEnabled(!implied && fits);
+        setHelp(row.Box, implied ? tr("Vanilla character select limits random picks to the original 12.")
+                         : fits ? row.Description : limitText());
     }
     if (m_characterMode)
-        m_characterMode->button(vanillaRoster ? 0 : 1)->setChecked(true);
+        m_characterMode->button(vanillaRoster ? 1 : 0)->setChecked(true);
+    if (m_regionMode)
+        m_regionMode->button(m_on.contains("j-gameplay") ? 1 : 0)->setChecked(true);
     if (m_stageMode)
     {
         const bool custom = m_on.contains("stage-list");
+        const bool blocked = m_editable && !custom && !m_listsUnavailable.isEmpty();
         m_stageMode->button(custom ? 2 : m_on.contains("vanilla-sss") ? 1 : 0)->setChecked(true);
-        m_stageMode->button(2)->setEnabled(m_editable && (custom || m_listsUnavailable.isEmpty()));
+        m_stageMode->button(2)->setEnabled(m_editable && !blocked);
+        if (blocked)
+            setHelp(m_stageMode->button(2), m_listsUnavailable);
     }
     refreshStageRows();
 
@@ -1753,6 +1977,7 @@ void GameSettingsDialog::refresh()
         if (!m_saveBar->isHidden())
             checkSaveName();
     }
+    showHelp();
 }
 
 QString GameSettingsDialog::saveBlocker() const
@@ -1782,12 +2007,6 @@ QString GameSettingsDialog::saveBlocker() const
         return m_editable ? tr("These are saved as \"%1\".").arg(saved->Name)
                           : tr("You already have these saved as \"%1\".").arg(saved->Name);
     return QString();
-}
-
-void GameSettingsDialog::setCoverPath(const QString& coverPath)
-{
-    if (m_tile)
-        m_tile->setGame(m_gameName, coverPath);
 }
 
 void GameSettingsDialog::setLimitNote(const QString& note)
@@ -1841,8 +2060,7 @@ void GameSettingsDialog::showRoomOptions(const QList<LobbyClient::LobbyGameOptio
         // A name typed for the old settings isn't one for the new ones.
         const bool naming = !m_saveBar->isHidden();
         closeSaveBar();
-        m_note->setText(tr("The host changed the game settings while you were naming them, so nothing was saved."));
-        m_note->setVisible(naming);
+        setNote(naming ? tr("The host changed the game settings while you were naming them, so nothing was saved.") : QString());
         // Saved sets made elsewhere since count too.
         m_saved = m_catalog.savedSets(m_romMd5);
     }
@@ -1868,18 +2086,17 @@ void GameSettingsDialog::showRoomOptions(const QList<LobbyClient::LobbyGameOptio
         delete item->widget();
         delete item;
     }
+    int cell = 0;
     for (const LobbyClient::LobbyGameOption& option : std::as_const(unknown))
     {
-        auto* otherSwitch = new QCheckBox(option.label, m_otherBox);
-        otherSwitch->setObjectName("GameOptionCheckBox");
-        otherSwitch->setProperty("gameOptionId", option.id);
-        otherSwitch->setChecked(true);
-        makeReadOnly(otherSwitch);
-        connect(otherSwitch, &QCheckBox::toggled, otherSwitch, [otherSwitch]() {
-            const QSignalBlocker blocker(otherSwitch);
-            otherSwitch->setChecked(true);
+        auto* box = new GameOptionBox(option.id, option.label, true, m_otherBox);
+        box->setChecked(true);
+        connect(box, &QCheckBox::toggled, box, [box]() {
+            const QSignalBlocker blocker(box);
+            box->setChecked(true);
         });
-        m_otherSection->addWidget(otherSwitch);
+        m_otherSection->addWidget(box, 1 + cell / 3, cell % 3);
+        ++cell;
     }
     m_otherBox->setVisible(!unknown.isEmpty());
     refresh();
@@ -1903,16 +2120,9 @@ GameOptionLists GameSettingsDialog::chosenLists() const
 void GameSettingsDialog::apply()
 {
     QString error = m_catalog.listsProblem(chosen(), chosenLists());
-    if (!error.isEmpty())
+    if (!error.isEmpty() || (m_check && !m_check(chosen(), chosenLists(), error)))
     {
-        m_error->setText(error);
-        m_error->setVisible(true);
-        return;
-    }
-    if (m_check && !m_check(chosen(), chosenLists(), error))
-    {
-        m_error->setText(error);
-        m_error->setVisible(true);
+        setError(error);
         return;
     }
     accept();
@@ -1922,19 +2132,6 @@ void GameSettingsDialog::apply()
 // Saved sets
 //
 
-namespace
-{
-void setLabelRole(QLabel* label, const char* role)
-{
-    if (label->property("role").toString() == QLatin1String(role))
-        return;
-    label->setProperty("role", role);
-    label->style()->unpolish(label);
-    label->style()->polish(label);
-}
-
-} // namespace
-
 void GameSettingsDialog::enableSavedSets(const QString& romMd5)
 {
     if (romMd5.isEmpty() || m_saveAsButton)
@@ -1942,15 +2139,15 @@ void GameSettingsDialog::enableSavedSets(const QString& romMd5)
     m_romMd5 = romMd5;
     m_saved = m_catalog.savedSets(romMd5);
 
-    // Save as: a name field under the switches' status, not a dialog of its own.
-    m_saveBar = new QWidget(this);
+    // Save as: a name field in place of the help, not a dialog of its own.
+    m_saveBar = new QWidget(m_strip);
     m_saveBar->setObjectName("GameSettingsSaveBar");
     auto* barLay = new QVBoxLayout(m_saveBar);
-    barLay->setContentsMargins(0, 2, 0, 0);
-    barLay->setSpacing(5);
-    barLay->addWidget(headingLabel(tr("Save as"), m_saveBar));
+    barLay->setContentsMargins(0, 0, 0, 0);
+    barLay->setSpacing(4);
     auto* fieldRow = new QHBoxLayout;
     fieldRow->setSpacing(8);
+    fieldRow->addWidget(headingLabel(tr("Save as"), m_saveBar));
     m_saveName = new QLineEdit(m_saveBar);
     m_saveName->setObjectName("GameSettingsSaveName");
     m_saveName->setMaxLength(GameSettingsCatalog::MaxSavedNameLength);
@@ -1969,10 +2166,9 @@ void GameSettingsDialog::enableSavedSets(const QString& romMd5)
     barLay->addLayout(fieldRow);
     m_saveMessage = smallText(QString(), "ink2", m_saveBar);
     m_saveMessage->setObjectName("GameSettingsSaveMessage");
-    m_saveMessage->setVisible(false);
-    barLay->addWidget(m_saveMessage);
+    barLay->addWidget(m_saveMessage, 1);
     m_saveBar->setVisible(false);
-    m_body->addWidget(m_saveBar);
+    m_strip->layout()->addWidget(m_saveBar);
     connect(m_saveName, &QLineEdit::textChanged, this, &GameSettingsDialog::checkSaveName);
     connect(m_saveConfirm, &QPushButton::clicked, this, &GameSettingsDialog::saveAs);
     connect(cancel, &QPushButton::clicked, this, &GameSettingsDialog::closeSaveBar);
@@ -2004,6 +2200,8 @@ void GameSettingsDialog::openSaveBar()
 {
     if (!m_saveBar)
         return;
+    setError(QString());
+    m_help->setVisible(false);
     m_saveBar->setVisible(true);
     if (m_editable)
     {
@@ -2011,7 +2209,7 @@ void GameSettingsDialog::openSaveBar()
     }
     else
     {
-        m_note->setVisible(false);
+        setNote(QString());
         // Saved sets made elsewhere since count too.
         m_saved = m_catalog.savedSets(m_romMd5);
         refresh();
@@ -2029,6 +2227,7 @@ void GameSettingsDialog::closeSaveBar()
     if (!m_saveBar || m_saveBar->isHidden())
         return;
     m_saveBar->setVisible(false);
+    m_help->setVisible(true);
     m_saveName->clear();
     setEnterButton(m_mainButton);
 }
@@ -2083,7 +2282,6 @@ void GameSettingsDialog::checkSaveName()
     m_saveConfirm->setEnabled(ok);
     setLabelRole(m_saveMessage, bad ? "bad" : "ink2");
     m_saveMessage->setText(message);
-    m_saveMessage->setVisible(!message.isEmpty());
 }
 
 void GameSettingsDialog::saveAs()
@@ -2125,9 +2323,8 @@ void GameSettingsDialog::storeSaved(const QString& note)
     GameSettingsCatalog::storeSavedSets(m_romMd5, m_saved);
     // Read back, so the list is sorted and checked like everywhere else.
     m_saved = m_catalog.savedSets(m_romMd5);
-    m_error->setVisible(false);
-    m_note->setText(note);
-    m_note->setVisible(!note.isEmpty());
+    setError(QString());
+    setNote(note);
     refresh();
     emit savedSetsChanged();
 }
