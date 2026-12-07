@@ -1328,8 +1328,7 @@ void RollbackLobbyDialog::fitLauncher()
     }
     least += m_marqueeLayout->spacing() * items;
     const bool fits = m_playBarStack->isHidden() || least + launcherLeast <= m_marquee->width();
-    m_ticketPage->setMaximumWidth(m_browseRomCombo->maximumWidth() + m_quickMatchBtn->sizeHint().width()
-                                  + m_createRoomBtn->sizeHint().width() + 2 * m_playBarStack->widget(0)->layout()->spacing());
+    m_playBarStack->setMaximumWidth(launcherLeast + m_browseRomCombo->maximumWidth() - PICKER_MIN_WIDTH);
     if (fits == inTop && m_marquee->height() == (fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT))
         return;
     if (fits != inTop)
@@ -1398,11 +1397,13 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     // Never what holds the window wide: short of room it moves (fitLauncher).
     m_playBar->setMinimumWidth(1);
 
-    auto* outer = new QVBoxLayout(m_playBar);
+    auto* outer = new QHBoxLayout(m_playBar);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
     m_playBarStack = new QStackedWidget(m_playBar);
-    outer->addWidget(m_playBarStack);
+    outer->addStretch();
+    outer->addWidget(m_playBarStack, 1);
+    outer->addStretch();
 
     // ── Idle: pick a game, then Quick Match or Create Room ──
     auto* idle = new QWidget(m_playBarStack);
@@ -1473,20 +1474,12 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
 
     idleLay->addWidget(m_quickMatchBtn, 0, Qt::AlignVCenter);
     idleLay->addWidget(m_createRoomBtn, 0, Qt::AlignVCenter);
-    // Past the picker's widest, the room goes after the buttons.
-    idleLay->addStretch(0);
     m_playBarStack->addWidget(idle);
 
     // ── Ticket: searching, watching, or seated in a room ──
     // Never what sets the launcher's least width (the idle page does): short
     // of room its numbers go, then its words elide (refreshTicketFit).
-    auto* ticketRow = new QWidget(m_playBarStack);
-    auto* ticketRowLayout = new QHBoxLayout(ticketRow);
-    ticketRowLayout->setContentsMargins(0, 0, 0, 0);
-    ticketRowLayout->setSpacing(0);
-    auto* ticket = new QWidget(ticketRow);
-    ticketRowLayout->addWidget(ticket, 1);
-    ticketRowLayout->addStretch(0);
+    auto* ticket = new QWidget(m_playBarStack);
     ticket->setMinimumWidth(1);
     ticket->installEventFilter(this);
     m_ticketPage = ticket;
@@ -1550,7 +1543,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketAction->setButtonSize(LobbyButton::Size::Medium);
     connect(m_ticketAction, &QPushButton::clicked, this, &RollbackLobbyDialog::onPlayBarActionClicked);
     ticketLay->addWidget(m_ticketAction, 0, Qt::AlignVCenter);
-    m_playBarStack->addWidget(ticketRow);
+    m_playBarStack->addWidget(ticket);
 
     populateBrowseRoms(); // fill from whatever library we have so far
     // A game starred or unstarred in the ROM list moves in the picker too.
