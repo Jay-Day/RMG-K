@@ -339,6 +339,7 @@ namespace
             m_title->setText(title.toUpper());
             m_title->setToolTip(title);
             m_detail->setText(detail);
+            m_detail->setVisible(!detail.isEmpty());
             m_close->setToolTip(dismissText);
             m_close->setAccessibleName(dismissText);
             setAccessibleName(title);
@@ -791,6 +792,11 @@ ChallengeCard::ChallengeCard(QWidget* parent)
     m_fromName = new ElidedLabel(Role::Ink, this);
     m_fromName->setFont(LobbyTheme::uiFont(13, QFont::Bold));
     tipOnlyWhenElided(m_fromName);
+    m_fromName->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    m_fromName->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_fromName, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        emit challengerMenuRequested(m_view.fromName, m_fromName->mapToGlobal(pos));
+    });
     nameRow->addWidget(m_fromName);
     m_fromFlag = new CountryFlag(this);
     nameRow->addWidget(m_fromFlag);
@@ -859,12 +865,6 @@ ChallengeCard::ChallengeCard(QWidget* parent)
 
     auto* buttons = new QHBoxLayout;
     buttons->setSpacing(8);
-    // Quiet, and at the other end from Decline, so it isn't hit instead of it.
-    m_ignore = new LobbyButton(tr("Ignore"), LobbyButton::Kind::Ghost, this);
-    m_ignore->setObjectName("ChallengeIgnore");
-    m_ignore->setButtonSize(LobbyButton::Size::Small);
-    m_ignore->setIconName(QStringLiteral("forbid-line"));
-    buttons->addWidget(m_ignore);
     buttons->addStretch(1);
     m_decline = new LobbyButton(tr("Decline"), LobbyButton::Kind::Secondary, this);
     m_decline->setObjectName("ChallengeDecline");
@@ -881,7 +881,6 @@ ChallengeCard::ChallengeCard(QWidget* parent)
 
     connect(m_accept, &QPushButton::clicked, this, &ChallengeCard::acceptClicked);
     connect(m_decline, &QPushButton::clicked, this, &ChallengeCard::declineClicked);
-    connect(m_ignore, &QPushButton::clicked, this, &ChallengeCard::ignoreClicked);
 
     m_timer = new QTimer(this);
     m_timer->setInterval(100);
@@ -901,16 +900,8 @@ void ChallengeCard::setView(const ChallengeCardView& view)
     {
         m_accept->setDown(false);
         m_decline->setDown(false);
-        m_ignore->setDown(false);
     }
     m_view = view;
-    const QString ignoreTip = (view.invite ? tr("Decline, and ignore challenges and invites from %1 from now on.\n"
-                                                "Undo it in Ignored players… in your account menu.")
-                                           : tr("Decline, and ignore challenges from %1 from now on.\n"
-                                                "Undo it in Ignored players… in your account menu."))
-                                  .arg(view.fromName);
-    m_ignore->setToolTip(ignoreTip);
-    m_ignore->setAccessibleName(tr("Ignore %1's challenges").arg(view.fromName));
     setAccessibleName((view.invite ? tr("Room invite from %1") : tr("Challenge from %1")).arg(view.fromName));
     m_bandIcon->setIconName(view.invite ? QStringLiteral("mail-send-line") : QStringLiteral("sword-fill"));
     m_bandTitle->setText((view.invite ? tr("Room invite") : tr("New challenger")).toUpper());
@@ -1108,7 +1099,7 @@ void ChallengeTray::setIncoming(const QList<ChallengeCardView>& views)
             card = new ChallengeCard(m_cardsBody);
             connect(card, &ChallengeCard::acceptClicked, this, [this, card]() { emit acceptClicked(card->challengeId()); });
             connect(card, &ChallengeCard::declineClicked, this, [this, card]() { emit declineClicked(card->challengeId()); });
-            connect(card, &ChallengeCard::ignoreClicked, this, [this, card]() { emit ignoreClicked(card->challengeId()); });
+            connect(card, &ChallengeCard::challengerMenuRequested, this, &ChallengeTray::challengerMenuRequested);
         }
         card->setView(view);
         cards << card;

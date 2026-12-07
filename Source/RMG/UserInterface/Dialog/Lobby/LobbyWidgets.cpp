@@ -2,7 +2,10 @@
 
 #include "LobbyWidgets.hpp"
 
+#include <QAbstractItemView>
+#include <QGuiApplication>
 #include <QCoreApplication>
+#include <QScreen>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
@@ -40,6 +43,35 @@
 using namespace UserInterface::Dialog;
 using LobbyTheme::Role;
 using LobbyTheme::Tokens;
+
+QRect UserInterface::Dialog::lobbyPopupBounds(const QWidget* owner)
+{
+    const QScreen* screen = owner ? owner->screen() : QGuiApplication::primaryScreen();
+    const QRect available = screen->availableGeometry();
+    const QWidget* window = owner ? owner->window() : nullptr;
+    while (window && window->windowType() == Qt::Popup)
+        window = window->parentWidget() ? window->parentWidget()->window() : nullptr;
+    if (!window)
+        return available;
+    const QRect inside = available.intersected(QRect(window->mapToGlobal(QPoint()), window->size()));
+    return inside.isEmpty() ? available : inside;
+}
+
+QRect UserInterface::Dialog::fitLobbyPopup(const QRect& desired, const QRect& bounds)
+{
+    const QSize size = desired.size().boundedTo(bounds.size());
+    const int x = std::clamp(desired.x(), bounds.left(), bounds.right() + 1 - size.width());
+    const int y = std::clamp(desired.y(), bounds.top(), bounds.bottom() + 1 - size.height());
+    return QRect(QPoint(x, y), size);
+}
+
+void LobbyComboBox::showPopup()
+{
+    QComboBox::showPopup();
+    QWidget* popup = view()->window();
+    if (popup->windowType() == Qt::Popup && popup->isVisible())
+        popup->setGeometry(fitLobbyPopup(popup->geometry(), lobbyPopupBounds(this)));
+}
 
 namespace
 {

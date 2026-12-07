@@ -27,6 +27,7 @@ namespace Dialog
 {
 
 class CartridgeTile;
+class ElidedLabel;
 class LobbyButton;
 class ToggleSwitch;
 
@@ -72,6 +73,7 @@ private:
 
     CartridgeTile* m_tile = nullptr;
     QComboBox* m_combo = nullptr;
+    ElidedLabel* m_gameName = nullptr;
     QLabel* m_gameStatus = nullptr;
     QLineEdit* m_note = nullptr;
     ToggleSwitch* m_liveReplay = nullptr;

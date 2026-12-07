@@ -6,6 +6,7 @@
 #include "LobbyTheme.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFrame>
 #include <QPushButton>
 #include <QToolButton>
@@ -24,6 +25,18 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+// Global area available to a popup within its owning window and screen.
+QRect lobbyPopupBounds(const QWidget* owner);
+
+QRect fitLobbyPopup(const QRect& desired, const QRect& bounds);
+
+class LobbyComboBox : public QComboBox
+{
+public:
+    using QComboBox::QComboBox;
+    void showPopup() override;
+};
 
 // Tooltips that only repeat text already on screen show only while that text is
 // cut off. Tooltips that add something (details, a reason) show as usual.

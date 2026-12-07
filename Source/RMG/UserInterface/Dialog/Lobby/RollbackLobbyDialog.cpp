@@ -729,7 +729,7 @@ namespace
             m_search->clear();
             selectResult();
 
-            const QRect available = screen()->availableGeometry();
+            const QRect available = lobbyPopupBounds(this);
             const QPoint anchor = mapToGlobal(QPoint(0, 0));
             const int popupWidth = std::min(width(), available.width());
             const QLayout* layout = m_popup->layout();
@@ -743,9 +743,7 @@ namespace
             const int below = anchor.y() + height() + gap;
             const int y = below + popupHeight <= available.bottom() + 1
                 ? below : anchor.y() - popupHeight - gap;
-            m_popup->setGeometry(std::clamp(anchor.x(), available.left(), available.right() + 1 - popupWidth),
-                                 std::clamp(y, available.top(), available.bottom() + 1 - popupHeight),
-                                 popupWidth, popupHeight);
+            m_popup->setGeometry(fitLobbyPopup(QRect(anchor.x(), y, popupWidth, popupHeight), available));
             m_popup->show();
             m_popup->setCursor(rect().contains(mapFromGlobal(QCursor::pos()))
                 ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -1352,7 +1350,20 @@ QWidget* RollbackLobbyDialog::buildMarquee()
 
     // Connection status: an LED and a status-coloured word (set in
     // updateStatusIndicator).
-    auto* status = new QHBoxLayout;
+    m_launcherArea = new QGridLayout;
+    m_launcherArea->setContentsMargins(0, 0, 0, 0);
+    // A spanning widget suppresses Qt's automatic inter-column spacing.
+    // Give the gutter its own column so queuing keeps the launcher aligned.
+    m_launcherArea->setHorizontalSpacing(0);
+    m_launcherArea->setColumnMinimumWidth(1, MARGIN_STAGE);
+    m_launcherArea->setColumnStretch(2, 1);
+    h->addLayout(m_launcherArea, 1);
+    m_connectionStatus = new QWidget(m_marqueeTop);
+    QSizePolicy statusPolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    statusPolicy.setRetainSizeWhenHidden(true);
+    m_connectionStatus->setSizePolicy(statusPolicy);
+    auto* status = new QHBoxLayout(m_connectionStatus);
+    status->setContentsMargins(0, 0, 0, 0);
     status->setSpacing(6);
     m_statusLed = new LedDot(m_marquee);
     // Room above and below for the dot to follow the word.
@@ -1362,17 +1373,10 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     statusText->setFont(LobbyTheme::pixelFont(11, 0.8));
     m_statusText = statusText;
     status->addWidget(m_statusText);
-    h->addLayout(status);
+    m_launcherArea->addWidget(m_connectionStatus, 0, 0);
     // How many players and rooms went: the panels' headings count them. The
     // dot sits level with the word's capitals.
     m_statusLed->setCenterY([led = m_statusLed, statusText]() { return statusText->capMiddle(led); });
-
-    // The launcher goes here (buildPlayBar, fitLauncher); it takes the room
-    // there is, the game picker giving way first. The stretch only takes what
-    // the launcher leaves: none while it's here (its stretch wins), all of it
-    // once it's on its own row.
-    m_launcherIndex = h->count();
-    h->addStretch(0);
 
     // The challenges corner opens from beside the account chip.
     auto* corner = new QHBoxLayout;
@@ -1470,22 +1474,28 @@ void RollbackLobbyDialog::fitLauncher()
     for (int i = 0; i < m_marqueeLayout->count(); ++i)
     {
         QLayoutItem* item = m_marqueeLayout->itemAt(i);
-        if (item->widget() == m_playBar || item->isEmpty())
+        if (item->layout() == m_launcherArea || item->isEmpty())
             continue;
         least += item->sizeHint().width();
         ++items;
     }
     least += m_marqueeLayout->spacing() * std::max(0, items - 1);
-    const bool fits = least + m_marqueeLayout->spacing() + launcherLeast <= m_marquee->width();
+    least += m_connectionStatus->sizeHint().width() + m_marqueeLayout->spacing() + MARGIN_STAGE;
+    const bool fits = least + launcherLeast <= m_marquee->width();
+    m_ticketPage->setMaximumWidth(m_browseRomCombo->maximumWidth() + m_quickMatchBtn->sizeHint().width()
+                                  + m_createRoomBtn->sizeHint().width() + 2 * m_playBarStack->widget(0)->layout()->spacing());
     if (fits == inTop && m_marquee->height() == (fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT))
         return;
     if (fits != inTop)
     {
-        m_playBar->parentWidget()->layout()->removeWidget(m_playBar);
+        if (inTop)
+            m_launcherArea->removeWidget(m_playBar);
+        else
+            m_launcherRow->layout()->removeWidget(m_playBar);
         if (fits)
         {
             m_playBar->setParent(m_marqueeTop);
-            m_marqueeLayout->insertWidget(m_launcherIndex, m_playBar, 10, Qt::AlignVCenter);
+            m_launcherArea->addWidget(m_playBar, 0, 2, Qt::AlignVCenter);
         }
         else
         {
@@ -1493,6 +1503,8 @@ void RollbackLobbyDialog::fitLauncher()
             static_cast<QHBoxLayout*>(m_launcherRow->layout())->addWidget(m_playBar, 1, Qt::AlignVCenter);
         }
         m_playBar->show();
+        if (m_connectionStatus->isHidden())
+            m_ticketIdentity->raise();
     }
     m_launcherRow->setVisible(!fits);
     m_marquee->setFixedHeight(fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT);
@@ -1624,7 +1636,13 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     // ── Ticket: searching, watching, or seated in a room ──
     // Never what sets the launcher's least width (the idle page does): short
     // of room its numbers go, then its words elide (refreshTicketFit).
-    auto* ticket = new QWidget(m_playBarStack);
+    auto* ticketRow = new QWidget(m_playBarStack);
+    auto* ticketRowLayout = new QHBoxLayout(ticketRow);
+    ticketRowLayout->setContentsMargins(0, 0, 0, 0);
+    ticketRowLayout->setSpacing(0);
+    auto* ticket = new QWidget(ticketRow);
+    ticketRowLayout->addWidget(ticket, 1);
+    ticketRowLayout->addStretch(0);
     ticket->setMinimumWidth(1);
     ticket->installEventFilter(this);
     m_ticketPage = ticket;
@@ -1632,13 +1650,21 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     ticketLay->setContentsMargins(0, 0, 0, 0);
     ticketLay->setSpacing(10);
 
-    auto* mark = new QWidget(ticket);
+    m_ticketLead = new QHBoxLayout;
+    ticketLay->addLayout(m_ticketLead, 1);
+    m_ticketIdentity = new QWidget(ticket);
+    auto* identity = new QHBoxLayout(m_ticketIdentity);
+    identity->setContentsMargins(0, 0, 0, 0);
+    identity->setSpacing(ticketLay->spacing());
+    m_ticketLead->addWidget(m_ticketIdentity, 1);
+    m_ticketLead->addStretch(0);
+    auto* mark = new QWidget(m_ticketIdentity);
     mark->setFixedSize(30, 30);
     m_ticketBadge = new IconBadge(30, 8, 16, mark);
     m_ticketSpinner = new Spinner(16, mark);
     m_ticketSpinner->move(7, 7);
     m_ticketSpinner->setVisible(false);
-    ticketLay->addWidget(mark, 0, Qt::AlignVCenter);
+    identity->addWidget(mark, 0, Qt::AlignVCenter);
 
     auto* words = new QVBoxLayout;
     words->setSpacing(1);
@@ -1652,7 +1678,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketSub->setFont(LobbyTheme::uiFont(11));
     m_ticketSub->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     words->addWidget(m_ticketSub);
-    ticketLay->addLayout(words, 1);
+    identity->addLayout(words, 1);
 
     KeyValue first = makeKeyValue(ticket);
     KeyValue second = makeKeyValue(ticket);
@@ -1683,7 +1709,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketAction->setButtonSize(LobbyButton::Size::Medium);
     connect(m_ticketAction, &QPushButton::clicked, this, &RollbackLobbyDialog::onPlayBarActionClicked);
     ticketLay->addWidget(m_ticketAction, 0, Qt::AlignVCenter);
-    m_playBarStack->addWidget(ticket);
+    m_playBarStack->addWidget(ticketRow);
 
     populateBrowseRoms(); // fill from whatever library we have so far
     // A game starred or unstarred in the ROM list moves in the picker too.
@@ -1715,7 +1741,7 @@ QWidget* RollbackLobbyDialog::buildBrowseView()
 
     // The launcher lives in the top bar (fitLauncher moves it to a row of its
     // own under it when the window is narrow); the stage is Live and Open rooms.
-    m_marqueeLayout->insertWidget(m_launcherIndex, buildPlayBar(), 10, Qt::AlignVCenter);
+    m_launcherArea->addWidget(buildPlayBar(), 0, 2, Qt::AlignVCenter);
 
     // ── Live gallery beside the open rooms (or one above the other, the
     //    player's choice), dividing a draggable splitter so each person can
@@ -2109,7 +2135,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     limitsLay->addWidget(makeFieldLabel(tr("Who can join"), m_joinLimitsBox));
     auto* limitsRow = new QHBoxLayout;
     limitsRow->setSpacing(12);
-    m_joinPingCombo = new QComboBox(m_joinLimitsBox);
+    m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
     m_joinPingCombo->setObjectName("JoinPingCombo");
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
     m_joinPingCombo->setToolTip(tr("Players whose ping to the host is higher can't join."));
@@ -2426,19 +2452,13 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     m_chatTabs->showTab(kChatTabRoom, false);
     m_chatTabs->showTab(kChatTabSpectators, false);
     tabLay->addWidget(m_chatTabs, 1);
-    // Something to move the chat by: once conversations fill the row, the tabs and
-    // their scroll buttons leave no bare header to grab (see PanelLayout).
     m_chatSplitButton = new IconButton(QStringLiteral("layout-row-line"), 24, tabRow);
     m_chatSplitButton->setObjectName("ChatSplitButton");
     m_chatSplitButton->setAccessibleName(tr("Split chat"));
     connect(m_chatSplitButton, &QToolButton::clicked, this, [this]() { setChatSplit(!m_chatSplitOn); });
     tabLay->addSpacing(4);
     tabLay->addWidget(m_chatSplitButton, 0, Qt::AlignVCenter);
-    auto* chatGrip = new IconLabel(QStringLiteral("draggable"), Role::Muted, 14, tabRow);
-    chatGrip->setObjectName("ChatPanelGrip");
-    chatGrip->setToolTip(tr("Drag to move the chat"));
-    tabLay->addSpacing(4);
-    tabLay->addWidget(chatGrip, 0, Qt::AlignVCenter);
+    tabLay->addSpacing(12);
     cardLay->addWidget(tabRow);
 
     // A private conversation's page has its own margins: its header runs edge to edge.
@@ -3854,7 +3874,7 @@ void RollbackLobbyDialog::updateStatusIndicator(LobbyClient::ConnectionState s)
     if (s == LobbyClient::ConnectionState::Connected && m_client)
     {
         const auto self = m_client->users().constFind(m_client->selfUserId());
-        if (self != m_client->users().constEnd() && !self->state.isEmpty())
+        if (self != m_client->users().constEnd() && !self->state.isEmpty() && self->state != QLatin1String("searching"))
         {
             word = stateGlyph(self->state);
             sc = stateHex(self->state, isDarkTheme());
@@ -3942,6 +3962,27 @@ void RollbackLobbyDialog::refreshPlayBar()
         m_ticketSub->setLead(lead);
         m_ticketSub->setText(rest);
     };
+
+    const bool searching = m_quickMatchActive && !m_currentRoomId && !m_pingCheck.roomId;
+    if (searching != m_connectionStatus->isHidden())
+    {
+        m_connectionStatus->setVisible(!searching);
+        if (searching)
+        {
+            m_ticketLead->removeWidget(m_ticketIdentity);
+            m_ticketIdentity->setFixedWidth(180);
+            m_launcherArea->addWidget(m_ticketIdentity, 0, 0, 1, 3, Qt::AlignLeft | Qt::AlignVCenter);
+            m_ticketIdentity->raise();
+        }
+        else
+        {
+            m_launcherArea->removeWidget(m_ticketIdentity);
+            m_ticketIdentity->setMinimumWidth(0);
+            m_ticketIdentity->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_ticketLead->insertWidget(0, m_ticketIdentity, 1);
+        }
+        m_ticketIdentity->show();
+    }
 
     // With the room's own window open, its buttons are right there.
     m_ticketLeave->setVisible(m_currentRoomId != 0 && !roomWindowOpen());
@@ -4042,7 +4083,8 @@ void RollbackLobbyDialog::refreshTicketFit()
     if (!m_ticketPage)
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
-    int need = 30 + spacing + 150; // the badge, and the words at a readable least
+    const bool identityOnOtherRow = m_connectionStatus->isHidden() && m_playBar->parentWidget() == m_launcherRow;
+    int need = identityOnOtherRow ? 0 : 30 + spacing + 150;
     for (const LobbyButton* button : { m_ticketLeave, m_ticketAction })
     {
         if (!button->isHidden())
@@ -8436,10 +8478,9 @@ void RollbackLobbyDialog::onChatMessageReceived(const LobbyClient::ChatMessage& 
     if (mentionsMe)
         noteMention(msg.channel, msg);
 
-    if (notifyPing && m_client && msg.fromUserId != m_client->selfUserId())
+    if (notifyPing && !m_doNotDisturb && m_client && msg.fromUserId != m_client->selfUserId())
     {
-        if (!m_noSounds)
-            QApplication::beep();
+        QApplication::beep();
         QApplication::alert(this);
     }
 
@@ -8817,15 +8858,11 @@ void RollbackLobbyDialog::onModListReceived(const QJsonArray& bans, const QJsonA
 
 void RollbackLobbyDialog::notifyPlayerJoined()
 {
-    // Always chime on a join — including when the lobby is in the background —
-    // so the user hears it while doing something else. The taskbar flash
-    // self-gates: QApplication::alert only flashes when we're not the active
-    // window (on Windows it's FlashWindowEx; a no-op where there's no taskbar).
-    QApplication::alert(this);
-    // System notification sound — MessageBeep(MB_OK) on Windows (the "bing"),
-    // the platform bell elsewhere. Plays regardless of focus, unless sounds are off.
-    if (!m_noSounds)
+    if (!m_doNotDisturb)
+    {
+        QApplication::alert(this);
         QApplication::beep();
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -8961,7 +8998,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     m_rosterName->setAccessibleName(tr("Name"));
     m_rosterName->setMaxLength(20);
     m_rosterName->setValidator(new QRegularExpressionValidator(LobbyConnectDialog::usernameCharacters(), m_rosterName));
-    m_rosterController = new QComboBox(m_rosterEditor);
+    m_rosterController = new LobbyComboBox(m_rosterEditor);
     m_rosterController->setObjectName("LocalPlayerController");
     m_rosterController->setFont(LobbyTheme::uiFont(11));
     m_rosterController->setMinimumHeight(m_rosterName->sizeHint().height());
@@ -9179,7 +9216,7 @@ void RollbackLobbyDialog::refreshLocalRoster()
         name->setText(player.name);
         rowLay->addWidget(name, 1);
 
-        auto* combo = new QComboBox(row);
+        auto* combo = new LobbyComboBox(row);
         combo->setFont(LobbyTheme::uiFont(11));
         fillControllerCombo(combo, player.controller, player.userId);
         combo->setEnabled(!locked);
