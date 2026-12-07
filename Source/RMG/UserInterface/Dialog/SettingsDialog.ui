@@ -473,6 +473,18 @@
                  </property>
                </widget>
               </item>
+               <item>
+                <widget class="QCheckBox" name="osdAlignToPictureCheckBox">
+                 <property name="toolTip">
+                  <string>When the game picture doesn't fill the window, keep messages, chat, player labels
+and the viewer count on the picture instead of at the window's edges. Works with
+GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</string>
+                 </property>
+                 <property name="text">
+                  <string>Align the overlay with the game picture</string>
+                 </property>
+                </widget>
+               </item>
               <item>
                 <widget class="QWidget" name="osdGlobalSettings">
                  <layout class="QVBoxLayout" name="osdGlobalSettingsLayout">
@@ -587,18 +599,6 @@
                       </layout>
                      </item>
                     </layout>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="osdAlignToPictureCheckBox">
-                    <property name="toolTip">
-                     <string>When the game picture doesn't fill the window, keep messages, chat, player labels
-and the viewer count on the picture instead of at the window's edges. Works with
-GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</string>
-                    </property>
-                    <property name="text">
-                     <string>Align the overlay with the game picture</string>
-                    </property>
                    </widget>
                   </item>
                  </layout>

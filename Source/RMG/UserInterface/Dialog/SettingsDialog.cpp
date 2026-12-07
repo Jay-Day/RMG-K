@@ -152,6 +152,49 @@ public:
         }
     }
 };
+
+// Two check boxes side by side, or one under the other where the page is too
+// narrow for both.
+class CheckBoxRow final : public QWidget
+{
+public:
+    CheckBoxRow(QCheckBox* first, QCheckBox* second, QWidget* parent)
+        : QWidget(parent), m_first(first), m_second(second), m_layout(new QHBoxLayout(this))
+    {
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(kGap);
+        m_layout->addWidget(first, 0, Qt::AlignLeft);
+        m_layout->addWidget(second, 1, Qt::AlignLeft);
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        // the page may make it as narrow as the wider of the two
+        QSize size = QWidget::minimumSizeHint();
+        size.setWidth(qMax(m_first->sizeHint().width(), m_second->sizeHint().width()));
+        return size;
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        const bool fits = m_first->sizeHint().width() + kGap + m_second->sizeHint().width() <= width();
+        const auto direction = fits ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        if (m_layout->direction() != direction)
+        {
+            m_layout->setDirection(direction);
+            m_layout->setSpacing(fits ? kGap : 12);
+            m_layout->setStretch(1, fits ? 1 : 0); // across the page, never down it
+        }
+    }
+
+private:
+    static constexpr int kGap = 24;
+    QCheckBox* const m_first;
+    QCheckBox* const m_second;
+    QBoxLayout* const m_layout;
+};
 }
 
 static QString getDisplayDirectoryPath(const QString& directoryPath)
@@ -258,6 +301,32 @@ static void showOsdFont(QComboBox* field, const QString& value)
     field->setCurrentIndex(index);
 }
 
+// Picks the font typed in the field: the one of that name, or the only one
+// with that in its name. False, with nothing changed, when there's no such font.
+static bool pickTypedOsdFont(QComboBox* field)
+{
+    const QString text = field->currentText().trimmed();
+    int index = field->currentIndex();
+    if (text.compare(field->itemText(index), Qt::CaseInsensitive) != 0)
+    {
+        index = text.isEmpty() ? 0 : field->findText(text, Qt::MatchFixedString);
+        if (index < 0)
+        {
+            QList<int> matches;
+            for (int i = 0; i < field->count(); ++i)
+            {
+                if (field->itemText(i).contains(text, Qt::CaseInsensitive))
+                    matches.append(i);
+            }
+            if (matches.size() != 1)
+                return false;
+            index = matches.first();
+        }
+    }
+    field->setCurrentIndex(index);
+    return true;
+}
+
 //
 // Local Enums
 //
@@ -345,12 +414,17 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     fonts->addItem(tr("Default"), QString());
     for (const QString& family : QFontDatabase::families())
     {
-        if (!QFontDatabase::isPrivateFamily(family) && QFontDatabase::isSmoothlyScalable(family))
+        if (QFontDatabase::isPrivateFamily(family) || !QFontDatabase::isSmoothlyScalable(family))
+            continue;
+        // The overlay can't load a font of nothing but symbols.
+        const auto systems = QFontDatabase::writingSystems(family);
+        if (systems.count(QFontDatabase::Symbol) < systems.size())
             fonts->addItem(family, QStringLiteral("family:") + family);
     }
     fonts->completer()->setCompletionMode(QCompleter::PopupCompletion);
     fonts->completer()->setFilterMode(Qt::MatchContains);
     fonts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    connect(fonts->lineEdit(), &QLineEdit::editingFinished, this, [this]() { pickTypedOsdFont(this->osdFontCombo); });
     connect(fonts, &QComboBox::currentIndexChanged, this, [this](int index) {
         this->osdFontDefaultButton->setEnabled(index > 0);
     });
@@ -728,6 +802,12 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     generalLayout->insertWidget(behaviorIndex++, confirmExitWhileInGameCheckBox);
     generalLayout->insertWidget(behaviorIndex, statusDuration);
 
+    // The overlay's switches share a row, and its chat stands apart from the
+    // settings above it.
+    auto* overlayLayout = qobject_cast<QVBoxLayout*>(overlay->layout());
+    overlayLayout->insertWidget(0, new CheckBoxRow(osdEnabledCheckBox, osdAlignToPictureCheckBox, overlay));
+    overlayLayout->insertSpacing(overlayLayout->indexOf(osdChatEnabledCheckBox), 10);
+
     // Rendering API belongs with video plugin selection, not window behavior.
     auto* renderingApi = new QHBoxLayout;
     renderingApi->addWidget(label_6);
@@ -760,8 +840,6 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     auto* netplayOverlayLayout = new QVBoxLayout(netplayOverlay);
     netplayOverlayLayout->addWidget(osdKailleraPortLabelsCheckBox);
     netplayOverlayLayout->addWidget(osdLiveReplayStatusCheckBox);
-    netplayOverlayLayout->addWidget(osdChatEnabledCheckBox);
-    netplayOverlayLayout->addWidget(osdChatSettings);
     page(everyday, SettingsDialogTab::Rollback,
         combine({{QString(), rollbackPage}, {QString(), replaySettings},
                  {tr("In-game overlay"), netplayOverlay}}), tr("Netplay"),
@@ -1188,7 +1266,6 @@ void SettingsDialog::refreshAppearanceIcons(void)
     }
 
     const qreal ratio = this->devicePixelRatioF();
-    const QColor ink = LobbyTheme::tokens().ink2;
     const std::pair<AppTheme::Appearance, const char*> appearanceIcons[] = {
         { AppTheme::Appearance::System, "computer-line" },
         { AppTheme::Appearance::Dark, "moon-line" },
@@ -1198,7 +1275,7 @@ void SettingsDialog::refreshAppearanceIcons(void)
     {
         if (QAbstractButton* button = this->appearanceGroup->button(static_cast<int>(appearance)))
         {
-            button->setIcon(QIcon(LobbyTheme::icon(QString::fromLatin1(iconName), ink, 16, ratio)));
+            button->setIcon(LobbyTheme::segmentIcon(QString::fromLatin1(iconName), 16, ratio));
         }
     }
     const bool dark = LobbyTheme::isDark();
@@ -2177,6 +2254,13 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
     this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
     showOsdFont(this->osdFontCombo,
                 QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
+    this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
+    this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
+    this->osdHorizontalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingX));
+    this->osdDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayDuration));
+    this->osdScaleDoubleSpinBox->setValue(CoreSettingsGetDefaultFloatValue(SettingsID::GUI_OnScreenDisplayScale));
+    this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
 #ifndef NETPLAY
     this->loadDefaultNetplayOverlaySettings();
 #endif
@@ -2200,16 +2284,8 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
 
 void SettingsDialog::loadDefaultNetplayOverlaySettings(void)
 {
-    this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
-    this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
-    this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
-    this->osdHorizontalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingX));
-    this->osdDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayDuration));
-    this->osdScaleDoubleSpinBox->setValue(CoreSettingsGetDefaultFloatValue(SettingsID::GUI_OnScreenDisplayScale));
-    this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
     this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
-    this->updateOSDSettingsEnabledState();
 }
 
 void SettingsDialog::loadDefaultInterfaceNetplaySettings(void)
@@ -2875,6 +2951,7 @@ void SettingsDialog::updateOSDSettingsEnabledState(void)
     const bool osdEnabled = this->osdEnabledCheckBox->isChecked();
     const bool chatEnabled = this->osdChatEnabledCheckBox->isChecked();
 
+    this->osdAlignToPictureCheckBox->setEnabled(osdEnabled);
     this->osdGlobalSettings->setEnabled(osdEnabled);
     this->osdChatEnabledCheckBox->setEnabled(osdEnabled);
     this->osdChatSettings->setEnabled(osdEnabled && chatEnabled);
@@ -3019,6 +3096,16 @@ void SettingsDialog::on_buttonBox_clicked(QAbstractButton *button)
     QPushButton *cancelButton = this->buttonBox->button(QDialogButtonBox::Cancel);
     QPushButton *okButton = this->buttonBox->button(QDialogButtonBox::Ok);
 
+    // A font typed but not picked is either picked now, or said not to exist.
+    if (pushButton == okButton && this->osdFontCombo->isEnabled() && !pickTypedOsdFont(this->osdFontCombo))
+    {
+        this->selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceEmulation));
+        QMessageBox::warning(this, tr("Overlay Font"),
+                             tr("There's no installed font named \"%1\".").arg(this->osdFontCombo->currentText().trimmed()));
+        this->osdFontCombo->setFocus();
+        this->osdFontCombo->lineEdit()->selectAll();
+        return;
+    }
 
     if (pushButton == cancelButton || pushButton == okButton)
     {
