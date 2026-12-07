@@ -390,7 +390,6 @@ private:
     void addIgnoreItems(LobbyMenu& menu, const QString& name);
     void showIgnoredPlayers();
     // The card's Ignore: declines, and ignores the sender's challenges.
-    void ignoreChallenger(quint64 challengeId);
 
     // Challenges. From a room, startChallenge sends an invite to it; otherwise
     // it opens the challenge dialog with preferredMd5's game picked, if this PC
@@ -779,7 +778,8 @@ private:
     QLabel*  m_statusText  = nullptr;
     QWidget* m_marqueeTop  = nullptr;     // the top bar's first row
     QBoxLayout* m_marqueeLayout = nullptr;
-    int      m_launcherIndex = 0;         // where the launcher goes in that row
+    QGridLayout* m_launcherArea = nullptr;
+    QWidget* m_connectionStatus = nullptr;
     QWidget* m_launcherRow = nullptr;     // the launcher's own row, in a narrow window
     bool     m_launcherFitQueued = false;
     void     fitLauncher();
@@ -900,7 +900,6 @@ private:
     QStringList  m_ignoredChallenges;
     QStringList  m_ignoredMessages;
     bool         m_doNotDisturb = false;
-    bool         m_noSounds = false;      // alerts flash, badge and show, but stay quiet
     QHash<quint64, qint64> m_lastAlertMs; // per sender
 
     // ── Challenges ──
@@ -912,6 +911,8 @@ private:
     QPointer<QDialog> m_challengeDialog;
     QPointer<QDialog> m_sanctionDialog;
     // Who the last challenge went to, and its game, for a refusal that names neither.
+    QTimer* m_cooldownTimer = nullptr;
+    QHash<quint64, qint64> m_challengeCooldownUntil;
     QString      m_challengeTargetName;
     QString      m_challengeTargetGame;
     QString      m_challengeTargetMd5;
@@ -957,6 +958,8 @@ private:
     QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
+    QWidget*        m_ticketIdentity = nullptr;
+    QBoxLayout*     m_ticketLead = nullptr;
     bool            m_ticketValueWanted[2] = {};
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;

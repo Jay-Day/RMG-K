@@ -247,7 +247,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     auto* pingBox = new QVBoxLayout;
     pingBox->setSpacing(6);
     pingBox->addWidget(makeFieldLabel(tr("Max ping")));
-    m_maxPingCombo = new QComboBox(this);
+    m_maxPingCombo = new LobbyComboBox(this);
     m_maxPingCombo->setObjectName("MaxPingCombo");
     m_maxPingCombo->setMinimumHeight(34);
     fillPingLimitCombo(m_maxPingCombo);

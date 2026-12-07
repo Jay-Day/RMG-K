@@ -45,8 +45,7 @@ namespace
 // count, and a close button. The tab bar sizes the tab from it and lays it over
 // the tab, so clicks off the close button fall through to the bar. As the bar
 // fills, the tab shrinks: its name elides and then goes, down to the tile
-// alone. The current tab keeps its close button; another one too narrow for
-// its own shows it in place of the tile while the pointer is over it.
+// alone. Selecting a compact tab makes room for its close button on the right.
 class PrivateChats::Face : public QWidget
 {
 public:
@@ -72,7 +71,6 @@ public:
         m_dot->setVisible(false);
         m_close = new IconButton(QStringLiteral("close-line"), kFaceClose, this);
         m_close->setObjectName("PmTabClose");
-        m_close->setToolTip(PrivateChats::tr("Close"));
         m_close->setAccessibleName(PrivateChats::tr("Close"));
     }
 
@@ -122,8 +120,10 @@ protected:
         if (event->type() == QEvent::ToolTip)
         {
             const bool cut = m_name->isHidden() || m_name->isElided();
-            if (!m_tip.isEmpty() && (cut || m_tip.contains(QLatin1Char('\n'))))
-                QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), m_tip, this);
+            auto* help = static_cast<QHelpEvent*>(event);
+            const bool overClose = m_close->isVisible() && m_close->geometry().contains(help->pos());
+            if (!overClose && !m_tip.isEmpty() && (cut || m_tip.contains(QLatin1Char('\n'))))
+                QToolTip::showText(help->globalPos(), m_tip, this);
             else
                 QToolTip::hideText();
             return true;
@@ -141,14 +141,12 @@ protected:
     {
         QWidget::enterEvent(event);
         refreshName();
-        placeParts();
     }
 
     void leaveEvent(QEvent* event) override
     {
         QWidget::leaveEvent(event);
         refreshName();
-        placeParts();
     }
 
 private:
@@ -177,9 +175,7 @@ private:
     int badgeRoom() const { return m_unread ? kFaceGap + m_badge->sizeHint().width() : 0; }
 
     // Left to right: the tile, the name, the count, the close button. Short of
-    // room the name goes first, then the count turns into a dot on the tile; a
-    // tab without room for its close button shows it over the tile while the
-    // pointer is on the tab.
+    // room the name goes first, then the count turns into a dot on the tile.
     void placeParts()
     {
         const int h = height();
@@ -187,20 +183,16 @@ private:
         const int closeRoom = kFaceGap + kFaceClose + kFaceRight;
         const int fullLeast = kFaceLeft + kFaceTile + kFaceGap + kLeastName + badgeRoom() + closeRoom;
         const bool closeAtEnd = m_selected || width() >= fullLeast;
-        const bool closeOverTile = !closeAtEnd && underMouse();
-        m_tile->setVisible(!closeOverTile);
         m_tile->move(kFaceLeft, y);
         int right = width() - (closeAtEnd ? closeRoom : kFaceEnd);
         if (closeAtEnd)
             m_close->setGeometry(width() - kFaceRight - kFaceClose, y, kFaceClose, kFaceTile);
-        else if (closeOverTile)
-            m_close->setGeometry(kFaceLeft, y, kFaceClose, kFaceTile);
-        m_close->setVisible(closeAtEnd || closeOverTile);
+        m_close->setVisible(closeAtEnd);
         const int nameLeft = kFaceLeft + kFaceTile + kFaceGap;
         const QSize badge = m_badge->sizeHint();
         const bool count = m_unread && right - nameLeft >= badge.width();
         m_badge->setVisible(count);
-        m_dot->setVisible(m_unread && !count && !closeOverTile);
+        m_dot->setVisible(m_unread && !count);
         m_dot->move(kFaceLeft + kFaceTile - 5, y - 2);
         m_dot->raise();
         if (count)

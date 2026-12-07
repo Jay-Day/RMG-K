@@ -162,7 +162,7 @@ signals:
     void acceptClicked();
     void declineClicked();
     // Decline, and ignore the sender's challenges from now on.
-    void ignoreClicked();
+    void challengerMenuRequested(const QString& name, const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -192,7 +192,6 @@ private:
     ElidedLabel* m_forText;
     QWidget* m_warnRow;
     ElidedLabel* m_warn;
-    LobbyButton* m_ignore;
     LobbyButton* m_decline;
     LobbyButton* m_accept;
 };
@@ -271,7 +270,7 @@ public:
 signals:
     void acceptClicked(quint64 challengeId);
     void declineClicked(quint64 challengeId);
-    void ignoreClicked(quint64 challengeId);
+    void challengerMenuRequested(const QString& name, const QPoint& globalPos);
     void cancelClicked();
     void summaryViewClicked();
     void summaryDismissed();

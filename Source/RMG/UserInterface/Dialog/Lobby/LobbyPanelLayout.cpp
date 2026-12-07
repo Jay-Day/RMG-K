@@ -1652,7 +1652,10 @@ bool PanelLayout::eventFilter(QObject* watched, QEvent* event)
         }
         // An open hand over the parts of a header that drag.
         if (mouse->buttons() == Qt::NoButton && widget == QApplication::widgetAt(global))
-            setHover(headerPanelAt(widget, mouse->position().toPoint()) >= 0 ? widget : nullptr);
+        {
+            const int panel = headerPanelAt(widget, mouse->position().toPoint());
+            setHover(panel >= 0 && panel != Chat ? widget : nullptr);
+        }
         return false;
     default:
         return false;

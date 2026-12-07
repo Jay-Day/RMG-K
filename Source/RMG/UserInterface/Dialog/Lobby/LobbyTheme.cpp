@@ -1191,7 +1191,7 @@ QString styleSheet()
         QMenu::separator { height: 1px; background: @line; margin: 3px 0; }
         QMenu::indicator { width: 12px; height: 12px; left: 6px; }
 
-        QMenu#LobbyMenu { background: transparent; border: none; padding: 4px 0 5px 0; }
+        QMenu#LobbyMenu { menu-scrollable: 1; background: transparent; border: none; padding: 4px 0 5px 0; }
         QMenu#LobbyMenu::item { padding: 6px 30px 6px 36px; background: transparent; }
         QMenu#LobbyMenu::separator { height: 9px; background: transparent; margin: 0; }
 
@@ -1286,9 +1286,6 @@ QString styleSheet()
         QComboBox#GameSettingsCombo::drop-down:disabled { width: 0; }
         QComboBox#GameSettingsCombo::down-arrow:disabled { image: none; width: 0; height: 0; }
 
-        QComboBox#ChallengeRomCombo { background: transparent; border: none; padding: 0; color: @ink; }
-        QComboBox#ChallengeRomCombo::drop-down { width: 0; border: none; }
-        QComboBox#ChallengeRomCombo::down-arrow { image: none; width: 0; height: 0; }
 
         QFrame#RomPicker { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
         QFrame#RomPicker:focus { border-color: @accent; }

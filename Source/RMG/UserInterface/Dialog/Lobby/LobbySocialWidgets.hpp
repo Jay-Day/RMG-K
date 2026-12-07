@@ -46,6 +46,7 @@ public:
     // Red, for what can't be taken back.
     QAction* addDangerItem(const QString& iconName, const QString& text);
     // Greyed out, saying why.
+    void setItemNote(QAction* action, const QString& note);
     QAction* addDisabledItem(const QString& iconName, const QString& text, const QString& why);
     LobbyMenu* addSubmenu(const QString& iconName, const QString& text);
     // Small heading over the items that follow.
@@ -68,6 +69,11 @@ protected:
     void showEvent(QShowEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    void fitActionsToWindow();
+    void restoreOverflow();
+    LobbyMenu* m_overflow = nullptr;
 };
 
 // The chat tabs. An icon-only tab is only as wide as its icon and badge; left to
@@ -110,6 +116,7 @@ signals:
 protected:
     QSize tabSizeHint(int index) const override;
     QSize minimumTabSizeHint(int index) const override;
+    void initStyleOption(QStyleOptionTab* option, int index) const override;
     void tabLayoutChange() override;
     void childEvent(QChildEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;

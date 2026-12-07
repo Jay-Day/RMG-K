@@ -54,10 +54,10 @@ namespace
     class MenuHeading : public QWidget
     {
     public:
-        MenuHeading(const QString& iconName, const QString& text, bool moderator, QWidget* parent)
-            : QWidget(parent), m_icon(iconName), m_text(text.toUpper()), m_moderator(moderator)
+        MenuHeading(const QString& iconName, const QString& text, bool moderator, bool first, QWidget* parent)
+            : QWidget(parent), m_icon(iconName), m_text(text.toUpper()), m_moderator(moderator), m_first(first)
         {
-            setFixedHeight(28);
+            setFixedHeight(first ? 22 : 28);
             setAttribute(Qt::WA_TransparentForMouseEvents);
         }
 
@@ -66,7 +66,7 @@ namespace
         QSize sizeHint() const override
         {
             const int text = QFontMetrics(LobbyTheme::pixelFont(9, 0.9)).horizontalAdvance(m_text);
-            return QSize(kMenuIconLeft + (m_icon.isEmpty() ? 0 : 16) + text + 8, 28);
+            return QSize(kMenuIconLeft + (m_icon.isEmpty() ? 0 : 16) + text + 8, height());
         }
 
     protected:
@@ -75,7 +75,10 @@ namespace
             QPainter painter(this);
             const Tokens& t = LobbyTheme::tokens();
             const QColor color = m_moderator ? t.accentInk : t.muted;
-            painter.fillRect(QRect(0, 4, width(), 1), t.line);
+            if (m_first)
+                painter.translate(0, -6);
+            else
+                painter.fillRect(QRect(0, 4, width(), 1), t.line);
             int x = kMenuIconLeft;
             if (!m_icon.isEmpty())
             {
@@ -93,6 +96,7 @@ namespace
         QString m_icon;
         QString m_text;
         bool m_moderator;
+        bool m_first;
     };
 } // namespace
 
@@ -106,6 +110,47 @@ LobbyMenu::LobbyMenu(QWidget* parent)
     setWindowFlag(Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setMinimumWidth(232);
+    connect(this, &QMenu::aboutToShow, this, &LobbyMenu::fitActionsToWindow);
+}
+
+// Qt sizes menu scrolling to the monitor. If the lobby is shorter, keep
+// the remaining actions reachable inside the window through a submenu.
+void LobbyMenu::fitActionsToWindow()
+{
+    restoreOverflow();
+    const auto items = actions();
+    const int available = lobbyPopupBounds(parentWidget()).height();
+    if (items.size() < 3 || sizeHint().height() <= available)
+        return;
+
+    const int moreRowHeight = fontMetrics().height() + 16;
+    int split = 1;
+    while (split < items.size() &&
+           actionGeometry(items[split]).bottom() + moreRowHeight + 6 < available)
+        ++split;
+    if (split == items.size())
+        return;
+
+    m_overflow = addSubmenu(QString(), tr("More"));
+    for (qsizetype i = split; i < items.size(); ++i)
+    {
+        removeAction(items[i]);
+        m_overflow->addAction(items[i]);
+    }
+}
+
+void LobbyMenu::restoreOverflow()
+{
+    if (!m_overflow)
+        return;
+    m_overflow->restoreOverflow();
+    for (QAction* item : m_overflow->actions())
+    {
+        m_overflow->removeAction(item);
+        addAction(item);
+    }
+    delete m_overflow;
+    m_overflow = nullptr;
 }
 
 QAction* LobbyMenu::addItem(const QString& iconName, const QString& text)
@@ -122,11 +167,20 @@ QAction* LobbyMenu::addDangerItem(const QString& iconName, const QString& text)
     return action;
 }
 
+void LobbyMenu::setItemNote(QAction* action, const QString& note)
+{
+    if (action->property(kNoteProperty).toString() == note)
+        return;
+    action->setProperty(kNoteProperty, note);
+    updateGeometry();
+    update();
+}
+
 QAction* LobbyMenu::addDisabledItem(const QString& iconName, const QString& text, const QString& why)
 {
     QAction* action = addItem(iconName, text);
     action->setEnabled(false);
-    action->setProperty(kNoteProperty, why);
+    setItemNote(action, why);
     return action;
 }
 
@@ -142,7 +196,7 @@ LobbyMenu* LobbyMenu::addSubmenu(const QString& iconName, const QString& text)
 
 void LobbyMenu::addHeading(const QString& iconName, const QString& text, bool moderator)
 {
-    addHeaderWidget(new MenuHeading(iconName, text, moderator, this));
+    addHeaderWidget(new MenuHeading(iconName, text, moderator, actions().isEmpty(), this));
 }
 
 void LobbyMenu::addHeaderWidget(QWidget* widget)
@@ -224,8 +278,8 @@ void LobbyMenu::showEvent(QShowEvent* event)
             wanted = std::max(wanted, kMenuTextLeft + fm.horizontalAdvance(action->text()) + 16 +
                                           noteMetrics.horizontalAdvance(note) + 11);
     }
-    if (wanted > width())
-        resize(wanted, height());
+    const QRect bounds = lobbyPopupBounds(parentWidget());
+    setGeometry(fitLobbyPopup(QRect(pos(), QSize(std::max(wanted, width()), height())), bounds));
 }
 
 void LobbyMenu::paintEvent(QPaintEvent*)
@@ -401,6 +455,8 @@ int ChatTabBar::naturalWidth(int index) const
         const QWidget* badge = tabButton(index, QTabBar::RightSide);
         return 38 + (badge ? badge->width() + 2 : 0);
     }
+    if (!tabIcon(index).isNull())
+        return leastWidth(index) + fontMetrics().horizontalAdvance(tabText(index)) + 6;
     return QTabBar::tabSizeHint(index).width();
 }
 
@@ -408,7 +464,12 @@ int ChatTabBar::leastWidth(int index) const
 {
     const QWidget* face = tabFace(index);
     if (!face)
-        return naturalWidth(index);
+    {
+        if (tabIcon(index).isNull())
+            return naturalWidth(index);
+        const QWidget* badge = tabButton(index, QTabBar::RightSide);
+        return 38 + (badge ? badge->width() + 2 : 0);
+    }
     int least = face->minimumSizeHint().width();
     if (index == currentIndex())
         least = std::max(least, face->property(kTabFaceCurrentMinimumProperty).toInt());
@@ -465,7 +526,7 @@ QList<int> ChatTabBar::fittedWidths() const
     {
         if (!inRow[i])
             continue;
-        if (tabFace(i))
+        if (least[i] < natural[i])
             widest = std::max(widest, natural[i]);
         else
             fixed += natural[i];
@@ -473,7 +534,7 @@ QList<int> ChatTabBar::fittedWidths() const
     const auto facesAt = [&](int cap) {
         int sum = 0;
         for (int i = 0; i < n; ++i)
-            sum += inRow[i] && tabFace(i) ? std::clamp(cap, least[i], natural[i]) : 0;
+            sum += inRow[i] && least[i] < natural[i] ? std::clamp(cap, least[i], natural[i]) : 0;
         return sum;
     };
     int low = 0;
@@ -490,7 +551,7 @@ QList<int> ChatTabBar::fittedWidths() const
     for (int i = 0; i < n; ++i)
     {
         if (inRow[i])
-            widths[i] = tabFace(i) ? std::clamp(low, least[i], natural[i]) : natural[i];
+            widths[i] = least[i] < natural[i] ? std::clamp(low, least[i], natural[i]) : natural[i];
     }
     return widths;
 }
@@ -535,6 +596,13 @@ QSize ChatTabBar::tabSizeHint(int index) const
     QSize size = QTabBar::tabSizeHint(index);
     size.setWidth(fittedWidths().value(index));
     return size;
+}
+
+void ChatTabBar::initStyleOption(QStyleOptionTab* option, int index) const
+{
+    QTabBar::initStyleOption(option, index);
+    if (!tabFace(index) && !option->icon.isNull() && !tabText(index).isEmpty() && option->rect.width() < naturalWidth(index))
+        option->text.clear();
 }
 
 QSize ChatTabBar::minimumTabSizeHint(int index) const

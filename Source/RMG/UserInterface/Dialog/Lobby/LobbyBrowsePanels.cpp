@@ -1264,7 +1264,7 @@ LiveGallery::LiveGallery(QWidget* parent)
         rebuild();
     });
 
-    m_sortCombo = new QComboBox(header);
+    m_sortCombo = new LobbyComboBox(header);
     m_sortCombo->setObjectName("LiveSort");
     m_sortCombo->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
     m_sortCombo->setFocusPolicy(Qt::NoFocus);

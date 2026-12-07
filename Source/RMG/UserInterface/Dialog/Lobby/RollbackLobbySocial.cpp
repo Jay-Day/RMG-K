@@ -118,7 +118,10 @@ namespace
             top->addWidget(nameLabel);
             auto* flag = new CountryFlag(this);
             flag->setCountry(country);
-            top->addWidget(flag);
+            auto* flagLayout = new QVBoxLayout;
+            flagLayout->setContentsMargins(0, 2, 0, 0);
+            flagLayout->addWidget(flag, 0, Qt::AlignVCenter);
+            top->addLayout(flagLayout);
             top->addStretch(1);
             words->addLayout(top);
             auto* bottom = new QHBoxLayout;
@@ -169,6 +172,16 @@ namespace
 
 void RollbackLobbyDialog::connectSocialSignals()
 {
+    m_cooldownTimer = new QTimer(this);
+    m_cooldownTimer->setInterval(500);
+    connect(m_cooldownTimer, &QTimer::timeout, this, [this]() {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        m_challengeCooldownUntil.removeIf([now](auto it) { return it.value() <= now; });
+        if (m_challengeTray->isLogOpen())
+            m_challengeTray->setLogRows(challengeLogRows());
+        if (m_challengeCooldownUntil.isEmpty())
+            m_cooldownTimer->stop();
+    });
     connect(m_client, &LobbyClient::challengeSent, this, &RollbackLobbyDialog::onChallengeSent);
     connect(m_client, &LobbyClient::challengeIncoming, this, &RollbackLobbyDialog::onChallengeIncoming);
     connect(m_client, &LobbyClient::challengeEnded, this, &RollbackLobbyDialog::onChallengeEnded);
@@ -179,7 +192,7 @@ void RollbackLobbyDialog::connectSocialSignals()
             [this](quint64 challengeId) { answerChallenge(challengeId, true); });
     connect(m_challengeTray, &ChallengeTray::declineClicked, this,
             [this](quint64 challengeId) { answerChallenge(challengeId, false); });
-    connect(m_challengeTray, &ChallengeTray::ignoreClicked, this, &RollbackLobbyDialog::ignoreChallenger);
+    connect(m_challengeTray, &ChallengeTray::challengerMenuRequested, this, &RollbackLobbyDialog::showPlayerMenuForName);
     connect(m_challengeTray, &ChallengeTray::playerMenuRequested, this, [this](quint64 key, const QPoint& globalPos) {
         const auto& entries = ChallengeLog::session().entries();
         const auto entry = std::find_if(entries.cbegin(), entries.cend(),
@@ -247,8 +260,7 @@ void RollbackLobbyDialog::connectSocialSignals()
             }
         }
     }
-    m_doNotDisturb = settings.value(kDoNotDisturbSetting, false).toBool();
-    m_noSounds = settings.value(kNoSoundsSetting, false).toBool();
+    m_doNotDisturb = settings.value(kDoNotDisturbSetting, false).toBool() || settings.value(kNoSoundsSetting, false).toBool();
     m_client->setChallengesOff(settings.value(kNoChallengesSetting, false).toBool());
     m_client->setPrivateMessagesOff(settings.value(kNoPrivateMessagesSetting, false).toBool());
     m_spectatorOverlayToggle->setChecked(settings.value(kSpectatorOverlaySetting, false).toBool());
@@ -335,6 +347,8 @@ void RollbackLobbyDialog::connectChatView(ChatView* view)
 
 void RollbackLobbyDialog::resetSocialState()
 {
+    if (m_cooldownTimer)
+        m_cooldownTimer->stop();
     // The challenges go with the session; the log stays for the app's.
     m_incomingChallenges.clear();
     m_outgoingChallenge = LobbyClient::Challenge{};
@@ -349,6 +363,7 @@ void RollbackLobbyDialog::resetSocialState()
     m_lastPmRemote = 0;
     m_pmReceivedMs.clear();
     m_lastAlertMs.clear();
+    m_challengeCooldownUntil.clear();
     for (QList<int>& pending : m_pendingMentions)
         pending.clear();
     m_mentionJump->setVisible(false);
@@ -406,8 +421,13 @@ bool RollbackLobbyDialog::socialEventFilter(QObject* watched, QEvent* event)
 
 void RollbackLobbyDialog::refreshChatTabIcons()
 {
-    if (m_chatTabs)
-        refreshSpectatorTab();
+    if (!m_chatTabs)
+        return;
+    m_chatTabs->setTabIcon(kChatTabLobby, QIcon(LobbyTheme::icon(QStringLiteral("global-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    m_chatTabs->setTabIcon(kChatTabRoom, QIcon(LobbyTheme::icon(QStringLiteral("home-4-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    if (m_chatSplitTabs && m_chatSplitTab >= 0)
+        m_chatSplitTabs->setTabIcon(0, m_chatTabs->tabIcon(m_chatSplitTab));
+    refreshSpectatorTab();
 }
 
 void RollbackLobbyDialog::alertFrom(quint64 userId)
@@ -420,8 +440,7 @@ void RollbackLobbyDialog::alertFrom(quint64 userId)
         return;
     m_lastAlertMs.insert(userId, now);
     QApplication::alert(this);
-    if (!m_noSounds)
-        QApplication::beep();
+    QApplication::beep();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -518,16 +537,16 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
     if (social && !inMyRoom)
     {
         const QString title = m_currentRoomId != 0 ? tr("Invite to your room") : tr("Challenge…");
-        const QString why = challengeUnavailableReason(user);
-        if (why.isEmpty())
-        {
-            connect(menu.addItem(QStringLiteral("sword-fill"), title), &QAction::triggered, this,
-                    [this, userId]() { startChallenge(userId); });
-        }
-        else
-        {
-            menu.addDisabledItem(QStringLiteral("sword-fill"), title, why);
-        }
+        auto* action = menu.addItem(QStringLiteral("sword-fill"), title);
+        const auto updateAction = [this, action, userId, &menu]() {
+            const auto user = m_client->users().constFind(userId);
+            const QString why = user == m_client->users().constEnd() ? tr("Offline") : challengeUnavailableReason(*user);
+            menu.setItemNote(action, why);
+            action->setEnabled(why.isEmpty());
+        };
+        updateAction();
+        connect(m_cooldownTimer, &QTimer::timeout, &menu, updateAction);
+        connect(action, &QAction::triggered, this, [this, userId]() { startChallenge(userId); });
     }
     if (social)
     {
@@ -696,16 +715,9 @@ void RollbackLobbyDialog::showUserMenu()
                                                 tr("Notifications"), QString(), !m_doNotDisturb, true);
         connect(notifications, &QCheckBox::toggled, this, [this](bool on) {
             m_doNotDisturb = !on;
-            QSettings("RMG-K", "n02").setValue(kDoNotDisturbSetting, m_doNotDisturb);
-        });
-
-        // Separate from the above: badges and the taskbar flash stay, the chime goes.
-        ToggleSwitch* sounds = addToggle("LobbyNotificationSounds", QStringLiteral("volume-up-line"),
-                                         tr("Notification sounds"), tr("Off: notifications still show, without a sound."),
-                                         !m_noSounds, true);
-        connect(sounds, &QCheckBox::toggled, this, [this](bool on) {
-            m_noSounds = !on;
-            QSettings("RMG-K", "n02").setValue(kNoSoundsSetting, m_noSounds);
+            QSettings settings("RMG-K", "n02");
+            settings.setValue(kDoNotDisturbSetting, m_doNotDisturb);
+            settings.remove(kNoSoundsSetting);
         });
     }
 
@@ -736,12 +748,14 @@ void RollbackLobbyDialog::showUserMenu()
                    "including Quick Match. Choosing Auto remembers Auto instead of its calculated value.\n"
                    "When disabled, each new room starts on Auto. Applies the next time you enter a room."),
                SettingsID::Rollback_RememberInputDelay, true, false);
-    // On the settings page these two sit with the on-screen display, and are
-    // off limits while it's off. Both are drawn over the game.
+    menu.addSeparator();
+    addSetting("FullscreenOnStartSwitch", QStringLiteral("header-fullscreen"), tr("Fullscreen on start"),
+               QString(), SettingsID::GUI_AutomaticFullscreen, true, false);
+    // Both overlays follow the main on-screen display setting.
     const bool osd = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
-    addSetting("PortLabelsSwitch", QStringLiteral("price-tag-line"), QCoreApplication::translate("SettingsDialog", "Show port labels"),
+    addSetting("PortLabelsSwitch", QStringLiteral("price-tag-line"), tr("In game port labels"),
                QString(), SettingsID::GUI_OnScreenDisplayKailleraPortLabels, osd, true);
-    addSetting("ViewerCountSwitch", QStringLiteral("eye-line"), tr("Show spectator count in game"),
+    addSetting("ViewerCountSwitch", QStringLiteral("eye-line"), tr("In game spectator count"),
                QCoreApplication::translate("SettingsDialog",
                    "Show the live replay viewer count in the top-left corner while playing or watching a match."),
                SettingsID::GUI_OnScreenDisplayLiveReplayStatus, osd, true);
@@ -836,6 +850,13 @@ void RollbackLobbyDialog::setIgnored(const QString& name, bool challenges, bool 
     settings.setValue(kIgnoredChallengesSetting, m_ignoredChallenges);
     settings.setValue(kIgnoredMessagesSetting, m_ignoredMessages);
     settings.setValue(kIgnoredSetting, everyone);
+    if (challenges)
+    {
+        const auto pending = m_incomingChallenges;
+        for (const auto& challenge : pending)
+            if (same(challenge.fromUsername))
+                answerChallenge(challenge.id, false);
+    }
     // Their entries leave the log, or come back to it.
     refreshChallengeTray();
 }
@@ -860,36 +881,15 @@ void RollbackLobbyDialog::showIgnoredPlayers()
     dialog->open();
 }
 
-void RollbackLobbyDialog::ignoreChallenger(quint64 challengeId)
-{
-    const auto found = std::find_if(m_incomingChallenges.cbegin(), m_incomingChallenges.cend(),
-        [challengeId](const LobbyClient::Challenge& challenge) { return challenge.id == challengeId; });
-    if (found == m_incomingChallenges.cend())
-        return;
-    const QString name = found->fromUsername;
-    setIgnored(name, true, ignoresMessages(name));
-    // Declined: the sender sees a no, as for any other. The next ones they
-    // send just go unanswered. Any other waiting from them goes too.
-    QList<quint64> theirs;
-    for (const LobbyClient::Challenge& challenge : std::as_const(m_incomingChallenges))
-    {
-        if (challenge.fromUsername.compare(name, Qt::CaseInsensitive) == 0)
-            theirs << challenge.id;
-    }
-    for (const quint64 id : std::as_const(theirs))
-        answerChallenge(id, false);
-    m_challengeTray->showOutcome(tr("Ignoring %1's challenges").arg(name),
-                                 tr("To undo it, open Ignored players… in your account menu."), Role::Muted,
-                                 QStringLiteral("forbid-line"));
-    refreshChallengeTray();
-}
-
 // ──────────────────────────────────────────────────────────────────────
 //  Challenges
 // ──────────────────────────────────────────────────────────────────────
 
 QString RollbackLobbyDialog::challengeUnavailableReason(const LobbyClient::LobbyUser& user) const
 {
+    const auto seconds = (m_challengeCooldownUntil.value(user.id) - QDateTime::currentMSecsSinceEpoch() + 999) / 1000;
+    if (seconds > 0)
+        return tr("%1s").arg(seconds);
     if (!user.social)
         return tr("Needs an update");
     if (user.noChallenges)
@@ -914,7 +914,7 @@ QString RollbackLobbyDialog::challengeUnavailableReason(const LobbyClient::Lobby
 void RollbackLobbyDialog::startChallenge(quint64 userId, const QString& preferredMd5)
 {
     const auto found = m_client->users().constFind(userId);
-    if (found == m_client->users().constEnd() || m_client->isOnThisPc(userId) || m_outgoingChallenge.id != 0)
+    if (found == m_client->users().constEnd() || m_client->isOnThisPc(userId) || !challengeUnavailableReason(*found).isEmpty())
         return;
 
     // From a room it's an invite to that room, so there's nothing to set up.
@@ -1232,6 +1232,7 @@ void RollbackLobbyDialog::onChallengeEnded(quint64 challengeId, quint64 toUserId
         name = m_outgoingChallenge.toUsername;
     else if (name.isEmpty())
         name = lobbyUserName(toUserId);
+    const quint64 targetId = mine ? m_outgoingChallenge.toUserId : toUserId;
     const bool invite = mine ? m_outgoingChallenge.invite : m_currentRoomId != 0;
     ChallengeLogEntry entry;
     entry.name = name;
@@ -1276,13 +1277,11 @@ void RollbackLobbyDialog::onChallengeEnded(quint64 challengeId, quint64 toUserId
     if (result == QLatin1String("declined"))
     {
         title = tr("%1 declined").arg(name);
-        detail = tr("You can challenge them again in a minute.");
         outcome = ChallengeLogOutcome::Declined;
     }
     else if (result == QLatin1String("cooldown"))
     {
         title = tr("%1 declined a moment ago").arg(name);
-        detail = tr("You can challenge them again in a minute.");
         outcome = ChallengeLogOutcome::DeclinedRecently;
     }
     else if (result == QLatin1String("timeout"))
@@ -1340,11 +1339,18 @@ void RollbackLobbyDialog::onChallengeEnded(quint64 challengeId, quint64 toUserId
         title = tr("Can't challenge right now");
         detail = tr("%1 can't take a challenge at the moment.").arg(name);
     }
+    if (targetId && (outcome == ChallengeLogOutcome::Declined || outcome == ChallengeLogOutcome::DeclinedRecently))
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (outcome == ChallengeLogOutcome::Declined || m_challengeCooldownUntil.value(targetId) <= now)
+            m_challengeCooldownUntil.insert(targetId, now + 60000);
+        m_cooldownTimer->start();
+    }
     logChallenge(entry, outcome);
 
     // The room's chat says it too, where the room window covers the lobby.
     if (m_currentRoomId != 0)
-        appendChatSystemLine(CHANNEL_ROOM, QStringLiteral("%1. %2").arg(title.toHtmlEscaped(), detail.toHtmlEscaped()), icon);
+        appendChatSystemLine(CHANNEL_ROOM, detail.isEmpty() ? title.toHtmlEscaped() : QStringLiteral("%1. %2").arg(title.toHtmlEscaped(), detail.toHtmlEscaped()), icon);
     m_challengeTray->showOutcome(title, detail, role, icon);
     refreshPlayBar();
     refreshChallengeTray();
