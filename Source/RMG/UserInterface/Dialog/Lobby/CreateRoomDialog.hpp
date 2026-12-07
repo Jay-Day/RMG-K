@@ -29,6 +29,7 @@ namespace Dialog
 {
 
 class CartridgeTile;
+class GameSettingsCombo;
 class LobbyButton;
 class ToggleSwitch;
 struct GameSettingsChoice;
@@ -146,7 +147,7 @@ private:
     // while it's the choice, "Custom (n)"; null for a game without a pack.
     // The choice is its entry's data; a custom set's options are kept apart.
     // Customize... beside it opens the Custom view.
-    QComboBox*   m_gameSettingsCombo = nullptr;
+    GameSettingsCombo* m_gameSettingsCombo = nullptr;
     LobbyButton* m_gameSettingsButton = nullptr;
     QString      m_gameSettingsData;
     QStringList  m_customGameOptions;

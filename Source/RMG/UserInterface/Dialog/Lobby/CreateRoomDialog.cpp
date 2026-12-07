@@ -299,7 +299,9 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         settingsBox->addWidget(makeFieldLabel(tr("Game settings")));
         auto* settingsRow = new QHBoxLayout;
         settingsRow->setSpacing(8);
-        m_gameSettingsCombo = new QComboBox(this);
+        m_gameSettingsCombo = new GameSettingsCombo(this);
+        connect(m_gameSettingsCombo, &GameSettingsCombo::savedSetsChanged, this,
+                [this]() { fillGameSettings(gameSettingsChoice()); });
         m_gameSettingsCombo->setObjectName("CreateGameSettingsCombo");
         m_gameSettingsCombo->setMinimumHeight(34);
         m_gameSettingsCombo->setAccessibleName(tr("Game settings"));
@@ -595,8 +597,8 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     int index = 0;
     // The server's own limit isn't known before the room exists; the room
     // checks the set again against it.
-    GameSettingsCatalog::fillList(m_gameSettingsCombo, catalog.listItems(catalog.savedSets(m_romMd5), current,
-                                                                         CoreGameOptionsMaxOptions, &index));
+    const auto items = catalog.listItems(catalog.savedSets(m_romMd5), current, CoreGameOptionsMaxOptions, &index);
+    m_gameSettingsCombo->setItems(m_romMd5, items);
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
@@ -642,7 +644,7 @@ void CreateRoomDialog::openCustomGameSettings()
     if (m_gameOptionsCheck)
         dialog->setApplyCheck(m_gameOptionsCheck);
     m_customGameSettingsOpen = true;
-    // The list follows saved sets made, renamed or deleted while it's open.
+    // Save as in the editor also updates the picker.
     connect(dialog, &GameSettingsDialog::savedSetsChanged, this, [this]() { fillGameSettings(gameSettingsChoice()); });
     connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
         m_customGameSettingsOpen = false;

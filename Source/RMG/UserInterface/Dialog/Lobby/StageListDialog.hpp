@@ -29,6 +29,7 @@ namespace UserInterface
 namespace Dialog
 {
 class LobbyButton;
+class IconButton;
 
 // The list a share code holds, or none when code is empty or this game's
 // stage list can't read it.
@@ -137,32 +138,28 @@ class StageListDialog : public QDialog
     // the list grows Random icons up to it. Nothing else moves.
     void place(int from, int slot);
     void removeAt(int index);
-    // A Random icon in front of the selected entry.
-    void addRandom();
     // Why the list can't take another entry (stage or Random icon), or empty.
-    QString fullText(bool stage) const;
-    // The entry Add Random goes in front of, shown on the list and the
-    // preview; -1 for none.
+    QString fullText() const;
+    // The selected stage in the list and preview, or -1 for none.
     void setCurrent(int index);
     // While an entry is dragged (-1: none), so both views show it lifted.
     void setDragging(int index);
     // Replaces the whole list, with an undo for what it was.
     void replaceList(const std::vector<CoreStageListEntry>& entries, const QString& note);
-    void setAll(uint8_t clear, uint8_t set, const QString& note);
+    void setAll(uint8_t clear, uint8_t set);
     void undo();
     void changed();
     void refreshCards();
     void rebuildRows();
     void refreshStatus();
     void applyFilter();
+    int adjacentStage(int index, int step) const;
+    Row* rowForEntry(int index) const;
     void focusRow(int index, int part);
     void showPage(int page);
 
     void fillStartCombo();
     void startFrom(int index);
-    void copyCode();
-    void openPasteBar();
-    void closePasteBar();
     void usePastedCode();
     QString problemText(CoreStageListProblem problem) const;
 
@@ -196,12 +193,11 @@ class StageListDialog : public QDialog
     int m_dragging = -1;
 
     QList<Card*> m_cards;
-    QList<QWidget*> m_sections;
+    QList<QWidget*> m_browseGroups;
     QLabel* m_noMatch = nullptr;
     QLineEdit* m_search = nullptr;
     QList<QPushButton*> m_filterButtons;
 
-    QLabel* m_count = nullptr;
     Preview* m_preview = nullptr;
     QLabel* m_pageLabel = nullptr;
     QWidget* m_pager = nullptr;
@@ -213,18 +209,18 @@ class StageListDialog : public QDialog
     ListView* m_listView = nullptr;
     QWidget* m_empty = nullptr;
     QList<Row*> m_rows;
+    LobbyButton* m_hazardsOff = nullptr;
+    LobbyButton* m_movementOff = nullptr;
     QList<LobbyButton*> m_bulkButtons;
-    LobbyButton* m_randomButton = nullptr;
 
     QComboBox* m_startCombo = nullptr;
     QLabel* m_savedAs = nullptr;
     LobbyButton* m_renameButton = nullptr;
     LobbyButton* m_deleteButton = nullptr;
-    LobbyButton* m_copyButton = nullptr;
-    LobbyButton* m_pasteButton = nullptr;
-    QWidget* m_pasteBar = nullptr;
-    QLineEdit* m_pasteEdit = nullptr;
-    QLabel* m_pasteError = nullptr;
+    IconButton* m_copyButton = nullptr;
+    LobbyButton* m_applyCode = nullptr;
+    QLineEdit* m_codeEdit = nullptr;
+    QLabel* m_codeError = nullptr;
     QWidget* m_noteBar = nullptr;
     QLabel* m_note = nullptr;
     LobbyButton* m_undoButton = nullptr;

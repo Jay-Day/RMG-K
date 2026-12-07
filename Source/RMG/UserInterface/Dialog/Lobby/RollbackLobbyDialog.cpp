@@ -2014,7 +2014,8 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     gameSettingsLay->setContentsMargins(0, 2, 0, 0);
     gameSettingsLay->setSpacing(8);
     gameSettingsLay->addWidget(makeFieldLabel(tr("Game settings"), m_gameSettingsRow));
-    m_gameSettingsCombo = new QComboBox(m_gameSettingsRow);
+    m_gameSettingsCombo = new GameSettingsCombo(m_gameSettingsRow);
+    connect(m_gameSettingsCombo, &GameSettingsCombo::savedSetsChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
     m_gameSettingsCombo->setObjectName("GameSettingsCombo");
     m_gameSettingsCombo->setMinimumHeight(28);
     m_gameSettingsCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -6877,7 +6878,7 @@ void RollbackLobbyDialog::updateGameOptionControls()
         items.append({ on.isEmpty() ? tr("Default") : tag, QString(), QString() });
     }
     // Rebuilt only when the choices change, so an open list stays open.
-    if (GameSettingsCatalog::fillList(m_gameSettingsCombo, items))
+    if (m_gameSettingsCombo->setItems(m_currentRoomMd5, items))
         m_gameSettingsPick->stop();
     {
         // A pick about to go out keeps showing.
