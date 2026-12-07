@@ -8,8 +8,8 @@
   "groups": [
     {
       "id": "characters",
-      "label": "Characters",
-      "translations": { "ja": { "label": "キャラクター" } }
+      "label": "Character select",
+      "translations": { "ja": { "label": "キャラクター選択" } }
     },
     {
       "id": "stages",
@@ -31,14 +31,14 @@
     {
       "id": "vanilla-tournament",
       "label": "Vanilla Tournament",
-      "description": "The original characters and stages on the original select screens, with tournament rules and settings. With 4 players it starts on Team Battle.",
+      "description": "The original characters and stages on the original select screens, with Remix tournament settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "初代 大会",
-          "description": "初代のキャラクターとステージを初代の選択画面で選び、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "初代のキャラクターとステージを初代の選択画面で選び、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["vanilla-css", "vanilla-sss", "tournament-rules", "skip-to-css", "tournament-profile"],
+      "options": ["vanilla-css", "vanilla-sss", "skip-to-css", "tournament-profile"],
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }
@@ -48,14 +48,15 @@
     {
       "id": "remix-tournament",
       "label": "Remix Tournament",
-      "description": "Smash Remix's full roster, and its stage select on the Tournament layout, with tournament rules and settings. With 4 players it starts on Team Battle.",
+      "description": "The full Remix roster, Competitive stages list and Remix tournament settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "Remix 大会",
-          "description": "Smash Remixの全キャラクターと、大会レイアウトのステージ選択で、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "Smash Remixの全キャラクターと、競技用のカスタムステージリストで、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["tournament-rules", "skip-to-css", "tournament-profile", "tournament-layout"],
+      "options": ["stage-list", "skip-to-css", "tournament-profile"],
+      "stageLists": { "stage-list": "competitive" },
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }
@@ -261,9 +262,10 @@
     },
     {
       "id": "j-variants",
+      "hidden": true,
       "label": "J variants",
       "group": "characters",
-      "requires": ["vanilla-css"],
+      "requires": ["vanilla-css", "j-gameplay"],
       "description": "Each of the original 12 characters is its Japanese-version variant from Smash Remix (J Mario, Purin and so on), on the character select screen and in the match.",
       "translations": {
         "ja": {
@@ -1298,44 +1300,12 @@
       ]
     },
     {
-      "id": "tournament-layout",
-      "label": "Tournament stage layout",
-      "group": "stages",
-      "conflicts": ["vanilla-sss", "stage-list"],
-      "description": "The stage select starts on Remix's Tournament layout, as in its Tournament profile: Remix's tournament stages on 3 pages, each with its tournament hazard and movement setting, and Random picks only tournament-legal stages. Players can still switch the layout in Remix's settings.",
-      "translations": {
-        "ja": {
-          "label": "大会用ステージレイアウト",
-          "description": "Remixの大会プロファイルと同じく、ステージ選択が大会レイアウトで始まります。Remixの大会用ステージが3ページに並び、仕掛けと動きはステージごとの大会設定どおりで、ランダムは大会で使えるステージから選ばれます。レイアウトはRemixの設定で切り替えられます。"
-        }
-      },
-      "patches": [
-        {
-          "offset": "0x02C66ED4",
-          "expect": "00000000",
-          "bytes": "00000001",
-          "note": "Toggles.entry_sss_layout value (RAM 0x80466ED4): NORMAL -> TOURNAMENT, the Tournament profile's default (a default: Remix's settings can switch it back)"
-        },
-        {
-          "offset": "0x02C604BC",
-          "expect": "0C111209",
-          "bytes": "0C123469",
-          "note": "Toggles.load_ (RAM 0x804604BC): call the new stage_import_guard instead of Menu.import_, so a starting save's Stage Settings block isn't loaded and the layout keeps this option's value (the guard is the same in every stage option) (was: jal Menu.import_)"
-        },
-        {
-          "offset": "0x02C8D1A4",
-          "expect": "3C038013246313F08C62003C27BDFFD0AFBF001C14400011AFA4003044800000",
-          "bytes": "3C01804634216ED01081000300000000081112090000000003E0000800000000",
-          "note": "New code (RAM 0x8048D1A4-0x8048D1C3, Hazards.rttf_bomb_2_, never referenced): stage_import_guard skips Menu.import_ for Toggles.head_stage_settings and imports every other block as before"
-        }
-      ]
-    },
-    {
       "id": "stage-list",
       "label": "Stage list",
       "group": "stages",
       "conflicts": ["vanilla-sss"],
       "aliases": [
+        { "id": "tournament-layout", "stageList": "competitive" },
         { "id": "stages-competitive", "stageList": "competitive" },
         { "id": "stages-dream-land", "stageList": "dream-land", "with": ["skip-sss"] }
       ],
@@ -1621,51 +1591,8 @@
       ]
     },
     {
-      "id": "tournament-rules",
-      "label": "Tournament rules",
-      "group": "rules",
-      "description": "4 stocks, 8 minutes, no items, no handicap and 100% damage, and players can't change them.",
-      "translations": {
-        "ja": {
-          "label": "大会ルール",
-          "description": "4ストック・8分・アイテムなし・ハンデなし・ダメージ100%で固定され、変更できません。"
-        }
-      },
-      "patches": [
-        {
-          "offset": "0x001331E4",
-          "expect": "8C8200743C014040",
-          "bytes": "08113C4500000000",
-          "note": "mnPlayersVSCheckTimeArrowRInRange (RAM 0x80134F64): go through the rules code; in normal VS the right stock/time arrow does nothing"
-        },
-        {
-          "offset": "0x001332AC",
-          "expect": "8C8200743C014040",
-          "bytes": "08113C4B00000000",
-          "note": "mnPlayersVSCheckTimeArrowLInRange (RAM 0x8013502C): go through the rules code; in normal VS the left stock/time arrow does nothing"
-        },
-        {
-          "offset": "0x001391B8",
-          "expect": "924A0010",
-          "bytes": "08113C30",
-          "note": "mnPlayersVSInitVars (VS CSS overlay, RAM 0x8013AF38): jump to the rules code instead of `lbu t2, 0x10(s2)` (the code runs that first)"
-        },
-        {
-          "offset": "0x02C4F0C0",
-          "expect": "27BDFFA0AFB00020AFB10024AFBF0028AFA40038AFA6003C0C05B85DAFA000101040002F004080253C1180443631EF908C430084AFA3002C8C440074AFA400308C88008034010001A5010080AC800024AC6002C0A460033E3405002E0C002330000030258FA400308FA400388FA3002CAC6400088C8E008491C1000DA061001591CD000C91CD0012A06D0012",
-          "bytes": "924A00103C08804F8D0875681500000F3C08801434090003AD09BDACA249000334090003AD09BD80A249000734090008AD09BD7CA2490006A240000834090064A249000BAE40000CA240001C0804EBD0000000003C01804F8C217568102000098C8200740804D3DB3C0140403C01804F8C217568102000038C8200740804D40D3C01404003E0000800001025",
-          "note": "New code in the unused Item.ScuttleMinion.stage_setting_ (RAM 0x8044F0C0): when the CSS opens in normal VS, 4 stocks, 8 minutes and timed stock in the CSS and the battle state, handicap off, 100% damage, items off; the two arrow checks"
-        },
-        {
-          "offset": "0x02CF7A5C",
-          "expect": "8D08756C",
-          "bytes": "34080003",
-          "note": "VsRemixMenu.mode_specific_setup_start_ (RAM 0x804F7A5C): a normal VS match always starts in timed stock mode, not the rule saved by the VS mode menu"
-        }
-      ]
-    },
-    {
       "id": "team-battle",
+      "hidden": true,
       "label": "Team Battle only",
       "group": "rules",
       "conflicts": ["teams-default"],
@@ -1720,22 +1647,16 @@
     },
     {
       "id": "skip-to-css",
-      "label": "Skip to character select",
+      "label": "Boot to character select",
       "group": "rules",
-      "description": "The game starts on the VS character select screen, and holding B there no longer backs out to the menus.",
+      "description": "Start at the VS character select screen.",
       "translations": {
         "ja": {
           "label": "キャラ選択から開始",
-          "description": "VSのキャラクター選択画面から始まり、そこでBボタンを長押ししてもメニューに戻りません。"
+          "description": "VSのキャラクター選択画面から始まります。"
         }
       },
       "patches": [
-        {
-          "offset": "0x001363C0",
-          "expect": "0004708001C47023",
-          "bytes": "03E0000800000000",
-          "note": "mnPlayersVSDetectBack (VS CSS overlay, RAM 0x80138140): return at once, so holding B no longer goes back to the VS mode menu (the Back button still does)"
-        },
         {
           "offset": "0x0017EE54",
           "expect": "34090037",
@@ -1895,12 +1816,12 @@
     },
     {
       "id": "random-vanilla",
-      "label": "Random: original 12",
+      "label": "Random is vanilla only",
       "group": "remix",
       "description": "Random character picks start out limited to the original 12 characters, even with a starting save; players can change this in Remix's settings.",
       "translations": {
         "ja": {
-          "label": "ランダムは初代12キャラ",
+          "label": "ランダムは初代12キャラのみ",
           "description": "ランダム選択で初代の12キャラクターだけが選ばれます（セーブデータがあっても同じです。Remixの設定で変更できます）。"
         }
       },
@@ -1927,13 +1848,13 @@
     },
     {
       "id": "j-gameplay",
-      "label": "J gameplay",
+      "label": "Japanese Gameplay",
       "group": "remix",
-      "description": "Remix's settings start with its Japanese profile's gameplay: J hitlag, DI, shield stun, stun/sleep, momentum slide, hit sounds, Whispy and Pokemon voices; players can still change them.",
+      "description": "Remix's settings start with its Japanese profile's gameplay: J hitlag, DI, shield stun, stun/sleep, momentum slide, hit sounds, Whispy and Pokemon voices; players can still change them. Vanilla character select uses the Japanese versions of the original 12.",
       "translations": {
         "ja": {
           "label": "日本版のゲーム設定",
-          "description": "Remixの設定の初期値をJapaneseプロファイルのゲーム設定にします（ヒットストップ、ずらし、シールド硬直、ふらふら・ねむり、滑り、ヒット音、ウィスピー、ポケモンの声）。設定画面で変更できます。"
+          "description": "Remixの設定の初期値をJapaneseプロファイルのゲーム設定にします（ヒットストップ、ずらし、シールド硬直、ふらふら・ねむり、滑り、ヒット音、ウィスピー、ポケモンの声）。初代キャラクター選択では12人が日本版になります。"
         }
       },
       "patches": [

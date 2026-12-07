@@ -1304,6 +1304,7 @@ QString styleSheet()
             background-color: @panel2; color: @ink; border: 1px solid @line2; outline: 0;
             selection-background-color: @accentTint; selection-color: @ink;
         }
+        QFrame#GameSettingsPopup { border: none; padding: 0; }
 
         QListWidget#StartingSaveList {
             background-color: @well; border: 1px solid @line2; border-radius: 8px; padding: 4px; outline: 0;
@@ -1343,6 +1344,13 @@ QString styleSheet()
         QPushButton[seg="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
 
+        QFrame#GameSettingPanel {
+            background-color: @panel; border: 1px solid @line2;
+            border-radius: 8px;
+        }
+        QScrollArea#GameSettingsScroll QPushButton[seg="true"]:checked {
+            background-color: @accentTint; color: @accentInk;
+        }
         QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }
         QFrame#BrandSeparator { background-color: @line2; max-width: 1px; min-width: 1px; border: none; }
@@ -1363,7 +1371,7 @@ QString styleSheet()
         // Longest names first, so @panel2 isn't half-replaced by @panel.
         {"@secondaryBorder", t.secondaryBorder}, {"@onAccent", t.onAccent},
         {"@secondaryB", t.secondaryB}, {"@accentTint", t.accentTint}, {"@liveBg", t.liveBg},
-        {"@panel2", t.panel2}, {"@accent", t.accent}, {"@panel", t.panel}, {"@raise", t.raise},
+        {"@accentInk", t.accentInk}, {"@panel2", t.panel2}, {"@accent", t.accent}, {"@panel", t.panel}, {"@raise", t.raise},
         {"@line2", t.line2}, {"@line", t.line}, {"@well", t.well}, {"@tint", t.tint},
         {"@ink2", t.ink2}, {"@ink", t.ink}, {"@muted", t.muted}, {"@faint", t.faint},
         // Small display-font labels. Dark-on-light makes thin strokes look

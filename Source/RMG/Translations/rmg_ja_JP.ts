@@ -7318,6 +7318,22 @@ A local replay is saved only if Save replay is on.</source>
     <context>
         <name>UserInterface::Dialog::GameSettingsDialog</name>
         <message>
+            <source>Character select</source>
+            <translation>キャラクター選択</translation>
+        </message>
+        <message>
+            <source>Stages</source>
+            <translation>ステージ</translation>
+        </message>
+        <message>
+            <source>Vanilla</source>
+            <translation>初代</translation>
+        </message>
+        <message>
+            <source>Remix</source>
+            <translation>Remix</translation>
+        </message>
+        <message>
             <source>Game Settings</source>
             <translation>ゲーム設定</translation>
         </message>
@@ -7345,6 +7361,14 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Apply</source>
             <translation>適用</translation>
+        </message>
+        <message>
+            <source>Other settings</source>
+            <translation>その他の設定</translation>
+        </message>
+        <message>
+            <source>Vanilla character select limits random picks to the original 12.</source>
+            <translation>初代のキャラクター選択画面では、ランダムで選ばれるのは初代の12キャラだけです。</translation>
         </message>
         <message>
             <source>Close</source>

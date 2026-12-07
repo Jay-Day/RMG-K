@@ -4,6 +4,8 @@
   <file alias="fonts/JosefinSans-Bold.ttf">Resource/lobby/fonts/JosefinSans-Bold.ttf</file>
   <file alias="brand-mark.svg">Resource/lobby/brand-mark.svg</file>
   <file alias="brand-mark-dark.svg">Resource/lobby/brand-mark-dark.svg</file>
+  <file alias="icons/stage-triplat.svg">Resource/lobby/icons/stage-triplat.svg</file>
+  <file alias="icons/stage-flat.svg">Resource/lobby/icons/stage-flat.svg</file>
   <file alias="icons/add-line.svg">Resource/lobby/icons/add-line.svg</file>
   <file alias="icons/arrow-down-s-line.svg">Resource/lobby/icons/arrow-down-s-line.svg</file>
   <file alias="icons/arrow-go-back-line.svg">Resource/lobby/icons/arrow-go-back-line.svg</file>

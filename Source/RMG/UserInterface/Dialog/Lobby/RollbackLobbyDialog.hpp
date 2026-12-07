@@ -75,6 +75,7 @@ class IconLabel;
 class LedDot;
 class LiveGallery;
 class LobbyBand;
+class GameSettingsCombo;
 class LobbyButton;
 class LobbyCard;
 class LobbyMenu;
@@ -1037,7 +1038,7 @@ private:
     // the room has one, its custom set; the button opens the options one by
     // one (Customize for the host, View for everyone else).
     QWidget*             m_gameSettingsRow = nullptr;
-    QComboBox*           m_gameSettingsCombo = nullptr;
+    GameSettingsCombo* m_gameSettingsCombo = nullptr;
     LobbyButton*         m_gameSettingsButton = nullptr;
     // Open while the host edits, or anyone looks: a view follows the room.
     QPointer<GameSettingsDialog> m_gameSettingsDialog;

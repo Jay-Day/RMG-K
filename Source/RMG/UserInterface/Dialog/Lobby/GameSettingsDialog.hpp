@@ -4,6 +4,7 @@
 #ifdef NETPLAY
 
 #include "LobbyClient.hpp"
+#include "LobbyWidgets.hpp"
 #include "StageListDialog.hpp"
 
 #include <RMG-Core/GameOptions.hpp>
@@ -22,22 +23,24 @@
 #include <string>
 #include <vector>
 
+class QButtonGroup;
+class QCheckBox;
 class QComboBox;
+class QGridLayout;
 class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QSettings;
 class QVBoxLayout;
+class QTreeView;
 
 namespace UserInterface
 {
 namespace Dialog
 {
-class CartridgeTile;
 class LobbyButton;
-class StageStrip;
-class ToggleSwitch;
+class CartridgeTile;
 
 // What the host picked for each option that takes a choice of its own
 // (CoreGameOptionInfo::StageList): option id -> its list's share code.
@@ -152,11 +155,10 @@ struct GameSettingsCatalog
     static GameOptionLists presetLists(const CoreGameOptionPresetInfo& preset);
 
     // Hidden options (CoreGameOptionInfo::Hidden) are part of a set like any
-    // other, but never listed, counted or named: these split a set by it.
+    // other, but never listed, counted or named in the lobby.
     // Options the packs don't have count as shown.
     bool isHidden(const QString& id) const;
     QStringList visible(const QStringList& ids) const;
-    QStringList hidden(const QStringList& ids) const;
     // What a preset turns on as well in a match with this many players.
     static QStringList extraOptionIds(const CoreGameOptionPresetInfo& preset, int players);
     // What a match with this many players is played with, for a room with
@@ -258,6 +260,26 @@ struct GameSettingsCatalog
     static bool fillList(QComboBox* combo, const QList<GameSettingsListItem>& items);
 };
 
+// A preset picker shared by Create Room and the host's room controls.
+class GameSettingsCombo : public LobbyComboBox
+{
+    Q_OBJECT
+public:
+    explicit GameSettingsCombo(QWidget* parent);
+    bool setItems(const QString& romMd5, const QList<GameSettingsListItem>& items);
+
+signals:
+    void savedSetsChanged();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void manageSaved(const QString& id, bool remove);
+    QString m_romMd5;
+    QTreeView* m_list;
+};
+
 // The host's list of a game's options, one switch each under the pack's
 // group headings, with what each does and what it turns on or off with it;
 // an option that takes a stage list gets a list of named lists and a
@@ -294,8 +316,7 @@ class GameSettingsDialog : public QDialog
     // Checks the set on Apply; on failure the reason shows and the dialog
     // stays open.
     void setApplyCheck(std::function<bool(const QStringList& ids, const GameOptionLists& lists, QString& error)> check);
-    // Editable: lets the host save the switches under a name, and load,
-    // rename or delete the game's saved sets. Read-only: only Save as, which
+    // Editable: lets the host save the switches under a name. Read-only: only Save as, which
     // copies the room's set into this client's own saved sets, named like
     // the host's saved set when it is one.
     void enableSavedSets(const QString& romMd5);
@@ -316,27 +337,23 @@ class GameSettingsDialog : public QDialog
     struct Row
     {
         QString Id;
-        ToggleSwitch* Switch = nullptr;
+        QCheckBox* CheckBox = nullptr;
+        QString Description;
     };
     // An option that takes a stage list: the list of named lists (Off, the
     // preset lists, saved lists, the host's own), the button that opens the
-    // editor (or the host's list, read-only), and while it's on the list's
-    // first icons and what's on it.
+    // editor (or the host's list, read-only).
     struct StageRow
     {
         QString Id;
+        QWidget* Controls = nullptr;
         QComboBox* Combo = nullptr;
         LobbyButton* Button = nullptr;
-        QWidget* Box = nullptr;
-        StageStrip* Strip = nullptr;
-        QLabel* Summary = nullptr;
     };
 
-    void addOptionRow(QVBoxLayout* section, const CoreGameOptionInfo& option);
-    // The lines under an option saying what goes on or off with it. list:
-    // worded for an option picked from a list rather than a switch.
-    void addRelationLines(QVBoxLayout* lay, QWidget* row, const CoreGameOptionInfo& option, bool list);
-    void addStageListRow(QVBoxLayout* section, const CoreGameOptionInfo& option);
+    void addOptionRow(QGridLayout* selectors, QGridLayout* grid, const CoreGameOptionInfo& option);
+    QButtonGroup* addSelectMode(QGridLayout* selectors, int row, const QString& heading, const QStringList& labels);
+    QWidget* buildStageListRow(QWidget* parent, const CoreGameOptionInfo& option, bool showHeading);
     void refreshStageRows();
     // An entry of a stage list option's list was picked.
     void pickStageList(const QString& id, int index);
@@ -353,10 +370,9 @@ class GameSettingsDialog : public QDialog
     void apply();
     // The option's name in this client's language.
     QString labelOf(const QString& id) const;
-    QStringList labelsOf(const QStringList& ids) const;
+    QStringList selectionAfterToggle(const QString& id, bool on) const;
 
-    // Saved sets: the list at the top, and the Save as bar under the switches.
-    void rebuildSavedSection();
+    // Save the current options under a name.
     void openSaveBar();
     void closeSaveBar();
     void checkSaveName();
@@ -365,9 +381,6 @@ class GameSettingsDialog : public QDialog
     // when they can.
     QString saveBlocker() const;
     void saveAs();
-    void renameSaved(const QString& id, const QString& text, QLabel* error);
-    void deleteSaved(const QString& id);
-    void loadSaved(const QString& id);
     void storeSaved(const QString& note);
     // The button Enter presses: the open edit's, else Apply.
     void setEnterButton(LobbyButton* button);
@@ -389,15 +402,11 @@ class GameSettingsDialog : public QDialog
     std::function<bool(const QStringList&, const GameOptionLists&, QString&)> m_check;
 
     CartridgeTile* m_tile = nullptr;
+    QButtonGroup* m_characterMode = nullptr;
+    QButtonGroup* m_stageMode = nullptr;
     QString m_gameName;
-    QVBoxLayout* m_sections = nullptr;
     QVBoxLayout* m_otherSection = nullptr;
     QWidget* m_otherBox = nullptr;
-    QLabel* m_count = nullptr;
-    QLabel* m_matches = nullptr;
-    // What the matching preset adds with more players, under m_matches.
-    QWidget* m_playersRule = nullptr;
-    QLabel* m_playersRuleText = nullptr;
     QLabel* m_note = nullptr;
     QLabel* m_error = nullptr;
     QString m_limitNote;
@@ -418,11 +427,6 @@ class GameSettingsDialog : public QDialog
 
     QString m_romMd5;
     QList<SavedGameSettings> m_saved;
-    QWidget* m_savedBox = nullptr;
-    QVBoxLayout* m_savedRows = nullptr;
-    // The saved set being renamed, or asked about before deleting it.
-    QString m_savedEditId;
-    bool m_savedEditDelete = false;
     LobbyButton* m_saveAsButton = nullptr;
     QWidget* m_saveBar = nullptr;
     QLineEdit* m_saveName = nullptr;
