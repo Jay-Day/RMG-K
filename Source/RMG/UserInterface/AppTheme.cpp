@@ -410,7 +410,7 @@ class TabAccentPainter final : public QObject
             return false;
         }
         const int current = tabs->currentIndex();
-        if (current < 0 || !tabs->isTabVisible(current))
+        if (current < 0 || !tabs->isTabVisible(current) || tabs->property("tabAccentElsewhere").toBool())
         {
             return false;
         }
@@ -428,15 +428,7 @@ class TabAccentPainter final : public QObject
   private:
     static void paintAccent(QTabBar* tabs, int current)
     {
-        // the tab's border box: its rect but the right margin
-        const QRectF tab = QRectF(tabs->tabRect(current)).adjusted(0, 0, -kTabMargin, 0);
-        QPainterPath shape; // square at the bottom: those corners fall below the tab
-        shape.addRoundedRect(tab.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
-        QPainterPath band;
-        band.addRoundedRect(tab.adjusted(0, kTabAccentHeight, 0, kTabRadius + kTabAccentHeight), kTabRadius, kTabRadius);
-
         QPainter painter(tabs);
-        painter.setRenderHint(QPainter::Antialiasing);
         // not under the scroll buttons, which Qt keeps the tabs from too
         QRegion clip(tabs->rect());
         for (const QToolButton* button : tabs->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
@@ -447,7 +439,7 @@ class TabAccentPainter final : public QObject
             }
         }
         painter.setClipRegion(clip);
-        painter.fillPath(shape.subtracted(band), AppTheme::tokens().accent);
+        AppTheme::paintTabAccent(painter, QRectF(tabs->tabRect(current)));
     }
 
     // the tab bar whose paint event this filter is sending on
@@ -1571,4 +1563,16 @@ QPalette AppTheme::palette()
 QString AppTheme::styleSheet()
 {
     return buildStyleSheet(tokens());
+}
+
+void AppTheme::paintTabAccent(QPainter& painter, const QRectF& tab)
+{
+    // the tab's border box: its rect but the right margin
+    const QRectF box = tab.adjusted(0, 0, -kTabMargin, 0);
+    QPainterPath shape; // square at the bottom: those corners fall below the tab
+    shape.addRoundedRect(box.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
+    QPainterPath band;
+    band.addRoundedRect(box.adjusted(0, kTabAccentHeight, 0, kTabRadius + kTabAccentHeight), kTabRadius, kTabRadius);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(shape.subtracted(band), tokens().accent);
 }

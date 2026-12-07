@@ -407,11 +407,21 @@ private:
     // the few words a disabled item shows; empty when it can. The player menu
     // and the challenge log go by the same rules.
     QString challengeUnavailableReason(const LobbyClient::LobbyUser& user) const;
+    // How long until someone who declined can be challenged again; 0: now.
+    qint64 challengeCooldownSeconds(quint64 userId) const;
+    // A card in the tray for a challenge that can't be sent, with
+    // challengeUnavailableReason's why. The wait after a decline counts down on it.
+    void showChallengeUnavailable(const LobbyClient::LobbyUser& user, const QString& why);
+    QString challengeCooldownText(const QString& name, qint64 seconds) const;
+    void tickCooldownOutcome();
 
     // The challenges tray (LobbyChallengeTray.hpp) and its log.
     void refreshChallengeTray();
     void scheduleChallengeTrayRefresh();
     void positionChallengeTray();
+    // The top right corner of what drops from the top bar, in this window's
+    // coordinates: the challenges tray and the Add local player popover.
+    QPoint headerDropCorner() const;
     QList<ChallengeCardView> incomingChallengeViews();
     OutgoingChallengeView outgoingChallengeView();
     QList<ChallengeLogRowView> challengeLogRows() const;
@@ -479,13 +489,18 @@ private:
     void    setChatUnread(int tab, int count);
     void    setRoomChatVisible(bool visible);
 
-    // Split chat (see the section in the .cpp): a pane under the tabs holding
-    // one channel, with its own message box.
+    // Split chat (see the section in the .cpp): a second pane, under the tabs
+    // or beside them, holding one channel, with its own message box.
     void    setChatTabAvailable(int tab, bool available);
-    void    setChatSplit(bool on);
+    void    setChatSplit(bool on, bool beside = false);
+    // The fixed tabs, in the order they were last dragged into.
+    void    restoreChatTabOrder();
+    // Turns the divider the way the split is, where the player left it.
+    void    restoreChatDivider();
     void    refreshChatSplit();
+    void    refreshChatSplitButtons();
     // The tab the focused message box sends to, and whether a tab's lines are
-    // on screen (selected above, or in the pane below).
+    // on screen (selected, or in the second pane).
     int     activeChatTab() const;
     bool    chatTabShown(int tab) const;
     ChatView* chatViewFor(int tab) const;
@@ -847,13 +862,15 @@ private:
     bool         m_spectatorListOpen = true;      // kept between sessions
     void refreshSpectatorList(const QList<quint64>& viewerIds, int viewerCount);
     ChatTabBar*  m_chatTabs      = nullptr; // Lobby | Room | Spectators | a tab per private conversation
-    QStackedWidget* m_chatStack  = nullptr; // one view per tab
+    QStackedWidget* m_chatStack  = nullptr; // one view per tab, at its tab's id
     QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
     QLineEdit*   m_chatInput     = nullptr; // the message box in use: the tabs' or the split pane's
     QWidget*     m_chatCard      = nullptr;
     StatusTag*   m_composeAs     = nullptr; // who on this PC a private reply is from
     // Room only shows while seated, Spectators only while watching. Private
-    // conversations' tabs come after these (m_privateChats).
+    // conversations' tabs come after these (m_privateChats). These are tabs' ids
+    // (ChatTabBar::tabId), as is any "tab" here: a tab's index is only its place
+    // in the bar, where tabs can be dragged around.
     enum ChatTab { kChatTabLobby, kChatTabRoom, kChatTabSpectators, kChatTabCount };
     int          m_chatUnread[kChatTabCount] = {};
     bool         m_chatMentioned[kChatTabCount] = {}; // an unseen line in that tab names this PC
@@ -865,15 +882,16 @@ private:
     // Split chat.
     bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
     bool         m_chatSplitOn    = false; // the player wants it
-    int          m_chatSplitTab   = -1;    // the channel in the pane below, -1 while not split
+    bool         m_chatSplitBeside = false; // side by side, else stacked
+    int          m_chatSplitTab   = -1;    // the channel in the second pane, -1 while not split
     QSplitter*   m_chatSplit      = nullptr;
     QWidget*     m_chatSplitPane  = nullptr;
-    ChatTabBar*  m_chatSplitTabs  = nullptr; // one tab: the channel below
+    ChatTabBar*  m_chatSplitTabs  = nullptr; // one tab: the second pane's channel
     QVBoxLayout* m_chatSplitPage  = nullptr; // where its page goes
     QWidget*     m_chatSplitCompose = nullptr;
     QLineEdit*   m_chatSplitInput = nullptr;
     QWidget*     m_chatTopCompose = nullptr;
-    IconButton*  m_chatSplitButton = nullptr;
+    IconButton*  m_chatSplitButtons[2] = {}; // stacked, side by side
     QWidget*     m_chatStandIn[kChatTabCount] = {}; // holds a moved page's place in the stack
     PrivateChats* m_privateChats = nullptr;
     quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
@@ -898,6 +916,10 @@ private:
     // Who the last challenge went to, and its game, for a refusal that names neither.
     QTimer* m_cooldownTimer = nullptr;
     QHash<quint64, qint64> m_challengeCooldownUntil;
+    // The tray's card counting one of those down (ChallengeTray::showOutcome), and who it's about.
+    int          m_cooldownOutcome = 0;
+    quint64      m_cooldownOutcomeUserId = 0;
+    QString      m_cooldownOutcomeName;
     QString      m_challengeTargetName;
     QString      m_challengeTargetGame;
     QString      m_challengeTargetMd5;

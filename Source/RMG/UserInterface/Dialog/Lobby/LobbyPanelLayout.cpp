@@ -669,6 +669,7 @@ namespace
         if (qobject_cast<QAbstractButton*>(widget) || qobject_cast<QComboBox*>(widget) ||
             qobject_cast<QLineEdit*>(widget) || qobject_cast<QAbstractSpinBox*>(widget) ||
             qobject_cast<QAbstractSlider*>(widget) || qobject_cast<QAbstractScrollArea*>(widget) ||
+            qobject_cast<QSplitterHandle*>(widget) ||
             widget->property("lobbyNoPanelDrag").toBool())
             return true;
         if (auto* tabs = qobject_cast<QTabBar*>(widget))
@@ -1477,8 +1478,11 @@ void PanelLayout::showHeaderMenu(const QPoint& globalPos)
 
 QRect PanelLayout::headerRect(QWidget* card) const
 {
-    // A panel's header is the first thing in its layout: the title row, or
-    // the chat's tabs.
+    // A panel's header is the first thing in its layout (the title row), or
+    // what its "lobbyPanelHeader" property says (the chat's tabs): that high,
+    // the card's whole width.
+    if (auto* header = card->property("lobbyPanelHeader").value<QWidget*>())
+        return QRect(0, 0, card->width(), header->mapTo(card, QPoint(0, header->height())).y());
     QLayout* layout = card->layout();
     if (!layout || layout->count() == 0)
         return QRect();
@@ -1628,8 +1632,7 @@ bool PanelLayout::eventFilter(QObject* watched, QEvent* event)
         // An open hand over the parts of a header that drag.
         if (mouse->buttons() == Qt::NoButton && widget == QApplication::widgetAt(global))
         {
-            const int panel = headerPanelAt(widget, mouse->position().toPoint());
-            setHover(panel >= 0 && panel != Chat ? widget : nullptr);
+            setHover(headerPanelAt(widget, mouse->position().toPoint()) >= 0 ? widget : nullptr);
         }
         return false;
     default:

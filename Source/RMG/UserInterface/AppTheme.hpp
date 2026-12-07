@@ -141,6 +141,8 @@
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 
 class QApplication;
+class QPainter;
+class QRectF;
 
 namespace UserInterface
 {
@@ -187,6 +189,11 @@ void refresh();
 // What initialize() and refresh() apply, for the current tokens.
 QPalette palette();
 QString styleSheet();
+
+// The selected tab's accent bar, for a tab drawn off its place in its tab bar
+// (one being dragged). The tab bar's "tabAccentElsewhere" property, set to true,
+// keeps the one at its place from being painted.
+void paintTabAccent(QPainter& painter, const QRectF& tab);
 
 } // namespace AppTheme
 } // namespace UserInterface
