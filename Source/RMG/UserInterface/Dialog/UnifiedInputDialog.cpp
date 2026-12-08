@@ -978,7 +978,10 @@ class UserInterface::Dialog::ProfileComboBox final : public UserInterface::Widge
         QString label;
         QString section;
         QString name; // empty when it isn't a named one
-        bool operator==(const Profile&) const = default;
+        bool operator==(const Profile& other) const
+        {
+            return this->label == other.label && this->section == other.section && this->name == other.name;
+        }
     };
 
     using EditableComboBox::EditableComboBox;
