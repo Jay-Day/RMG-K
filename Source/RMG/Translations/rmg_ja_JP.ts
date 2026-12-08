@@ -1034,18 +1034,6 @@
             <translation>ゲームに参加しています...</translation>
         </message>
         <message>
-            <source>%1 viewer</source>
-            <translation>視聴者：%1人</translation>
-        </message>
-        <message>
-            <source>%1 viewers</source>
-            <translation>視聴者：%1人</translation>
-        </message>
-        <message>
-            <source>Watching Live | %1</source>
-            <translation>ライブ観戦中 | %1</translation>
-        </message>
-        <message>
             <source>Open N64 ROM or 64DD Disk</source>
             <translation>N64 ROM または 64DD ディスクを開く</translation>
         </message>
@@ -5711,6 +5699,34 @@ A local replay is saved only if Save replay is on.</source>
             <source>No Running Games</source>
             <translation>進行中の対戦はありません</translation>
         </message>
+        <message>
+            <source>Show full rows</source>
+            <translation>詳細な行で表示</translation>
+        </message>
+        <message>
+            <source>Show as a compact list</source>
+            <translation>コンパクトなリストで表示</translation>
+        </message>
+        <message>
+            <source>Compact live list</source>
+            <translation>コンパクトな対戦リスト</translation>
+        </message>
+        <message>
+            <source>Search live matches</source>
+            <translation>進行中の対戦を検索</translation>
+        </message>
+        <message>
+            <source>Player, room or game…</source>
+            <translation>プレイヤー、ルーム、ゲーム…</translation>
+        </message>
+        <message>
+            <source>No matches found</source>
+            <translation>一致する対戦はありません</translation>
+        </message>
+        <message>
+            <source>Clear the search to see every match.</source>
+            <translation>検索を解除するとすべての対戦が表示されます。</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomRow</name>
@@ -5784,6 +5800,10 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Search rooms</source>
             <translation>ルームを検索</translation>
+        </message>
+        <message>
+            <source>Compact room list</source>
+            <translation>コンパクトなルームリスト</translation>
         </message>
         <message>
             <source>Room, host or game…</source>
@@ -7520,6 +7540,11 @@ A local replay is saved only if Save replay is on.</source>
             <translation>カスタム（%1）</translation>
         </message>
         <message>
+            <source>Last unsaved (%1)</source>
+            <comment>the last game settings made but not saved, with how many options are on</comment>
+            <translation>前回の未保存の設定（%1）</translation>
+        </message>
+        <message>
             <source>Same as your saved &quot;%1&quot;.</source>
             <translation>保存した「%1」と同じです。</translation>
         </message>
@@ -8447,8 +8472,12 @@ The save you picked comes back when it's off.</source>
     <context>
         <name>SettingsDialog</name>
         <message>
-            <source>Font</source>
-            <translation>フォント</translation>
+            <source>Text Font</source>
+            <translation>テキストのフォント</translation>
+        </message>
+        <message>
+            <source>Label Font</source>
+            <translation>ラベルのフォント</translation>
         </message>
         <message>
             <source>Default</source>
@@ -8591,6 +8620,14 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>チャットを分割: 右にルームチャット、左にロビーとメッセージ</translation>
         </message>
         <message>
+            <source>List view</source>
+            <translation>リスト表示</translation>
+        </message>
+        <message>
+            <source>Card view</source>
+            <translation>カード表示</translation>
+        </message>
+        <message>
             <source>One chat pane</source>
             <translation>チャットを1つに戻す</translation>
         </message>
@@ -8647,8 +8684,48 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>外観</translation>
         </message>
         <message>
-            <source>Compact lists</source>
-            <translation>リストをコンパクト表示</translation>
+            <source>Rejoin lobby</source>
+            <translation>ロビーに再接続</translation>
+        </message>
+        <message>
+            <source>Open settings</source>
+            <translation>設定を開く</translation>
+        </message>
+        <message>
+            <source>Settings can&apos;t be opened right now.</source>
+            <translation>今は設定を開けません。</translation>
+        </message>
+        <message>
+            <source>You&apos;re not connected.</source>
+            <translation>接続されていません。</translation>
+        </message>
+        <message>
+            <source>Finish your match first.</source>
+            <translation>先に対戦を終了してください。</translation>
+        </message>
+        <message>
+            <source>Leave your room first.</source>
+            <translation>先にルームを退出してください。</translation>
+        </message>
+        <message>
+            <source>Stop watching first.</source>
+            <translation>先に観戦を終了してください。</translation>
+        </message>
+        <message>
+            <source>Stop searching first.</source>
+            <translation>先に検索をやめてください。</translation>
+        </message>
+        <message>
+            <source>You&apos;re joining a room.</source>
+            <translation>ルームに参加しています。</translation>
+        </message>
+        <message>
+            <source>Cancel your challenge first.</source>
+            <translation>先に対戦の申し込みを取り消してください。</translation>
+        </message>
+        <message>
+            <source>Remove the other players on this PC first.</source>
+            <translation>先にこのPCの他のプレイヤーを外してください。</translation>
         </message>
         <message>
             <source>Ignoring %1&apos;s challenges</source>
