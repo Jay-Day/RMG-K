@@ -184,39 +184,6 @@
                    <number>0</number>
                   </property>
                   <item>
-                   <widget class="QLabel" name="exclusiveFullscreenSectionHeadingLabel">
-                    <property name="text">
-                     <string>Exclusive Fullscreen</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="exclusiveFullscreenCheckBox">
-                    <property name="text">
-                     <string>Use exclusive fullscreen instead of borderless</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="betaFullscreenBackendCheckBox">
-                    <property name="enabled">
-                     <bool>false</bool>
-                    </property>
-                    <property name="toolTip">
-                     <string>This fullscreen mode is beta and does not support toggling fullscreen or OSD messages.</string>
-                    </property>
-                    <property name="text">
-                     <string>Use experimental fullscreen mode</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
                    <layout class="QHBoxLayout" name="exclusiveMonitorLayout">
                     <item>
                      <widget class="QLabel" name="exclusiveMonitorLabel">
@@ -226,11 +193,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveMonitorComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveMonitorComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -244,11 +207,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveResolutionComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveResolutionComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -262,11 +221,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveRefreshRateComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveRefreshRateComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -504,19 +459,6 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                    <number>0</number>
                   </property>
                   <item>
-                   <widget class="QLabel" name="osdGlobalSettingsHeadingLabel">
-                    <property name="text">
-                     <string>Global OSD settings</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
                    <layout class="QHBoxLayout" name="horizontalLayout_15">
                     <item>
                      <widget class="QLabel" name="label_14">
@@ -654,6 +596,19 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                 </widget>
                </item>
                <item>
+                <widget class="QLabel" name="osdChatSettingsHeadingLabel">
+                 <property name="text">
+                  <string>Chat settings</string>
+                 </property>
+                 <property name="wordWrap">
+                  <bool>true</bool>
+                 </property>
+                 <property name="settingsHeadingOffset" stdset="0">
+                  <number>0</number>
+                 </property>
+                </widget>
+               </item>
+               <item>
                 <widget class="QCheckBox" name="osdChatEnabledCheckBox">
                  <property name="text">
                   <string>Show Kaillera chat on-screen</string>
@@ -678,19 +633,6 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                   <property name="bottomMargin">
                    <number>0</number>
                   </property>
-                  <item>
-                   <widget class="QLabel" name="osdChatSettingsHeadingLabel">
-                    <property name="text">
-                     <string>Chat settings</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
                   <item>
                    <layout class="QGridLayout" name="chatFieldsLayout" columnstretch="1,1">
                     <property name="horizontalSpacing">

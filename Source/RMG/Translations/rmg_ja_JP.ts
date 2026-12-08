@@ -96,22 +96,6 @@
             <translation>エミュレーション開始時に自動で全画面表示にする</translation>
         </message>
         <message>
-            <source>Exclusive Fullscreen</source>
-            <translation>全画面表示</translation>
-        </message>
-        <message>
-            <source>Use exclusive fullscreen instead of borderless</source>
-            <translation>ボーダーレスではなく排他全画面を使う</translation>
-        </message>
-        <message>
-            <source>This fullscreen mode is beta and does not support toggling fullscreen or OSD messages.</source>
-            <translation>この方式は試験機能です。全画面表示の切り替えとOSDメッセージには対応していません。</translation>
-        </message>
-        <message>
-            <source>Use experimental fullscreen mode</source>
-            <translation>実験的な全画面表示方式を使用する</translation>
-        </message>
-        <message>
             <source>Monitor</source>
             <translation>モニター</translation>
         </message>
@@ -170,10 +154,6 @@
         <message>
             <source>Enable On-Screen Display</source>
             <translation>ゲーム画面上の情報表示（OSD）を有効にする</translation>
-        </message>
-        <message>
-            <source>Global OSD settings</source>
-            <translation>画面表示（OSD）の共通設定</translation>
         </message>
         <message>
             <source>Background color</source>
@@ -1277,6 +1257,10 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>フレーム間隔を記録する</translation>
         </message>
         <message>
+            <source>Fullscreen</source>
+            <translation>全画面表示</translation>
+        </message>
+        <message>
             <source>Game emulation</source>
             <translation>ゲーム別コア</translation>
         </message>
@@ -1341,8 +1325,8 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>起動時にネットプレイを開く</translation>
         </message>
         <message>
-            <source>Overlay</source>
-            <translation>オーバーレイ</translation>
+            <source>On-Screen Display</source>
+            <translation>画面表示（OSD）</translation>
         </message>
         <message>
             <source>Plugins</source>

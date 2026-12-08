@@ -108,9 +108,6 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_ExclusiveFullscreen:
         setting = {SETTING_SECTION_GUI, "ExclusiveFullscreen", false};
         break;
-    case SettingsID::GUI_BetaFullscreenBackend:
-        setting = {SETTING_SECTION_GUI, "BetaFullscreenBackend", false};
-        break;
     case SettingsID::GUI_ExclusiveFullscreenMonitor:
         setting = {SETTING_SECTION_GUI, "ExclusiveFullscreenMonitor", std::string("")};
         break;

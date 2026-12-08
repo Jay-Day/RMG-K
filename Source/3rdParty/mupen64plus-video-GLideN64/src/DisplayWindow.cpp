@@ -124,12 +124,6 @@ void DisplayWindow::closeWindow()
 
 void DisplayWindow::setWindowSize(u32 _width, u32 _height)
 {
-#if defined(OS_WINDOWS)
-	if (m_bFullscreen && std::getenv("RMG_NATIVE_WGL_DRAWABLE_WIDTH") != nullptr) {
-		return;
-	}
-#endif
-
 	if (m_width != _width || m_height != _height) {
 		m_resizeWidth = _width;
 		m_resizeHeight = _height;
