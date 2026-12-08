@@ -570,7 +570,7 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                      <item>
                       <widget class="QLabel" name="osdFontLabel">
                        <property name="text">
-                        <string>Font</string>
+                        <string>Text Font</string>
                        </property>
                        <property name="buddy">
                         <cstring>osdFontChooseButton</cstring>
@@ -591,6 +591,55 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                        </item>
                        <item>
                         <widget class="QPushButton" name="osdFontDefaultButton">
+                         <property name="text">
+                          <string>Use Default</string>
+                         </property>
+                        </widget>
+                       </item>
+                      </layout>
+                     </item>
+                    </layout>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QWidget" name="osdLabelFontRow">
+                    <layout class="QHBoxLayout" name="osdLabelFontRowLayout" stretch="1,1">
+                     <property name="leftMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="topMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="rightMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="bottomMargin">
+                      <number>0</number>
+                     </property>
+                     <item>
+                      <widget class="QLabel" name="osdLabelFontLabel">
+                       <property name="text">
+                        <string>Label Font</string>
+                       </property>
+                       <property name="buddy">
+                        <cstring>osdLabelFontChooseButton</cstring>
+                       </property>
+                      </widget>
+                     </item>
+                     <item>
+                      <layout class="QHBoxLayout" name="osdLabelFontFieldLayout">
+                       <item>
+                        <widget class="QComboBox" name="osdLabelFontCombo"/>
+                       </item>
+                       <item>
+                        <widget class="QPushButton" name="osdLabelFontChooseButton">
+                         <property name="text">
+                          <string>Choose...</string>
+                         </property>
+                        </widget>
+                       </item>
+                       <item>
+                        <widget class="QPushButton" name="osdLabelFontDefaultButton">
                          <property name="text">
                           <string>Use Default</string>
                          </property>

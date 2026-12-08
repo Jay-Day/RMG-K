@@ -237,15 +237,15 @@ LagStatsDialog::~LagStatsDialog()
         saveGeometrySetting();
 }
 
-void LagStatsDialog::showAndRaise()
+void LagStatsDialog::showAndRaise(const QWidget* over)
 {
-    // The first time, with no place saved: over the lobby, where a child
-    // window would have opened.
+    // The first time, with no place saved: over the window given, where a
+    // child of it would have opened.
     if (!m_placed)
     {
         m_placed = true;
-        if (m_owner != nullptr && m_owner->isVisible() && !m_owner->isMinimized())
-            move(m_owner->frameGeometry().center() - QPoint(width() / 2, height() / 2));
+        if (over != nullptr && over->isVisible() && !over->isMinimized())
+            move(over->frameGeometry().center() - QPoint(width() / 2, height() / 2));
     }
     if (isMinimized())
         setWindowState(windowState() & ~Qt::WindowMinimized);

@@ -177,8 +177,12 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {SETTING_SECTION_GUI, "OnScreenDisplayAlignToPicture", false};
         break;
     case SettingsID::GUI_OnScreenDisplayFont:
-        // a font file for the overlay; empty is the bundled font.ttf
+        // the font for the overlay's messages and chat; empty is the bundled font.ttf
         setting = {SETTING_SECTION_GUI, "OnScreenDisplayFont", std::string("")};
+        break;
+    case SettingsID::GUI_OnScreenDisplayLabelFont:
+        // the font for the overlay's labels; empty is the UI's heading font
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayLabelFont", std::string("")};
         break;
     case SettingsID::GUI_AutoStartNetplayOnStartup:
         setting = {SETTING_SECTION_GUI, "AutoStartNetplayOnStartup", false};

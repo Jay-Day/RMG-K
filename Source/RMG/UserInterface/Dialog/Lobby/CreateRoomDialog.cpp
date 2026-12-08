@@ -287,7 +287,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         return icon;
     };
     m_wiredOnlyButton->setIcon(LobbyTheme::segmentIcon(wiredIcon(LobbyTheme::tokens().ink2),
-                                                       wiredIcon(LobbyTheme::tokens().accentInk)));
+                                                       wiredIcon(LobbyTheme::tokens().ink)));
     auto* wifiGroup = new QButtonGroup(this);
     wifiGroup->addButton(m_anyConnectionButton);
     wifiGroup->addButton(m_wiredOnlyButton);
@@ -586,18 +586,12 @@ void CreateRoomDialog::loadDefaults()
     if (s.contains("LiveReplay"))
         m_liveReplaySwitch->setChecked(s.value("LiveReplay").toBool());
 
-    // The last room's game settings: Default with none remembered, a preset
-    // by id, a saved set by id (Default once it's deleted), or its own set.
+    // The last named game settings: Default with none remembered, a preset
+    // by id, or a saved set by id (Default once it's deleted).
     if (m_gameSettingsCombo)
     {
         const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
-        const GameSettingsChoice choice = catalog.rememberedChoice(s, catalog.savedSets(m_romMd5));
-        if (choice.Type == GameSettingsChoice::Kind::Custom)
-        {
-            m_customGameOptions = choice.Options;
-            m_customGameLists = choice.Lists;
-        }
-        fillGameSettings(choice);
+        fillGameSettings(catalog.rememberedChoice(s, catalog.savedSets(m_romMd5)));
     }
     s.endGroup();
 }
@@ -610,7 +604,8 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     int index = 0;
     // The server's own limit isn't known before the room exists; the room
     // checks the set again against it.
-    const auto items = catalog.listItems(catalog.savedSets(m_romMd5), current, CoreGameOptionsMaxOptions, &index);
+    const auto items = catalog.listItems(catalog.savedSets(m_romMd5), current, unsavedChoice(),
+                                         CoreGameOptionsMaxOptions, &index);
     m_gameSettingsCombo->setItems(m_romMd5, items);
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
@@ -619,6 +614,14 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
         catalog.choiceTip(current, items.at(index)) + QLatin1Char('\n') +
         tr("Every player's game is changed for the match, and so is its replay. "
            "Customize... turns options on one by one, and saves them under a name."));
+}
+
+GameSettingsChoice CreateRoomDialog::unsavedChoice() const
+{
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+    const QList<SavedGameSettings> saved = catalog.savedSets(m_romMd5);
+    const GameSettingsChoice made = catalog.choiceFor(m_customGameOptions, m_customGameLists, saved);
+    return made.Type == GameSettingsChoice::Kind::Custom ? made : catalog.lastUnsaved(saved);
 }
 
 GameSettingsChoice CreateRoomDialog::gameSettingsChoice() const
@@ -640,6 +643,13 @@ void CreateRoomDialog::onGameSettingsPicked()
     // "Custom (n)" is only listed while it's the choice, so picking it again
     // changes nothing.
     m_gameSettingsData = m_gameSettingsCombo->currentData().toString();
+    if (m_gameSettingsData == QLatin1String("unsaved"))
+    {
+        const GameSettingsChoice unsaved = unsavedChoice();
+        m_customGameOptions = unsaved.Options;
+        m_customGameLists = unsaved.Lists;
+        m_gameSettingsData = unsaved.data();
+    }
     fillGameSettings(gameSettingsChoice());
 }
 
@@ -701,8 +711,9 @@ void CreateRoomDialog::saveDefaults()
     s.setValue("MaxPing", m_maxPing);
     s.setValue("WiredOnly", m_wiredOnly);
     s.setValue("LiveReplay", m_liveReplaySwitch->isChecked());
-    // The room view applies these once the server says the room takes game
-    // options (RollbackLobbyDialog::restoreRoomChoices).
+    // The room view applies these, or the custom set picked here, once the
+    // server says the room takes game options
+    // (RollbackLobbyDialog::restoreRoomChoices).
     if (m_gameSettingsCombo)
     {
         const QVariantMap values = gameSettingsChoice().settingsValues();

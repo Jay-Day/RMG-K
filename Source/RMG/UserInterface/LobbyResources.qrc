@@ -77,6 +77,7 @@
   <file alias="icons/notification-line.svg">Resource/lobby/icons/notification-line.svg</file>
   <file alias="icons/price-tag-line.svg">Resource/lobby/icons/price-tag-line.svg</file>
   <file alias="icons/moon-line.svg">Resource/lobby/icons/moon-line.svg</file>
+  <file alias="icons/refresh-line.svg">Resource/lobby/icons/refresh-line.svg</file>
   <file alias="icons/palette-line.svg">Resource/lobby/icons/palette-line.svg</file>
   <file alias="icons/sun-line.svg">Resource/lobby/icons/sun-line.svg</file>
   <file alias="icons/header-camera.svg">Resource/lobby/icons/header-camera.svg</file>

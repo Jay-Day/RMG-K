@@ -42,7 +42,7 @@ class LagStatsDialog : public QDialog
     ~LagStatsDialog() override;
 
     // Shows the window where it was left, or brings it to the front.
-    void showAndRaise();
+    void showAndRaise(const QWidget* over);
 
   protected:
     void showEvent(QShowEvent* event) override;

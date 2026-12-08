@@ -712,7 +712,7 @@ QIcon segmentIcon(const QPixmap& plain, const QPixmap& checked)
 
 QIcon segmentIcon(const QString& name, int px, qreal devicePixelRatio)
 {
-    return segmentIcon(icon(name, tokens().ink2, px, devicePixelRatio), icon(name, tokens().accentInk, px, devicePixelRatio));
+    return segmentIcon(icon(name, tokens().ink2, px, devicePixelRatio), icon(name, tokens().ink, px, devicePixelRatio));
 }
 
 int buttonLip(qreal height)
@@ -1350,23 +1350,24 @@ QString styleSheet()
         QPushButton#StageVariantChip:checked { background-color: @accentPanel; color: @ink; border-color: @accent; }
         QFrame#ChipSeg { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
         QFrame#ChipSeg QPushButton[chip="true"] {
-            min-height: 20px; max-height: 20px; padding: 0 9px; border: none; border-radius: 6px;
+            min-height: 18px; max-height: 18px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px;
         }
         /* chips that are a choice of one, marked as a segmented control's */
         QFrame#ChipSeg QPushButton[chip="true"]:checked, QPushButton[chip="true"][choice="true"]:checked {
-            background-color: @accentTint; color: @accentInk;
+            background-color: @accentTint; color: @ink; border-color: @accent;
         }
 
         QFrame#Seg { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
         QPushButton[seg="true"] {
-            min-height: 28px; padding: 0 12px; border: none; border-radius: 6px;
+            min-height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
             background: transparent; color: @muted;
         }
         QPushButton[seg="true"]:hover { color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
         /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @accentInk; }
-        QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 6px; }
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
+        QPushButton[seg="true"]:checked:disabled { color: @muted; border-color: @line2; }
+        QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
 
         QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }

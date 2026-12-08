@@ -30,7 +30,8 @@ namespace
 constexpr int kButtonSize = 26;
 constexpr int kButtonsWidth = kButtonSize * 2 + 4;
 
-// Separators as a combo box's own list has them, which a tree's doesn't.
+// Separators as a combo box's own list has them, which a tree's doesn't, and
+// muted entries.
 class RowDelegate : public QStyledItemDelegate
 {
   public:
@@ -46,6 +47,14 @@ class RowDelegate : public QStyledItemDelegate
             return QStyledItemDelegate::paint(painter, option, index);
         painter->fillRect(QRect(option.rect.left(), option.rect.center().y(), option.rect.width(), 1),
                           Dialog::LobbyTheme::tokens().line2);
+    }
+
+  protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (index.data(EditableComboBox::MutedRole).toBool())
+            option->palette.setColor(QPalette::Text, Dialog::LobbyTheme::tokens().muted);
     }
 
   private:

@@ -31,6 +31,9 @@ class EditableComboBox : public QComboBox
   public:
     explicit EditableComboBox(QWidget* parent);
 
+    // Entry data: true for one listed in the theme's muted colour.
+    static constexpr int MutedRole = Qt::UserRole + 100;
+
   signals:
     // An entry was renamed or deleted here: its handlers fill the list again.
     void entriesChanged();
