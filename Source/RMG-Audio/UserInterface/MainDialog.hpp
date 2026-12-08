@@ -31,10 +31,12 @@ private:
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
     void updateVolumeIcon(void);
+    void updateSmashVolumeLabels(void);
 
 private slots:
     void on_volumeSlider_valueChanged(int value);
     void on_muteCheckBox_toggled(bool checked);
+    void smashVolumeChanged(void);
 
     void on_buttonBox_clicked(QAbstractButton *);
 };

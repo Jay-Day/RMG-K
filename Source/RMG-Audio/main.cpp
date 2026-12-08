@@ -36,6 +36,7 @@
 #include <RMG-Core/m64p/api/m64p_plugin.h>
 #include <RMG-Core/m64p/api/m64p_custom.h>
 
+#include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/Settings.hpp>
 
 #include "UserInterface//MainDialog.hpp"
@@ -185,6 +186,7 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
     // apply volume settings
     load_volume_settings();
     apply_volume_settings();
+    CoreApplySmashVolumeSettings();
 
     return M64ERR_SUCCESS;
 }
