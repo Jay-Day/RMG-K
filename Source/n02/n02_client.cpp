@@ -314,9 +314,15 @@ static void close_kaillera_recording() {
 // Emulation thread: write one port change as a 0x14 record (nick\0, then the
 // player number) to the stream and the local file.
 static void write_port_change(int slot, const char* name, bool joined) {
-    // A drop of the recording's own player ends playback in every reader.
-    if (slot < 1 || slot > 4 || (!joined && slot == recording_local_player))
+    if (slot < 1 || slot > 4)
         return;
+    // A drop of the recording's own port ends playback in every reader. After
+    // a port swap someone else may play there; their drop only clears its name.
+    if (!joined && slot == recording_local_player)
+    {
+        joined = true;
+        name = "";
+    }
     char nick[32] = {};
     if (name)
         strncpy(nick, name, sizeof(nick) - 1);

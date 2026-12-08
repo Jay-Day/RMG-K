@@ -1016,6 +1016,8 @@ void LobbyClient::onWsConnected()
     data["romHashes"] = romArr;
     data["iceSupported"] = true;
     data["lateJoin"] = true;
+    // The host can swap ports while the match runs (MATCH_RESEAT_*).
+    data["reseat"] = true;
     data["localPlayers"] = true;
     data["social"] = true;
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
@@ -1147,6 +1149,8 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MATCH_ADMIT_BEGIN")    handleMatchAdmitBegin(data);
     else if (type == "MATCH_ADMIT_SIGNAL")   handleMatchAdmitSignal(data);
     else if (type == "MATCH_ADMIT_FAIL")     handleMatchAdmitFail(data);
+    else if (type == "MATCH_RESEAT_BEGIN")   handleMatchReseatBegin(data);
+    else if (type == "MATCH_RESEAT_FAIL")    handleMatchReseatFail(data);
     else if (type == "QUICK_MATCH_STATUS")   handleQuickMatchStatus(data);
     else if (type == "LOCAL_PLAYER_ADDED")   handleLocalPlayerAdded(data);
     else if (type == "LOCAL_PLAYER_REMOVED") handleLocalPlayerRemoved(data);
@@ -2961,6 +2965,34 @@ void LobbyClient::handleMatchAdmitFail(const QJsonObject& data)
     emit matchAdmitFailed(static_cast<quint64>(data.value("matchId").toDouble()),
                           static_cast<quint64>(data.value("userId").toDouble()),
                           data.value("reason").toString());
+}
+
+void LobbyClient::handleMatchReseatBegin(const QJsonObject& data)
+{
+    QList<LobbyMatchPeer> peers;
+    for (const auto& v : data.value("peers").toArray())
+        peers.append(parseMatchPeer(v.toObject()));
+    emit matchReseatBegin(static_cast<quint64>(data.value("matchId").toDouble()),
+                          static_cast<quint64>(data.value("admitId").toDouble()),
+                          data.value("epoch").toInt(),
+                          qBound(0, data.value("seats").toInt(), 4),
+                          static_cast<quint64>(data.value("hostId").toDouble()),
+                          data.value("slotA").toInt(), data.value("slotB").toInt(), peers);
+}
+
+void LobbyClient::handleMatchReseatFail(const QJsonObject& data)
+{
+    emit matchReseatFailed(static_cast<quint64>(data.value("matchId").toDouble()),
+                           data.value("reason").toString());
+}
+
+void LobbyClient::sendMatchReseat(quint64 matchId, int slotA, int slotB)
+{
+    QJsonObject d;
+    d["matchId"] = QJsonValue(qint64(matchId));
+    d["slotA"] = slotA;
+    d["slotB"] = slotB;
+    sendEnvelope("MATCH_RESEAT", d);
 }
 
 void LobbyClient::sendMatchAdmit(quint64 matchId, quint64 userId)
