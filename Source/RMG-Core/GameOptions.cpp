@@ -5,6 +5,7 @@
 #include "Callback.hpp"
 #include "Archive.hpp"
 #include "Library.hpp"
+#include "Plugins.hpp"
 #include "RomSettings.hpp"
 #include "String.hpp"
 #include "Error.hpp"
@@ -85,6 +86,8 @@ struct LoadedOption
     // A retired option's successor, an option of the same pack: a remembered
     // choice of this id turns that one on. Checked in link_options.
     std::string ReplacedBy;
+    // Bytes of RAM past 8 MB it uses.
+    uint32_t ExtraRam = 0;
     std::shared_ptr<const LoadedStageList> StageList;
     // Checked once every option is parsed (link_options).
     std::vector<CoreGameOptionAlias> Aliases;
@@ -137,6 +140,7 @@ std::atomic<bool> l_PacksLoaded{ false };
 std::vector<LoadedPack> l_Packs;
 
 CoreNetplayGameOptions l_StagedGameOptions;
+std::atomic<uint32_t> l_ExtraRam{0};
 
 //
 // A small JSON reader for the packs. RMG-Core has no JSON library, and the
@@ -1000,6 +1004,17 @@ static bool parse_option(const JsonValue& json, LoadedOption& option, std::strin
                     "setting the header CRCs (0x10-0x17), so the game wouldn't start";
                 return false;
             }
+        }
+    }
+
+    if (const JsonValue* extraRam = json.find("extraRam"))
+    {
+        if (!parse_offset(*extraRam, option.ExtraRam) || option.ExtraRam == 0 || option.ExtraRam % 0x1000 != 0 ||
+            option.ExtraRam > CoreGameOptionsMaxExtraRam)
+        {
+            error = "option \"" + option.Id + "\" has an extraRam that isn't a multiple of 0x1000 up to " +
+                std::to_string(CoreGameOptionsMaxExtraRam / 1024) + " KB";
+            return false;
         }
     }
     return true;
@@ -2356,7 +2371,7 @@ static bool valid_param(std::string_view param)
 // An option's patches as a match plays them: the pack's, with a stage list
 // option's five ranges made from the list its code (param) holds; an option
 // without a list ignores param. Sets the normalized code as resolved.Param
-// and resolved.Hash from the patches.
+// and resolved.Hash from the patches and the RAM the option uses.
 static CoreStageListProblem resolve_option(const LoadedOption& option, const std::string* param,
                                            CoreNetplayGameOption& resolved)
 {
@@ -2386,7 +2401,7 @@ static CoreStageListProblem resolve_option(const LoadedOption& option, const std
         }
         resolved.Param = CoreEncodeStageList(list.Info, entries);
     }
-    resolved.Hash = CoreHashGameOptionPatches(resolved.Patches);
+    resolved.Hash = CoreHashGameOptionPatches(resolved.Patches, option.ExtraRam);
     return CoreStageListProblem::None;
 }
 
@@ -2680,6 +2695,8 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
             return false;
         }
         options.Options.push_back(std::move(resolved));
+        // All of them use the same range, from 0x80800000 up.
+        options.ExtraRam = std::max(options.ExtraRam, option->ExtraRam);
     }
 
     std::string error;
@@ -2727,7 +2744,7 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
     return true;
 }
 
-CORE_EXPORT uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches)
+CORE_EXPORT uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches, uint32_t extraRam)
 {
     std::vector<const CoreGameOptionPatch*> sorted;
     for (const CoreGameOptionPatch& patch : patches)
@@ -2751,6 +2768,11 @@ CORE_EXPORT uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionP
             add(static_cast<uint8_t>(length >> (i * 8)));
         for (const uint8_t byte : patch->Bytes)
             add(byte);
+    }
+    if (extraRam != 0)
+    {
+        for (int i = 0; i < 4; i++)
+            add(static_cast<uint8_t>(extraRam >> (i * 8)));
     }
     return hash;
 }
@@ -2821,6 +2843,7 @@ CORE_EXPORT bool CoreResolveNetplayGameOptions(const std::string& romMd5, CoreNe
             return false;
         }
         option.Patches = std::move(made.Patches);
+        resolved.ExtraRam = std::max(resolved.ExtraRam, loaded.ExtraRam);
     }
 
     std::string error;
@@ -2937,6 +2960,11 @@ CORE_EXPORT bool CoreSerializeNetplayGameOptions(const CoreNetplayGameOptions& o
     return true;
 }
 
+CORE_EXPORT uint32_t CoreGetNetplayExtraRam(void)
+{
+    return l_ExtraRam;
+}
+
 CORE_EXPORT bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options, bool replay)
 {
     size_t offset = sizeof(kSectionMagic);
@@ -3006,6 +3034,7 @@ bool CoreApplyNetplayGameOptions(bool enabled)
     std::string error;
     CoreRomType type;
 
+    l_ExtraRam = 0;
     if (!enabled || l_StagedGameOptions.IsEmpty())
     {
         return true;
@@ -3056,6 +3085,27 @@ bool CoreApplyNetplayGameOptions(bool enabled)
             error = "CoreApplyNetplayGameOptions m64p::Core.DoCommand(M64CMD_ROM_PATCH) Failed: " + std::string(m64p::Core.ErrorMessage(ret));
         CoreSetError(error);
         return false;
+    }
+
+    if (options.ExtraRam != 0)
+    {
+        if (!CoreGetCurrentRomSettings(romSettings) || romSettings.DisableExtraMem)
+        {
+            CoreSetError("This match's game options (" + names + ") need the Expansion Pak, which is off for this game.");
+            return false;
+        }
+        if (!CorePluginsSetRspExtraRam(options.ExtraRam))
+        {
+            return false;
+        }
+        const m64p_error ramRet = m64p::Core.DoCommand(M64CMD_ROM_EXTRA_RAM, static_cast<int>(options.ExtraRam), nullptr);
+        if (ramRet != M64ERR_SUCCESS)
+        {
+            CoreSetError("CoreApplyNetplayGameOptions m64p::Core.DoCommand(M64CMD_ROM_EXTRA_RAM) Failed: " +
+                std::string(m64p::Core.ErrorMessage(ramRet)));
+            return false;
+        }
+        l_ExtraRam = options.ExtraRam;
     }
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,

@@ -3525,6 +3525,23 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
             if (nowMs > deadlineMs)
             {
                 error = QStringLiteral("Pre-match sync timed out — a player's direct ICE connection stopped responding.");
+                // A client that doesn't have the option refuses the manifest
+                // without an ack, and only its own player sees why. The lobby
+                // keeps 32 bytes of each client's version.
+                QStringList otherBuilds;
+                if (m_prematchGameOptions.ExtraRam != 0)
+                {
+                    const QString ownVersion = QString::fromUtf8(QByteArray::fromStdString(CoreGetVersion()).left(32));
+                    for (quint64 userId : std::as_const(pendingAcks))
+                    {
+                        const LobbyUser user = m_users.value(userId);
+                        if (!user.clientVersion.isEmpty() && user.clientVersion != ownVersion)
+                            otherBuilds << user.username;
+                    }
+                }
+                if (!otherBuilds.isEmpty())
+                    error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K for this room's game options.")
+                                .arg(otherBuilds.join(QStringLiteral(", ")));
                 return false;
             }
             if (nowMs >= nextSendMs)

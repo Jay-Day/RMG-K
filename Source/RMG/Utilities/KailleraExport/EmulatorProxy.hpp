@@ -127,7 +127,8 @@ typedef enum
     M64CMD_ROLLBACK_SET_SAVE_DATA,
     M64CMD_ROLLBACK_GET_SAVE_DATA,
     M64CMD_ROM_PATCH,
-    M64CMD_ROLLBACK_DELTA_SAVES
+    M64CMD_ROLLBACK_DELTA_SAVES,
+    M64CMD_ROM_EXTRA_RAM
 } m64p_command;
 
 // As in m64p_types.h: the save a replay's match started from.
@@ -294,6 +295,8 @@ public:
     // execute(): offsets in .z64 byte order, all of them or none, and only
     // where the ROM has each patch's expect bytes.
     bool patchRom(const std::vector<CoreGameOptionPatch>& patches);
+    // Gives it the RAM past 8 MB those options use, before execute().
+    bool setExtraRam(uint32_t bytes);
     // Runs the open ROM on the per-game settings the replay's host had, in
     // place of the ROM database's, before execute().
     bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);

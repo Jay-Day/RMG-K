@@ -929,6 +929,29 @@ CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
     return true;
 }
 
+CORE_EXPORT bool CorePluginsSetRspExtraRam(uint32_t size)
+{
+    // The HLE RSP reaches 16 MB as it is.
+    const std::string rspFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Rsp) - 1]).filename().string();
+    if (size == 0 || rspFile.find("rsp-hle") != std::string::npos)
+    {
+        return true;
+    }
+
+    auto& plugin = get_plugin(CorePluginType::Rsp);
+    using SetExtraRam = void (CALL *)(unsigned int);
+    const auto setExtraRam = plugin.IsHooked() ? reinterpret_cast<SetExtraRam>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetExtraRam")) : nullptr;
+    if (setExtraRam == nullptr)
+    {
+        CoreSetError("CorePluginsSetRspExtraRam Failed: " + rspFile + " can't use the extra RAM this match's game options need");
+        return false;
+    }
+    setExtraRam(size);
+    return true;
+}
+
 // Only called on the UI thread while emulation is stopped, before opening input
 // configuration. Join the worker before handing exclusive USB access to preview.
 CORE_EXPORT void CorePauseRaphnetMonitoring(bool pause)

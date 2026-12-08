@@ -125,6 +125,11 @@ bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks);
 // plugin use the shared interrupt timing.
 bool CorePluginsApplyNetplayMode(bool synced);
 
+// With the plugins attached: lets the loaded RSP plugin reach the bytes of RAM
+// past 8 MB the game is about to run with (see CoreNetplayGameOptions::ExtraRam).
+// Returns false, with an error, when it can't.
+bool CorePluginsSetRspExtraRam(uint32_t size);
+
 // Whether the loaded graphics plugin writes RDRAM only with the CPU, inside its
 // plugin calls, so the core's RDRAM write tracking (rollback delta saves) sees
 // every write. False for plugins it doesn't know.

@@ -65,9 +65,10 @@ bool CoreLoadSaveState(void);
 // (refused during netplay)
 bool CoreLoadSaveState(std::filesystem::path file);
 
-// True when the last CoreSaveState or CoreTakeScreenshot call on this thread
-// was turned down because a rollback match allows only one at a time, with a
-// cooldown. The player has already been told on the on-screen display
+// True when the last CoreSaveState, CoreLoadSaveState or CoreTakeScreenshot call
+// on this thread was turned down because a rollback match allows only one at a
+// time, with a cooldown, or because its game options use RAM a save state can't
+// hold (CoreGetNetplayExtraRam). The player has already been told on the on-screen display
 // (CoreStateCallbackType::SaveStateRefused / ScreenshotRefused), so the caller
 // shows nothing more.
 bool CoreNetplayRefusedLastRequest(void);

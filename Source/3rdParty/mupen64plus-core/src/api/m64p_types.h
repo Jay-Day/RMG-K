@@ -324,7 +324,8 @@ typedef enum {
   M64CMD_ROLLBACK_SET_SAVE_DATA,
   M64CMD_ROLLBACK_GET_SAVE_DATA,
   M64CMD_ROM_PATCH,
-  M64CMD_ROLLBACK_DELTA_SAVES
+  M64CMD_ROLLBACK_DELTA_SAVES,
+  M64CMD_ROM_EXTRA_RAM
 } m64p_command;
 
 typedef enum {
@@ -378,6 +379,13 @@ typedef struct {
   const unsigned char* data;
   const unsigned char* expect; /* NULL skips the check */
 } m64p_rom_patch;
+
+/* Netplay game options. M64CMD_ROM_EXTRA_RAM, between M64CMD_ROM_OPEN and
+ * M64CMD_EXECUTE, gives the open ROM ParamInt bytes of RAM past the expansion
+ * pak's 8 MB, at 0x80800000: a multiple of 4 KB up to 1 MB (else
+ * M64ERR_INPUT_INVALID), or 0 for none. The CPU, cartridge DMA and the RSP
+ * reach it; code can't run from it and graphics plugins never see it. Like a
+ * patch, it lasts until the ROM is closed. */
 
 typedef struct {
   uint32_t address;

@@ -447,6 +447,15 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             }
             return false;
         }
+        if (!emulator.setExtraRam(gameOptions.ExtraRam))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's extra RAM";
+            }
+            return false;
+        }
     }
 
     const std::filesystem::path tempVideoPath = options.outputPath.string() + ".tmp_v.mp4";

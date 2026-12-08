@@ -36,6 +36,9 @@ constexpr size_t CoreGameOptionMaxIdLength = 32;
 constexpr size_t CoreGameOptionMaxLabelLength = 256;
 // A stage list's share code is at most 223 characters (85 stages).
 constexpr size_t CoreGameOptionMaxParamLength = 256;
+// The most RAM past 8 MB options may use (the core's own limit too), in whole
+// 4 KB pages.
+constexpr uint32_t CoreGameOptionsMaxExtraRam = 0x100000;
 
 struct CoreGameOptionPatch
 {
@@ -62,7 +65,7 @@ struct CoreNetplayGameOption
     // What the host picked for an option that takes a choice: a stage list
     // option's share code, as CoreEncodeStageList writes it. Empty for others.
     std::string Param;
-    // CoreHashGameOptionPatches of the option's patches as the host made them.
+    // CoreHashGameOptionPatches of the option as the host's pack made it.
     uint64_t Hash = 0;
     // The patches this client's pack makes: empty until resolved
     // (CoreResolveGameOptions on the host, CoreResolveNetplayGameOptions for
@@ -80,13 +83,18 @@ struct CoreNetplayGameOption
 struct CoreNetplayGameOptions
 {
     std::vector<CoreNetplayGameOption> Options;
+    // Bytes of RAM the match's game gets past the N64's 8 MB, from 0x80800000
+    // up: the most any of its options uses (pack "extraRam"). Nearly always 0.
+    // Set from this client's pack along with the patches, and like them never
+    // carried in a match or replay.
+    uint32_t ExtraRam = 0;
 
     bool IsEmpty(void) const;
     size_t TotalPatchBytes(void) const;
 
     bool operator==(const CoreNetplayGameOptions& other) const
     {
-        return Options == other.Options;
+        return Options == other.Options && ExtraRam == other.ExtraRam;
     }
 };
 
@@ -218,12 +226,12 @@ std::vector<CoreGameOptionGroupInfo> CoreGetGameOptionGroups(const std::string& 
 std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const std::string& romMd5, const std::string& language = std::string());
 
 // The host's side: resolves the chosen option ids into what a match carries
-// (each option with its patches, its stage list's code in Param and Hash),
-// checking every patch against the ROM file at rom (any format the emulator
-// opens). Fails, with CoreGetError() saying why, for an id the ROM isn't
-// offered (a retired one resolves), an option whose bytes don't match this
-// ROM, options that change the same bytes or conflict, or an option without
-// one it requires. No ids resolve to no options. UI thread.
+// (each option with its patches, its stage list's code in Param and Hash) and
+// the ExtraRam they use, checking every patch against the ROM file at rom (any
+// format the emulator opens). Fails, with CoreGetError() saying why, for an id
+// the ROM isn't offered (a retired one resolves), an option whose bytes don't
+// match this ROM, options that change the same bytes or conflict, or an option
+// without one it requires. No ids resolve to no options. UI thread.
 bool CoreResolveGameOptions(const std::filesystem::path& rom, const std::string& romMd5,
                             const std::vector<std::string>& ids, CoreNetplayGameOptions& options);
 
@@ -236,16 +244,18 @@ bool CoreResolveGameOptions(const std::filesystem::path& rom, const std::string&
 // Everyone else's side: gives each option that came as an id (no Patches)
 // its patches from this client's packs for the ROM with this MD5, a stage
 // list option's from its Param, with the expect bytes the core checks when
-// it patches. Fails, with CoreGetError() naming the option by its Label, when
-// no pack here has the id, can't read its stage list code, or makes patches
-// whose hash isn't the option's Hash (the packs differ). replay says whose
-// options they are in that message: a replay's, else the host's. Options
-// resolved already stay as they are. Any thread.
+// it patches, and sets ExtraRam to what they use. Fails, with CoreGetError()
+// naming the option by its Label, when no pack here has the id, can't read its
+// stage list code, or makes an option whose hash isn't the Hash it came with
+// (the packs differ). replay says whose options they are in that message: a
+// replay's, else the host's. Options resolved already stay as they are. Any
+// thread.
 bool CoreResolveNetplayGameOptions(const std::string& romMd5, CoreNetplayGameOptions& options, bool replay);
 
 // The hash a match carries for an option's patches: 64-bit FNV-1a over each
-// patch, by offset, as its offset and length (u32 little-endian) and bytes.
-uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches);
+// patch, by offset, as its offset and length (u32 little-endian) and bytes,
+// then the option's extraRam (u32 little-endian) unless it's 0.
+uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches, uint32_t extraRam);
 
 // Stages the game options the next synced session (rollback match, late
 // join, live replay, replay) patches its ROM with, resolved or not: the
@@ -270,11 +280,17 @@ const CoreNetplayGameOptions& CoreGetNetplayGameOptions(void);
 bool CoreSerializeNetplayGameOptions(const CoreNetplayGameOptions& options, std::string& out);
 bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options, bool replay = false);
 
+// The bytes of RAM past 8 MB the session that started last has: its options'
+// ExtraRam, or 0. Any thread.
+uint32_t CoreGetNetplayExtraRam(void);
+
 #ifdef CORE_INTERNAL
-// CoreStartEmulation, with the ROM open and before it runs: patches the ROM
-// with the staged options for a synced session (enabled), resolving any that
-// came as ids against the open ROM first. Refuses to start, with an error,
-// when an option doesn't resolve or a patch doesn't fit this ROM.
+// CoreStartEmulation, with the ROM open, the plugins attached and the ROM's
+// settings applied, before it runs: patches the ROM with the staged options for
+// a synced session (enabled), resolving any that came as ids against the open
+// ROM first, and gives it the RAM they use. Refuses to start, with an error,
+// when an option doesn't resolve, a patch doesn't fit this ROM or it can't
+// have the RAM.
 bool CoreApplyNetplayGameOptions(bool enabled);
 #endif // CORE_INTERNAL
 

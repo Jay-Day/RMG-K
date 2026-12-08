@@ -4222,7 +4222,10 @@ void MainWindow::on_Action_System_LoadState(void)
     if (!CoreLoadSaveState())
     {
         this->ui_ManuallyLoadedState = false;
-        this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+        if (!CoreNetplayRefusedLastRequest())
+        {
+            this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+        }
     }
     else
     {
@@ -4250,7 +4253,10 @@ void MainWindow::on_Action_System_Load(void)
         if (!CoreLoadSaveState(fileName.toStdU32String()))
         {
             this->ui_ManuallyLoadedState = false;
-            this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+            if (!CoreNetplayRefusedLastRequest())
+            {
+                this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+            }
         }
         else
         {
@@ -7021,7 +7027,11 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
         // last one is still being saved
         case CoreStateCallbackType::SaveStateRefused:
         {
-            if (value <= 0)
+            if (value < 0)
+            {
+                OnScreenDisplaySetMessage(tr("Save states can't be used with this match's game options.").toStdString());
+            }
+            else if (value == 0)
             {
                 OnScreenDisplaySetMessage(tr("Still saving the last save state.").toStdString());
             }

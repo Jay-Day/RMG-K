@@ -2014,6 +2014,51 @@
           "note": "New code (RAM 0x8052724C-0x8052727F, the rest of force_settings_for_training_ after jg_after_load, never called): jg_random, which makes a random pick the Japanese variant when its port is on d-pad left"
         }
       ]
+    },
+    {
+      "id": "voices-32",
+      "label": "32 audio voices",
+      "group": "settings",
+      "extraRam": "0x11000",
+      "description": "Music and sound effects cut out less when a lot is going on.",
+      "translations": {
+        "ja": {
+          "label": "同時発音数32",
+          "description": "音がたくさん鳴る場面でも、BGMや効果音が途切れにくくなります。"
+        }
+      },
+      "patches": [
+        {
+          "offset": "0x00000010",
+          "expect": "34EE47491833C64C",
+          "bytes": "27F73FC517A200DE",
+          "note": "The ROM header's CRCs (CIC-6103) with the patches below, which are all in the range the N64 checks at boot (0x1000-0x101000)"
+        },
+        {
+          "offset": "0x0001F64C",
+          "expect": "3C0D800A25ADD410",
+          "bytes": "3C0D808125AD0000",
+          "note": "syAudioDma (0x8001EA4C): the frame's DMA messages are past 8 MB at 0x80810000, with room for 170 (lui/addiu t5; was 0x8009D410, room for 50)"
+        },
+        {
+          "offset": "0x0001F740",
+          "expect": "0C00797D",
+          "bytes": "0C00841B",
+          "note": "syAudioDmaNew (0x8001EB40): a voice's sample buffers come from the new routine at 0x8002106C (was: jal alHeapDBAlloc)"
+        },
+        {
+          "offset": "0x00021C6C",
+          "expect": "27BDFFE8AFBF00143C04800424844D48000028250C00C08400003025240E00013C0180043C048004AC2ECB1C24844D48000028250C00C084",
+          "bytes": "3C0880048D08D3148D0800408D0800142508FFF0050000060008408001114021000842803C02808003E00008004810210800797D00000000",
+          "note": "New code (0x8002106C-0x800210A3, a routine nothing calls): voices 0-15 get their buffers from the audio heap as before, voices 16-31 from 0x80800000 up, 4 KB each"
+        },
+        {
+          "offset": "0x0003D746",
+          "expect": "101880401818",
+          "bytes": "2018FF801820",
+          "note": "dSYAudioPublicSettings (0x8003CB46): 32 physical voices (was 16), 255 parameter updates (was 128), 128 events (was 64), 32 voices for the music player (was 24)"
+        }
+      ]
     }
   ]
 }

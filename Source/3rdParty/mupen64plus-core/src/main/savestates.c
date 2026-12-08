@@ -89,6 +89,8 @@ static const int rollback_state_flag_has_flashram = 1 << 4;
 static const int rollback_state_flag_has_save_generation = 1 << 5;
 /* A delta state (rollback_delta.h): a token in place of RDRAM. */
 static const int rollback_state_flag_rdram_delta = 1 << 6;
+/* RAM past 8 MB (M64CMD_ROM_EXTRA_RAM): u32 length, then bytes, after FlashRAM. */
+static const int rollback_state_flag_has_extra_ram = 1 << 7;
 /* Bytes of an m64p state before RDRAM: magic, version, MD5 and the device registers. */
 enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
@@ -332,6 +334,13 @@ static void savestates_clear_job(void)
 #define ZERODATA(buff, count) \
     do { memset(buff, 0, count); buff += count; } while(0)
 
+/* Bytes of RAM past 8 MB the running game has (M64CMD_ROM_EXTRA_RAM). Only rollback
+ * states hold them. */
+static size_t extra_ram_size(const struct device* dev)
+{
+    return (dev->rdram.dram_size > RDRAM_MAX_SIZE) ? dev->rdram.dram_size - RDRAM_MAX_SIZE : 0;
+}
+
 /* A load that reads a state file holds savestates_lock while it reads, so a state
  * being written in the background can't be swapped in under it (see
  * savestates_save_m64p_work). A rollback buffer load reads only memory the
@@ -371,6 +380,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_flashram = 0;
     int rollback_has_save_generation = 0;
     int rollback_rdram_delta = 0;
+    int rollback_has_extra_ram = 0;
     unsigned int rollback_save_generation = 0;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
@@ -378,6 +388,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     const unsigned char *rollback_eeprom_data = NULL;
     size_t rollback_eeprom_size = 0;
     const unsigned char *rollback_flashram_data = NULL;
+    unsigned char *rollback_extra_ram_data = NULL;
+    uint32_t rollback_extra_ram_size = 0;
     unsigned char *rollback_ai_fifo_data = NULL;
     const int32_t use_flashram_before_load = dev->cart.use_flashram;
     int rollback_buffer_load = 0;
@@ -443,6 +455,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_has_flashram = (rollback_header[4] & rollback_state_flag_has_flashram) != 0;
                 rollback_has_save_generation = (rollback_header[4] & rollback_state_flag_has_save_generation) != 0;
                 rollback_rdram_delta = (rollback_header[4] & rollback_state_flag_rdram_delta) != 0;
+                rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
             }
         }
@@ -707,6 +720,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             rollback_flashram_data = memory_data + memory_offset;
             memory_offset += FLASHRAM_SIZE;
         }
+        if (rollback_has_extra_ram)
+        {
+            if (memory_size - memory_offset >= sizeof(rollback_extra_ram_size))
+                memcpy(&rollback_extra_ram_size, memory_data + memory_offset, sizeof(rollback_extra_ram_size));
+            if (rollback_extra_ram_size == 0 ||
+                memory_size - memory_offset < sizeof(rollback_extra_ram_size) + (size_t)rollback_extra_ram_size)
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback extra RAM data is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memory_offset += sizeof(rollback_extra_ram_size);
+            rollback_extra_ram_data = memory_data + memory_offset;
+            memory_offset += rollback_extra_ram_size;
+        }
     }
     else if (version == 0x00010000) /* original savestate version */
     {
@@ -751,6 +779,15 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     if (f != NULL)
         gzclose(f);
     savestates_load_unlock(locked);
+
+    /* A state with more or less RAM than this game runs with would load half of one. */
+    if (rollback_extra_ram_size != extra_ram_size(dev))
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State doesn't have the same RAM as the running game.");
+        if (free_savestate_data)
+            free(savestateData);
+        return 0;
+    }
 
     // Parse savestate
     if (memory_data != NULL && rollback_verbose_stats)
@@ -903,6 +940,10 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     else
     {
         COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    }
+    if (rollback_extra_ram_size != 0)
+    {
+        COPYARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, rollback_extra_ram_data, uint32_t, rollback_extra_ram_size/4);
     }
     /* Only delta loads follow the delta history. */
     if (!rollback_rdram_delta)
@@ -2065,6 +2106,14 @@ int savestates_load(void)
         return ret;
     }
 
+    if (extra_ram_size(&g_dev) != 0)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Save states can't be used with this match's game options.");
+        StateChanged(M64CORE_STATE_LOADCOMPLETE, 0);
+        savestates_clear_job();
+        return 0;
+    }
+
     if (fname != NULL && strcmp(fname, "MEMORY") == 0)
     {
         type = savestates_type_m64p;
@@ -2207,6 +2256,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     const uint8_t *rollback_eeprom_data = NULL;
     size_t rollback_eeprom_size = 0;
     const uint8_t *rollback_flashram_data = NULL;
+    size_t rollback_extra_ram_size = 0;
     uint64_t rollback_save_start = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
@@ -2273,6 +2323,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         rollback_flashram_data = dev->cart.flashram.istorage->data(dev->cart.flashram.storage);
     }
+    if (rollback_buffer_save)
+        rollback_extra_ram_size = extra_ram_size(dev);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_start = SDL_GetPerformanceCounter();
 
@@ -2297,6 +2349,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += FLASHRAM_SIZE;
     if (rollback_buffer_save)
         save->size += AI_DMA_FIFO_SIZE * sizeof(uint32_t);
+    if (rollback_extra_ram_size != 0)
+        save->size += sizeof(uint32_t) + rollback_extra_ram_size;
     allocation_size = save->size;
     if (rollback_buffer_save)
     {
@@ -2775,6 +2829,11 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         PUTARRAY(rollback_flashram_data, curr, uint8_t, FLASHRAM_SIZE);
     }
+    if (rollback_extra_ram_size != 0)
+    {
+        PUTDATA(curr, uint32_t, (uint32_t)rollback_extra_ram_size);
+        PUTARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, curr, uint32_t, rollback_extra_ram_size/4);
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
 
@@ -2798,6 +2857,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_header[4] |= rollback_state_flag_has_save_generation;
         if (rollback_delta_state)
             rollback_header[4] |= rollback_state_flag_rdram_delta;
+        if (rollback_extra_ram_size != 0)
+            rollback_header[4] |= rollback_state_flag_has_extra_ram;
         rollback_header[5] = (int)main_get_save_generation();
 
         if (rollback_save_buffer_checksum != NULL)
@@ -3095,6 +3156,14 @@ int savestates_save(void)
     int ret = 0;
     const struct device* dev = &g_dev;
 
+    if (extra_ram_size(dev) != 0)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Save states can't be used with this match's game options.");
+        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
+        savestates_clear_job();
+        return 0;
+    }
+
     /* Can only save PJ64 savestates on VI / COMPARE interrupt.
        Otherwise try again in a little while. */
     if ((type == savestates_type_pj64_zip ||
@@ -3136,6 +3205,9 @@ int savestates_save_rollback(void)
         return 0;
 
     rollback_save_pending = 0;
+    /* The ring's states have no room for extra RAM. */
+    if (extra_ram_size(dev) != 0)
+        return 0;
     return savestates_save_m64p(dev, "MEMORY");
 }
 
