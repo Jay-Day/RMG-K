@@ -1698,13 +1698,10 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         auto* portBadge = new QLabel(QString::number(row + 1), card);
         portBadge->setFixedSize(22, 22);
         portBadge->setAlignment(Qt::AlignCenter);
-        // the number in whichever of near-black or white reads on the port's color
-        const QColor badgeInk = portColor.lightness() > 150 ? QColor(26, 26, 26) : QColor(Qt::white);
         portBadge->setStyleSheet(QString(
-            "QLabel { border-radius: %2px; background-color: %1; color: %3; font-weight: 700; }")
+            "QLabel { border-radius: %2px; background-color: %1; color: white; font-weight: 700; }")
             .arg(portColor.name())
-            .arg(11)
-            .arg(badgeInk.name()));
+            .arg(11));
 
         auto* textColumn = new QVBoxLayout();
         textColumn->setContentsMargins(0, 0, 0, 0);
