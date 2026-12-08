@@ -184,7 +184,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
 
 #ifdef _WIN32
     void populateExclusiveFullscreenModes(void);
-    void setExclusiveFullscreenControlsEnabled(bool enabled);
 #endif
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);

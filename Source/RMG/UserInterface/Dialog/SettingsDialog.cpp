@@ -527,15 +527,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 #endif // !NETPLAY
 
 #ifdef _WIN32
-    connect(this->exclusiveFullscreenCheckBox, &QCheckBox::toggled,
-            this, &SettingsDialog::setExclusiveFullscreenControlsEnabled);
-    connect(this->betaFullscreenBackendCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        if (checked)
-        {
-            this->automaticFullscreenCheckbox->setChecked(true);
-        }
-    });
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
         this->populateExclusiveFullscreenModes();
@@ -545,7 +536,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    this->exclusiveFullscreenSection->setVisible(false);
+    // takes it off its page, and so out of the page's search terms
+    this->exclusiveFullscreenSection->setParent(this);
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -759,11 +751,24 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     generalLayout->insertWidget(behaviorIndex++, confirmExitWhileInGameCheckBox);
     generalLayout->insertWidget(behaviorIndex, statusDuration);
 
-    // The overlay's switches share a row, and its chat stands apart from the
-    // settings above it.
+    // Tab visits the moved controls in the order they're shown.
+    setTabOrder(checkForUpdatesCheckBox, confirmExitWhileInGameCheckBox);
+    setTabOrder(confirmExitWhileInGameCheckBox, statusBarMessageDurationSpinBox);
+    QWidget* previous = exclusiveRefreshRateComboBox;
+    QList<QWidget*> themeControls;
+    for (auto* button : appearanceGroup->buttons()) themeControls << button;
+    themeControls << accentSwatch << accentCombo;
+    for (auto* control : themeControls)
+    {
+        setTabOrder(previous, control);
+        previous = control;
+    }
+
+    // The overlay's switches share a row, and its chat settings stand apart
+    // from the ones above them.
     auto* overlayLayout = qobject_cast<QVBoxLayout*>(overlay->layout());
     overlayLayout->insertWidget(0, new CheckBoxRow(osdEnabledCheckBox, osdAlignToPictureCheckBox, overlay));
-    overlayLayout->insertSpacing(overlayLayout->indexOf(osdChatEnabledCheckBox), 10);
+    overlayLayout->insertSpacing(overlayLayout->indexOf(osdChatSettingsHeadingLabel), 10);
 
     // Rendering API belongs with video plugin selection, not window behavior.
     auto* renderingApi = new QHBoxLayout;
@@ -806,13 +811,21 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
     page(everyday, SettingsDialogTab::InterfaceEmulation,
-        combine({{tr("Theme"), appearanceSection}, {tr("Window"), display}, {tr("Overlay"), overlay}}),
+        combine({
+#ifdef _WIN32
+            {tr("Fullscreen"), exclusiveFullscreenSection},
+#endif
+            {tr("Theme"), appearanceSection}, {tr("On-Screen Display"), overlay}}),
         tr("Display"), {SettingsDialogTab::InterfaceOSD});
+    // found by its short name too
+    auto* displayItem = everyday->child(everyday->childCount() - 1);
+    displayItem->setData(0, Qt::UserRole + 2, displayItem->data(0, Qt::UserRole + 2).toString() + QStringLiteral(" OSD"));
     page(everyday, SettingsDialogTab::Hotkey, hotkeysTab, tr("Shortcuts"));
     page(everyday, SettingsDialogTab::Directory,
         combine({{tr("ROM search"), library}, {tr("Save files"), directoriesTab}}),
         tr("Games & saves"), {SettingsDialogTab::InterfaceRomBrowser});
-    page(everyday, SettingsDialogTab::InterfaceGeneral, general, tr("Application"));
+    page(everyday, SettingsDialogTab::InterfaceGeneral,
+        combine({{QString(), general}, {tr("Window"), display}}), tr("Application"));
     if (showGameSettings)
     {
         auto* game = section(tr("This game"));
@@ -1079,7 +1092,7 @@ void SettingsDialog::setupAppearanceControls(void)
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setHorizontalSpacing(16);
     grid->setVerticalSpacing(12);
-    grid->setColumnStretch(2, 1);
+    grid->setColumnStretch(1, 1);
 
     const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
                                       const QList<std::pair<QString, int>>& choices) {
@@ -1106,7 +1119,7 @@ void SettingsDialog::setupAppearanceControls(void)
             segLayout->addWidget(button);
         }
         name->setBuddy(group->buttons().value(0));
-        grid->addWidget(seg, row, 1);
+        grid->addWidget(seg, row, 1, Qt::AlignRight);
     };
 
     this->appearanceGroup = new QButtonGroup(this);
@@ -1116,7 +1129,8 @@ void SettingsDialog::setupAppearanceControls(void)
              { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
              { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
     // The accent: a list (each color as it shows in this light or dark), and
-    // for Custom the color picked, which picks another when clicked.
+    // for Custom the color picked, which picks another when clicked. It shows
+    // to the left of the list, so the list stays put.
     auto* accentLabel = new QLabel(tr("Accent color"), this->appearanceSection);
     grid->addWidget(accentLabel, 1, 0);
     auto* accentRow = new QHBoxLayout;
@@ -1138,21 +1152,21 @@ void SettingsDialog::setupAppearanceControls(void)
         this->accentCombo->addItem(text, static_cast<int>(scheme));
     }
     accentLabel->setBuddy(this->accentCombo);
-    accentRow->addWidget(this->accentCombo);
     this->accentSwatch = new QPushButton(this->appearanceSection);
     this->accentSwatch->setObjectName("AccentSwatch");
     this->accentSwatch->setAutoDefault(false);
     this->accentSwatch->setCursor(Qt::PointingHandCursor);
     this->accentSwatch->setIconSize(QSize(14, 14));
     this->accentSwatch->hide();
-    accentRow->addWidget(this->accentSwatch);
     accentRow->addStretch();
-    grid->addLayout(accentRow, 1, 1, 1, 2);
+    accentRow->addWidget(this->accentSwatch);
+    accentRow->addWidget(this->accentCombo);
+    grid->addLayout(accentRow, 1, 1);
 
     this->accentNote = new QLabel(this->appearanceSection);
     this->accentNote->setWordWrap(true);
     this->accentNote->setProperty("role", "muted");
-    grid->addWidget(this->accentNote, 2, 1, 1, 2);
+    grid->addWidget(this->accentNote, 2, 0, 1, 2);
     this->refreshAccentNote();
 
     // A pick previews across the whole app (not stored until Save).
@@ -1920,17 +1934,18 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
     this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
     this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen));
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen));
-    this->betaFullscreenBackendCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_BetaFullscreenBackend));
-    if (this->betaFullscreenBackendCheckBox->isChecked())
-    {
-        this->automaticFullscreenCheckbox->setChecked(true);
-    }
     {
         // set saved values into combobox data before populating so they get selected
-        QString savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
-        QString savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
-        int savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        // (without GUI_ExclusiveFullscreen they aren't in use, so the defaults are)
+        QString savedMonitor;
+        QString savedRes;
+        int savedRate = 0;
+        if (CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen))
+        {
+            savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
+            savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
+            savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        }
         this->exclusiveMonitorComboBox->blockSignals(true);
         this->exclusiveMonitorComboBox->clear();
         // monitor combobox is populated in populateExclusiveFullscreenModes
@@ -1962,7 +1977,6 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
         this->exclusiveRefreshRateComboBox->blockSignals(false);
         this->populateExclusiveFullscreenModes();
     }
-    this->setExclusiveFullscreenControlsEnabled(this->exclusiveFullscreenCheckBox->isChecked());
 #endif
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_StatusbarMessageDuration));
@@ -2173,6 +2187,11 @@ void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 {
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_StatusbarMessageDuration));
+    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
+    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
+    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
+    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
+    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
     this->languageComboBox->setCurrentIndex(0);
 #ifdef UPDATER
     this->checkForUpdatesCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_CheckForUpdates));
@@ -2187,14 +2206,7 @@ void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
     this->selectAppearance(static_cast<int>(appearance), static_cast<int>(LobbyTheme::ColorScheme::Green));
     LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
     AppTheme::setAppearance(appearance, false);
-    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
-    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
-    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
-    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
-    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(false);
-    this->betaFullscreenBackendCheckBox->setChecked(false);
     this->exclusiveMonitorComboBox->setCurrentIndex(0);
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);
@@ -2505,16 +2517,15 @@ void SettingsDialog::saveInterfaceEmulationSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInFullscreenEmulation, this->hideCursorFullscreenCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_ResumeEmulationOnFocus, this->resumeEmulationOnFocusCheckBox->isChecked());
-#ifdef _WIN32
-    const bool useExperimentalFullscreen = this->betaFullscreenBackendCheckBox->isChecked();
-    CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked() || useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, this->exclusiveFullscreenCheckBox->isChecked());
-    CoreSettingsSetValue(SettingsID::GUI_BetaFullscreenBackend, useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, this->exclusiveMonitorComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, this->exclusiveResolutionComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, this->exclusiveRefreshRateComboBox->currentData().toInt());
-#else
     CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked());
+#ifdef _WIN32
+    const QString monitor = this->exclusiveMonitorComboBox->currentData().toString();
+    const QString resolution = this->exclusiveResolutionComboBox->currentData().toString();
+    const int refreshRate = this->exclusiveRefreshRateComboBox->currentData().toInt();
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, !monitor.isEmpty() || !resolution.isEmpty() || refreshRate != 0);
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, monitor.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, resolution.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, refreshRate);
 #endif
     CoreSettingsSetValue(SettingsID::GUI_ConfirmExitWhileInGame, this->confirmExitWhileInGameCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_StatusbarMessageDuration, this->statusBarMessageDurationSpinBox->value());
@@ -2835,19 +2846,6 @@ void SettingsDialog::hideEmulationInfoText(void)
     }
 }
 
-#ifdef _WIN32
-void SettingsDialog::setExclusiveFullscreenControlsEnabled(bool enabled)
-{
-    this->betaFullscreenBackendCheckBox->setEnabled(enabled);
-    this->exclusiveMonitorLabel->setEnabled(enabled);
-    this->exclusiveMonitorComboBox->setEnabled(enabled);
-    this->exclusiveResolutionLabel->setEnabled(enabled);
-    this->exclusiveResolutionComboBox->setEnabled(enabled);
-    this->exclusiveRefreshRateLabel->setEnabled(enabled);
-    this->exclusiveRefreshRateComboBox->setEnabled(enabled);
-}
-#endif
-
 void SettingsDialog::updateKailleraRecordingCapControls(void)
 {
     const bool recordingByDefault = this->kailleraRecordByDefaultCheckBox->isChecked();
@@ -2984,6 +2982,7 @@ void SettingsDialog::updateOSDSettingsEnabledState(void)
 
     this->osdAlignToPictureCheckBox->setEnabled(osdEnabled);
     this->osdGlobalSettings->setEnabled(osdEnabled);
+    this->osdChatSettingsHeadingLabel->setEnabled(osdEnabled);
     this->osdChatEnabledCheckBox->setEnabled(osdEnabled);
     this->osdChatSettings->setEnabled(osdEnabled && chatEnabled);
     this->osdKailleraPortLabelsCheckBox->setEnabled(osdEnabled);
