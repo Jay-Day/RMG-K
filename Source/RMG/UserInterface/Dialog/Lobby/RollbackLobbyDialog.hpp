@@ -261,6 +261,9 @@ private slots:
                           int frame, bool ok, const QString& reason);
     void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
     void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
+    void onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
+                            int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
+    void onMatchReseatFailed(quint64 matchId, const QString& reason);
     void onLateJoinTick();
 
     // Broadcaster: drain staged krec bytes to the WebSocket.
@@ -624,6 +627,7 @@ private:
         bool     delayAuto = false;          // ...and whether Auto picked it
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
+        bool     inMatch   = false;          // plays in the room's running match
     };
     void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
     void renderSeatEmpty(SeatRow& row);
@@ -631,9 +635,12 @@ private:
                           bool isSelf, int pingMs, int frameDelay, bool canKick,
                           const QString& connectionType);
 
-    // Seat reorder (host, waiting): dragging a seat's handle lifts a picture of
-    // its card that follows the pointer from where it was grabbed. Letting go
+    // Seat reorder (host): dragging a seat's handle lifts a picture of its
+    // card that follows the pointer from where it was grabbed. Letting go
     // over another seat asks the server to swap the two; Escape cancels.
+    // While a match runs (ROOM_STATE "reseat") the players in it can be
+    // dragged too, within the ports the match emulates: the swap stops
+    // everyone at a cut like a late join and moves them to the new ports.
     // It's drawn inside the room window rather than as a system drag, whose
     // image rides the cursor and lands wherever the platform puts it.
     // Seats may be left sparse on purpose (P1 + P3 with P2 empty) — the core
@@ -1232,10 +1239,15 @@ private:
     QSet<quint64> m_knownSeatedUsers;
 
     // ── Late join (see the section in the .cpp) ──
+    // A port swap runs through the same hand-off, with reseat set and no
+    // joiner: only the Host and Player roles, and no settings or game state.
     enum class LateJoinRole { None, Host, Player, Joiner };
     struct LateJoin
     {
         LateJoinRole role = LateJoinRole::None;
+        bool reseat = false;                      // a port swap of slotA and slotB
+        int slotA = 0;
+        int slotB = 0;
         quint64 matchId = 0;
         quint64 admitId = 0;
         int epoch = 0;
@@ -1264,6 +1276,30 @@ private:
     // From ROOM_STATE: the running match can take late joiners, and which
     // seated members are outside it and able to join.
     bool m_roomLateJoin = false;
+    // From ROOM_STATE "reseat": the host may swap ports in the running match.
+    bool m_roomReseat = false;
+    // Host: a port swap was asked for and the server hasn't answered yet.
+    bool m_reseatRequested = false;
+    // The controller ports the running match emulates: the seats it was sized
+    // for, or its highest occupied seat. A port swap stays within them.
+    int m_matchPorts = 0;
+    // Who plays in the running match, as this PC's game has them: the PC
+    // each plays through and their port. Late joins and port swaps update it
+    // when the game moves to the new session, so a drop reaches the right
+    // player and port label whatever the lobby's seats say by then.
+    struct MatchSeat
+    {
+        quint64 peerId = 0;
+        int slot = 0;
+    };
+    QHash<quint64, MatchSeat> m_matchRoster;
+    void setMatchRoster(const QList<LobbyClient::LobbyMatchPeer>& peers, const QSet<quint64>& left = {});
+    // Host: ask the server to swap two ports in the running match.
+    void requestReseat(int fromSlot, int toSlot);
+    // This PC's seats once a port swap's roster takes effect; localPlayer is
+    // 0 if it isn't in it.
+    LobbySeatLayout reseatLayout() const;
+    void applyReseatRoster();
     // From ROOM_STATE: the host may start with nobody else seated.
     bool m_canStartAlone = false;
     // From ROOM_STATE "lateJoinEnabled": the host turned late join on. Older

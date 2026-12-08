@@ -1110,6 +1110,8 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_client, &LobbyClient::matchAdmitStep,       this, &RollbackLobbyDialog::onMatchAdmitStep);
     connect(m_client, &LobbyClient::matchAdmitBlob,       this, &RollbackLobbyDialog::onMatchAdmitBlob);
     connect(m_client, &LobbyClient::matchAdmitFailed,     this, &RollbackLobbyDialog::onMatchAdmitFailed);
+    connect(m_client, &LobbyClient::matchReseatBegin,     this, &RollbackLobbyDialog::onMatchReseatBegin);
+    connect(m_client, &LobbyClient::matchReseatFailed,    this, &RollbackLobbyDialog::onMatchReseatFailed);
     connect(m_client, &LobbyClient::icePeerConnectionChanged,
             this, &RollbackLobbyDialog::onIcePeerConnectionChanged);
     connect(m_client, &LobbyClient::icePeerConnectionAttemptChanged,
@@ -2353,6 +2355,7 @@ void RollbackLobbyDialog::renderSeatEmpty(SeatRow& s)
     s.frameDelay = -1;
     s.iceAttempt = 1;
     s.iceMaxAttempts = 20;
+    s.inMatch = false;
 
     if (s.row)
     {
@@ -3522,7 +3525,11 @@ void RollbackLobbyDialog::endSeatDrag(const QPoint& globalPos, bool drop)
         s.row->setDropTarget(false);
     }
 
-    if (m_client && m_canReorderSeats && to >= 1 && to != from)
+    if (!m_client || !m_canReorderSeats || to < 1 || to == from)
+        return;
+    if (m_currentRoomState == QLatin1String("in_game"))
+        requestReseat(from, to);
+    else
         m_client->swapSeats(from, to);
 }
 
@@ -5649,6 +5656,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     m_currentRoomHostId     = hostId;
     m_serverAcceptsInGameSettings = roomState.value("inGameSettings").toBool(false);
     m_roomLateJoin = roomState.value("lateJoin").toBool(false);
+    m_roomReseat = roomState.value("reseat").toBool(false);
     m_canStartAlone = roomState.value("canStartAlone").toBool(false);
 
     // The host's late join choice, on servers that have it.
@@ -5851,6 +5859,8 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         m_seats[slot - 1].userId = uid;
         m_seats[slot - 1].peerId = peerId;
         m_seats[slot - 1].delayAuto = p.value("delayAuto").toBool();
+        // Older servers don't send inMatch; everyone seated then plays.
+        m_seats[slot - 1].inMatch = state == "in_game" && p.value("inMatch").toBool(true);
         renderSeatFilled(m_seats[slot - 1], user, slotIsHost, slotIsSelf,
                          pingMs, frameDelay, canKick, connectionType);
         const QString seatCountry = anonymous ? QString() : country;
@@ -5870,13 +5880,17 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         m_seats[i].row->setVisible(i < maxPlayers);
     }
 
-    // Seat reorder is host-only and pre-match. Show the drag grip on occupied,
-    // visible seats so the host can drag one onto another to swap them.
-    m_canReorderSeats = iAmHost && (state == "waiting");
+    // Seat reorder is host-only. Show the drag grip on occupied, visible seats
+    // so the host can drag one onto another to swap them. While a match runs,
+    // only its players move, within the ports it emulates.
+    const bool reseatInGame = state == "in_game" && m_roomReseat;
+    m_canReorderSeats = iAmHost && (state == "waiting" || reseatInGame);
     for (int i = 0; i < 4; ++i)
     {
+        const bool movable = state == "waiting" ||
+            (m_seats[i].inMatch && (m_matchPorts == 0 || i < m_matchPorts));
         m_seats[i].row->setHostTools(
-            m_canReorderSeats && i < maxPlayers && m_seats[i].userId != 0,
+            m_canReorderSeats && i < maxPlayers && m_seats[i].userId != 0 && movable,
             m_seats[i].canKick && m_seats[i].userId != 0);
     }
     if (m_seatDraggingSlot != 0 && (!m_canReorderSeats || m_seats[m_seatDraggingSlot - 1].userId == 0))
@@ -7654,12 +7668,23 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
         m_lateJoin.awaitingCut.remove(userId);
     }
 
+    // The lobby's seat may already have moved past this game's in a port
+    // swap; where this game has them is what counts here.
+    const auto rosterIt = m_matchRoster.constFind(userId);
+    const quint64 departedPeer = rosterIt != m_matchRoster.constEnd() ? rosterIt->peerId : 0;
+    if (rosterIt != m_matchRoster.constEnd() && rosterIt->slot >= 1)
+        slot = rosterIt->slot;
+    m_matchRoster.remove(userId);
+
     // Lobby matches leave player drops to this notice (GekkoNet's own silence
     // timeout is only a 30 s fallback): tell the rollback engine to substitute
     // idle input for them. Every seat gets the same notice, so all peers drop
     // the same player. The request is queued and applied on the emulation
-    // thread at the next frame.
-    if (slot > 0)
+    // thread at the next frame. By PC when it's known, which means the same
+    // player in every session a late join or port swap moves the match to.
+    if (departedPeer != 0 && departedPeer != (m_client ? m_client->selfUserId() : 0))
+        rmgk_gekko::request_disconnect_peer(departedPeer);
+    else if (slot > 0)
         rmgk_gekko::request_disconnect_player(slot);
 
     // The port is empty now. The replay's header has already been written, so
@@ -8205,6 +8230,8 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     if (m_lateJoin.role != LateJoinRole::None)
         abortLateJoin(QStringLiteral("left_room"), false);
     m_roomLateJoin = false;
+    m_roomReseat = false;
+    m_reseatRequested = false;
     m_canStartAlone = false;
     m_roomHasLateJoinOption = false;
     m_roomLateJoinEnabled = false;
@@ -10100,6 +10127,13 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     // Everyone who starts the match can record it, late join or not. A late
     // joiner never gets here: MainWindow opens no replay for them.
 
+    // Who plays where. The match emulates every seat it was sized for, or up
+    // to its highest occupied one (MainWindow sizes the session the same way).
+    setMatchRoster(peers);
+    m_matchPorts = m_client->matchSeats();
+    for (const auto& p : peers)
+        m_matchPorts = std::max(m_matchPorts, p.slot);
+
     // Capture seated player names (slot-indexed) for the .krec header, the same
     // way the p2p / kaillera paths fill recording_player_names before a recording
     // starts. MainWindow begins replay capture when it launches the match,
@@ -10348,9 +10382,171 @@ QString RollbackLobbyDialog::lateJoinNames() const
 
 QString RollbackLobbyDialog::lateJoinBanner() const
 {
+    if (m_lateJoin.reseat)
+        return tr("Swapping P%1 and P%2").arg(m_lateJoin.slotA).arg(m_lateJoin.slotB);
     return m_lateJoin.joiners.size() > 1
         ? tr("%1 are joining the game").arg(lateJoinNames())
         : tr("%1 is joining the game").arg(lateJoinNames());
+}
+
+void RollbackLobbyDialog::setMatchRoster(const QList<LobbyClient::LobbyMatchPeer>& peers, const QSet<quint64>& left)
+{
+    m_matchRoster.clear();
+    for (const auto& peer : peers)
+    {
+        if (peer.slot >= 1 && peer.slot <= 4 && !left.contains(peer.userId))
+            m_matchRoster.insert(peer.userId, MatchSeat{ peer.peerId, peer.slot });
+    }
+}
+
+// ── Port swap ──
+// The host drags a player of the running match onto another seat. The server
+// starts a hand-off without a joiner (MATCH_RESEAT_BEGIN): the host picks a
+// cut, everyone stops there, and on go each PC moves to a new session in which
+// the players sit on their new ports. The game itself carries on unchanged, so
+// whoever moves takes over what the port's controller was doing.
+
+void RollbackLobbyDialog::requestReseat(int fromSlot, int toSlot)
+{
+    if (!m_client || m_currentMatchId == 0)
+        return;
+    const auto refuse = [this](const QString& why) {
+        appendChatSystemLine(CHANNEL_ROOM, tr("Can't swap ports: %1.").arg(why));
+    };
+    if (!m_emulationActive)
+    {
+        refuse(tr("your game isn't running yet"));
+        return;
+    }
+    if (m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0 || m_reseatRequested)
+    {
+        refuse(tr("players are already being added or moved"));
+        return;
+    }
+    if (m_matchPorts > 0 && (fromSlot > m_matchPorts || toSlot > m_matchPorts))
+    {
+        refuse(tr("this match only has %n port(s)", nullptr, m_matchPorts));
+        return;
+    }
+    const bool anyPlaying = (fromSlot >= 1 && fromSlot <= 4 && m_seats[fromSlot - 1].inMatch) ||
+        (toSlot >= 1 && toSlot <= 4 && m_seats[toSlot - 1].inMatch);
+    if (!anyPlaying)
+    {
+        refuse(tr("nobody playing would move"));
+        return;
+    }
+    m_reseatRequested = true;
+    m_client->sendMatchReseat(m_currentMatchId, fromSlot, toSlot);
+    appendChatSystemLine(CHANNEL_ROOM, tr("Swapping P%1 and P%2…").arg(fromSlot).arg(toSlot));
+    refreshAdmitButtons();
+}
+
+void RollbackLobbyDialog::onMatchReseatFailed(quint64 matchId, const QString& reason)
+{
+    Q_UNUSED(matchId);
+    m_reseatRequested = false;
+    QString why;
+    if (reason == QStringLiteral("admit_busy"))
+        why = tr("players are already being added or moved");
+    else if (reason == QStringLiteral("reseat_unsupported"))
+        why = tr("someone in the match has an RMG-K that can't swap ports mid-game");
+    else if (reason == QStringLiteral("invalid_slots"))
+        why = tr("those ports can't be swapped in this match");
+    else if (reason == QStringLiteral("not_authorized"))
+        why = tr("only the host can swap ports");
+    else
+        why = reason;
+    appendChatSystemLine(CHANNEL_ROOM, tr("Couldn't swap ports: %1.").arg(why));
+    refreshAdmitButtons();
+}
+
+void RollbackLobbyDialog::onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats,
+                                             quint64 hostId, int slotA, int slotB,
+                                             const QList<LobbyClient::LobbyMatchPeer>& peers)
+{
+    m_reseatRequested = false;
+    const quint64 selfId = m_client ? m_client->selfUserId() : 0;
+    if (selfId == 0 || m_lateJoin.role != LateJoinRole::None)
+        return;
+    if (matchId != m_currentMatchId || !m_emulationActive || rmgk_gekko::current_frame() < 0)
+    {
+        // The lobby counts us in the match, but our game can't stop at a cut.
+        if (m_client)
+            m_client->sendAdmitStep(matchId, admitId, QStringLiteral("abort"), 0, false,
+                                    QStringLiteral("not_running"));
+        return;
+    }
+
+    m_lateJoin = LateJoin{};
+    m_lateJoin.role = hostId == selfId ? LateJoinRole::Host : LateJoinRole::Player;
+    m_lateJoin.reseat = true;
+    m_lateJoin.slotA = slotA;
+    m_lateJoin.slotB = slotB;
+    m_lateJoin.matchId = matchId;
+    m_lateJoin.admitId = admitId;
+    m_lateJoin.epoch = epoch;
+    m_lateJoin.seats = seats;
+    m_lateJoin.hostId = hostId;
+    m_lateJoin.peers = peers;
+    m_lateJoin.startedMs = QDateTime::currentMSecsSinceEpoch();
+    if (seats > 0)
+        m_matchPorts = seats;
+
+    if (!m_lateJoinTimer)
+    {
+        m_lateJoinTimer = new QTimer(this);
+        m_lateJoinTimer->setInterval(16);
+        connect(m_lateJoinTimer, &QTimer::timeout, this, &RollbackLobbyDialog::onLateJoinTick);
+    }
+    m_lateJoinTimer->start();
+    CoreAddCallbackMessage(CoreDebugMessageType::Info,
+        QString("Rollback port swap begin: match=%1 admit=%2 epoch=%3 seats=%4 a=%5 b=%6 role=%7")
+            .arg(matchId).arg(admitId).arg(epoch).arg(seats).arg(slotA).arg(slotB)
+            .arg(static_cast<int>(m_lateJoin.role)).toUtf8().constData());
+
+    if (m_lateJoin.role == LateJoinRole::Host)
+        armLateJoinCut();
+    if (m_lateJoin.role != LateJoinRole::None)
+        refreshAdmitButtons();
+}
+
+LobbySeatLayout RollbackLobbyDialog::reseatLayout() const
+{
+    LobbySeatLayout layout;
+    const quint64 selfId = m_client ? m_client->selfUserId() : 0;
+    for (const auto& peer : m_lateJoin.peers)
+    {
+        if (m_lateJoin.left.contains(peer.userId))
+            continue;
+        if (peer.userId == selfId)
+            layout.localPlayer = peer.slot;
+        else if (peer.peerId == selfId)
+            layout.extraLocals.push_back({ peer.slot, m_client->localPlayerController(peer.userId) });
+    }
+    return layout;
+}
+
+void RollbackLobbyDialog::applyReseatRoster()
+{
+    // The replay header was written when the match began, so the replay and
+    // its live viewers learn the new names from port change records. A port
+    // left empty is cleared rather than dropped: a drop of the recording's
+    // own port would end its playback.
+    for (const int slot : { m_lateJoin.slotA, m_lateJoin.slotB })
+    {
+        if (slot < 1 || slot > 4)
+            continue;
+        QString name;
+        for (const auto& peer : m_lateJoin.peers)
+        {
+            if (peer.slot == slot && !m_lateJoin.left.contains(peer.userId))
+                name = peer.username;
+        }
+        n02::recordingSetPlayerName(slot - 1, name.toUtf8().constData());
+        n02::recordingQueuePortChange(slot, recording_player_names[slot - 1], true);
+    }
+    setMatchRoster(m_lateJoin.peers, m_lateJoin.left);
+    emit portLabelsChanged();
 }
 
 void RollbackLobbyDialog::onAdmitClicked(quint64 userId)
@@ -10521,19 +10717,36 @@ void RollbackLobbyDialog::onMatchAdmitStep(quint64 matchId, quint64 admitId, qui
     case LateJoinRole::Player:
         if (step == QStringLiteral("cut") && frame > 0 && m_lateJoin.cutFrame < 0)
         {
-            if (m_delayAuto)
+            // A new player changes who the worst connection is; a swap doesn't.
+            if (m_delayAuto && !m_lateJoin.reseat)
                 applyLocalFrameDelay(true);
             m_lateJoin.cutFrame = frame;
             m_lateJoin.cutSentMs = QDateTime::currentMSecsSinceEpoch();
             rmgk_gekko::arm_admit_cut(frame, false);
             emit overlayCenterMessage(lateJoinBanner());
         }
-        else if (step == QStringLiteral("go") && m_lateJoin.cutFrame > 0)
+        else if (step == QStringLiteral("go") && m_lateJoin.cutFrame > 0 && !m_lateJoin.released)
         {
-            rmgk_gekko::release_admit_cut(lateJoinRemotes(), m_lateJoin.epoch);
+            if (m_lateJoin.reseat)
+            {
+                const LobbySeatLayout layout = reseatLayout();
+                if (layout.localPlayer == 0)
+                {
+                    abortLateJoin(QStringLiteral("bad_layout"), true);
+                    return;
+                }
+                rmgk_gekko::release_admit_cut(lateJoinRemotes(), m_lateJoin.epoch, &layout);
+            }
+            else
+            {
+                rmgk_gekko::release_admit_cut(lateJoinRemotes(), m_lateJoin.epoch);
+            }
             m_lateJoin.released = true;
             m_lateJoin.releasedMs = QDateTime::currentMSecsSinceEpoch();
-            applyLateJoinRoster();
+            if (m_lateJoin.reseat)
+                applyReseatRoster();
+            else
+                applyLateJoinRoster();
         }
         break;
 
@@ -10622,6 +10835,8 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     m_currentMatchId = m_lateJoin.matchId;
     m_awaitingEmulationStart = true;
     m_lateJoin.launched = true;
+    setMatchRoster(m_lateJoin.peers, m_lateJoin.left);
+    m_matchPorts = m_lateJoin.seats;
     // Auto doesn't settle while waiting beside a running match; it does now.
     if (m_delayAuto)
         applyLocalFrameDelay(true);
@@ -10664,10 +10879,14 @@ void RollbackLobbyDialog::armLateJoinCut()
         return;
     }
     // A new player changes who the worst connection is, so Auto settles
-    // again. The joiner is connected by now, so their ping is known.
-    m_playingAlone = false;
-    if (m_delayAuto)
-        applyLocalFrameDelay(true);
+    // again. The joiner is connected by now, so their ping is known. A port
+    // swap keeps the same players.
+    if (!m_lateJoin.reseat)
+    {
+        m_playingAlone = false;
+        if (m_delayAuto)
+            applyLocalFrameDelay(true);
+    }
     // Everyone still playing stops at the cut; the joiner was never
     // in this session.
     m_lateJoin.cutFrame = current + kLateJoinCutLeadFrames;
@@ -10679,7 +10898,8 @@ void RollbackLobbyDialog::armLateJoinCut()
             !m_lateJoin.left.contains(peer.userId))
             m_lateJoin.awaitingCut.insert(peer.peerId);
     }
-    rmgk_gekko::arm_admit_cut(m_lateJoin.cutFrame, true);
+    // A port swap sends no game state: everyone has it already.
+    rmgk_gekko::arm_admit_cut(m_lateJoin.cutFrame, !m_lateJoin.reseat);
     m_client->sendAdmitStep(m_lateJoin.matchId, m_lateJoin.admitId, QStringLiteral("cut"), m_lateJoin.cutFrame);
     emit overlayCenterMessage(lateJoinBanner());
 }
@@ -10704,6 +10924,8 @@ void RollbackLobbyDialog::applyLateJoinRoster()
             n02::recordingSetPlayerName(slot - 1, joiner.username.toUtf8().constData());
             n02::recordingQueuePortChange(slot, recording_player_names[slot - 1], true);
         }
+        if (!m_lateJoin.left.contains(joiner.userId))
+            m_matchRoster.insert(joiner.userId, MatchSeat{ joiner.peerId, joiner.slot });
     }
     emit portLabelsChanged();
 }
@@ -10748,7 +10970,7 @@ void RollbackLobbyDialog::onLateJoinTick()
             abortLateJoin(QStringLiteral("cut_passed"), true);
             return;
         }
-        if (status == AdmitCutStatus::Reached && !lj.stateSent)
+        if (status == AdmitCutStatus::Reached && !lj.reseat && !lj.stateSent)
         {
             std::vector<unsigned char> state;
             if (!rmgk_gekko::take_admit_state(state))
@@ -10760,13 +10982,30 @@ void RollbackLobbyDialog::onLateJoinTick()
                 QByteArray(reinterpret_cast<const char*>(state.data()), qsizetype(state.size())));
             lj.stateSent = true;
         }
-        if (status == AdmitCutStatus::Reached && lj.stateSent && lj.awaitingCut.isEmpty())
+        if (status == AdmitCutStatus::Reached && (lj.reseat || lj.stateSent) && lj.awaitingCut.isEmpty())
         {
-            m_client->sendAdmitStep(lj.matchId, lj.admitId, QStringLiteral("go"));
-            rmgk_gekko::release_admit_cut(lateJoinRemotes(), lj.epoch);
+            if (lj.reseat)
+            {
+                const LobbySeatLayout layout = reseatLayout();
+                if (layout.localPlayer == 0)
+                {
+                    abortLateJoin(QStringLiteral("bad_layout"), true);
+                    return;
+                }
+                m_client->sendAdmitStep(lj.matchId, lj.admitId, QStringLiteral("go"));
+                rmgk_gekko::release_admit_cut(lateJoinRemotes(), lj.epoch, &layout);
+            }
+            else
+            {
+                m_client->sendAdmitStep(lj.matchId, lj.admitId, QStringLiteral("go"));
+                rmgk_gekko::release_admit_cut(lateJoinRemotes(), lj.epoch);
+            }
             lj.released = true;
             lj.releasedMs = nowMs;
-            applyLateJoinRoster();
+            if (lj.reseat)
+                applyReseatRoster();
+            else
+                applyLateJoinRoster();
             return;
         }
         if (nowMs - lj.cutSentMs > kLateJoinCutTimeoutMs)
@@ -10794,7 +11033,8 @@ void RollbackLobbyDialog::onLateJoinTick()
         {
             const AdmitCutStatus status = rmgk_gekko::admit_cut_status();
             // Not connected yet: hold at the cut. The host gives up on its timeout.
-            if ((status == AdmitCutStatus::Reached && connectedToLateJoiner()) ||
+            // A port swap has nobody new to connect to.
+            if ((status == AdmitCutStatus::Reached && (lj.reseat || connectedToLateJoiner())) ||
                 status == AdmitCutStatus::Passed)
             {
                 lj.cutReported = true;
@@ -10864,6 +11104,33 @@ void RollbackLobbyDialog::onLateJoinTick()
 
 void RollbackLobbyDialog::finishLateJoin(bool resumed)
 {
+    if (m_lateJoin.reseat)
+    {
+        const LateJoin lj = m_lateJoin;
+        m_lateJoin = LateJoin{};
+        if (m_lateJoinTimer)
+            m_lateJoinTimer->stop();
+        emit overlayCenterMessage(QString());
+        QStringList moves;
+        for (const auto& peer : lj.peers)
+        {
+            if ((peer.slot == lj.slotA || peer.slot == lj.slotB) && !lj.left.contains(peer.userId))
+                moves << tr("%1 is P%2").arg(peer.username).arg(peer.slot);
+        }
+        const QString what = moves.join(QStringLiteral(", "));
+        if (resumed)
+        {
+            appendChatSystemLine(CHANNEL_ROOM, tr("Ports swapped: %1.").arg(what));
+            emit overlayMessage(tr("Ports swapped: %1").arg(what));
+        }
+        else
+        {
+            appendChatSystemLine(CHANNEL_ROOM, tr("Ports swapped (%1); still waiting for every player to reconnect…").arg(what));
+        }
+        refreshAdmitButtons();
+        return;
+    }
+
     const LateJoinRole role = m_lateJoin.role;
     const QString names = lateJoinNames();
     const quint64 selfId = m_client ? m_client->selfUserId() : 0;
@@ -10914,6 +11181,30 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
     if (tellOthers && m_client)
         m_client->sendAdmitStep(lj.matchId, lj.admitId, QStringLiteral("abort"), 0, false, reason);
     emit overlayCenterMessage(QString());
+
+    if (lj.reseat)
+    {
+        if (!lj.released)
+            rmgk_gekko::cancel_admit_cut();
+        QString why;
+        if (reason == QStringLiteral("cut_passed"))
+            why = tr("a player was too far ahead to stop in time — try again");
+        else if (reason == QStringLiteral("not_running"))
+            why = tr("a player's game wasn't running");
+        else if (reason == QStringLiteral("match_over"))
+            why = tr("the match ended");
+        else if (reason == QStringLiteral("game_closed") || reason == QStringLiteral("left_room") ||
+                 reason == QStringLiteral("host_not_running"))
+            why = tr("the game was closed");
+        else if (reason.endsWith(QStringLiteral("_timeout")) || reason == QStringLiteral("timeout"))
+            why = tr("a player stopped responding");
+        else
+            why = tr("something went wrong (%1)").arg(reason);
+        appendChatSystemLine(CHANNEL_ROOM, tr("Couldn't swap P%1 and P%2: %3.").arg(lj.slotA).arg(lj.slotB).arg(why));
+        emit overlayMessage(tr("Couldn't swap ports"));
+        refreshAdmitButtons();
+        return;
+    }
 
     // The joiner reads these about themselves; everyone else about the joiner.
     const bool self = lj.role == LateJoinRole::Joiner;
@@ -10969,7 +11260,8 @@ void RollbackLobbyDialog::refreshAdmitButtons()
     const bool iAmHost = m_client && m_currentRoomHostId == m_client->selfUserId();
     const bool canAdmit = iAmHost && m_roomLateJoin && m_currentRoomState == "in_game" &&
         m_emulationActive && m_currentMatchId != 0;
-    const bool busy = m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0;
+    const bool busy = m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0 ||
+        m_reseatRequested;
     // Adding one player on a PC adds them all.
     quint64 admitRequestedPeer = 0;
     for (const auto& seat : m_seats)
