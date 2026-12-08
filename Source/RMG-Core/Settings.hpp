@@ -44,6 +44,7 @@ enum class SettingsID
     GUI_OnScreenDisplayLiveReplayStatus,
     GUI_OnScreenDisplayAlignToPicture,
     GUI_OnScreenDisplayFont,
+    GUI_OnScreenDisplayLabelFont,
     GUI_AutoStartNetplayOnStartup,
     GUI_Toolbar,
     GUI_ToolbarArea,

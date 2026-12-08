@@ -386,18 +386,27 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 
     connect(this->osdEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
     connect(this->osdChatEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
-    // The overlay's font: a file of the player's choosing, or the bundled one.
-    // It's loaded when the overlay starts, so it shows from the next game.
-    const QString osdFontTip = tr("The overlay uses this font from the next game you start.\n"
-                                  "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
-    for (QWidget* widget : std::initializer_list<QWidget*>{this->osdFontLabel, this->osdFontChooseButton})
-        widget->setToolTip(osdFontTip);
-    this->osdFontChooseButton->setAutoDefault(false);
-    this->osdFontDefaultButton->setAutoDefault(false);
-    // A button beside a field (the overlay font's, a folder's, a PIF ROM's)
+    // The overlay's fonts: one of the player's choosing, or the bundled one.
+    // They're loaded when the overlay starts, so they show from the next game.
+    QStringList osdFontFamilies;
+    for (const QString& family : QFontDatabase::families())
+    {
+        if (QFontDatabase::isPrivateFamily(family) || !QFontDatabase::isSmoothlyScalable(family))
+            continue;
+        // The overlay can't load a font of nothing but symbols.
+        const auto systems = QFontDatabase::writingSystems(family);
+        if (systems.count(QFontDatabase::Symbol) < systems.size())
+            osdFontFamilies.append(family);
+    }
+    this->setupOsdFontRow(this->osdFontLabel, this->osdFontCombo, this->osdFontChooseButton,
+                          this->osdFontDefaultButton, osdFontFamilies);
+    this->setupOsdFontRow(this->osdLabelFontLabel, this->osdLabelFontCombo, this->osdLabelFontChooseButton,
+                          this->osdLabelFontDefaultButton, osdFontFamilies);
+    // A button beside a field (an overlay font's, a folder's, a PIF ROM's)
     // takes the field's height, so their tops and bottoms line up: the app's
     // buttons are a few pixels shorter than this page's fields.
-    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->changeScreenShotDirButton,
+    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->osdLabelFontChooseButton,
+                                this->osdLabelFontDefaultButton, this->changeScreenShotDirButton,
                                 this->changeSaveStateDirButton, this->changeSaveSramDirButton,
                                 this->changeKailleraRecordsDirectoryButton, this->changeNTSCPifRomButton,
                                 this->changePALPifRomButton})
@@ -406,58 +415,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         policy.setVerticalPolicy(QSizePolicy::Preferred);
         button->setSizePolicy(policy);
     }
-    auto* fonts = this->osdFontCombo;
-    fonts->setEditable(true);
-    fonts->setInsertPolicy(QComboBox::NoInsert);
-    fonts->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    fonts->setMinimumContentsLength(12);
-    fonts->addItem(tr("Default"), QString());
-    for (const QString& family : QFontDatabase::families())
-    {
-        if (QFontDatabase::isPrivateFamily(family) || !QFontDatabase::isSmoothlyScalable(family))
-            continue;
-        // The overlay can't load a font of nothing but symbols.
-        const auto systems = QFontDatabase::writingSystems(family);
-        if (systems.count(QFontDatabase::Symbol) < systems.size())
-            fonts->addItem(family, QStringLiteral("family:") + family);
-    }
-    fonts->completer()->setCompletionMode(QCompleter::PopupCompletion);
-    fonts->completer()->setFilterMode(Qt::MatchContains);
-    fonts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
-    connect(fonts->lineEdit(), &QLineEdit::editingFinished, this, [this]() { pickTypedOsdFont(this->osdFontCombo); });
-    connect(fonts, &QComboBox::currentIndexChanged, this, [this](int index) {
-        this->osdFontDefaultButton->setEnabled(index > 0);
-    });
-    this->osdFontDefaultButton->setEnabled(false);
-    connect(this->osdFontChooseButton, &QPushButton::clicked, this, [this]()
-    {
-        QString start = this->osdFontCombo->currentData().toString();
-        if (start.isEmpty() || start.startsWith(QStringLiteral("family:")))
-        {
-#ifdef _WIN32
-            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
-#else
-            start = QStringLiteral("/usr/share/fonts");
-#endif
-        }
-        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
-                                                          tr("Fonts (*.ttf *.otf *.ttc *.otc);;All files (*)"), nullptr,
-                                                          QFileDialog::DontUseNativeDialog);
-        if (path.isEmpty())
-            return;
-        const int id = QFontDatabase::addApplicationFont(path);
-        if (id < 0)
-        {
-            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
-            return;
-        }
-        QFontDatabase::removeApplicationFont(id);
-        showOsdFont(this->osdFontCombo, path);
-    });
-    connect(this->osdFontDefaultButton, &QPushButton::clicked, this, [this]()
-    {
-        showOsdFont(this->osdFontCombo, QString());
-    });
 
     setupDirectoryChangeButtonIcon(this->changeScreenShotDirButton);
     setupDirectoryChangeButtonIcon(this->changeSaveStateDirButton);
@@ -2038,6 +1995,8 @@ void SettingsDialog::loadInterfaceOSDSettings(void)
     this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
     showOsdFont(this->osdFontCombo,
                 QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
 
     std::vector<int> backgroundColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayBackgroundColor);
     std::vector<int> textColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayTextColor);
@@ -2259,6 +2218,8 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
     this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
     showOsdFont(this->osdFontCombo,
                 QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
     this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
     this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
     this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
@@ -2586,6 +2547,8 @@ void SettingsDialog::saveInterfaceOSDSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayAlignToPicture, this->osdAlignToPictureCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayFont,
                          this->osdFontCombo->currentData().toString().toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLabelFont,
+                         this->osdLabelFontCombo->currentData().toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayBackgroundColor, std::vector<int>({ this->currentBackgroundColor.red(),
                                                                                             this->currentBackgroundColor.green(),
                                                                                             this->currentBackgroundColor.blue(),
@@ -2959,6 +2922,61 @@ void SettingsDialog::updateReplayFolderUsage(void)
             .arg(dataSize(cap), playTime(kTwoPlayerReplayBytesPerHour), playTime(kFourPlayerReplayBytesPerHour)));
 }
 
+void SettingsDialog::setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
+                                     const QStringList& families)
+{
+    const QString tip = tr("The overlay uses this font from the next game you start.\n"
+                           "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
+    label->setToolTip(tip);
+    chooseButton->setToolTip(tip);
+    chooseButton->setAutoDefault(false);
+    defaultButton->setAutoDefault(false);
+    fonts->setEditable(true);
+    fonts->setInsertPolicy(QComboBox::NoInsert);
+    fonts->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    fonts->setMinimumContentsLength(12);
+    fonts->addItem(tr("Default"), QString());
+    for (const QString& family : families)
+        fonts->addItem(family, QStringLiteral("family:") + family);
+    fonts->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    fonts->completer()->setFilterMode(Qt::MatchContains);
+    fonts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    connect(fonts->lineEdit(), &QLineEdit::editingFinished, this, [fonts]() { pickTypedOsdFont(fonts); });
+    connect(fonts, &QComboBox::currentIndexChanged, this, [defaultButton](int index) {
+        defaultButton->setEnabled(index > 0);
+    });
+    defaultButton->setEnabled(false);
+    connect(chooseButton, &QPushButton::clicked, this, [this, fonts]()
+    {
+        QString start = fonts->currentData().toString();
+        if (start.isEmpty() || start.startsWith(QStringLiteral("family:")))
+        {
+#ifdef _WIN32
+            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
+#else
+            start = QStringLiteral("/usr/share/fonts");
+#endif
+        }
+        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
+                                                          tr("Fonts (*.ttf *.otf *.ttc *.otc);;All files (*)"), nullptr,
+                                                          QFileDialog::DontUseNativeDialog);
+        if (path.isEmpty())
+            return;
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id < 0)
+        {
+            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
+            return;
+        }
+        QFontDatabase::removeApplicationFont(id);
+        showOsdFont(fonts, path);
+    });
+    connect(defaultButton, &QPushButton::clicked, this, [fonts]()
+    {
+        showOsdFont(fonts, QString());
+    });
+}
+
 void SettingsDialog::updateOSDSettingsEnabledState(void)
 {
     const bool osdEnabled = this->osdEnabledCheckBox->isChecked();
@@ -3110,13 +3128,15 @@ void SettingsDialog::on_buttonBox_clicked(QAbstractButton *button)
     QPushButton *okButton = this->buttonBox->button(QDialogButtonBox::Ok);
 
     // A font typed but not picked is either picked now, or said not to exist.
-    if (pushButton == okButton && this->osdFontCombo->isEnabled() && !pickTypedOsdFont(this->osdFontCombo))
+    for (QComboBox* fonts : {this->osdFontCombo, this->osdLabelFontCombo})
     {
+        if (pushButton != okButton || !fonts->isEnabled() || pickTypedOsdFont(fonts))
+            continue;
         this->selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceEmulation));
         QMessageBox::warning(this, tr("Overlay Font"),
-                             tr("There's no installed font named \"%1\".").arg(this->osdFontCombo->currentText().trimmed()));
-        this->osdFontCombo->setFocus();
-        this->osdFontCombo->lineEdit()->selectAll();
+                             tr("There's no installed font named \"%1\".").arg(fonts->currentText().trimmed()));
+        fonts->setFocus();
+        fonts->lineEdit()->selectAll();
         return;
     }
 

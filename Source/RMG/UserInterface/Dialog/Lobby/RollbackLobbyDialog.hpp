@@ -112,6 +112,8 @@ public:
     // MainWindow refreshes this on every open so the Create Room dropdown
     // reflects the user's latest ROM library.
     void setRomLibrary(const QMap<QString, CoreRomSettings>& roms);
+    // MainWindow's Settings action: the account menu's follows it.
+    void setSettingsAction(const QAction* action) { m_settingsAction = action; }
 
     // MainWindow calls these from its existing emulation-thread signal slots
     // so the lobby server stays in sync with the actual game lifecycle.
@@ -168,6 +170,9 @@ signals:
     // Fired when the user clicks "Close Game" mid-match or when a peer drops.
     void closeMatchRequested();
 
+    // MainWindow opens its Settings, over the lobby.
+    void settingsRequested();
+
     // Back to Game in the room: MainWindow brings the running game's window
     // to the front.
     void gameWindowRequested();
@@ -194,8 +199,8 @@ signals:
     // after restoring it, so catch-up is bounded regardless of match length.
     void spectateStreamKeyframe(int frame, QByteArray savestate);
     void spectateStreamClosed(QString reason);
-    // Persistent OSD audience badge. isSpectator selects the role-specific text.
-    void liveReplayViewerCountChanged(int viewerCount, bool isSpectator);
+    // Persistent OSD audience badge.
+    void liveReplayViewerCountChanged(int viewerCount);
     void liveReplayViewerCountCleared();
     // The Watching strip's main-window entry: its speaker, and a click on it.
     void mainStreamMuteToggleRequested();
@@ -326,6 +331,10 @@ private:
     // reconnects; if the lobby then refuses it, cancelling the prompt that
     // follows goes back to the old one instead of closing the lobby.
     void     changeUsername();
+    // Disconnects and comes straight back, for what's only sent on connecting.
+    void     rejoinLobby();
+    // Why it can't now; empty when it can.
+    QString  rejoinBlocked() const;
     void     connectAs(const QString& username, const QString& serverUrl);
 
     // Repopulate the browse-view ROM picker from m_roms (RMG-K library).
@@ -366,6 +375,8 @@ private:
     // ── Social (RollbackLobbySocial.cpp) ──
     // The menu on any player's name, everywhere a name appears.
     void showPlayerMenu(quint64 userId, const QPoint& globalPos);
+    // The same, with the window it and its dialogs belong to.
+    void showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos);
     void showPlayerMenuForName(const QString& name, const QPoint& globalPos);
     quint64 userIdForName(const QString& name) const;
     void connectChatView(ChatView* view);
@@ -466,7 +477,7 @@ private:
     QString chatIconHtml(const QString& icon, const QColor& color, int px) const;
 
     // Moderation
-    void openSanctionDialog(bool ban, const QString& name);
+    void openSanctionDialog(bool ban, const QString& name, QWidget* owner);
     void showModerationDialog();
     void onModResult(const QString& action, const QString& target, const QString& ip, qint64 untilMs);
     // Ticks the running durations once a second.
@@ -521,6 +532,8 @@ private:
     // The room in a window of its own (RoomPopout), or back on the main page.
     // Remembered for the next room and the next session.
     void    setRoomPoppedOut(bool out);
+    // What the room's dialogs open over: its own window while popped out, else the lobby.
+    QWidget* roomDialogParent();
     // Selects the stage page and updates the room pop-out and overlays.
     void    layoutStage();
     void    refreshRoomTitleTip();
@@ -627,6 +640,9 @@ private:
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
     };
+    void refreshRoomListButton();
+    // Spaces the room's page for its size and look: one column when it's narrow.
+    void arrangeRoomPage();
     void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
     void renderSeatEmpty(SeatRow& row);
     void renderSeatFilled(SeatRow& row, const QString& username, bool isHost,
@@ -664,9 +680,23 @@ private:
     // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
     // since pings arrive asynchronously after seats populate.
     void refreshStartButton();
-    // Shows the match banner while the room is in game, and only then. Runs
-    // from refreshStartButton, and every second for the clock.
+    // The match's status: in the top bar's ticket while the room is the lobby's
+    // page, in the room's banner while it's popped out.
+    struct MatchStatus
+    {
+        QString title;
+        QString sub;
+        QString clock; // empty: no game on this PC to time
+        bool playing = false;
+    };
+    MatchStatus matchStatus() const;
+    // Shows the match's status where it goes while the room is in game, and only
+    // then. Runs from refreshStartButton, when the room's page changes or pops
+    // out, and every second for the clock.
     void refreshMatchBanner();
+    // The stage height at which the room just fits without scrolling, or 0
+    // while it's popped out. With no room joined, for one with four seats.
+    int roomFitHeight();
     void updateRecordingControls();
 
     // Join limits (host-only room option): the highest ping to the host a
@@ -700,7 +730,8 @@ private:
     // Host: makes these options the room's, with the preset they make up (a
     // pack's, else one of the host's saved sets, savedHint first), after
     // checking them against the ROM. False, with why, when they can't be.
-    // remember: the host picked them, so the game's next room starts with them.
+    // remember: the host picked them, so the game's next room starts with
+    // them, or they're its last unsaved set when they're custom.
     // lists: the stage lists of the options that take one, which go with
     // them as each option's param, named when a list is one of the pack's
     // preset lists or one the host saved.
@@ -764,7 +795,7 @@ private:
 
     // A room made through Create Room: its host's choices in it are remembered
     // for its game (CreateRoomDialog::romSettingsGroup), and the next room made
-    // for the game starts with them.
+    // for the game starts with them (custom game settings aside).
     void rememberRoomChoices(const QVariantMap& choices);
     void restoreRoomChoices();
 
@@ -959,6 +990,7 @@ private:
     LobbyCard*   m_roomActionsCard = nullptr;
     void applyDockedLayout();
     QString      m_renameUsername;          // reconnect under this once disconnected
+    bool         m_rejoining = false;       // reconnect under the same name once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
     // ── The launcher, in the top bar: one size whatever it's showing ──
@@ -971,6 +1003,8 @@ private:
     CartridgeTile*  m_pickerTile   = nullptr;
     ElidedLabel*    m_pickerName   = nullptr;
     IconBadge*      m_ticketBadge  = nullptr;
+    LedDot*         m_ticketLed    = nullptr;
+    bool            m_matchInTopBar = false;
     Spinner*        m_ticketSpinner = nullptr;
     QLabel*         m_ticketTitle  = nullptr;
     ElidedLabel*    m_ticketSub    = nullptr;
@@ -983,6 +1017,7 @@ private:
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
+    IconButton*  m_roomListButton = nullptr; // card view, or list view
     IconButton*  m_roomSettingsButton = nullptr;
     DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
 
@@ -1059,6 +1094,10 @@ private:
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
+    QBoxLayout*          m_settingsColumns = nullptr;
+    QBoxLayout*          m_delayLine = nullptr;
+    QWidget*             m_settingsSeparator = nullptr;
+    QLabel*              m_sessionLabel = nullptr;
 
     // When checked, the room host streams replay bytes so others can spectate,
     // independently of whether a local .krec file is saved. On the emulation thread,
@@ -1178,11 +1217,15 @@ private:
 
     class CreateRoomDialog* m_createRoomDialog = nullptr;
     // The game of the room this client made through Create Room, while in it,
-    // and whether that room got its remembered choices yet.
+    // and whether that room got its remembered choices yet. The custom game
+    // settings picked for it, which aren't remembered as a choice.
     QString m_createdRoomMd5;
     bool    m_createdRoomRestored = false;
+    QStringList m_createdRoomOptions;
+    QMap<QString, QString> m_createdRoomLists;
 
     QString  m_username;
+    const QAction* m_settingsAction = nullptr;
     QString  m_lastRoomName;
     QString  m_serverUrl;
     quint64  m_currentRoomId = 0;

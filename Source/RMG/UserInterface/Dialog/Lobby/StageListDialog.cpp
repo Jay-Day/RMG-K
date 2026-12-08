@@ -293,11 +293,7 @@ bool layoutChip(const CoreStageListStage& stage)
 void setLayoutIcon(QPushButton* button, bool dreamLand)
 {
     const QString name = dreamLand ? QStringLiteral("stage-triplat") : QStringLiteral("stage-flat");
-    const qreal dpr = button->devicePixelRatioF();
-    const QPixmap plain = LobbyTheme::icon(name, LobbyTheme::tokens().ink, 22, dpr);
-    button->setIcon(button->property("seg").toBool()
-        ? LobbyTheme::segmentIcon(plain, LobbyTheme::icon(name, LobbyTheme::tokens().accentInk, 22, dpr))
-        : QIcon(plain));
+    button->setIcon(LobbyTheme::icon(name, LobbyTheme::tokens().ink, 22, button->devicePixelRatioF()));
     button->setIconSize(QSize(22, 22));
 }
 

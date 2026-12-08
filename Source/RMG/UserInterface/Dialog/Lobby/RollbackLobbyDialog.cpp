@@ -203,6 +203,7 @@ namespace
     const char* const kChatSplitSizesSettings[] = { "RollbackLobby/ChatSplitSizes", "RollbackLobby/ChatSplitBesideSizes" };
     const char* const kChatTabOrderSetting = "RollbackLobby/ChatTabOrder";
     const char* const kChatTabNames[] = { "lobby", "room", "spectators" }; // in it, by ChatTab
+    const char* const kRoomListSetting = "RollbackLobby/RoomList"; // the room in list view, not card view
     const char* const kBrowseLayoutSetting = "RollbackLobby/BrowseLayout";
     // Cards or Docked: "cards" or "docked". Absent (never picked) is Docked;
     // builds before Docked was the default read anything but "docked" as Cards.
@@ -1171,6 +1172,7 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
     });
 
     m_panelLayout->setStage(m_stage, stageLay);
+    m_panelLayout->setStageSnap([this]() { return roomFitHeight(); });
     m_panelLayout->setSidePanel(PanelLayout::Players, buildPlayersColumn());
     m_panelLayout->setSidePanel(PanelLayout::Chat, buildChatColumn());
     m_panelLayout->setDocked(m_docked);
@@ -1334,7 +1336,8 @@ void RollbackLobbyDialog::fitLauncher()
         ++items;
     }
     least += m_marqueeLayout->spacing() * items;
-    const bool fits = m_playBarStack->isHidden() || least + launcherLeast <= m_marquee->width();
+    // The match's status takes what there is: the top bar never grows for it.
+    const bool fits = m_playBarStack->isHidden() || m_matchInTopBar || least + launcherLeast <= m_marquee->width();
     m_playBarStack->setMaximumWidth(launcherLeast + m_browseRomCombo->maximumWidth() - PICKER_MIN_WIDTH);
     if (fits == inTop && m_marquee->height() == (fits ? MARQUEE_HEIGHT : MARQUEE_HEIGHT + LAUNCHER_ROW_HEIGHT))
         return;
@@ -1506,6 +1509,10 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketSpinner = new Spinner(16, mark);
     m_ticketSpinner->move(7, 7);
     m_ticketSpinner->setVisible(false);
+    m_ticketLed = new LedDot(mark);
+    m_ticketLed->move(7, 7);
+    m_ticketLed->setPulsing(true);
+    m_ticketLed->setVisible(false);
     identity->addWidget(mark, 0, Qt::AlignVCenter);
 
     auto* words = new QVBoxLayout;
@@ -1668,7 +1675,18 @@ void RollbackLobbyDialog::buildInRoomView()
         return m_roomTitle->isElided() || !m_roomTitle->text().contains(m_currentRoomGame);
     });
 
-    m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), 28, m_roomWindow);
+    m_roomListButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, m_roomWindow);
+    m_roomListButton->setObjectName("RoomListButton");
+    m_roomListButton->setAccessibleName(tr("List view"));
+    connect(m_roomListButton, &QToolButton::clicked, this, [this]() {
+        const bool list = !m_roomWindow->isListMode();
+        QSettings("RMG-K", "n02").setValue(kRoomListSetting, list);
+        m_roomWindow->setListMode(list);
+        refreshRoomListButton();
+    });
+    m_roomWindow->titleRight()->addWidget(m_roomListButton);
+
+    m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), kHeaderIconSide, m_roomWindow);
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
     m_roomSettingsButton->setToolTip(tr("Room settings: rollback prediction, and who can join"));
     m_roomSettingsButton->setAccessibleName(tr("Room settings"));
@@ -1676,12 +1694,12 @@ void RollbackLobbyDialog::buildInRoomView()
 
     // ── Match banner: the match is on, said up top where it can't be missed,
     // with the way back to the game window. Hidden unless the room is in game
-    // (refreshMatchBanner). Compact, so the seats keep most of the height. ──
+    // (refreshMatchBanner). Low, so the seats keep most of the height. ──
     m_matchBanner = new LobbyCard(m_roomRosterCard);
     m_matchBanner->setObjectName("MatchBanner");
-    m_matchBanner->setFixedHeight(58);
+    m_matchBanner->setFixedHeight(46);
     auto* bannerLay = new QHBoxLayout(m_matchBanner);
-    bannerLay->setContentsMargins(12, 9, 12, 9);
+    bannerLay->setContentsMargins(12, 4, 12, 4);
     bannerLay->setSpacing(12);
     m_matchLed = new LedDot(m_matchBanner);
     m_matchLed->setObjectName("MatchBannerLed");
@@ -1718,8 +1736,8 @@ void RollbackLobbyDialog::buildInRoomView()
     bannerLay->addWidget(m_backToGameBtn, 0, Qt::AlignVCenter);
     m_matchBanner->setVisible(false);
     auto* rosterBody = new QVBoxLayout;
-    rosterBody->setContentsMargins(12, 12, 12, 12);
-    rosterBody->setSpacing(12);
+    rosterBody->setContentsMargins(8, 6, 8, 6);
+    rosterBody->setSpacing(6);
     roster->addLayout(rosterBody, 1);
     rosterBody->addWidget(m_matchBanner);
 
@@ -1728,7 +1746,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_seatsBox = seatsBox;
     auto* seatsLay = new QHBoxLayout(seatsBox);
     seatsLay->setContentsMargins(0, 0, 0, 0);
-    seatsLay->setSpacing(10);
+    seatsLay->setSpacing(6);
     for (int i = 0; i < 4; ++i)
     {
         buildSeatRow(m_seats[i], i + 1, seatsBox);
@@ -1742,11 +1760,13 @@ void RollbackLobbyDialog::buildInRoomView()
     net->setObjectName("RoomSettings");
     m_roomSettingsCard = net;
     auto* netLay = new QHBoxLayout(net);
-    netLay->setContentsMargins(14, 12, 14, 12);
-    netLay->setSpacing(16);
+    m_settingsColumns = netLay;
+    netLay->setContentsMargins(12, 7, 12, 7);
 
     auto* delayCol = new QVBoxLayout;
-    delayCol->setSpacing(6);
+    delayCol->setSpacing(3);
+    m_delayLine = new QVBoxLayout;
+    delayCol->addLayout(m_delayLine);
     auto* delayHeader = new QHBoxLayout;
     delayHeader->setSpacing(10);
     delayHeader->addWidget(makeFieldLabel(tr("Your input delay"), net));
@@ -1756,10 +1776,10 @@ void RollbackLobbyDialog::buildInRoomView()
     m_delayAutoCheck->setChecked(m_delayAuto);
     delayHeader->addWidget(m_delayAutoCheck);
     delayHeader->addStretch(1);
-    delayCol->addLayout(delayHeader);
+    m_delayLine->addLayout(delayHeader);
     m_delayStepper = new FrameStepper(0, 9, net);
     m_delayStepper->setObjectName("DelayStepper");
-    delayCol->addWidget(m_delayStepper);
+    m_delayLine->addWidget(m_delayStepper);
     // What Auto would pick for this match, with Auto on or off: some rooms
     // set a limit on delay.
     m_delaySuggestion = new QLabel(net);
@@ -1771,19 +1791,21 @@ void RollbackLobbyDialog::buildInRoomView()
     delayCol->addStretch(1);
     netLay->addLayout(delayCol, 4);
 
-    netLay->addWidget(makeSeparator("FieldSeparator", net));
+    m_settingsSeparator = makeSeparator("FieldSeparator", net);
+    netLay->addWidget(m_settingsSeparator);
 
     auto* sessionCol = new QVBoxLayout;
-    sessionCol->setSpacing(8);
+    sessionCol->setSpacing(4);
     // The heading, level with the first row of switches on its right. Not as
     // wide as Game settings' below: the narrowest room would cut the switches off.
     auto* sessionRow = new QHBoxLayout;
     sessionRow->setSpacing(10);
     QLabel* sessionLabel = makeFieldLabel(tr("Session"), net);
+    m_sessionLabel = sessionLabel;
     sessionRow->addWidget(sessionLabel, 0, Qt::AlignTop);
     auto* switches = new QGridLayout;
     switches->setHorizontalSpacing(16);
-    switches->setVerticalSpacing(8);
+    switches->setVerticalSpacing(4);
 
     // Per-player local saving, independent of the host's Live Replay choice.
     // Editable before the match and initialized from the cap-aware default.
@@ -2071,7 +2093,7 @@ void RollbackLobbyDialog::buildInRoomView()
             // Before the first match there's nothing to write yet: the file
             // is picked now, and the match's save goes in when it starts
             // (beginMatchSave), so it's kept from the start.
-            SaveNetplaySaveDialog dialog(m_currentRoomGame, QString(), true, this);
+            SaveNetplaySaveDialog dialog(m_currentRoomGame, QString(), true, roomDialogParent());
             dialog.setCoverPath(coverPathForMd5(m_currentRoomMd5));
             dialog.setBeforeMatch();
             if (dialog.exec() == QDialog::Accepted && dialog.keepUpdated())
@@ -2145,12 +2167,12 @@ void RollbackLobbyDialog::buildInRoomView()
     actions->setObjectName("RoomActions");
     m_roomActionsCard = actions;
     auto* actionRow = new QHBoxLayout(actions);
-    actionRow->setContentsMargins(12, 10, 12, 10);
-    actionRow->setSpacing(GAP_STAGE);
+    actionRow->setContentsMargins(12, 5, 12, 5);
+    actionRow->setSpacing(8);
 
     m_leaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, actions);
     m_leaveBtn->setObjectName("LeaveBtn");
-    m_leaveBtn->setButtonSize(LobbyButton::Size::Large);
+    m_leaveBtn->setButtonSize(LobbyButton::Size::Medium);
     m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
     connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
     actionRow->addWidget(m_leaveBtn);
@@ -2169,7 +2191,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     m_lagStatsBtn = new LobbyButton(tr("Lag Stats"), LobbyButton::Kind::Secondary, actions);
     m_lagStatsBtn->setObjectName("LagStatsBtn");
-    m_lagStatsBtn->setButtonSize(LobbyButton::Size::Large);
+    m_lagStatsBtn->setButtonSize(LobbyButton::Size::Medium);
     m_lagStatsBtn->setIconName(QStringLiteral("pulse-line"));
     m_lagStatsBtn->setToolTip(tr("See who is holding the match up: every player's frame rate, frame time, waits and ping. Or type /lagstat in the chat."));
     connect(m_lagStatsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::showLagStats);
@@ -2179,7 +2201,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_dropBtn->setObjectName("DropBtn");
     m_dropBtn->setEnabled(false);
     m_dropBtn->setVisible(false);
-    m_dropBtn->setButtonSize(LobbyButton::Size::Large);
+    m_dropBtn->setButtonSize(LobbyButton::Size::Medium);
     m_dropBtn->setIconName(QStringLiteral("stop-circle-line"));
     m_dropBtn->setToolTip(tr("Stop playing the current match. If you're the host, the match ends for everyone."));
     connect(m_dropBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onDropGameClicked);
@@ -2188,15 +2210,52 @@ void RollbackLobbyDialog::buildInRoomView()
     m_startBtn = new LobbyButton(tr("Start Game"), LobbyButton::Kind::Primary, actions);
     m_startBtn->setObjectName("StartGameBtn");
     m_startBtn->setEnabled(false);
-    m_startBtn->setButtonSize(LobbyButton::Size::Large);
+    m_startBtn->setButtonSize(LobbyButton::Size::Medium);
     m_startBtn->setPixelLabel(true);
     m_startBtn->setIconName(QStringLiteral("play-fill"));
     connect(m_startBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onStartGameClicked);
     actionRow->addWidget(m_startBtn);
 
-    lay->addWidget(actions);
+    m_roomWindow->setBody(page, seatsBox, actions);
+    connect(m_roomWindow, &RoomWindow::narrowChanged, this, &RollbackLobbyDialog::arrangeRoomPage);
+    arrangeRoomPage();
+    m_roomWindow->setListMode(QSettings("RMG-K", "n02").value(kRoomListSetting, false).toBool());
+    refreshRoomListButton();
+}
 
-    m_roomWindow->setBody(page, roster, seatsBox);
+void RollbackLobbyDialog::refreshRoomListButton()
+{
+    const bool on = m_roomWindow->isListMode();
+    m_roomListButton->setIconColorOverride(on ? LobbyTheme::tokens().accentInk : QColor());
+    m_roomListButton->setToolTip(on ? tr("Card view") : tr("List view"));
+}
+
+void RollbackLobbyDialog::arrangeRoomPage()
+{
+    const bool narrow = m_roomWindow->isNarrow();
+
+    m_roomPageLayout->setSpacing(m_docked ? 0 : 6);
+
+    // The settings: two columns, or one under the other.
+    m_settingsColumns->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    m_settingsColumns->setSpacing(narrow ? 6 : 16);
+    m_settingsSeparator->setVisible(!narrow);
+    m_delayLine->setDirection(narrow ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_delayLine->setSpacing(narrow ? 10 : 3);
+    m_sessionLabel->setVisible(!narrow);
+
+    // The starting save: narrow, its buttons are their icons.
+    m_saveDataControls->setContentsMargins(m_docked ? QMargins(12, 4, 12, 4) : QMargins());
+    const std::pair<LobbyButton*, QString> buttons[] = {
+        { m_saveDataChangeBtn, tr("Change...") }, { m_saveDataSaveAsBtn, tr("Save As...") }, { m_lagStatsBtn, tr("Lag Stats") },
+    };
+    for (const auto& [button, text] : buttons)
+    {
+        button->setText(narrow ? QString() : text);
+        button->setAccessibleName(text);
+        button->updateGeometry();
+    }
+    updateSaveDataControls();
 }
 
 // ── Port cards ───────────────────────────────────────────────────────
@@ -2207,14 +2266,15 @@ void RollbackLobbyDialog::buildSeatRow(SeatRow& s, int slotIdx, QWidget* parent)
     s.row = new PortCard(slotIdx, parent);
 
     // Drag grip — only shown to the host while the room is waiting (toggled in
-    // onRoomStateChanged). Dragging the card's header, grip and all, onto
-    // another seat swaps the two players; the header's buttons take their own clicks.
+    // onRoomStateChanged). Dragging the card's header, or the grip, onto another
+    // seat swaps the two players; the header's buttons take their own clicks.
     s.row->dragArea()->installEventFilter(this);
+    s.row->dragHandle()->installEventFilter(this);
 
     connect(s.row->kickButton(), &QToolButton::clicked, this, [this, &s]() {
         if (!m_client || s.userId == 0)
             return;
-        if (QMessageBox::question(this, tr("Remove player"),
+        if (QMessageBox::question(roomDialogParent(), tr("Remove player"),
                 QString(tr("Remove %1 from the match?")).arg(s.username.isEmpty() ? tr("this player") : s.username),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
@@ -2229,7 +2289,7 @@ void RollbackLobbyDialog::buildSeatRow(SeatRow& s, int slotIdx, QWidget* parent)
     s.row->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(s.row, &QWidget::customContextMenuRequested, this, [this, &s](const QPoint& pos) {
         if (s.userId != 0)
-            showPlayerMenu(s.userId, s.row->mapToGlobal(pos));
+            showPlayerMenuOn(roomDialogParent(), s.userId, s.row->mapToGlobal(pos));
     });
 }
 
@@ -2296,7 +2356,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     auto* tabRow = new QFrame(card);
     tabRow->setObjectName("ChatTabRow");
     auto* tabLay = new QHBoxLayout(tabRow);
-    tabLay->setContentsMargins(8, 8, 20, 0); // refreshChatSplit sets it too
+    tabLay->setContentsMargins(8, 0, 0, 0);
     tabLay->setSpacing(0);
     m_chatTabs = new ChatTabBar(tabRow);
     m_chatTabs->setObjectName("ChatTabs");
@@ -2324,18 +2384,24 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
         }
         QSettings("RMG-K", "n02").setValue(kChatTabOrderSetting, names.join(QLatin1Char(',')));
     });
-    tabLay->addWidget(m_chatTabs, 1);
+    const auto addTabs = [](QHBoxLayout* row, QWidget* tabs) {
+        auto* column = new QVBoxLayout;
+        column->setContentsMargins(0, 8, 0, 0);
+        column->addWidget(tabs);
+        row->addLayout(column, 1);
+    };
+    addTabs(tabLay, m_chatTabs);
     tabLay->addSpacing(2);
+    QHBoxLayout* tabIcons = addHeaderIcons(tabLay);
     for (const bool beside : { false, true })
     {
-        auto* button = new IconButton(beside ? QStringLiteral("layout-column-line") : QStringLiteral("layout-row-line"), 24, tabRow);
+        auto* button = new IconButton(beside ? QStringLiteral("layout-column-line") : QStringLiteral("layout-row-line"), kHeaderIconSide, tabRow);
         button->setObjectName(beside ? "ChatSplitBesideButton" : "ChatSplitButton");
         button->setAccessibleName(beside ? tr("Split chat, side by side") : tr("Split chat, stacked"));
         connect(button, &QToolButton::clicked, this, [this, beside]() {
             setChatSplit(!(m_chatSplitOn && m_chatSplitBeside == beside), beside);
         });
-        tabLay->addSpacing(2);
-        tabLay->addWidget(button, 0, Qt::AlignVCenter);
+        tabIcons->addWidget(button, 0, Qt::AlignVCenter);
         m_chatSplitButtons[beside] = button;
     }
     // In the tabs' pane, so not the card's first layout item (PanelLayout::headerRect).
@@ -2522,7 +2588,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     auto* splitRow = new QFrame(m_chatSplitPane);
     splitRow->setObjectName("ChatSplitRow");
     auto* splitRowLay = new QHBoxLayout(splitRow);
-    splitRowLay->setContentsMargins(8, 8, 8, 0);
+    splitRowLay->setContentsMargins(8, 0, 0, 0);
     splitRowLay->setSpacing(0);
     m_chatSplitTabs = new ChatTabBar(splitRow);
     m_chatSplitTabs->setObjectName("ChatSplitTabs");
@@ -2532,13 +2598,13 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     m_chatSplitTabs->setFocusPolicy(Qt::NoFocus);
     m_chatSplitTabs->setFont(m_chatTabs->font());
     m_chatSplitTabs->addTab(QString());
-    splitRowLay->addWidget(m_chatSplitTabs, 1);
-    auto* unsplit = new IconButton(QStringLiteral("close-line"), 22, splitRow);
+    addTabs(splitRowLay, m_chatSplitTabs);
+    auto* unsplit = new IconButton(QStringLiteral("close-line"), kHeaderIconSide, splitRow);
     unsplit->setObjectName("ChatUnsplitButton");
     unsplit->setToolTip(tr("One chat pane"));
     unsplit->setAccessibleName(tr("One chat pane"));
     connect(unsplit, &QToolButton::clicked, this, [this]() { setChatSplit(false); });
-    splitRowLay->addWidget(unsplit, 0, Qt::AlignVCenter);
+    addHeaderIcons(splitRowLay)->addWidget(unsplit, 0, Qt::AlignVCenter);
     splitLay->addWidget(splitRow);
     m_chatSplitPage = new QVBoxLayout;
     m_chatSplitPage->setContentsMargins(0, 0, 0, 0);
@@ -2891,8 +2957,6 @@ void RollbackLobbyDialog::refreshChatSplit()
         m_chatSplitTabs->setTabToolTip(0, m_chatTabs->tabToolTip(index));
     }
     m_chatSplitPane->setVisible(m_chatSplitTab >= 0);
-    // Side by side, the tabs need the space after the buttons.
-    m_chatTabs->parentWidget()->layout()->setContentsMargins(8, 8, m_chatSplitBeside && m_chatSplitTab >= 0 ? 8 : 20, 0);
     refreshChatSplitButtons();
     refreshChatInput();
     refreshMentionJump();
@@ -2930,7 +2994,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     cardLay->setSpacing(0);
 
     auto* head = new QHBoxLayout;
-    head->setContentsMargins(12, 8, 8, 4);
+    head->setContentsMargins(12, 7, 0, 7);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::Plain, card));
     head->addWidget(makeSectionLabel(tr("Players"), card));
@@ -2950,16 +3014,17 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
         m_playerMaxPing = std::max(0, settings.value("MaxPing", 0).toInt());
         settings.endGroup();
     }
-    m_playersFilterButton = new IconButton(QStringLiteral("filter-3-line"), 26, card);
+    QHBoxLayout* icons = addHeaderIcons(head);
+    m_playersFilterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, card);
     m_playersFilterButton->setObjectName("PlayersFilterButton");
     m_playersFilterButton->setToolTip(tr("Sort and filter players"));
     m_playersFilterButton->setAccessibleName(tr("Sort and filter players"));
     connect(m_playersFilterButton, &QToolButton::clicked, this, &RollbackLobbyDialog::showPlayersFilterMenu);
-    head->addWidget(m_playersFilterButton);
-    auto* search = new IconButton(QStringLiteral("search-line"), 26, card);
+    icons->addWidget(m_playersFilterButton);
+    auto* search = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, card);
     search->setCheckable(true);
     search->setAccessibleName(tr("Find a player"));
-    head->addWidget(search);
+    icons->addWidget(search);
     cardLay->addLayout(head);
 
     m_playersSearch = new QLineEdit(card);
@@ -3109,9 +3174,12 @@ void RollbackLobbyDialog::refreshTheme()
     updateUserChip();
     onRoomListChanged();
     // Icon buttons lit in the accent were given its color as they lit: chat
-    // split on, players filtered (room settings light in updateJoinLimitControls).
+    // split on, the room in list view, players filtered (room settings light
+    // in updateJoinLimitControls).
     if (m_chatSplit)
         refreshChatSplitButtons();
+    if (m_roomListButton)
+        refreshRoomListButton();
     refreshPlayerGroups();
     // Live replay viewer windows are processes of their own: they hear of a
     // new color scheme over their pipe.
@@ -3358,7 +3426,7 @@ bool RollbackLobbyDialog::eventFilter(QObject* watched, QEvent* event)
     {
         for (auto& s : m_seats)
         {
-            if (!s.row || watched != s.row->dragArea())
+            if (!s.row || (watched != s.row->dragArea() && watched != s.row->dragHandle()))
                 continue;
             if (event->type() == QEvent::MouseButtonPress)
             {
@@ -3605,6 +3673,36 @@ void RollbackLobbyDialog::changeUsername()
     m_client->disconnectFromServer(); // onClientStateChanged reconnects under the new name
 }
 
+QString RollbackLobbyDialog::rejoinBlocked() const
+{
+    if (m_client->state() != LobbyClient::ConnectionState::Connected)
+        return tr("You're not connected.");
+    if (matchTransportInProgress())
+        return tr("Finish your match first.");
+    if (m_currentRoomId != 0)
+        return tr("Leave your room first.");
+    if (m_spectatingMatchId != 0 || m_pendingSpectate.matchId != 0 || m_viewerHost->count() > 0)
+        return tr("Stop watching first.");
+    if (m_quickMatchActive)
+        return tr("Stop searching first.");
+    if (m_pingCheck.roomId != 0)
+        return tr("You're joining a room.");
+    if (m_outgoingChallenge.id != 0 || m_acceptedChallenge.id != 0)
+        return tr("Cancel your challenge first.");
+    // The lobby drops them with the connection.
+    if (!m_client->localPlayers().isEmpty())
+        return tr("Remove the other players on this PC first.");
+    return QString();
+}
+
+void RollbackLobbyDialog::rejoinLobby()
+{
+    if (!rejoinBlocked().isEmpty())
+        return;
+    m_rejoining = true;
+    m_client->disconnectFromServer(); // onClientStateChanged reconnects
+}
+
 void RollbackLobbyDialog::connectAs(const QString& username, const QString& serverUrl)
 {
     m_username  = username;
@@ -3741,6 +3839,18 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         return;
     }
 
+    // Rejoining: back in under the same name, once the lobby has let it go.
+    if (s == LobbyClient::ConnectionState::Disconnected && m_rejoining)
+    {
+        m_rejoining = false;
+        constexpr int kRejoinDelayMs = 500;
+        QTimer::singleShot(kRejoinDelayMs, this, [this]() {
+            if (isVisible() && !m_connectPromptOpen && m_client->state() == LobbyClient::ConnectionState::Disconnected)
+                connectAs(m_username, m_serverUrl);
+        });
+        return;
+    }
+
     // A normal disconnect returns to the username prompt. Failed connections
     // are reopened by the error slots below so the server's message is retained.
     if (s == LobbyClient::ConnectionState::Disconnected && isVisible() &&
@@ -3852,20 +3962,40 @@ void RollbackLobbyDialog::refreshPlayBar()
     refreshPlayBarButtons();
     scheduleChallengeTrayRefresh();
 
-    const bool showingRoom = m_currentRoomId != 0 && roomWindowOpen();
-    if (m_playBarStack->isHidden() != showingRoom)
-    {
-        m_playBarStack->setVisible(!showingRoom);
-        fitLauncher();
-    }
-    if (showingRoom)
-        return;
-
     const bool inRoom = m_currentRoomId != 0;
     const bool inGame = inRoom && m_currentRoomState == QLatin1String("in_game");
-    m_ticketLeave->setVisible(inRoom);
-    m_ticketIdentity->setVisible(!inGame);
-    if (inRoom)
+    const bool showingRoom = inRoom && roomWindowOpen();
+    // With the room on screen, only its match has something to show up here.
+    const bool hidden = showingRoom && !inGame;
+    const bool match = showingRoom && inGame;
+    if (m_playBarStack->isHidden() != hidden || m_matchInTopBar != match)
+    {
+        m_matchInTopBar = match;
+        m_playBarStack->setVisible(!hidden);
+        fitLauncher();
+    }
+    if (hidden)
+        return;
+
+    const MatchStatus status = match ? matchStatus() : MatchStatus();
+    m_ticketLeave->setVisible(inRoom && !match);
+    m_ticketIdentity->setVisible(!inGame || match);
+    m_ticketLed->setVisible(match);
+    m_ticketAction->setVisible(!match || status.playing);
+    m_ticketAction->setAccessibleName(QString());
+    m_ticketAction->setToolTip(QString());
+    if (match)
+    {
+        setTicket(status.title, t.accentInk, QString(), status.sub);
+        setValues(status.clock, status.clock.isEmpty() ? QString() : tr("elapsed"), QString(), QString());
+        m_ticketSpinner->setVisible(false);
+        m_ticketBadge->setVisible(false);
+        m_ticketLed->setColor(t.accentInk);
+        m_ticketAction->setText(tr("Back to Game"));
+        m_ticketAction->setKind(LobbyButton::Kind::Primary);
+        m_ticketAction->setIconName(QStringLiteral("gamepad-line"));
+    }
+    else if (inRoom)
     {
         QString name = tr("Your room");
         QString seats;
@@ -3955,7 +4085,20 @@ void RollbackLobbyDialog::refreshTicketFit()
     if (!m_ticketPage)
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
-    int need = m_ticketIdentity->isHidden() ? 0 : 30 + spacing + 150;
+    const int words = m_matchInTopBar ? 90 : 150;
+    int need = m_ticketIdentity->isHidden() ? 0 : 30 + spacing + words;
+    // Shorter still, the button back to the game is only its icon.
+    if (m_matchInTopBar && !m_ticketAction->isHidden())
+    {
+        const QString text = tr("Back to Game");
+        m_ticketAction->setText(text);
+        const bool icon = 30 + spacing + 60 + spacing + m_ticketAction->sizeHint().width() > m_ticketPage->width();
+        if (icon)
+            m_ticketAction->setText(QString());
+        m_ticketAction->setAccessibleName(text);
+        m_ticketAction->setToolTip(icon ? text : QString());
+        m_ticketAction->updateGeometry();
+    }
     for (const LobbyButton* button : { m_ticketLeave, m_ticketAction })
     {
         if (!button->isHidden())
@@ -3970,11 +4113,21 @@ void RollbackLobbyDialog::refreshTicketFit()
         if (m_ticketValueBoxes[i]->isHidden() == show)
             m_ticketValueBoxes[i]->setVisible(show);
     }
+    if (m_matchInTopBar)
+    {
+        const QString title = matchStatus().title;
+        const int width = m_ticketPage->width() - (need - words);
+        m_ticketTitle->setText(QFontMetrics(m_ticketTitle->font()).elidedText(title, Qt::ElideRight, std::max(0, width)));
+    }
 }
 
 void RollbackLobbyDialog::onPlayBarActionClicked()
 {
-    if (m_currentRoomId != 0)
+    if (m_matchInTopBar)
+    {
+        emit gameWindowRequested();
+    }
+    else if (m_currentRoomId != 0)
     {
         switchToInRoomView();
     }
@@ -4638,7 +4791,6 @@ void RollbackLobbyDialog::updateMatchDurations()
     if (m_liveGallery)
         m_liveGallery->updateDurations();
     refreshMatchBanner();
-    refreshPlayBar();
 }
 
 void RollbackLobbyDialog::switchToRoomsView()
@@ -4665,6 +4817,13 @@ void RollbackLobbyDialog::switchToInRoomView()
 bool RollbackLobbyDialog::roomWindowOpen() const
 {
     return m_roomWindow && !m_roomWindow->isHidden() && !m_roomWindow->isPoppedOut();
+}
+
+QWidget* RollbackLobbyDialog::roomDialogParent()
+{
+    if (m_roomPopout && m_roomWindow->isPoppedOut() && m_roomPopout->isVisible())
+        return m_roomPopout;
+    return this;
 }
 
 void RollbackLobbyDialog::setRoomPoppedOut(bool out)
@@ -4745,11 +4904,10 @@ void RollbackLobbyDialog::applyDockedLayout()
 
     m_roomWindow->setDocked(docked);
     m_roomRosterCard->setDocked(docked);
-    m_roomPageLayout->setSpacing(docked ? 0 : GAP_STAGE);
     m_roomSettingsCard->setDocked(docked, Qt::TopEdge);
     m_saveDataRule->setVisible(docked);
-    m_saveDataControls->setContentsMargins(docked ? QMargins(14, 8, 14, 8) : QMargins());
     m_roomActionsCard->setDocked(docked, Qt::TopEdge);
+    arrangeRoomPage();
 
     // Rebuild the splitters while preserving the current page.
     m_panelLayout->setDocked(docked);
@@ -4778,8 +4936,63 @@ void RollbackLobbyDialog::layoutStage()
     }
     m_toast->raise();
     positionStageOverlays();
-    // The launcher's ticket leaves the room's buttons to its open window.
-    refreshPlayBar();
+    // The launcher's ticket leaves the room's buttons to its open window, and
+    // shows its match.
+    refreshMatchBanner();
+}
+
+int RollbackLobbyDialog::roomFitHeight()
+{
+    if (!m_roomWindow || m_roomWindow->isPoppedOut())
+        return 0;
+    const QMargins margins = m_stage->layout()->contentsMargins();
+    const int width = m_stage->width() - margins.left() - margins.right();
+    const int outside = margins.top() + margins.bottom();
+    if (m_currentRoomId != 0)
+    {
+        const int height = m_roomWindow->fitHeight(width);
+        return height > 0 ? outside + height : 0;
+    }
+
+    // No room yet: the page, as it would be for a room with every seat taken,
+    // and the rows the picked game's room would have.
+    const QString md5 = m_browseRomCombo->currentData().toMap().value("md5").toString();
+    const std::pair<QWidget*, bool> rows[] = {
+        { m_seats[0].row, true }, { m_seats[1].row, true }, { m_seats[2].row, true }, { m_seats[3].row, true },
+        { m_lateJoinCheck, true }, { m_saveDataCheck, true }, { m_delaySuggestion, true },
+        { m_gameSettingsRow, !GameSettingsCatalog::forRom(md5).isEmpty() }, { m_saveDataRow, false },
+    };
+    QList<bool> wereShown;
+    for (const auto& [row, shown] : rows)
+    {
+        wereShown << !row->isHidden();
+        row->setVisible(shown);
+    }
+    const QString suggestion = m_delaySuggestion->text();
+    m_delaySuggestion->setText(tr("Auto suggests a delay once a ping is measured."));
+    const LobbyClient::LobbyUser self = m_client->users().value(m_client->selfUserId());
+    for (int i = 0; i < 4; ++i)
+    {
+        PortCard* seat = m_seats[i].row;
+        seat->showPlayer(i == 0 ? m_username : QStringLiteral("Player"), i == 0, i == 0, QString());
+        seat->setCountry(self.country, QString());
+        seat->setConnection(self.connection);
+        if (i == 0)
+            seat->setLinkLocal();
+        else
+            seat->setLinkPing(50);
+    }
+    const int height = m_roomWindow->fitHeight(width);
+    for (SeatRow& seat : m_seats)
+    {
+        seat.row->setCountry(QString(), QString());
+        seat.row->setConnection(QString());
+        seat.row->showOpen(QString());
+    }
+    m_delaySuggestion->setText(suggestion);
+    for (qsizetype i = 0; i < wereShown.size(); ++i)
+        rows[i].first->setVisible(wereShown[i]);
+    return height > 0 ? outside + height : 0;
 }
 
 // The room's subtitle went: its game, seats and host are in the title's tooltip.
@@ -4844,6 +5057,8 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // (the server keeps rooms in memory and loses them across a restart).
     m_canReorderSeats = false;
     endSeatDrag(QPoint(), false);
+    if (m_gameSettingsDialog)
+        m_gameSettingsDialog->reject();
 
     m_currentRoomId = 0;
     m_currentRoomGame.clear();
@@ -5038,8 +5253,16 @@ void RollbackLobbyDialog::onRoomCreated(quint64 roomId)
 {
     m_createdRoomMd5.clear();
     m_createdRoomRestored = false;
+    m_createdRoomOptions.clear();
+    m_createdRoomLists.clear();
     if (m_createRoomDialog)
     {
+        const GameSettingsChoice choice = m_createRoomDialog->gameSettingsChoice();
+        if (choice.Type == GameSettingsChoice::Kind::Custom)
+        {
+            m_createdRoomOptions = choice.Options;
+            m_createdRoomLists = choice.Lists;
+        }
         m_lastRoomName = m_createRoomDialog->name();
         m_createdRoomMd5 = m_createRoomDialog->romMd5();
         m_createRoomDialog->accept();
@@ -6000,10 +6223,12 @@ void RollbackLobbyDialog::restoreRoomChoices()
 
     // Game settings, as picked in Create Room: a preset by its id, so it gets
     // the options the pack gives it now; a saved set by its id, as it is now
-    // (none once it's deleted); otherwise the options themselves (custom, or
-    // from before presets). Nothing remembered is Default.
+    // (none once it's deleted); or the custom set made there. Nothing
+    // remembered is Default.
     const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_currentRoomMd5);
-    const GameSettingsChoice gameSettings = catalog.rememberedChoice(s, catalog.savedSets(m_currentRoomMd5));
+    const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
+    const GameSettingsChoice gameSettings = m_createdRoomOptions.isEmpty()
+        ? catalog.rememberedChoice(s, saved) : catalog.choiceFor(m_createdRoomOptions, m_createdRoomLists, saved);
     s.endGroup();
     if (m_roomGameOptionsOffered && m_roomGameOptions.isEmpty() && !gameSettings.Options.isEmpty())
         publishGameOptions(gameSettings.Options, gameSettings.Lists, nullptr,
@@ -6292,7 +6517,7 @@ void RollbackLobbyDialog::updateSaveDataControls()
     const bool canSaveAs = m_matchSave.has_value() && (m_matchSaveActive || m_matchSaveChanged);
     m_saveDataSaveAsBtn->setVisible(true);
     m_saveDataSaveAsBtn->setEnabled(canSaveAs);
-    m_saveDataSaveAsBtn->setToolTip(canSaveAs ? QString()
+    m_saveDataSaveAsBtn->setToolTip(canSaveAs ? (m_saveDataSaveAsBtn->text().isEmpty() ? tr("Save As...") : QString())
         : m_matchSave ? tr("Nothing to save yet: the last match didn't change the save.")
                       : tr("Saves the game's save data to a file on your PC, once a match has started."));
     m_saveDataKeepCheck->setVisible(true);
@@ -6318,7 +6543,8 @@ bool RollbackLobbyDialog::pickStartingSave()
     if (m_matchSave && !m_matchSaveActive)
         lastMatch = m_matchSave;
 
-    StartingSaveDialog dialog(romFile, m_currentRoomMd5, m_currentRoomGame, m_hostSaveChoice, lastMatch, this);
+    StartingSaveDialog dialog(romFile, m_currentRoomMd5, m_currentRoomGame, m_hostSaveChoice, lastMatch,
+                              roomDialogParent());
     dialog.setCoverPath(coverPathForMd5(m_currentRoomMd5));
     if (dialog.exec() != QDialog::Accepted)
         return false;
@@ -6506,7 +6732,8 @@ void RollbackLobbyDialog::saveMatchSaveAs()
 {
     if (!m_matchSave)
         return;
-    SaveNetplaySaveDialog dialog(m_currentRoomGame, m_keepCopyFile, m_keepCopyEnabled || m_keepCopyFile.isEmpty(), this);
+    SaveNetplaySaveDialog dialog(m_currentRoomGame, m_keepCopyFile, m_keepCopyEnabled || m_keepCopyFile.isEmpty(),
+                                 roomDialogParent());
     dialog.setCoverPath(coverPathForMd5(m_currentRoomMd5));
     if (dialog.exec() != QDialog::Accepted)
         return;
@@ -6515,7 +6742,7 @@ void RollbackLobbyDialog::saveMatchSaveAs()
     QString error;
     if (!writeMatchSave(file, &error))
     {
-        QMessageBox::warning(this, tr("Save Game Save"), tr("Couldn't save %1: %2")
+        QMessageBox::warning(roomDialogParent(), tr("Save Game Save"), tr("Couldn't save %1: %2")
             .arg(QDir::toNativeSeparators(file), error));
         return;
     }
@@ -6721,12 +6948,13 @@ void RollbackLobbyDialog::updateGameOptionControls()
     std::optional<SavedGameSettings> hostSaved;
     if (editable && !catalog.isEmpty())
     {
-        // Default, the presets, the host's saved sets, then the host's own set.
+        // Default, the presets, the host's saved sets, the host's own set,
+        // then their last unsaved one.
         const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
         const QString hint = SavedGameSettings::isPresetId(m_roomGameOptionsPreset.id)
             ? m_roomGameOptionsPreset.id.mid(5) : QString();
         const GameSettingsChoice choice = catalog.choiceFor(on, gameOptionLists(m_roomGameOptions), saved, hint);
-        items = catalog.listItems(saved, choice, limit, &current);
+        items = catalog.listItems(saved, choice, catalog.lastUnsaved(saved), limit, &current);
         if (const SavedGameSettings* set = choice.Type == GameSettingsChoice::Kind::Saved
                 ? GameSettingsCatalog::findSaved(saved, choice.Id) : nullptr)
             hostSaved = *set;
@@ -6815,11 +7043,24 @@ void RollbackLobbyDialog::onGameSettingsPicked(int index)
             name = m_gameSettingsCombo->itemText(index);
         }
     }
+    else if (choice == QLatin1String("unsaved"))
+    {
+        const GameSettingsChoice unsaved = catalog.lastUnsaved(catalog.savedSets(m_currentRoomMd5));
+        if (unsaved.Type != GameSettingsChoice::Kind::Custom)
+        {
+            updateGameOptionControls();
+            return;
+        }
+        ids = unsaved.Options;
+        lists = unsaved.Lists;
+        name = m_gameSettingsCombo->itemText(index);
+    }
     QString why;
     if (!publishGameOptions(ids, lists, &why, savedId))
     {
         updateGameOptionControls();
-        QMessageBox box(QMessageBox::Warning, tr("Game Settings"), tr("Couldn't use %1.").arg(name), QMessageBox::Ok, this);
+        QMessageBox box(QMessageBox::Warning, tr("Game Settings"), tr("Couldn't use %1.").arg(name), QMessageBox::Ok,
+                        roomDialogParent());
         box.setInformativeText(why);
         box.exec();
     }
@@ -6836,7 +7077,7 @@ void RollbackLobbyDialog::openGameSettings()
     const bool canEdit = editable && !catalog.isEmpty();
     const int limit = gameOptionsLimit();
     auto* dialog = new GameSettingsDialog(m_currentRoomGame, std::move(catalog), gameOptionIds(m_roomGameOptions),
-                                          gameOptionLists(m_roomGameOptions), canEdit, limit, this);
+                                          gameOptionLists(m_roomGameOptions), canEdit, limit, roomDialogParent());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setProperty("editable", canEdit);
     dialog->setRomPath(localRomPathForMd5(m_currentRoomMd5));
@@ -6986,8 +7227,12 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
         if (!m_refusedSavedNames.contains(set->Name))
             presetEntry = { set->presetId(), set->Name };
     }
-    if (remember)
+    if (remember && choice.Type != GameSettingsChoice::Kind::Custom)
         rememberRoomChoices(choice.settingsValues());
+    // Not what the room already has: that may be another host's.
+    else if (remember && (ordered != catalog.ordered(gameOptionIds(m_roomGameOptions)) ||
+                          orderedLists != gameOptionLists(m_roomGameOptions)))
+        catalog.storeLastUnsaved(choice);
     // Nothing to send when the room already has these, named the same.
     bool sameNames = list.size() == m_roomGameOptions.size();
     for (int i = 0; sameNames && i < list.size(); ++i)
@@ -7054,6 +7299,15 @@ void RollbackLobbyDialog::onSavedGameSettingsChanged()
     // remembered for the next room still names the set (gone: Default).
     // A saved stage list the room has (or now matches) does the same.
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    // The room's custom set was saved: that's the named choice now.
+    if (iAmHost && m_roomGameOptionsPreset.id.isEmpty() && !m_roomGameOptions.isEmpty())
+    {
+        const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_currentRoomMd5);
+        const GameSettingsChoice choice = catalog.choiceFor(gameOptionIds(m_roomGameOptions), gameOptionLists(m_roomGameOptions),
+                                                            catalog.savedSets(m_currentRoomMd5));
+        if (choice.Type == GameSettingsChoice::Kind::Saved)
+            rememberRoomChoices(choice.settingsValues());
+    }
     const bool hasList = !gameOptionLists(m_roomGameOptions).isEmpty();
     if (iAmHost && m_currentRoomState == "waiting" && !matchTransportInProgress() && !m_roomGameOptions.isEmpty() &&
         (SavedGameSettings::isPresetId(m_roomGameOptionsPreset.id) || hasList))
@@ -7291,9 +7545,11 @@ void RollbackLobbyDialog::refreshMatchBanner()
     if (!m_matchBanner)
         return;
 
+    refreshPlayBar();
     const bool inGame = m_currentRoomId != 0 && m_currentRoomState == QLatin1String("in_game");
-    m_matchBanner->setVisible(inGame);
-    if (!inGame)
+    const bool shown = inGame && m_roomWindow->isPoppedOut();
+    m_matchBanner->setVisible(shown);
+    if (!shown)
         return;
 
     const Tokens& t = LobbyTheme::tokens();
@@ -7301,32 +7557,40 @@ void RollbackLobbyDialog::refreshMatchBanner()
     m_matchBanner->setFillTint(t.accentTint);
     m_matchLed->setColor(t.accentInk);
 
-    const bool playing = m_emulationActive || m_awaitingEmulationStart;
-    m_backToGameBtn->setVisible(playing);
-    if (playing)
+    // Its whole line shows as a tooltip only while it's cut off (ElidedLabel).
+    const MatchStatus status = matchStatus();
+    m_backToGameBtn->setVisible(status.playing);
+    m_matchTitle->setText(status.title);
+    m_matchSub->setText(status.sub);
+    m_matchClock->setVisible(!status.clock.isEmpty());
+    m_matchClock->setText(status.clock);
+}
+
+RollbackLobbyDialog::MatchStatus RollbackLobbyDialog::matchStatus() const
+{
+    MatchStatus status;
+    status.playing = m_emulationActive || m_awaitingEmulationStart;
+    if (status.playing)
     {
-        m_matchTitle->setText(tr("Match live").toUpper());
-        m_matchSub->setText(m_emulationActive ? tr("Your game is running in the game window.")
-                                              : tr("Your game is starting in the game window."));
+        status.title = tr("Match live").toUpper();
+        status.sub = m_emulationActive ? tr("Your game is running in the game window.")
+                                       : tr("Your game is starting in the game window.");
     }
     else
     {
         // Outside the match there's no game on this PC to time. The words are
         // the action bar's own, so the two never tell different stories.
         const bool selfWaiting = m_client && m_outOfMatchUsers.contains(m_client->selfUserId());
-        m_matchTitle->setText(tr("Match in progress").toUpper());
-        m_matchSub->setText(selfWaiting && m_roomLateJoin && selfOtherBuildThanHost()
+        status.title = tr("Match in progress").toUpper();
+        status.sub = selfWaiting && m_roomLateJoin && selfOtherBuildThanHost()
             ? tr("You're on a different RMG-K version from the host, so you can't join the game that's running.")
             : selfWaiting && m_roomLateJoin
             ? tr("The host can add you to the game. It starts on its own when they do.")
-            : tr("It's playing without you. You'll be back here when it ends."));
+            : tr("It's playing without you. You'll be back here when it ends.");
     }
-    // Its whole line shows as a tooltip only while it's cut off (ElidedLabel).
-
-    const bool clock = m_emulationActive && m_matchClockStartMs > 0;
-    m_matchClock->setVisible(clock);
-    if (clock)
-        m_matchClock->setText(formatMatchDuration(m_matchClockStartMs));
+    if (m_emulationActive && m_matchClockStartMs > 0)
+        status.clock = formatMatchDuration(m_matchClockStartMs);
+    return status;
 }
 
 void RollbackLobbyDialog::onDropGameClicked()
@@ -8369,7 +8633,7 @@ void RollbackLobbyDialog::showLagStats()
 {
     if (m_lagStatsDialog == nullptr)
         m_lagStatsDialog = new LagStatsDialog([this](bool wholeMatch) { return lagReport(wholeMatch); }, this);
-    m_lagStatsDialog->showAndRaise();
+    m_lagStatsDialog->showAndRaise(roomDialogParent());
 }
 
 QString RollbackLobbyDialog::chatMessageHtml(const QString& time, quint64 userId, const QString& who,
@@ -9099,7 +9363,7 @@ void RollbackLobbyDialog::startBroadcast(quint64 matchId)
         this->feedBroadcastBytes(data, len);
     });
     m_broadcastDrainTimer->start();
-    emit liveReplayViewerCountChanged(0, false);
+    emit liveReplayViewerCountChanged(0);
 }
 
 void RollbackLobbyDialog::stopBroadcast()
@@ -9424,20 +9688,9 @@ void RollbackLobbyDialog::onBroadcastViewerCount(quint64 matchId, int viewerCoun
     // A viewer window shows its own stream's audience.
     if (m_viewerHost->has(matchId))
         m_viewerHost->viewers(matchId, viewerCount);
-    if (m_broadcasting && matchId == m_broadcastMatchId)
-    {
-        emit liveReplayViewerCountChanged(viewerCount, false);
-    }
-    else if (matchId == m_spectatingMatchId)
-    {
-        emit liveReplayViewerCountChanged(viewerCount, true);
-    }
-    else if (matchId == m_currentMatchId)
-    {
-        // Non-host players in the broadcast match should see the same audience
-        // count as the broadcaster. They are playing, rather than spectating.
-        emit liveReplayViewerCountChanged(viewerCount, false);
-    }
+    // Everyone in the broadcast match sees the count, and so does this window's viewer.
+    if ((m_broadcasting && matchId == m_broadcastMatchId) || matchId == m_spectatingMatchId || matchId == m_currentMatchId)
+        emit liveReplayViewerCountChanged(viewerCount);
 }
 
 // ── Viewer windows and the Watching strip ─────────────────────────────

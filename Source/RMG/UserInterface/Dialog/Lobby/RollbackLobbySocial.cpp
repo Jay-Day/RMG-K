@@ -501,6 +501,11 @@ void RollbackLobbyDialog::addIgnoreItems(LobbyMenu& menu, const QString& name)
 
 void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos)
 {
+    showPlayerMenuOn(this, userId, globalPos);
+}
+
+void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos)
+{
     const auto found = m_client->users().constFind(userId);
     if (found == m_client->users().constEnd() || m_client->isOnThisPc(userId))
         return;
@@ -532,7 +537,7 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
     if (!connection.isEmpty())
         status += QStringLiteral(" · ") + connection;
 
-    LobbyMenu menu(this);
+    LobbyMenu menu(owner);
     menu.addHeaderWidget(new PlayerMenuHeader(name, user.anonymous ? QString() : user.country,
                                               presenceColor(user.state), status, &menu));
 
@@ -606,8 +611,8 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
     {
         menu.addHeading(QStringLiteral("vip-crown-fill"), tr("Your room"), false);
         connect(menu.addDangerItem(QStringLiteral("user-unfollow-line"), tr("Remove from room")),
-                &QAction::triggered, this, [this, userId, name]() {
-            if (QMessageBox::question(this, tr("Remove player"),
+                &QAction::triggered, this, [this, owner, userId, name]() {
+            if (QMessageBox::question(owner, tr("Remove player"),
                     QString(tr("Remove %1 from the match?")).arg(name),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
                 m_client->kickFromRoom(userId);
@@ -643,9 +648,9 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
             }
             mute->addSeparator();
             connect(mute->addItem(QString(), tr("With a reason…")), &QAction::triggered, this,
-                    [this, name]() { openSanctionDialog(false, name); });
+                    [this, owner, name]() { openSanctionDialog(false, name, owner); });
             connect(menu.addDangerItem(QStringLiteral("auction-line"), tr("Ban…")), &QAction::triggered, this,
-                    [this, name]() { openSanctionDialog(true, name); });
+                    [this, owner, name]() { openSanctionDialog(true, name, owner); });
         }
     }
 
@@ -792,15 +797,12 @@ void RollbackLobbyDialog::showUserMenu()
         setDockedLayout(key == QLatin1String("docked"));
     });
     menu.addLiveWidget(layout);
-    // Not a third layout: either one can draw its lists a line a row. The
-    // setting keeps its old name.
-    ToggleSwitch* compact = addToggle("CompactListsSwitch", QStringLiteral("menu-line"), tr("Compact lists"),
-                                      QString(), m_liveGallery && m_liveGallery->isMinimal(), true);
-    connect(compact, &QCheckBox::toggled, this, [this](bool on) {
-        QSettings("RMG-K", "n02").setValue(kMinimalListsSetting, on);
-        m_liveGallery->setMinimal(on);
-        m_roomsColumn->setMinimal(on);
-    });
+    QAction* rejoin = menu.addItem(QStringLiteral("refresh-line"), tr("Rejoin lobby"));
+    const QString rejoinBlock = rejoinBlocked();
+    rejoin->setEnabled(rejoinBlock.isEmpty());
+    rejoin->setToolTip(rejoinBlock);
+    menu.setToolTipsVisible(true);
+    connect(rejoin, &QAction::triggered, this, &RollbackLobbyDialog::rejoinLobby, Qt::QueuedConnection);
     m_panelLayout->addMenuItems(menu);
 
     if (m_client->isModerator())
@@ -811,6 +813,14 @@ void RollbackLobbyDialog::showUserMenu()
         connect(menu.addItem(QStringLiteral("logout-box-r-line"), tr("Sign out of moderation")), &QAction::triggered,
                 this, [this]() { m_client->sendAdminLogout(); });
     }
+    menu.addSeparator();
+    QAction* settings = menu.addItem(QStringLiteral("settings-3-line"), tr("Open settings"));
+    settings->setEnabled(m_settingsAction && m_settingsAction->isEnabled());
+    if (!settings->isEnabled())
+        settings->setToolTip(tr("Settings can't be opened right now."));
+    // Queued: they open once this menu has closed.
+    connect(settings, &QAction::triggered, this, &RollbackLobbyDialog::settingsRequested, Qt::QueuedConnection);
+
     // Under the account button, its right edge in line with the button's, so it
     // hangs inside the window; Qt keeps it on the screen top to bottom.
     menu.adjustSize();
@@ -2336,9 +2346,9 @@ void RollbackLobbyDialog::positionChatOverlays()
 //  Moderation
 // ──────────────────────────────────────────────────────────────────────
 
-void RollbackLobbyDialog::openSanctionDialog(bool ban, const QString& name)
+void RollbackLobbyDialog::openSanctionDialog(bool ban, const QString& name, QWidget* owner)
 {
-    auto* dialog = new SanctionDialog(ban ? SanctionDialog::Kind::Ban : SanctionDialog::Kind::Mute, name, this);
+    auto* dialog = new SanctionDialog(ban ? SanctionDialog::Kind::Ban : SanctionDialog::Kind::Mute, name, owner);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(m_client, &LobbyClient::modTargetInfo, dialog,
             [dialog, name](const QString& target, const QStringList& others, bool) {

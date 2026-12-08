@@ -90,9 +90,6 @@ struct RoomRowView
     QString gameOptionsTip;
 };
 
-// QSettings("RMG-K", "n02") key: both lists drawn a line a row (off by default).
-inline constexpr char kMinimalListsSetting[] = "RollbackLobby/MinimalLists";
-
 // What Watch does, everywhere a match can be watched from (its button, a
 // double-click, the match's and a player's menus): true opens the live replay
 // in a viewer window of its own, and the menus offer "Watch in Main Window".
@@ -122,7 +119,6 @@ public:
     void updateDurations();
     // One line a match, and no featured one; a click opens a row as it is now.
     void setMinimal(bool minimal);
-    bool isMinimal() const { return m_minimal; }
 
 signals:
     void watchRequested(quint64 roomId);
@@ -165,6 +161,8 @@ private:
     QPushButton* m_allChip = nullptr;
     QPushButton* m_thisGameChip = nullptr;
     QComboBox* m_sortCombo = nullptr;
+    IconButton* m_compactButton = nullptr;
+    QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;
     QVBoxLayout* m_listLayout = nullptr;
@@ -196,11 +194,15 @@ signals:
     // A right-click on a host's name in a row.
     void playerMenuRequested(const QString& name, const QPoint& globalPos);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
 private:
     // The saved numbers are kept: Default (0) was "this game first", which is now
     // m_thisGameFirst over any of the others.
     enum class Sort { Default, Ping, Players, Name };
 
+    void fitHeader();
     void rebuild();
     void showFilterMenu();
     void selectRow(quint64 roomId);
@@ -227,7 +229,7 @@ private:
 
     QLabel* m_countLabel = nullptr;
     IconButton* m_filterButton = nullptr;
-    IconButton* m_searchButton = nullptr;
+    IconButton* m_compactButton = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;

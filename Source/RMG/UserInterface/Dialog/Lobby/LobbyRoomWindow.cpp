@@ -9,7 +9,10 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QKeyEvent>
+#include <QMap>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSpacerItem>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -17,14 +20,28 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <functional>
 
 using namespace UserInterface::Dialog;
 using LobbyTheme::Tokens;
 
 namespace
 {
-    constexpr int kTitleHeight = 46;
+    constexpr int kTitleHeight = 38;
     constexpr int kStripe = 3;
+    constexpr int kListGap = 5; // between the list view's strips
+    constexpr int kStripWidth = 480; // narrower, they're slim
+    constexpr int kScrollBarWidth = 8;
+    // Narrower than this, the body's columns go one under the other.
+    constexpr int kNarrowWidth = 620;
+    // The least the page is shown of.
+    constexpr int kLeastWidth = 420;
+    constexpr int kLeastHeight = 96;
+    // A card's least width, and what's beside the row of them.
+    constexpr int kLeastCard = 116;
+    constexpr int kCardMargins = 16;
+    // Shorter than this, a wide card is a tight one.
+    constexpr int kWideHeight = 170;
 }
 
 RoomWindow::RoomWindow(QWidget* parent)
@@ -39,32 +56,43 @@ RoomWindow::RoomWindow(QWidget* parent)
     m_header->setObjectName("RoomPageHeader");
     m_header->setFixedHeight(kTitleHeight);
     auto* title = new QHBoxLayout(m_header);
-    title->setContentsMargins(12, 0, 12, 0);
-    title->setSpacing(10);
+    title->setContentsMargins(12, 0, kHeaderIconInset, 0);
+    title->setSpacing(kHeaderIconGap);
     m_titleLeft = new QHBoxLayout;
     m_titleLeft->setSpacing(10);
     title->addLayout(m_titleLeft, 1);
+    title->addSpacing(6);
     m_titleRight = new QHBoxLayout;
-    m_titleRight->setSpacing(6);
+    m_titleRight->setSpacing(kHeaderIconGap);
     title->addLayout(m_titleRight);
 
     auto* rule = new QFrame(m_header);
     rule->setObjectName("BrandSeparator");
     rule->setFixedSize(1, 22);
+    title->addSpacing(4);
     title->addWidget(rule);
+    title->addSpacing(4);
 
-    m_minimize = new IconButton(QStringLiteral("subtract-line"), 28, m_header);
+    m_minimize = new IconButton(QStringLiteral("subtract-line"), kHeaderIconSide, m_header);
     m_minimize->setObjectName("RoomMinimizeButton");
     m_minimize->setToolTip(tr("Back to lobby"));
     m_minimize->setAccessibleName(m_minimize->toolTip());
     connect(m_minimize, &QToolButton::clicked, this, &RoomWindow::backToLobbyRequested);
     title->addWidget(m_minimize);
 
-    m_popOut = new IconButton(QStringLiteral("external-link-line"), 28, m_header);
+    m_popOut = new IconButton(QStringLiteral("external-link-line"), kHeaderIconSide, m_header);
     m_popOut->setObjectName("RoomPopOutButton");
     connect(m_popOut, &QToolButton::clicked, this, [this]() { emit popOutRequested(!m_poppedOut); });
     title->addWidget(m_popOut);
 
+    m_titleCard = new LobbyCard(this);
+    auto* titleLay = new QVBoxLayout(m_titleCard);
+    titleLay->setContentsMargins(0, 0, 0, 0);
+    titleLay->addWidget(m_header);
+    m_root->addWidget(m_titleCard);
+    m_titleGap = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_root->addItem(m_titleGap);
+    m_actionsGap = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
 
     setPoppedOut(false);
 }
@@ -80,27 +108,87 @@ void RoomWindow::setPoppedOut(bool poppedOut)
     m_popOut->setAccessibleName(poppedOut ? tr("Put room back") : tr("Pop out room"));
 }
 
-void RoomWindow::setBody(QWidget* body, QVBoxLayout* roster, QWidget* seatRow)
+void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
 {
-    m_roster = roster;
-    m_roster->insertWidget(0, m_header);
     m_seatRow = seatRow;
     m_scroll = new QScrollArea(this);
     m_scroll->setObjectName("RoomPageScroll");
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setWidgetResizable(true);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setMinimumSize(kLeastWidth, kLeastHeight);
     m_scroll->setWidget(body);
     body->setAutoFillBackground(false);
     m_scroll->viewport()->setAutoFillBackground(false);
     m_root->addWidget(m_scroll, 1);
+    m_root->addItem(m_actionsGap);
+    m_root->addWidget(actions);
+
+    m_scrollBar = new QScrollBar(Qt::Vertical, this);
+    m_scrollBar->hide();
+    QScrollBar* page = m_scroll->verticalScrollBar();
+    connect(page, &QScrollBar::rangeChanged, this, &RoomWindow::placeScrollBar);
+    connect(page, &QScrollBar::valueChanged, m_scrollBar, &QScrollBar::setValue);
+    connect(m_scrollBar, &QScrollBar::valueChanged, page, &QScrollBar::setValue);
+    m_scroll->installEventFilter(this);
     // The room there is, what else is on the page, and how many seats share it.
     m_scroll->viewport()->installEventFilter(this);
     body->installEventFilter(this);
     m_seatRow->installEventFilter(this);
+    m_cardGap = m_seatRow->layout()->spacing();
+}
+
+void RoomWindow::setListMode(bool list)
+{
+    if (list == m_list)
+        return;
+    m_list = list;
+    auto* row = static_cast<QBoxLayout*>(m_seatRow->layout());
+    row->setDirection(list ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    row->setSpacing(list ? kListGap : m_cardGap);
+    // The list's spare height goes under it.
+    if (list)
+        row->addStretch(1);
+    else
+        delete row->takeAt(row->count() - 1);
+    fitSeats();
+}
+
+void RoomWindow::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    setNarrow(width() < kNarrowWidth);
+}
+
+void RoomWindow::setNarrow(bool narrow)
+{
+    if (narrow == m_narrow)
+        return;
+    m_narrow = narrow;
+    emit narrowChanged();
+}
+
+void RoomWindow::placeScrollBar()
+{
+    const QScrollBar* page = m_scroll->verticalScrollBar();
+    m_scrollBar->setPageStep(page->pageStep());
+    m_scrollBar->setSingleStep(page->singleStep());
+    m_scrollBar->setRange(page->minimum(), page->maximum());
+    m_scrollBar->setValue(page->value());
+    const QRect area = m_scroll->geometry();
+    m_scrollBar->setGeometry(area.right() + 1 - kScrollBarWidth, area.top(), kScrollBarWidth, area.height());
+    m_scrollBar->setVisible(page->maximum() > page->minimum());
 }
 
 bool RoomWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_scroll)
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+            placeScrollBar();
+        return QWidget::eventFilter(watched, event);
+    }
     // Once the layouts have settled: halfway, the page and the row disagree on
     // how tall the row is.
     if (!m_fitQueued && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest))
@@ -116,7 +204,8 @@ bool RoomWindow::eventFilter(QObject* watched, QEvent* event)
 
 // The seats go wide once they're wider than tall. Not by the size they are now:
 // on a page too tall for the window that depends on the layout they're in, so
-// they could never switch back. By the size they'd have with no scrolling.
+// they could never switch back. By the size they'd have with no scrolling. The
+// list view's strips go slim by that height too, once they don't all fit.
 void RoomWindow::fitSeats()
 {
     const QList<PortCard*> cards = m_seatRow->findChildren<PortCard*>(Qt::FindDirectChildrenOnly);
@@ -131,13 +220,143 @@ void RoomWindow::fitSeats()
     const int height = view.height() - (pageHeight - m_seatRow->sizeHint().height());
 
     const int gap = m_seatRow->layout()->spacing();
-    const int pageWidth = std::max(view.width(), page->minimumSizeHint().width());
-    const int rowWidth = pageWidth - (page->width() - m_seatRow->width());
-    const int width = (rowWidth + gap) / shown - gap;
+    const int least = m_list ? kLeastWidth : std::max(kLeastWidth, shown * (kLeastCard + gap) - gap + kCardMargins);
+    if (least != m_scroll->minimumWidth())
+    {
+        m_scroll->setMinimumWidth(least);
+        // The window can grow for it in the middle of laying the page out,
+        // which leaves the title at the width it had.
+        QTimer::singleShot(0, m_root, [this]() {
+            m_root->activate();
+            m_root->invalidate();
+        });
+    }
+    if (m_list)
+    {
+        int tools = 0;
+        for (PortCard* card : cards)
+        {
+            card->setMode(seatMode(view.width(), height, shown));
+            if (!card->isHidden())
+                tools = std::max(tools, card->toolsWidth());
+        }
+        for (PortCard* card : cards)
+            card->reserveTools(tools);
+        return;
+    }
 
-    const bool wide = width >= cards.first()->wideMinimumWidth() && width >= height * 1.1;
     for (PortCard* card : cards)
-        card->setWide(wide);
+        card->setMode(seatMode(view.width(), height, shown));
+}
+
+PortCard::Mode RoomWindow::seatMode(int viewWidth, int height, int shown) const
+{
+    const int gap = m_seatRow->layout()->spacing();
+    if (m_list)
+    {
+        const int needed = shown * (PortCard::stripHeight(PortCard::Mode::Strip) + gap) - gap;
+        return needed <= height && viewWidth >= kStripWidth ? PortCard::Mode::Strip : PortCard::Mode::Slim;
+    }
+    const int width = (viewWidth - kCardMargins + gap) / shown - gap;
+    if (width < PortCard::kTightWidth || width < height * 1.1)
+        return PortCard::Mode::Tall;
+    const int roomy = m_seatRow->findChild<PortCard*>(QString(), Qt::FindDirectChildrenOnly)->wideMinimumWidth();
+    return width >= roomy && height >= kWideHeight ? PortCard::Mode::Wide : PortCard::Mode::Tight;
+}
+
+int RoomWindow::fitHeight(int width)
+{
+    setNarrow(width < kNarrowWidth);
+
+    QList<PortCard*> cards = m_seatRow->findChildren<PortCard*>(Qt::FindDirectChildrenOnly);
+    cards.removeIf([](PortCard* card) { return card->isHidden(); });
+    const int shown = int(cards.size());
+    if (shown == 0)
+        return 0;
+
+    // Around the part that scrolls.
+    const QMargins margins = m_root->contentsMargins();
+    int around = margins.top() + margins.bottom();
+    for (int i = 0; i < m_root->count(); ++i)
+    {
+        QLayoutItem* item = m_root->itemAt(i);
+        if (item->widget() != m_scroll && (item->spacerItem() != nullptr || !item->isEmpty()))
+            around += item->sizeHint().height();
+    }
+
+    // The page's height with the seats in each mode they can take. Nothing is
+    // laid out for it: every size asked for has to be worked out afresh.
+    QWidget* page = m_scroll->widget();
+    const int viewWidth = width - margins.left() - margins.right();
+    const auto refresh = [page]() {
+        // The layouts within it aren't told by the one they're in.
+        const std::function<void(QLayout*)> invalidate = [&invalidate](QLayout* layout) {
+            for (int i = 0; i < layout->count(); ++i)
+            {
+                if (QLayout* inner = layout->itemAt(i)->layout())
+                    invalidate(inner);
+            }
+            layout->invalidate();
+        };
+        QList<QWidget*> widgets = page->findChildren<QWidget*>();
+        widgets << page;
+        for (QWidget* widget : std::as_const(widgets))
+        {
+            widget->ensurePolished();
+            widget->updateGeometry();
+            if (widget->layout() != nullptr)
+                invalidate(widget->layout());
+        }
+    };
+    const int gap = m_seatRow->layout()->spacing();
+    const int cardWidth = m_list ? viewWidth - kCardMargins : (viewWidth - kCardMargins + gap) / shown - gap;
+    struct Need
+    {
+        int page;   // to not scroll
+        int beside; // of what's shown, for what isn't seats (as fitSeats has it)
+    };
+    QMap<PortCard::Mode, Need> needs;
+    const QList<PortCard::Mode> modes = m_list
+        ? QList{ PortCard::Mode::Strip, PortCard::Mode::Slim }
+        : QList{ PortCard::Mode::Tall, PortCard::Mode::Wide, PortCard::Mode::Tight };
+    const PortCard::Mode before = cards.first()->mode();
+    for (const PortCard::Mode mode : modes)
+    {
+        for (PortCard* card : std::as_const(cards))
+        {
+            card->setMode(mode);
+            // Its name's layout goes by its width, which it has only on screen.
+            if (!card->isVisible())
+            {
+                QResizeEvent resized(QSize(cardWidth, card->height()), card->size());
+                card->resize(resized.size());
+                QCoreApplication::sendEvent(card, &resized);
+            }
+        }
+        refresh();
+        const int wrapped = page->heightForWidth(viewWidth);
+        const int least = page->minimumSizeHint().height();
+        needs[mode] = { std::max(wrapped, least),
+                        (wrapped >= 0 ? wrapped : page->sizeHint().height()) - m_seatRow->sizeHint().height() };
+    }
+    for (PortCard* card : std::as_const(cards))
+        card->setMode(before);
+    refresh();
+
+    int tallest = kLeastHeight;
+    for (const Need& need : std::as_const(needs))
+        tallest = std::max(tallest, need.page);
+    for (int height = kLeastHeight; height <= tallest; ++height)
+    {
+        // In the mode the seats would be in at this height. One that doesn't
+        // hold to it is one the seats wouldn't stay in.
+        for (const PortCard::Mode mode : modes)
+        {
+            if (needs[mode].page <= height && seatMode(viewWidth, height - needs[mode].beside, shown) == mode)
+                return around + height;
+        }
+    }
+    return 0;
 }
 
 void RoomWindow::setDocked(bool docked)
@@ -145,9 +364,12 @@ void RoomWindow::setDocked(bool docked)
     if (docked == m_docked)
         return;
     m_docked = docked;
-    // Cards groups the title and seats. Docked keeps its fixed, edge-to-edge header.
-    (docked ? m_root : m_roster)->insertWidget(0, m_header);
-    m_root->setSpacing(docked ? kStripe : 0);
+    // Cards has the title on a card of its own. Docked, it runs edge to edge.
+    if (docked)
+        m_root->insertWidget(0, m_header);
+    else
+        m_titleCard->layout()->addWidget(m_header);
+    m_titleCard->setVisible(!docked);
     m_header->show();
     updatePageMargins();
     update();
@@ -156,7 +378,12 @@ void RoomWindow::setDocked(bool docked)
 void RoomWindow::updatePageMargins()
 {
     // In the lobby, PanelLayout supplies the same outer gutters as Players and Chat.
-    m_root->setContentsMargins(m_poppedOut && !m_docked ? QMargins(14, 14, 14, 14) : QMargins());
+    const int margin = !m_poppedOut || m_docked ? 0 : 8;
+    m_root->setContentsMargins(margin, margin, margin, margin);
+    const int gap = m_docked ? 0 : 6;
+    m_titleGap->changeSize(0, m_docked ? kStripe : gap, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_actionsGap->changeSize(0, gap, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_root->invalidate();
 }
 
 void RoomWindow::paintEvent(QPaintEvent*)
@@ -170,11 +397,11 @@ void RoomWindow::paintEvent(QPaintEvent*)
         return;
     }
     painter.fillRect(rect(), LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
-    painter.fillRect(QRect(0, 0, width(), kTitleHeight),
-                     LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, kTitleHeight, devicePixelRatioF()));
+    const int title = m_header->height();
+    painter.fillRect(QRect(0, 0, width(), title), LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, title, devicePixelRatioF()));
     const qreal share = width() / qreal(m_seats);
     for (int i = 0; i < m_seats; ++i)
-        painter.fillRect(QRectF(i * share, kTitleHeight, share + 1, kStripe), LobbyTheme::portColor(i + 1));
+        painter.fillRect(QRectF(i * share, title, share + 1, kStripe), LobbyTheme::portColor(i + 1));
 }
 
 void RoomWindow::setSeats(int seats)
@@ -193,7 +420,6 @@ RoomPopout::RoomPopout(QWidget* parent)
 {
     setObjectName("RoomPopout");
     setWindowIcon(QIcon(":Resource/RMG.png"));
-    setMinimumSize(640, 480);
     // It never keeps the app running once its other windows are closed.
     setAttribute(Qt::WA_QuitOnClose, false);
     m_layout = new QVBoxLayout(this);

@@ -87,7 +87,12 @@ QString GameSettingsChoice::data() const
 
 QVariantMap GameSettingsChoice::settingsValues() const
 {
-    static const char* const kinds[] = { "default", "preset", "saved", "custom" };
+    if (Type == Kind::Custom)
+        return {
+            { QStringLiteral("LastUnsavedGameOptions"), Options },
+            { QStringLiteral("LastUnsavedGameOptionLists"), GameSettingsCatalog::listsToJson(Lists) },
+        };
+    static const char* const kinds[] = { "default", "preset", "saved" };
     return {
         { QStringLiteral("GameSettings"), QString::fromLatin1(kinds[int(Type)]) },
         { QStringLiteral("GameSettingsPreset"), Type == Kind::Preset ? Id : QString() },
@@ -795,8 +800,72 @@ GameSettingsChoice GameSettingsCatalog::choiceFor(const QStringList& on, const G
     return choice;
 }
 
-GameSettingsChoice GameSettingsCatalog::rememberedChoice(const QSettings& s, const QList<SavedGameSettings>& saved) const
+// A remembered set's options and lists as a choice; Default when the packs
+// can't use it any more.
+static GameSettingsChoice storedChoice(const GameSettingsCatalog& catalog, const QStringList& options, const QString& listsJson,
+                                       const QList<SavedGameSettings>& saved)
 {
+    GameOptionLists storedLists = GameSettingsCatalog::listsFromJson(listsJson);
+    const QStringList stored = catalog.fromStored(options, &storedLists);
+    const GameOptionLists lists = catalog.listsFor(stored, storedLists);
+    return catalog.problemWith(stored).isEmpty() && catalog.listsProblem(stored, lists).isEmpty()
+        ? catalog.choiceFor(stored, lists, saved) : GameSettingsChoice();
+}
+
+void GameSettingsCatalog::moveOldCustom(QSettings& s, const QList<SavedGameSettings>& saved) const
+{
+    const QString kind = s.value("GameSettings").toString();
+    const QStringList options = s.value("GameOptions").toStringList();
+    if (isEmpty() || (kind != QLatin1String("custom") && (!kind.isEmpty() || options.isEmpty())))
+        return;
+    const QString lists = s.value("GameOptionLists").toString();
+    GameSettingsChoice named = storedChoice(*this, options, lists, saved);
+    if (named.Type == GameSettingsChoice::Kind::Custom || named.Type == GameSettingsChoice::Kind::Default)
+    {
+        // As stored: options this PC's packs don't have may come back.
+        s.setValue("LastUnsavedGameOptions", options);
+        s.setValue("LastUnsavedGameOptionLists", lists);
+        named = {};
+    }
+    const QVariantMap values = named.settingsValues();
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        s.setValue(it.key(), it.value());
+}
+
+GameSettingsChoice GameSettingsCatalog::lastUnsaved(const QList<SavedGameSettings>& saved) const
+{
+    if (isEmpty())
+        return {};
+    QSettings s("RMG-K", "n02");
+    s.beginGroup(CreateRoomDialog::romSettingsGroup(RomMd5));
+    moveOldCustom(s, saved);
+    const GameSettingsChoice choice = storedChoice(*this, s.value("LastUnsavedGameOptions").toStringList(),
+                                                   s.value("LastUnsavedGameOptionLists").toString(), saved);
+    if (choice.Type == GameSettingsChoice::Kind::Custom)
+        return choice;
+    if (choice.Type != GameSettingsChoice::Kind::Default)
+    {
+        // It's a preset or a saved set now.
+        s.remove("LastUnsavedGameOptions");
+        s.remove("LastUnsavedGameOptionLists");
+    }
+    return {};
+}
+
+void GameSettingsCatalog::storeLastUnsaved(const GameSettingsChoice& choice) const
+{
+    if (choice.Type != GameSettingsChoice::Kind::Custom)
+        return;
+    QSettings s("RMG-K", "n02");
+    s.beginGroup(CreateRoomDialog::romSettingsGroup(RomMd5));
+    const QVariantMap values = choice.settingsValues();
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        s.setValue(it.key(), it.value());
+}
+
+GameSettingsChoice GameSettingsCatalog::rememberedChoice(QSettings& s, const QList<SavedGameSettings>& saved) const
+{
+    moveOldCustom(s, saved);
     const QString kind = s.value("GameSettings").toString();
     if (kind == QLatin1String("default"))
         return {};
@@ -814,12 +883,10 @@ GameSettingsChoice GameSettingsCatalog::rememberedChoice(const QSettings& s, con
         if (const CoreGameOptionPresetInfo* info = presetOrAlias(s.value("GameSettingsPreset").toString()))
             return choiceFor(optionIds(*info), presetLists(*info), saved);
     }
-    // Custom, or a room from before presets that only kept the options.
-    GameOptionLists storedLists = listsFromJson(s.value("GameOptionLists").toString());
-    const QStringList stored = fromStored(s.value("GameOptions").toStringList(), &storedLists);
-    const GameOptionLists lists = listsFor(stored, storedLists);
-    return problemWith(stored).isEmpty() && listsProblem(stored, lists).isEmpty() ? choiceFor(stored, lists, saved)
-                                                                                  : GameSettingsChoice();
+    // A preset that's gone: what has its options now, else Default.
+    const GameSettingsChoice choice = storedChoice(*this, s.value("GameOptions").toStringList(),
+                                                   s.value("GameOptionLists").toString(), saved);
+    return choice.Type == GameSettingsChoice::Kind::Custom ? GameSettingsChoice() : choice;
 }
 
 GameSettingsChoice GameSettingsCatalog::choiceFromData(const QString& data, const QList<SavedGameSettings>& saved,
@@ -857,7 +924,8 @@ GameSettingsChoice GameSettingsCatalog::choiceFromData(const QString& data, cons
 }
 
 QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGameSettings>& saved,
-                                                           const GameSettingsChoice& current, int limit,
+                                                           const GameSettingsChoice& current,
+                                                           const GameSettingsChoice& unsaved, int limit,
                                                            int* currentIndex) const
 {
     const QString tooMany = tr("This lobby server takes at most %1 game options.").arg(limit);
@@ -885,6 +953,20 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
         const QStringList shown = visible(current.Options);
         items.append({ tr("Custom (%1)", "game settings that aren't a preset, with how many options are on").arg(shown.size()),
                        QStringLiteral("custom"), labels(shown, current.Lists).join(QStringLiteral(", ")) });
+    }
+    if (unsaved.Type == GameSettingsChoice::Kind::Custom &&
+        (current.Type != GameSettingsChoice::Kind::Custom || !sameSet(unsaved.Options, current.Options) ||
+         unsaved.Lists != current.Lists))
+    {
+        const QStringList shown = visible(unsaved.Options);
+        const bool fits = unsaved.Options.size() <= limit;
+        items.append({ QString(), QString(), QString(), true, true });
+        GameSettingsListItem item{ tr("Last unsaved (%1)", "the last game settings made but not saved, with how many options are on")
+                                       .arg(shown.size()),
+                                   QStringLiteral("unsaved"),
+                                   fits ? labels(shown, unsaved.Lists).join(QStringLiteral(", ")) : tooMany, fits };
+        item.Muted = true;
+        items.append(item);
     }
     if (currentIndex)
     {
@@ -943,6 +1025,8 @@ bool GameSettingsCatalog::fillList(QComboBox* combo, const QList<GameSettingsLis
         combo->addItem(item.Text, item.Data);
         const int index = combo->count() - 1;
         combo->setItemData(index, item.Tip, Qt::ToolTipRole);
+        if (item.Muted)
+            combo->setItemData(index, true, Widget::EditableComboBox::MutedRole);
         if (!item.Enabled && model)
             model->item(index)->setEnabled(false);
     }
@@ -2323,6 +2407,7 @@ void GameSettingsDialog::storeSaved(const QString& note)
     GameSettingsCatalog::storeSavedSets(m_romMd5, m_saved);
     // Read back, so the list is sorted and checked like everywhere else.
     m_saved = m_catalog.savedSets(m_romMd5);
+    m_catalog.lastUnsaved(m_saved); // dropped when these are it
     setError(QString());
     setNote(note);
     refresh();

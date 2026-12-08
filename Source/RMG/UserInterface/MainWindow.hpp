@@ -424,6 +424,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_Settings_Rsp(void);
     void on_Action_Settings_Input(void);
     void on_Action_Settings_Settings(void);
+    void showSettings(QWidget* over);
     void on_Action_Settings_Plugins(void);
 
     void on_Action_View_Toolbar(bool checked);
@@ -461,7 +462,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Lobby_SpectateData(QByteArray bytes, int liveFrame, qint64 offset);
     void on_Lobby_SpectateKeyframe(int frame, QByteArray savestate);
     void on_Lobby_SpectateClosed(QString reason);
-    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount, bool isSpectator);
+    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount);
     void on_RomBrowser_RomListRefreshFinished(bool canceled);
 #endif
 

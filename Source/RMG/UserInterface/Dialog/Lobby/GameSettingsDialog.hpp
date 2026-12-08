@@ -85,9 +85,10 @@ struct GameSettingsChoice
     // "saved:<id>" or "custom".
     QString data() const;
     // The values romSettingsGroup() remembers it by: "GameSettings" (default,
-    // preset, saved or custom), "GameSettingsPreset", "GameSettingsSaved",
+    // preset or saved), "GameSettingsPreset", "GameSettingsSaved",
     // "GameOptions" (the option ids) and "GameOptionLists" (a JSON object of
-    // their stage lists).
+    // their stage lists). Custom is only "LastUnsavedGameOptions" and
+    // "LastUnsavedGameOptionLists", beside the last named choice.
     QVariantMap settingsValues() const;
 };
 
@@ -121,6 +122,8 @@ struct GameSettingsListItem
     bool Separator = false;
     // A stage list's name, when Text adds how many stages it has.
     QString Name = QString();
+    // In a quieter colour.
+    bool Muted = false;
 };
 
 // What this client's game options packs offer for one game: its options,
@@ -243,9 +246,19 @@ struct GameSettingsCatalog
     // (savedHint first), else Custom.
     GameSettingsChoice choiceFor(const QStringList& on, const GameOptionLists& lists,
                                  const QList<SavedGameSettings>& saved, const QString& savedHint = QString()) const;
-    // The choice remembered in s (already in the game's romSettingsGroup()).
-    // A saved set that's gone, or can't be used any more, is Default.
-    GameSettingsChoice rememberedChoice(const QSettings& s, const QList<SavedGameSettings>& saved) const;
+    // The named choice remembered in s (already in the game's
+    // romSettingsGroup()), never Custom. A saved set that's gone, or can't be
+    // used any more, is Default.
+    GameSettingsChoice rememberedChoice(QSettings& s, const QList<SavedGameSettings>& saved) const;
+    // The last custom set made for this game: Default when there's none, or
+    // it's a preset or a saved set now (then it's forgotten).
+    GameSettingsChoice lastUnsaved(const QList<SavedGameSettings>& saved) const;
+    // Remembers a custom choice as that; does nothing with any other.
+    void storeLastUnsaved(const GameSettingsChoice& choice) const;
+    // A custom choice remembered by an older version ("GameSettings" custom,
+    // or only "GameOptions") becomes the last unsaved one, with Default as
+    // the named choice; or the named choice it is now.
+    void moveOldCustom(QSettings& s, const QList<SavedGameSettings>& saved) const;
     // The choice an entry's data names, or Default when there's no such preset
     // or saved set. custom: the options for "custom", with their lists.
     GameSettingsChoice choiceFromData(const QString& data, const QList<SavedGameSettings>& saved,
@@ -254,10 +267,11 @@ struct GameSettingsCatalog
     // The host's Game settings list: Default, the presets, the saved sets,
     // then "Custom (n)" while current is custom (the Customize... button
     // beside the list makes one; n counts the options shown, not hidden
-    // ones). Entries that need more than limit options are disabled.
+    // ones), then "Last unsaved (n)" ("unsaved") when unsaved is custom and
+    // isn't current. Entries that need more than limit options are disabled.
     // currentIndex: current's entry.
     QList<GameSettingsListItem> listItems(const QList<SavedGameSettings>& saved, const GameSettingsChoice& current,
-                                          int limit, int* currentIndex) const;
+                                          const GameSettingsChoice& unsaved, int limit, int* currentIndex) const;
     // What a choice is, its stage list too: its tooltip. item: its entry.
     QString choiceTip(const GameSettingsChoice& choice, const GameSettingsListItem& item) const;
     // Puts items in combo, leaving it alone when it already has them (an open

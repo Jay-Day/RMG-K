@@ -65,9 +65,8 @@ void OnScreenDisplayClearKailleraPortLabels(void);
 // spectate "Stream is buffering..." banner). Pass an empty string to hide it.
 void OnScreenDisplaySetCenterMessage(const std::string& message);
 
-// Sets persistent live-replay audience text in the normal OSD message stack.
-// Pass an empty string to hide it.
-void OnScreenDisplaySetLiveReplayStatus(const std::string& message);
+// sets the live replay's viewer count, shown until changed (-1 hides it)
+void OnScreenDisplaySetViewerCount(int count);
 
 // Shows a lag report panel at the top of the screen for `seconds`: a headline,
 // a line of detail, then a table whose first row is the column header.

@@ -149,8 +149,8 @@ qreal capBaseline(const QFont& font, qreal centerY);
 // A tinted icon from the lobby's resources, sized for the given pixel ratio.
 // A name starting with ":/" is taken as the SVG's full resource path.
 QPixmap icon(const QString& name, const QColor& color, int px, qreal devicePixelRatio);
-// A segmented control's icon, which takes the accent while its segment is
-// checked, as the segment's text does: by name, or from its two pixmaps.
+// A segmented control's icon, in full ink while its segment is checked, as the
+// segment's text is: by name, or from its two pixmaps.
 QIcon segmentIcon(const QString& name, int px, qreal devicePixelRatio);
 QIcon segmentIcon(const QPixmap& plain, const QPixmap& checked);
 

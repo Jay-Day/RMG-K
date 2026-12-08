@@ -74,6 +74,7 @@ namespace
     // along it, so all but a pixel of that goes to the right.
     constexpr QMargins kDockedGrabAcross(1, 0, 5, 0);
     constexpr QMargins kDockedGrabAlong(0, 3, 0, 3);
+    constexpr int kSnapReach    = 10; // a dragged divider holds this near where the room just fits
     constexpr int kDockedSlack  = 3;  // Live and Open rooms' drop targets reach this far past them
     constexpr int kSidebarWidth = 300;
     constexpr int kPlayersHeight = 256;
@@ -923,7 +924,14 @@ protected:
     void mousePressEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton)
+        {
             m_pressed = true;
+            auto* owner = qobject_cast<PanelSplitter*>(splitter());
+            const int position = owner ? owner->snapPosition(owner->indexOf(this)) : -1;
+            // Only where the divider can go.
+            m_snap = position >= 0 && closestLegalPosition(position) == position ? position : -1;
+            m_grab = event->position().toPoint().y() - (isDocked() ? contentsMargins().top() : 0);
+        }
         if (!isDocked())
         {
             QSplitterHandle::mousePressEvent(event);
@@ -940,6 +948,23 @@ protected:
         update();
     }
 
+    // Near the snap position it holds there. By where the pointer is alone, so
+    // it lets go the same way it caught.
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        const int position = parentWidget()->mapFromGlobal(event->globalPosition().toPoint()).y() - m_grab;
+        if (m_snap < 0 || !m_pressed || std::abs(position - m_snap) > kSnapReach)
+        {
+            QSplitterHandle::mouseMoveEvent(event);
+            return;
+        }
+        const QPointF shift(0, m_snap - position);
+        QMouseEvent held(event->type(), event->position() + shift, event->scenePosition() + shift,
+                         event->globalPosition() + shift, event->button(), event->buttons(), event->modifiers(),
+                         event->pointingDevice());
+        QSplitterHandle::mouseMoveEvent(&held);
+    }
+
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton)
@@ -951,6 +976,8 @@ protected:
 
 private:
     bool m_pressed = false;
+    int m_snap = -1; // the position it holds at while dragged
+    int m_grab = 0;  // where in the divider the press was
 };
 
 } // namespace Dialog
@@ -980,6 +1007,31 @@ void PanelSplitter::setDocked(bool docked, int cardsGap, bool structural)
     // The handles' margins changed, even where their width didn't.
     if (changed)
         refresh();
+}
+
+void PanelSplitter::setStageSnap(QWidget* stage, std::function<int()> height)
+{
+    m_stage = stage;
+    m_stageSnap = std::move(height);
+}
+
+int PanelSplitter::snapPosition(int index) const
+{
+    if (orientation() != Qt::Vertical || !m_stage || !m_stageSnap)
+        return -1;
+    int holder = 0;
+    while (holder < count() && widget(holder) != m_stage && !widget(holder)->isAncestorOf(m_stage))
+        ++holder;
+    // The stage's own edges: the divider under it, or the one over it.
+    if (holder == count() || (index != holder && index != holder + 1))
+        return -1;
+    const int height = m_stageSnap();
+    if (height <= 0)
+        return -1;
+    // What's around the stage keeps its height: the stage takes up the rest.
+    const QRect box = widget(holder)->geometry();
+    const int boxHeight = box.height() + height - m_stage->height();
+    return index == holder ? box.bottom() + 1 - boxHeight - handleWidth() : box.top() + boxHeight;
 }
 
 QSplitterHandle* PanelSplitter::createHandle()
@@ -1210,6 +1262,8 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
     splitter->setObjectName("PanelSplitter");
     splitter->setChildrenCollapsible(false);
     splitter->setDocked(m_docked, stageHere ? kCards.stageHandle : kCards.sideGap, stageHere);
+    if (stageHere)
+        splitter->setStageSnap(m_stage, [this]() { return m_stageSnap ? m_stageSnap() : 0; });
     node->splitter = splitter;
     const bool horizontal = node->orientation == Qt::Horizontal;
     const int count = int(node->children.size());
