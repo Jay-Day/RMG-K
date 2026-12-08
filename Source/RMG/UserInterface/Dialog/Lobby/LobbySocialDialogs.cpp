@@ -21,6 +21,8 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QStylePainter>
+#include <QStyleOptionComboBox>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -31,6 +33,20 @@ using LobbyTheme::Tokens;
 
 namespace
 {
+    class ChallengeGameCombo final : public LobbyComboBox
+    {
+    public:
+        using LobbyComboBox::LobbyComboBox;
+    protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QStylePainter painter(this);
+            QStyleOptionComboBox option;
+            initStyleOption(&option);
+            painter.drawComplexControl(QStyle::CC_ComboBox, option);
+        }
+    };
+
     QLabel* fieldLabel(const QString& text, QWidget* parent)
     {
         auto* label = new QLabel(text.toUpper(), parent);
@@ -181,35 +197,30 @@ ChallengeDialog::ChallengeDialog(const ChallengeDialogPlayer& self, const Challe
     auto* gameBox = new QVBoxLayout;
     gameBox->setSpacing(6);
     gameBox->addWidget(fieldLabel(tr("Game"), this));
-    auto* picker = new QFrame(this);
-    picker->setObjectName("RomPicker");
+    auto* picker = new ChallengeGameCombo(this);
+    m_combo = picker;
+    picker->setObjectName("BrowseRomCombo");
+    picker->setAccessibleName(tr("Game"));
     picker->setFixedHeight(44);
     auto* pickerLay = new QHBoxLayout(picker);
-    pickerLay->setContentsMargins(7, 0, 6, 0);
+    pickerLay->setContentsMargins(7, 0, 32, 0);
     pickerLay->setSpacing(10);
     m_tile = new CartridgeTile(CartridgeTile::Size::Small, picker);
+    m_tile->setAttribute(Qt::WA_TransparentForMouseEvents);
     pickerLay->addWidget(m_tile);
     auto* pickerWords = new QVBoxLayout;
     pickerWords->setContentsMargins(0, 3, 0, 3);
     pickerWords->setSpacing(0);
-    m_combo = new QComboBox(picker);
-    m_combo->setObjectName("ChallengeRomCombo");
-    m_combo->setFont(LobbyTheme::uiFont(13, QFont::Bold));
-    m_combo->setFixedHeight(18);
-    m_combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_combo->setMinimumContentsLength(8);
-    m_combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    pickerWords->addWidget(m_combo);
+    m_gameName = new ElidedLabel(Role::Ink, picker);
+    m_gameName->setFont(LobbyTheme::uiFont(13, QFont::Bold));
+    m_gameName->setAttribute(Qt::WA_TransparentForMouseEvents);
+    pickerWords->addWidget(m_gameName);
     m_gameStatus = new QLabel(picker);
+    m_gameStatus->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_gameStatus->setFont(LobbyTheme::uiFont(11));
     m_gameStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     pickerWords->addWidget(m_gameStatus);
     pickerLay->addLayout(pickerWords, 1);
-    auto* open = new IconButton(QStringLiteral("arrow-down-s-line"), 24, picker);
-    open->setToolTip(tr("All your games"));
-    open->setAccessibleName(tr("All your games"));
-    connect(open, &QToolButton::clicked, this, [this]() { m_combo->showPopup(); });
-    pickerLay->addWidget(open);
     gameBox->addWidget(picker);
     body->addLayout(gameBox);
 
@@ -236,10 +247,6 @@ ChallengeDialog::ChallengeDialog(const ChallengeDialogPlayer& self, const Challe
     auto* footer = new QHBoxLayout;
     footer->setContentsMargins(18, 11, 18, 15);
     footer->setSpacing(10);
-    auto* hint = new QLabel(tr("They have 30 seconds to answer."), this);
-    hint->setFont(LobbyTheme::uiFont(11));
-    hint->setProperty("role", "muted");
-    footer->addWidget(hint);
     footer->addStretch(1);
     auto* cancel = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Ghost, this);
     cancel->setButtonSize(LobbyButton::Size::Large);
@@ -313,6 +320,7 @@ void ChallengeDialog::refreshGame()
 {
     const Tokens& t = LobbyTheme::tokens();
     const QString md5 = romMd5();
+    m_gameName->setText(romName());
     m_tile->setGame(romName(), m_coverForMd5 ? m_coverForMd5(md5) : QString());
     if (!m_sharedKnown)
     {
@@ -647,6 +655,7 @@ ModerationDialog::ModerationDialog(const QString& moderatorName, QWidget* parent
     const auto makeChip = [band](const QString& text) {
         auto* chip = new QPushButton(text, band);
         chip->setProperty("chip", true);
+        chip->setProperty("choice", true);
         chip->setCheckable(true);
         chip->setAutoDefault(false);
         chip->setCursor(Qt::PointingHandCursor);

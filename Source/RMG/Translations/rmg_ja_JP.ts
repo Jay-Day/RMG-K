@@ -96,22 +96,6 @@
             <translation>エミュレーション開始時に自動で全画面表示にする</translation>
         </message>
         <message>
-            <source>Exclusive Fullscreen</source>
-            <translation>全画面表示</translation>
-        </message>
-        <message>
-            <source>Use exclusive fullscreen instead of borderless</source>
-            <translation>ボーダーレスではなく排他全画面を使う</translation>
-        </message>
-        <message>
-            <source>This fullscreen mode is beta and does not support toggling fullscreen or OSD messages.</source>
-            <translation>この方式は試験機能です。全画面表示の切り替えとOSDメッセージには対応していません。</translation>
-        </message>
-        <message>
-            <source>Use experimental fullscreen mode</source>
-            <translation>実験的な全画面表示方式を使用する</translation>
-        </message>
-        <message>
             <source>Monitor</source>
             <translation>モニター</translation>
         </message>
@@ -170,10 +154,6 @@
         <message>
             <source>Enable On-Screen Display</source>
             <translation>ゲーム画面上の情報表示（OSD）を有効にする</translation>
-        </message>
-        <message>
-            <source>Global OSD settings</source>
-            <translation>画面表示（OSD）の共通設定</translation>
         </message>
         <message>
             <source>Background color</source>
@@ -1034,18 +1014,6 @@
             <translation>ゲームに参加しています...</translation>
         </message>
         <message>
-            <source>%1 viewer</source>
-            <translation>視聴者：%1人</translation>
-        </message>
-        <message>
-            <source>%1 viewers</source>
-            <translation>視聴者：%1人</translation>
-        </message>
-        <message>
-            <source>Watching Live | %1</source>
-            <translation>ライブ観戦中 | %1</translation>
-        </message>
-        <message>
             <source>Open N64 ROM or 64DD Disk</source>
             <translation>N64 ROM または 64DD ディスクを開く</translation>
         </message>
@@ -1289,6 +1257,10 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>フレーム間隔を記録する</translation>
         </message>
         <message>
+            <source>Fullscreen</source>
+            <translation>全画面表示</translation>
+        </message>
+        <message>
             <source>Game emulation</source>
             <translation>ゲーム別コア</translation>
         </message>
@@ -1353,8 +1325,8 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>起動時にネットプレイを開く</translation>
         </message>
         <message>
-            <source>Overlay</source>
-            <translation>オーバーレイ</translation>
+            <source>On-Screen Display</source>
+            <translation>画面表示（OSD）</translation>
         </message>
         <message>
             <source>Plugins</source>
@@ -1808,8 +1780,8 @@ When disabled, each new room starts on Auto. Applies the next time you enter a r
             <translation>選択したプロファイルを削除します。</translation>
         </message>
         <message>
-            <source>Delete profile</source>
-            <translation>プロファイルを削除</translation>
+            <source>Give the profile a name.</source>
+            <translation>プロファイルに名前を付けてください。</translation>
         </message>
         <message>
             <source>Hotkeys</source>
@@ -4001,12 +3973,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>リストから始める</translation>
         </message>
         <message>
-            <source>Rename</source>
-            <translation>名前を変更</translation>
+            <source>Copy</source>
+            <translation>コピー</translation>
         </message>
         <message>
-            <source>Delete</source>
-            <translation>削除</translation>
+            <source>Copied</source>
+            <translation>コピー済み</translation>
         </message>
         <message>
             <source>Paste code...</source>
@@ -4017,8 +3989,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コード（STG-...）で共有されたステージリストを使います。</translation>
         </message>
         <message>
-            <source>Copy code</source>
-            <translation>コードをコピー</translation>
+            <source>Paste</source>
+            <translation>貼り付け</translation>
+        </message>
+        <message>
+            <source>Apply</source>
+            <translation>適用</translation>
         </message>
         <message>
             <source>Copy a short code for this list, to share it: whoever pastes it gets the same stages, order and settings.</source>
@@ -4052,6 +4028,18 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Every stage</source>
             <translation>すべてのステージ</translation>
+        </message>
+        <message>
+            <source>Vanilla Stages</source>
+            <translation>原作のステージ</translation>
+        </message>
+        <message>
+            <source>Remix Stages</source>
+            <translation>Remixのステージ</translation>
+        </message>
+        <message>
+            <source>Remix Variant Stages</source>
+            <translation>Remixの派生ステージ</translation>
         </message>
         <message>
             <source>Static</source>
@@ -4145,12 +4133,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>すべてのステージで動きをオフにしました。</translation>
         </message>
         <message>
-            <source>All on</source>
-            <translation>すべてオン</translation>
+            <source>All hazards on</source>
+            <translation>仕掛けをすべてオン</translation>
         </message>
         <message>
-            <source>Hazards and movement on, on every stage.</source>
-            <translation>すべてのステージで仕掛けと動きをオンにします。</translation>
+            <source>All movement on</source>
+            <translation>動きをすべてオン</translation>
         </message>
         <message>
             <source>Turned hazards and movement on everywhere.</source>
@@ -4265,8 +4253,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>「%1」として保存済み</translation>
         </message>
         <message>
-            <source>You already have a list saved as "%1".</source>
-            <translation>「%1」という名前のリストはすでにあります。</translation>
+            <source>Give the list a name.</source>
+            <translation>リストに名前を付けてください。</translation>
         </message>
         <message>
             <source>You already have a list saved as "%1". Replace it with this one?</source>
@@ -4281,8 +4269,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>置き換え</translation>
         </message>
         <message>
-            <source>Renamed "%1" to "%2".</source>
-            <translation>「%1」の名前を「%2」に変更しました。</translation>
+            <source>Layout</source>
+            <translation>配置</translation>
         </message>
         <message>
             <source>Replaced "%1" with this list.</source>
@@ -4291,10 +4279,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Saved as "%1". It's in your stage lists when you host.</source>
             <translation>「%1」として保存しました。ホストするときにステージリストから選べます。</translation>
-        </message>
-        <message>
-            <source>Deleted the saved list "%1". The list is still here.</source>
-            <translation>保存したリスト「%1」を削除しました。今のリストはそのままです。</translation>
         </message>
         <message>
             <source>Stage List</source>
@@ -5231,6 +5215,14 @@ A local replay is saved only if Save replay is on.</source>
             <translation>今は申し込めません</translation>
         </message>
         <message>
+            <source>Can't challenge %1</source>
+            <translation>%1には申し込めません</translation>
+        </message>
+        <message>
+            <source>%1 declined your previous challenge (%2s)</source>
+            <translation>%1は前回の申し込みを断りました（%2秒）</translation>
+        </message>
+        <message>
             <source>%1 can't take a challenge at the moment.</source>
             <translation>%1は今、対戦の申し込みを受けられません。</translation>
         </message>
@@ -5691,6 +5683,34 @@ A local replay is saved only if Save replay is on.</source>
             <source>No Running Games</source>
             <translation>進行中の対戦はありません</translation>
         </message>
+        <message>
+            <source>Show full rows</source>
+            <translation>詳細な行で表示</translation>
+        </message>
+        <message>
+            <source>Show as a compact list</source>
+            <translation>コンパクトなリストで表示</translation>
+        </message>
+        <message>
+            <source>Compact live list</source>
+            <translation>コンパクトな対戦リスト</translation>
+        </message>
+        <message>
+            <source>Search live matches</source>
+            <translation>進行中の対戦を検索</translation>
+        </message>
+        <message>
+            <source>Player, room or game…</source>
+            <translation>プレイヤー、ルーム、ゲーム…</translation>
+        </message>
+        <message>
+            <source>No matches found</source>
+            <translation>一致する対戦はありません</translation>
+        </message>
+        <message>
+            <source>Clear the search to see every match.</source>
+            <translation>検索を解除するとすべての対戦が表示されます。</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomRow</name>
@@ -5764,6 +5784,10 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Search rooms</source>
             <translation>ルームを検索</translation>
+        </message>
+        <message>
+            <source>Compact room list</source>
+            <translation>コンパクトなルームリスト</translation>
         </message>
         <message>
             <source>Room, host or game…</source>
@@ -6871,29 +6895,6 @@ A local replay is saved only if Save replay is on.</source>
     </message>
 </context>
 <context>
-    <name>UserInterface::Dialog::RoomWindow</name>
-    <message>
-        <source> (or double-click the title)</source>
-        <translation>（タイトルをダブルクリックでも可）</translation>
-    </message>
-    <message>
-        <source>Maximize</source>
-        <translation>最大化</translation>
-    </message>
-    <message>
-        <source>Minimize room</source>
-        <translation>ルームを最小化</translation>
-    </message>
-    <message>
-        <source>Minimize. You keep your seat, and the room waits in the bar at the top.</source>
-        <translation>最小化します。席はそのままで、ルームは上のバーで待機します。</translation>
-    </message>
-    <message>
-        <source>Restore down</source>
-        <translation>元のサイズに戻す</translation>
-    </message>
-</context>
-<context>
     <name>UserInterface::Dialog::RoomsColumn</name>
     <message>
         <source>%1 of %2</source>
@@ -6961,13 +6962,6 @@ A local replay is saved only if Save replay is on.</source>
     </message>
 </context>
 <context>
-    <name>UserInterface::Dialog::StageScrim</name>
-    <message>
-        <source>Minimize the room. You keep your seat.</source>
-        <translation>ルームを最小化します。席はそのままです。</translation>
-    </message>
-</context>
-<context>
     <name>UserInterface::Dialog::PanelLayout</name>
     <message>
         <source>Players</source>
@@ -7012,10 +7006,6 @@ A local replay is saved only if Save replay is on.</source>
     <message>
         <source>Not fewer than the %1 players seated.</source>
         <translation>着席している%1人より少なくはできません。</translation>
-    </message>
-    <message>
-        <source>Anyone in a seat you take away moves to a free one.</source>
-        <translation>なくした席のプレイヤーは空いている席に移動します。</translation>
     </message>
     <message>
         <source>Theme</source>
@@ -7318,6 +7308,62 @@ A local replay is saved only if Save replay is on.</source>
     <context>
         <name>UserInterface::Dialog::GameSettingsDialog</name>
         <message>
+            <source>Character select</source>
+            <translation>キャラクター選択</translation>
+        </message>
+        <message>
+            <source>Default: Smash Remix's full character select screen.</source>
+            <translation>既定：Smash Remixのすべてのキャラクターが並ぶ選択画面です。</translation>
+        </message>
+        <message>
+            <source>The original 12 characters on the original character select screen.</source>
+            <translation>初代のキャラクター選択画面で、初代の12キャラクターだけを選べます。</translation>
+        </message>
+        <message>
+            <source>Stage select</source>
+            <translation>ステージ選択</translation>
+        </message>
+        <message>
+            <source>Default: Smash Remix's full stage select screen.</source>
+            <translation>既定：Smash Remixのすべてのステージが並ぶ選択画面です。</translation>
+        </message>
+        <message>
+            <source>The original 9 stages on the original stage select screen.</source>
+            <translation>初代の選択画面で、初代の9ステージだけを選べます。</translation>
+        </message>
+        <message>
+            <source>Your own stage list and stage select screen - any way you want it!</source>
+            <translation>ステージリストとステージ選択画面を、自分の好きなように作れます！</translation>
+        </message>
+        <message>
+            <source>Region profile</source>
+            <translation>地域プロファイル</translation>
+        </message>
+        <message>
+            <source>North America</source>
+            <translation>北米</translation>
+        </message>
+        <message>
+            <source>Default: The North American version Smash Remix is built on.</source>
+            <translation>既定：Smash Remixのもとになっている北米版です。</translation>
+        </message>
+        <message>
+            <source>Japan</source>
+            <translation>日本</translation>
+        </message>
+        <message>
+            <source>Japanese version gameplay using Remix's built in regional settings and variants.</source>
+            <translation>Remix内蔵の地域設定とキャラクターを使った、日本版のゲーム内容になります。</translation>
+        </message>
+        <message>
+            <source>Vanilla</source>
+            <translation>初代</translation>
+        </message>
+        <message>
+            <source>Remix</source>
+            <translation>Remix</translation>
+        </message>
+        <message>
             <source>Game Settings</source>
             <translation>ゲーム設定</translation>
         </message>
@@ -7373,6 +7419,10 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>Can't be on with %1.</source>
             <translation>「%1」と同時にはオンにできません。</translation>
+        </message>
+        <message>
+            <source>Vanilla character select limits random picks to the original 12.</source>
+            <translation>初代のキャラクター選択画面では、ランダムで選ばれるのは初代の12キャラだけです。</translation>
         </message>
         <message>
             <source>At most %1 game options can be on at once.</source>
@@ -7474,6 +7524,11 @@ A local replay is saved only if Save replay is on.</source>
             <translation>カスタム（%1）</translation>
         </message>
         <message>
+            <source>Last unsaved (%1)</source>
+            <comment>the last game settings made but not saved, with how many options are on</comment>
+            <translation>前回の未保存の設定（%1）</translation>
+        </message>
+        <message>
             <source>Same as your saved &quot;%1&quot;.</source>
             <translation>保存した「%1」と同じです。</translation>
         </message>
@@ -7525,26 +7580,6 @@ A local replay is saved only if Save replay is on.</source>
             <source>Save as...</source>
             <translation>名前を付けて保存...</translation>
         </message>
-        <message>
-            <source>New name for %1</source>
-            <translation>「%1」の新しい名前</translation>
-        </message>
-        <message>
-            <source>Delete &quot;%1&quot;?</source>
-            <translation>「%1」を削除しますか？</translation>
-        </message>
-        <message>
-            <source>Delete</source>
-            <translation>削除</translation>
-        </message>
-        <message>
-            <source>Delete %1</source>
-            <translation>「%1」を削除</translation>
-        </message>
-        <message>
-            <source>Keep</source>
-            <translation>残す</translation>
-        </message>
         <message numerus="yes">
             <source>%n options</source>
             <translation>
@@ -7568,8 +7603,8 @@ A local replay is saved only if Save replay is on.</source>
             <translation>名前を変更</translation>
         </message>
         <message>
-            <source>Rename %1</source>
-            <translation>「%1」の名前を変更</translation>
+            <source>You already have a list saved as "%1".</source>
+            <translation>「%1」という名前のリストはすでにあります。</translation>
         </message>
         <message>
             <source>You already have settings saved as &quot;%1&quot;. Replace them with these?</source>
@@ -7718,16 +7753,16 @@ A local replay is saved only if Save replay is on.</source>
             <translation>リストを選ぶと「%1」はオフになります。</translation>
         </message>
         <message>
-            <source>Customize...</source>
-            <translation>カスタマイズ...</translation>
+            <source>Edit...</source>
+            <translation>編集...</translation>
         </message>
         <message>
             <source>View...</source>
             <translation>表示...</translation>
         </message>
         <message>
-            <source>Customize %1</source>
-            <translation>%1をカスタマイズ</translation>
+            <source>Edit %1</source>
+            <translation>%1を編集</translation>
         </message>
         <message>
             <source>View %1</source>
@@ -7744,6 +7779,29 @@ A local replay is saved only if Save replay is on.</source>
         <message>
             <source>See the host's list.</source>
             <translation>ホストのリストを表示します。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Widget::EditableComboBox</name>
+        <message>
+            <source>Rename %1</source>
+            <translation>「%1」の名前を変更</translation>
+        </message>
+        <message>
+            <source>Delete %1</source>
+            <translation>「%1」を削除</translation>
+        </message>
+        <message>
+            <source>New name for %1</source>
+            <translation>「%1」の新しい名前</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>キャンセル</translation>
         </message>
     </context>
     <context>
@@ -8115,12 +8173,12 @@ The save you picked comes back when it's off.</source>
     <context>
         <name>UserInterface::Dialog::ChallengesButton</name>
         <message>
-            <source>Challenges</source>
-            <translation>対戦の申し込み</translation>
+            <source>Challenge log</source>
+            <translation>対戦の申し込み履歴</translation>
         </message>
         <message>
-            <source>Challenges: %1 missed</source>
-            <translation>対戦の申し込み: 見逃し%1件</translation>
+            <source>Challenge log: %1 missed</source>
+            <translation>対戦の申し込み履歴: 見逃し%1件</translation>
         </message>
     </context>
     <context>
@@ -8398,8 +8456,12 @@ The save you picked comes back when it's off.</source>
     <context>
         <name>SettingsDialog</name>
         <message>
-            <source>Font</source>
-            <translation>フォント</translation>
+            <source>Text Font</source>
+            <translation>テキストのフォント</translation>
+        </message>
+        <message>
+            <source>Label Font</source>
+            <translation>ラベルのフォント</translation>
         </message>
         <message>
             <source>Default</source>
@@ -8526,6 +8588,34 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>チャットを表示</translation>
         </message>
         <message>
+            <source>Split chat, stacked</source>
+            <translation>チャットを上下に分割</translation>
+        </message>
+        <message>
+            <source>Split chat, side by side</source>
+            <translation>チャットを左右に分割</translation>
+        </message>
+        <message>
+            <source>Split chat: room chat below, the lobby and messages above</source>
+            <translation>チャットを分割: 下にルームチャット、上にロビーとメッセージ</translation>
+        </message>
+        <message>
+            <source>Split chat: room chat on the right, the lobby and messages on the left</source>
+            <translation>チャットを分割: 右にルームチャット、左にロビーとメッセージ</translation>
+        </message>
+        <message>
+            <source>List view</source>
+            <translation>リスト表示</translation>
+        </message>
+        <message>
+            <source>Card view</source>
+            <translation>カード表示</translation>
+        </message>
+        <message>
+            <source>One chat pane</source>
+            <translation>チャットを1つに戻す</translation>
+        </message>
+        <message>
             <source>Show what spectators write. Off, you still see how many are watching.</source>
             <translation>観戦者の書き込みを表示します。オフでも観戦者数は表示されます。</translation>
         </message>
@@ -8578,8 +8668,48 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>外観</translation>
         </message>
         <message>
-            <source>Compact lists</source>
-            <translation>リストをコンパクト表示</translation>
+            <source>Rejoin lobby</source>
+            <translation>ロビーに再接続</translation>
+        </message>
+        <message>
+            <source>Open settings</source>
+            <translation>設定を開く</translation>
+        </message>
+        <message>
+            <source>Settings can&apos;t be opened right now.</source>
+            <translation>今は設定を開けません。</translation>
+        </message>
+        <message>
+            <source>You&apos;re not connected.</source>
+            <translation>接続されていません。</translation>
+        </message>
+        <message>
+            <source>Finish your match first.</source>
+            <translation>先に対戦を終了してください。</translation>
+        </message>
+        <message>
+            <source>Leave your room first.</source>
+            <translation>先にルームを退出してください。</translation>
+        </message>
+        <message>
+            <source>Stop watching first.</source>
+            <translation>先に観戦を終了してください。</translation>
+        </message>
+        <message>
+            <source>Stop searching first.</source>
+            <translation>先に検索をやめてください。</translation>
+        </message>
+        <message>
+            <source>You&apos;re joining a room.</source>
+            <translation>ルームに参加しています。</translation>
+        </message>
+        <message>
+            <source>Cancel your challenge first.</source>
+            <translation>先に対戦の申し込みを取り消してください。</translation>
+        </message>
+        <message>
+            <source>Remove the other players on this PC first.</source>
+            <translation>先にこのPCの他のプレイヤーを外してください。</translation>
         </message>
         <message>
             <source>Ignoring %1&apos;s challenges</source>
@@ -8596,6 +8726,10 @@ Undo it in Ignored players… in your account menu.</source>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>
+        <message>
+            <source>Back to lobby</source>
+            <translation>ロビーに戻る</translation>
+        </message>
         <message>
             <source>Put the room back in the lobby window</source>
             <translation>ルームをロビーのウィンドウに戻す</translation>
@@ -8647,6 +8781,10 @@ Characters it lacks, such as Japanese names, still come from the default and sys
         <message>
             <source>This file isn&apos;t a font the overlay can use.</source>
             <translation>このファイルはオーバーレイで使えるフォントではありません。</translation>
+        </message>
+        <message>
+            <source>There&apos;s no installed font named &quot;%1&quot;.</source>
+            <translation>「%1」という名前のフォントはインストールされていません。</translation>
         </message>
         <message>
             <source>Accent color</source>

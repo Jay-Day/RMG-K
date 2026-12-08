@@ -21,6 +21,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QScrollArea;
+class QShowEvent;
 class QTimer;
 class QVBoxLayout;
 
@@ -41,6 +42,8 @@ const QHash<int, QImage>& stageListIcons(const QString& romMd5, const QString& o
 
 // "1 stage", "12 stages".
 QString stageCountText(int stages);
+// "My list (12)": a list's name with how many stages it has.
+QString stageListNameText(const QString& name, int stages);
 // "12 stages on 1 page" and the like, for a list of that many stages.
 QString stageListCountText(const CoreStageListInfo& info, int stages);
 // The same for a list, its Random icons counted for its pages only.
@@ -105,6 +108,8 @@ class StageListDialog : public QDialog
 
     static QList<SavedStageList> savedLists(const QString& romMd5, const CoreStageListInfo& info);
     static void storeSavedLists(const QString& romMd5, const QList<SavedStageList>& lists);
+    // text as a saved list's name; empty, and why in error, when it can't be one.
+    static QString savedNameFor(const CoreStageListInfo& info, const QString& text, QString* error);
     static constexpr int MaxSavedLists = 30;
     static constexpr int MaxSavedNameLength = 48;
 
@@ -113,7 +118,9 @@ class StageListDialog : public QDialog
 
   protected:
     void keyPressEvent(QKeyEvent* event) override;
-    // Dragging an icon over the preview's page arrows turns the page.
+    void showEvent(QShowEvent* event) override;
+    // Dragging an icon over the preview's page arrows turns the page. A click
+    // into the code selects it, and one elsewhere lets go of what's selected.
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
@@ -121,6 +128,7 @@ class StageListDialog : public QDialog
     class Row;
     class ListView;
     class Preview;
+    class TrashOverlay;
 
     QWidget* buildBrowsePanel();
     QWidget* buildListPanel();
@@ -137,32 +145,36 @@ class StageListDialog : public QDialog
     // the list grows Random icons up to it. Nothing else moves.
     void place(int from, int slot);
     void removeAt(int index);
-    // A Random icon in front of the selected entry.
-    void addRandom();
+    // Takes a stage out for removeAt() and toggleStage(), which call changed().
+    // The other rows of the stage select stay as they are: its own gets a
+    // Random icon at its nearer end (right on a tie). The list's last row
+    // closes up instead when it has no Random icon.
+    void takeOut(int index);
     // Why the list can't take another entry (stage or Random icon), or empty.
-    QString fullText(bool stage) const;
-    // The entry Add Random goes in front of, shown on the list and the
-    // preview; -1 for none.
+    QString fullText() const;
+    // The selected stage in the list and preview, or -1 for none.
     void setCurrent(int index);
     // While an entry is dragged (-1: none), so both views show it lifted.
     void setDragging(int index);
     // Replaces the whole list, with an undo for what it was.
     void replaceList(const std::vector<CoreStageListEntry>& entries, const QString& note);
-    void setAll(uint8_t clear, uint8_t set, const QString& note);
+    void setAll(uint8_t clear, uint8_t set);
     void undo();
     void changed();
     void refreshCards();
     void rebuildRows();
     void refreshStatus();
     void applyFilter();
+    int adjacentStage(int index, int step) const;
+    Row* rowForEntry(int index) const;
+    Row* rowHolding(const QWidget* widget) const;
+    // The mouse was pressed on target, at pos here.
+    void pressedOn(QWidget* target, const QPoint& pos);
     void focusRow(int index, int part);
     void showPage(int page);
 
     void fillStartCombo();
     void startFrom(int index);
-    void copyCode();
-    void openPasteBar();
-    void closePasteBar();
     void usePastedCode();
     QString problemText(CoreStageListProblem problem) const;
 
@@ -176,8 +188,6 @@ class StageListDialog : public QDialog
     void refreshSavedActions();
     const SavedStageList* savedMatching() const;
     const CoreStageListPreset* presetMatching() const;
-    void renameSaved();
-    void deleteSaved();
 
     void showNote(const QString& text, bool undoable, bool bad = false);
 
@@ -196,12 +206,13 @@ class StageListDialog : public QDialog
     int m_dragging = -1;
 
     QList<Card*> m_cards;
-    QList<QWidget*> m_sections;
+    // The browse panel's group headings (or just line breaks).
+    QList<QWidget*> m_groupLines;
     QLabel* m_noMatch = nullptr;
     QLineEdit* m_search = nullptr;
     QList<QPushButton*> m_filterButtons;
 
-    QLabel* m_count = nullptr;
+    TrashOverlay* m_trash = nullptr;
     Preview* m_preview = nullptr;
     QLabel* m_pageLabel = nullptr;
     QWidget* m_pager = nullptr;
@@ -213,18 +224,27 @@ class StageListDialog : public QDialog
     ListView* m_listView = nullptr;
     QWidget* m_empty = nullptr;
     QList<Row*> m_rows;
-    QList<LobbyButton*> m_bulkButtons;
-    LobbyButton* m_randomButton = nullptr;
+    // Under the list: turns hazards or movement off on every stage that has
+    // them, or back on once they all are.
+    struct BulkSwitch
+    {
+        uint8_t Bit = 0;
+        QString OffText;
+        QString OnText;
+        LobbyButton* Button = nullptr;
+        bool Off = false; // on every stage that has it
+    };
+    BulkSwitch m_hazards;
+    BulkSwitch m_movement;
+    LobbyButton* m_clear = nullptr;
 
     QComboBox* m_startCombo = nullptr;
     QLabel* m_savedAs = nullptr;
-    LobbyButton* m_renameButton = nullptr;
-    LobbyButton* m_deleteButton = nullptr;
     LobbyButton* m_copyButton = nullptr;
-    LobbyButton* m_pasteButton = nullptr;
-    QWidget* m_pasteBar = nullptr;
-    QLineEdit* m_pasteEdit = nullptr;
-    QLabel* m_pasteError = nullptr;
+    LobbyButton* m_applyCode = nullptr;
+    QLineEdit* m_codeEdit = nullptr;
+    bool m_selectCode = false; // the click that gave it the focus
+    QLabel* m_codeError = nullptr;
     QWidget* m_noteBar = nullptr;
     QLabel* m_note = nullptr;
     LobbyButton* m_undoButton = nullptr;
@@ -234,8 +254,6 @@ class StageListDialog : public QDialog
     LobbyButton* m_saveConfirm = nullptr;
     QLabel* m_saveMessage = nullptr;
     LobbyButton* m_saveAsButton = nullptr;
-    // Renaming a saved list: the field takes its new name.
-    QString m_renamingId;
     // Read-only: the room's name for the list.
     QString m_roomListName;
     bool m_roomSavedByHost = false;

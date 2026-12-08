@@ -18,7 +18,14 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <backends/imgui_impl_vulkan.h>
 #include <imgui.h>
+#include <QFile>
 #include <QLocale>
+#ifdef _WIN32
+#include <dwrite.h>
+#include <wrl/client.h>
+#else
+#include <fontconfig/fontconfig.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -94,9 +101,15 @@ static const float l_BaseFontSize    = 13.0f;
 // window, -1 when unknown). Both are written by the UI thread.
 static std::atomic<bool>  l_AlignToPicture = false;
 static std::atomic<float> l_PictureAspect  = -1.0f;
-// The player's own font file, read when the overlay starts. ImGui keeps it in
-// memory without owning it.
-static std::vector<char> l_CustomFontData;
+// The overlay's fonts, read when it starts: the messages' and chat's, and the
+// labels'. ImGui uses this memory without owning it.
+static std::vector<char> l_BundledFontData;
+static std::vector<char> l_TextFontData;
+static std::vector<char> l_LabelFontData;
+static ImFont* l_TextFont  = nullptr;
+static ImFont* l_LabelFont = nullptr; // the text font when there's no other
+// How far down the label font's glyphs are moved, in pixels at l_BaseFontSize.
+static float l_LabelFontDrop = 0.0f;
 // font.ttf covers Latin, Greek and Cyrillic. Japanese, Chinese, Korean and emoji
 // come from fonts already on the system. Those are 13-20 MB each, so they're only
 // read once such a character shows up, and off the emulation thread so it can't
@@ -122,11 +135,9 @@ static constexpr std::array<float, 4> l_KailleraPortLabelCenterOffset720p = { 19
 // Big centered banner (e.g. "Stream is buffering...") drawn over everything while
 // a spectator fast-forwards toward a broadcast's live edge. Empty = hidden.
 static std::string l_CenterMessage;
-// Persistent audience badge for broadcasters and spectators. Unlike ordinary
-// system messages, it remains visible until explicitly cleared.
+// The live replay's viewer count, for its players and viewers; -1 = hidden.
 static bool l_LiveReplayStatusEnabled = false;
-static std::string l_LiveReplayStatus;
-static std::mutex l_LiveReplayStatusMutex;
+static std::atomic<int> l_ViewerCount = -1;
 // Port labels and the center message change on the UI thread during a match
 // while the emulation thread draws them.
 static std::mutex l_KailleraOverlayMutex;
@@ -387,95 +398,276 @@ static float OnScreenDisplayFontLineHeightInEms(const std::vector<char>& data, i
     return static_cast<float>(ascent - descent) / static_cast<float>(unitsPerEm);
 }
 
-// Adds the font file picked in the settings as the overlay's base font, its
-// letters sized to match the bundled font's. False when none is picked, or,
-// with a log line, when the file can't be read or isn't a font: the bundled
-// font is the base then, as without a choice.
-static bool OnScreenDisplayAddCustomFont(const std::filesystem::path& bundled)
+#ifdef _WIN32
+// The settings list fonts under any of a font's family names, while DirectWrite
+// groups a family's weights under one.
+static Microsoft::WRL::ComPtr<IDWriteFont> findInstalledFont(IDWriteFontCollection* fonts, const std::wstring& family)
 {
-    const std::string path = CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont);
-    if (path.empty())
-    {
-        return false;
-    }
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDWriteFontFamily> group;
+    ComPtr<IDWriteFont> best;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (SUCCEEDED(fonts->FindFamilyName(family.c_str(), &index, &exists)) && exists &&
+        SUCCEEDED(fonts->GetFontFamily(index, &group)) &&
+        SUCCEEDED(group->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                              DWRITE_FONT_STYLE_NORMAL, &best)))
+        return best;
 
-    // the setting is UTF-8: build the path from it as such (the ANSI code page on Windows would mangle non-ASCII names)
-#if defined(__cpp_char8_t)
-    const std::u8string utf8Path(reinterpret_cast<const char8_t*>(path.data()), path.size());
-    std::ifstream file(std::filesystem::path(utf8Path), std::ios::binary);
-#else
-    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
-#endif
-    l_CustomFontData.clear();
-    if (file)
+    best.Reset();
+    int bestScore = 0;
+    std::wstring name;
+    for (const auto names : {DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES, DWRITE_INFORMATIONAL_STRING_PREFERRED_FAMILY_NAMES})
     {
-        l_CustomFontData.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        for (UINT32 i = 0; i < fonts->GetFontFamilyCount(); ++i)
+        {
+            if (FAILED(fonts->GetFontFamily(i, &group)))
+                continue;
+            for (UINT32 j = 0; j < group->GetFontCount(); ++j)
+            {
+                ComPtr<IDWriteFont> font;
+                ComPtr<IDWriteLocalizedStrings> strings;
+                if (FAILED(group->GetFont(j, &font)) ||
+                    FAILED(font->GetInformationalStrings(names, &strings, &exists)) || !exists)
+                    continue;
+                // upright first, then the closest to a normal width and weight
+                const int score = (font->GetStyle() == DWRITE_FONT_STYLE_NORMAL ? 0 : 100000) +
+                                  std::abs(font->GetStretch() - DWRITE_FONT_STRETCH_NORMAL) * 1000 +
+                                  std::abs(font->GetWeight() - DWRITE_FONT_WEIGHT_NORMAL);
+                if (best && score >= bestScore)
+                    continue;
+                for (UINT32 k = 0; k < strings->GetCount(); ++k)
+                {
+                    UINT32 length = 0;
+                    if (FAILED(strings->GetStringLength(k, &length)))
+                        continue;
+                    name.resize(length + 1);
+                    if (SUCCEEDED(strings->GetString(k, name.data(), length + 1)) &&
+                        CompareStringOrdinal(name.c_str(), static_cast<int>(length), family.c_str(),
+                                             static_cast<int>(family.size()), TRUE) == CSTR_EQUAL)
+                    {
+                        best = font;
+                        bestScore = score;
+                        break;
+                    }
+                }
+            }
+        }
+        if (best)
+            break;
     }
+    return best;
+}
+#endif
+
+static std::filesystem::path installedFontFile(const std::string& family, int& faceIndex)
+{
+#ifdef _WIN32
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDWriteFactory> factory;
+    ComPtr<IDWriteFontCollection> fonts;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
+        FAILED(factory->GetSystemFontCollection(&fonts)))
+        return {};
+
+    const ComPtr<IDWriteFont> font = findInstalledFont(fonts.Get(), QString::fromStdString(family).toStdWString());
+    ComPtr<IDWriteFontFace> face;
+    if (!font || FAILED(font->CreateFontFace(&face)))
+        return {};
+
+    UINT32 count = 0;
+    ComPtr<IDWriteFontFile> file;
+    ComPtr<IDWriteFontFileLoader> loader;
+    ComPtr<IDWriteLocalFontFileLoader> local;
+    const void* key = nullptr;
+    UINT32 keySize = 0, length = 0;
+    if (FAILED(face->GetFiles(&count, nullptr)) || count != 1 || FAILED(face->GetFiles(&count, file.GetAddressOf())) ||
+        FAILED(file->GetLoader(&loader)) || FAILED(loader.As(&local)) ||
+        FAILED(file->GetReferenceKey(&key, &keySize)) || FAILED(local->GetFilePathLengthFromKey(key, keySize, &length)))
+        return {};
+    std::wstring path(length + 1, L'\0');
+    if (FAILED(local->GetFilePathFromKey(key, keySize, path.data(), length + 1)))
+        return {};
+    path.resize(length);
+    faceIndex = static_cast<int>(face->GetIndex());
+    return path;
+#else
+    FcPattern* query = FcPatternCreate();
+    if (!query)
+        return {};
+    FcPatternAddString(query, FC_FAMILY, reinterpret_cast<const FcChar8*>(family.c_str()));
+    FcPatternAddInteger(query, FC_WEIGHT, FC_WEIGHT_REGULAR);
+    FcConfigSubstitute(nullptr, query, FcMatchPattern);
+    FcDefaultSubstitute(query);
+    FcResult result;
+    FcPattern* match = FcFontMatch(nullptr, query, &result);
+    FcPatternDestroy(query);
+    if (!match)
+        return {};
+    FcChar8* file = nullptr;
+    std::filesystem::path path;
+    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch)
+    {
+        path = reinterpret_cast<const char*>(file);
+        FcPatternGetInteger(match, FC_INDEX, 0, &faceIndex);
+        faceIndex &= 0xffff; // The upper bits identify a named variation instance.
+    }
+    FcPatternDestroy(match);
+    return path;
+#endif
+}
+
+static std::vector<char> OnScreenDisplayReadFile(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        return {};
+    }
+    return std::vector<char>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// Adds a font, its letters sized to match the bundled font's and moved down by
+// drop pixels (at l_BaseFontSize). Null, with the data dropped, when it isn't a font.
+static ImFont* OnScreenDisplayAddFont(std::vector<char>& data, int faceIndex, float drop)
+{
     // TrueType, OpenType and collections (the first face) start with one of these
     bool isFont = false;
     for (const char* signature : {"\x00\x01\x00\x00", "OTTO", "true", "ttcf"})
     {
-        isFont = isFont || (l_CustomFontData.size() > 12 && std::memcmp(l_CustomFontData.data(), signature, 4) == 0);
+        isFont = isFont || (data.size() > 12 && std::memcmp(data.data(), signature, 4) == 0);
     }
 
     ImFont* font = nullptr;
     if (isFont)
     {
-        float scale = 1.0f;
-        std::ifstream bundledFile(bundled, std::ios::binary);
-        if (bundledFile)
-        {
-            const std::vector<char> bundledData((std::istreambuf_iterator<char>(bundledFile)), std::istreambuf_iterator<char>());
-            scale = std::clamp(OnScreenDisplayFontLineHeightInEms(l_CustomFontData, 0) /
-                               OnScreenDisplayFontLineHeightInEms(bundledData, 0), 0.85f, 1.25f);
-        }
         ImFontConfig config;
         config.FontDataOwnedByAtlas = false;
         config.Flags |= ImFontFlags_NoLoadError;
-        config.ExtraSizeScale = scale;
-        font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(l_CustomFontData.data(), static_cast<int>(l_CustomFontData.size()),
-                                                         l_BaseFontSize, &config);
+        config.FontNo = faceIndex;
+        config.GlyphOffset.y = drop;
+        if (!l_BundledFontData.empty())
+        {
+            config.ExtraSizeScale = std::clamp(OnScreenDisplayFontLineHeightInEms(data, faceIndex) /
+                                               OnScreenDisplayFontLineHeightInEms(l_BundledFontData, 0), 0.85f, 1.25f);
+        }
+        font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), l_BaseFontSize, &config);
     }
     if (font == nullptr)
     {
-        l_CustomFontData.clear();
+        data.clear();
+    }
+    return font;
+}
+
+// Merges a font behind another, for the characters that one lacks.
+static void OnScreenDisplayMergeFont(ImFont* target, std::vector<char>& data, int faceIndex, float size, ImFontFlags flags)
+{
+    ImFontConfig config;
+    config.MergeMode = true;
+    config.DstFont = target;
+    config.FontDataOwnedByAtlas = false;
+    config.FontNo = faceIndex;
+    config.Flags |= flags;
+    config.GlyphOffset.y = target == l_LabelFont ? l_LabelFontDrop : 0.0f;
+    ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), size, &config);
+}
+
+// Adds the font picked in the settings. Null when none is picked, or, with a
+// log line, when it can't be read or isn't a font.
+static ImFont* OnScreenDisplayAddCustomFont(const std::string& path, std::vector<char>& data)
+{
+    if (path.empty())
+    {
+        return nullptr;
+    }
+
+    int faceIndex = 0;
+    const auto fontFile = path.rfind("family:", 0) == 0 ? installedFontFile(path.substr(7), faceIndex)
+                                                        : std::filesystem::path(QString::fromStdString(path).toStdU32String());
+    data = OnScreenDisplayReadFile(fontFile);
+    ImFont* font = OnScreenDisplayAddFont(data, faceIndex, 0.0f);
+    if (font == nullptr)
+    {
         CoreAddCallbackMessage(CoreDebugMessageType::Warning,
                                "On-screen display: couldn't load the font \"" + path + "\", using the default font");
-        return false;
     }
-    return true;
+    return font;
+}
+
+// The UI's heading font, the labels' default.
+static ImFont* OnScreenDisplayAddHeadingFont(void)
+{
+    QFile file(QStringLiteral(":/lobby/fonts/JosefinSans-Bold.ttf"));
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return nullptr;
+    }
+    const QByteArray bytes = file.readAll();
+    l_LabelFontData.assign(bytes.begin(), bytes.end());
+    // Its capitals are centered above the middle of its line; this evens it out.
+    l_LabelFontDrop = l_BaseFontSize * 0.085f;
+    ImFont* font = OnScreenDisplayAddFont(l_LabelFontData, 0, l_LabelFontDrop);
+    if (font == nullptr)
+    {
+        l_LabelFontDrop = 0.0f;
+    }
+    return font;
+}
+
+// Each font has font.ttf merged behind it for what it lacks, drawn at
+// font.ttf's size. The system fonts for Japanese and the rest merge behind
+// both once they're needed.
+static void OnScreenDisplayAddFonts(void)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    const std::string textPath  = CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont);
+    const std::string labelPath = CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayLabelFont);
+    l_BundledFontData = OnScreenDisplayReadFile(CoreGetSharedDataDirectory() / "font.ttf");
+
+    // the text font goes first: that makes it ImGui's default
+    l_LabelFontDrop = 0.0f;
+    l_TextFont = OnScreenDisplayAddCustomFont(textPath, l_TextFontData);
+    const bool customText = l_TextFont != nullptr;
+    if (customText && !l_BundledFontData.empty())
+    {
+        OnScreenDisplayMergeFont(l_TextFont, l_BundledFontData, 0, l_BaseFontSize, ImFontFlags_NoLoadError);
+    }
+    if (l_TextFont == nullptr)
+    {
+        l_TextFont = OnScreenDisplayAddFont(l_BundledFontData, 0, 0.0f);
+    }
+    if (l_TextFont == nullptr)
+    {
+        l_TextFont = io.Fonts->AddFontDefault();
+    }
+
+    if (customText && labelPath == textPath)
+    {
+        l_LabelFont = l_TextFont;
+        return;
+    }
+    l_LabelFont = OnScreenDisplayAddCustomFont(labelPath, l_LabelFontData);
+    if (l_LabelFont == nullptr)
+    {
+        l_LabelFont = OnScreenDisplayAddHeadingFont();
+    }
+    if (l_LabelFont == nullptr)
+    {
+        l_LabelFont = l_TextFont;
+    }
+    else if (!l_BundledFontData.empty())
+    {
+        OnScreenDisplayMergeFont(l_LabelFont, l_BundledFontData, 0, l_BaseFontSize, ImFontFlags_NoLoadError);
+    }
 }
 
 static void OnScreenDisplayUpdateFonts(void)
 {
-    ImGuiIO& io = ImGui::GetIO();
-
-    if (io.Fonts->Fonts.empty())
+    if (ImGui::GetIO().Fonts->Fonts.empty())
     {
-        const std::filesystem::path fontPath = CoreGetSharedDataDirectory() / "font.ttf";
-        std::error_code error;
-        const bool bundled = std::filesystem::exists(fontPath, error);
-        // A font of the player's choosing goes first, with font.ttf merged
-        // behind it for what it lacks (the system fonts for Japanese and the
-        // rest merge behind both, below), drawn at font.ttf's size.
-        if (OnScreenDisplayAddCustomFont(bundled ? fontPath : std::filesystem::path()))
-        {
-            ImFontConfig config;
-            config.MergeMode = true;
-            config.Flags |= ImFontFlags_NoLoadError;
-            if (bundled)
-            {
-                io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), l_BaseFontSize, &config);
-            }
-        }
-        else if (bundled)
-        {
-            io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), l_BaseFontSize);
-        }
-        if (io.Fonts->Fonts.empty())
-        {
-            io.Fonts->AddFontDefault();
-        }
+        OnScreenDisplayAddFonts();
     }
 
     if (l_FontsDirty)
@@ -505,13 +697,13 @@ static void OnScreenDisplayUpdateFonts(void)
     l_FallbackFonts = l_FallbackFontLoad.get();
     for (OnScreenDisplayFallbackFont& font : l_FallbackFonts)
     {
-        ImFontConfig config;
-        config.MergeMode = true;
-        config.FontNo = font.index;
-        config.FontDataOwnedByAtlas = false;
         // A merged font's size is relative to the base font's. 0.92 em sits well beside font.ttf.
         const float size = l_BaseFontSize * 0.92f * OnScreenDisplayFontLineHeightInEms(font.data, font.index);
-        io.Fonts->AddFontFromMemoryTTF(font.data.data(), static_cast<int>(font.data.size()), size, &config);
+        OnScreenDisplayMergeFont(l_TextFont, font.data, font.index, size, ImFontFlags_None);
+        if (l_LabelFont != l_TextFont)
+        {
+            OnScreenDisplayMergeFont(l_LabelFont, font.data, font.index, size, ImFontFlags_None);
+        }
     }
     l_FallbackFontsAdded = true;
 }
@@ -600,48 +792,83 @@ static OnScreenDisplayArea OnScreenDisplayMessageArea(void)
     return OnScreenDisplayCenteredArea(l_AlignToPicture.load(std::memory_order_relaxed) && aspect > 0.0f ? aspect : 0.0f);
 }
 
+// In a game with names, a port without one is an empty seat: one a late join
+// match keeps for a player who hasn't joined yet, a gap between seated players,
+// or a player who dropped. It gets no label, as if the port weren't there,
+// until someone takes it. Only a game that never had names (an old KRC0 replay,
+// say) shows P1, P2... Needs l_KailleraOverlayMutex.
+static bool OnScreenDisplayPortLabelShown(int port)
+{
+    return l_KailleraPortLabelsEnabled && port < l_KailleraPortLabelPlayerCount &&
+           !(l_KailleraPortLabelsNamed && l_KailleraPortLabelPlayerNames[static_cast<size_t>(port)].empty());
+}
+
+// Needs l_KailleraOverlayMutex.
+static bool OnScreenDisplayAnyPortLabelShown(void)
+{
+    for (int i = 0; i < static_cast<int>(l_KailleraPortLabelPlayerNames.size()); ++i)
+    {
+        if (OnScreenDisplayPortLabelShown(i))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct OnScreenDisplayPortLabelRow
+{
+    OnScreenDisplayArea content;
+    float baseScale = 1.0f;
+    float fontScale = 1.0f;
+    ImVec2 padding;
+    float top = 0.0f;
+    float bottom = 0.0f;
+};
+
+static OnScreenDisplayPortLabelRow OnScreenDisplayGetPortLabelRow(void)
+{
+    OnScreenDisplayPortLabelRow row;
+    // The labels sit over the game's own HUD: on the picture the plugin draws
+    // when the overlay is aligned with it and that picture is known (filling
+    // the window, say), otherwise on a centered 4:3 picture.
+    const float pictureAspect = l_PictureAspect.load(std::memory_order_relaxed);
+    row.content = OnScreenDisplayCenteredArea(
+        l_AlignToPicture.load(std::memory_order_relaxed) && pictureAspect >= 0.0f ? pictureAspect : 4.0f / 3.0f);
+    row.baseScale = std::max(1.0f, row.content.height / 240.0f);
+    row.fontScale = (row.baseScale * 7.0f) / (l_BaseFontSize * std::max(l_MessageScale, 0.1f));
+    row.padding = ImVec2(4.0f * row.baseScale, 2.0f * row.baseScale);
+    const float height = (ImGui::GetTextLineHeight() * row.fontScale) + (row.padding.y * 2.0f);
+    row.bottom = row.content.y + row.content.height - (4.0f * row.baseScale) - (height * 0.5f);
+    row.top = row.bottom - height;
+    return row;
+}
+
 static void OnScreenDisplayRenderKailleraPortLabels(void)
 {
     std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
-    if (!l_KailleraPortLabelsEnabled || l_KailleraPortLabelPlayerCount <= 0)
+    if (!OnScreenDisplayAnyPortLabelShown())
     {
         return;
     }
 
     ImGuiIO& io = ImGui::GetIO();
     const int playerCount = std::clamp(l_KailleraPortLabelPlayerCount, 1, 4);
-    // The labels sit over the game's own HUD: on the picture the plugin draws
-    // when the overlay is aligned with it and that picture is known (filling
-    // the window, say), otherwise on a centered 4:3 picture.
-    const float pictureAspect = l_PictureAspect.load(std::memory_order_relaxed);
-    const OnScreenDisplayArea content = OnScreenDisplayCenteredArea(
-        l_AlignToPicture.load(std::memory_order_relaxed) && pictureAspect >= 0.0f ? pictureAspect : 4.0f / 3.0f);
-    const float contentX = content.x;
-    const float contentY = content.y;
-    const float contentWidth = content.width;
-    const float contentHeight = content.height;
-
-    const float outputScale720p = contentHeight / 720.0f;
-    const float baseScale = std::max(1.0f, contentHeight / 240.0f);
-    const float fontScale = (baseScale * 7.0f) / (l_BaseFontSize * std::max(l_MessageScale, 0.1f));
+    const OnScreenDisplayPortLabelRow row = OnScreenDisplayGetPortLabelRow();
+    const float outputScale720p = row.content.height / 720.0f;
+    const float baseScale = row.baseScale;
+    const float fontScale = row.fontScale;
     const float compactFontScale = std::max(0.65f, fontScale * 0.82f);
-    const float portWidth = contentWidth / 4.0f;
-    const ImVec2 labelPadding(4.0f * baseScale, 2.0f * baseScale);
-    const float labelHeight = (ImGui::GetTextLineHeight() * fontScale) + (labelPadding.y * 2.0f);
-    const float y = contentY + contentHeight - (4.0f * baseScale) - (labelHeight * 0.5f);
+    const float portWidth = row.content.width / 4.0f;
 
+    ImGui::PushFont(l_LabelFont, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(l_BackgroundRed, l_BackgroundGreen, l_BackgroundBlue, l_BackgroundAlpha));
     ImGui::PushStyleColor(ImGuiCol_Text,     ImVec4(l_TextRed, l_TextGreen, l_TextBlue, l_TextAlpha));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, labelPadding);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, row.padding);
 
     for (int i = 0; i < playerCount; ++i)
     {
-        // In a game with names, a port without one is an empty seat: one a
-        // late join match keeps for a player who hasn't joined yet, a gap
-        // between seated players, or a player who dropped. It gets no label,
-        // as if the port weren't there, until someone takes it. Only a game
-        // that never had names (an old KRC0 replay, say) shows P1, P2...
-        if (l_KailleraPortLabelsNamed && l_KailleraPortLabelPlayerNames[static_cast<size_t>(i)].empty())
+        if (!OnScreenDisplayPortLabelShown(i))
         {
             continue;
         }
@@ -657,8 +884,8 @@ static void OnScreenDisplayRenderKailleraPortLabels(void)
         }
 
         const float offsetX = l_KailleraPortLabelCenterOffset720p[static_cast<size_t>(i)] * outputScale720p;
-        const float centerX = contentX + portWidth * static_cast<float>(i) + (portWidth / 2.0f) + offsetX;
-        ImGui::SetNextWindowPos(ImVec2(centerX, y), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+        const float centerX = row.content.x + portWidth * static_cast<float>(i) + (portWidth / 2.0f) + offsetX;
+        ImGui::SetNextWindowPos(ImVec2(centerX, row.bottom), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
         ImGui::SetNextWindowSizeConstraints(
             ImVec2(0.0f, 0.0f),
             ImVec2(std::max(1.0f, portWidth - (4.0f * baseScale)), io.DisplaySize.y));
@@ -676,6 +903,40 @@ static void OnScreenDisplayRenderKailleraPortLabels(void)
 
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
+    ImGui::PopFont();
+}
+
+// The lobby's eye icon (eye-line.svg, on its 24-unit grid), drawn as lines.
+static void OnScreenDisplayDrawEye(const ImVec2& center, float size)
+{
+    const float unit = size / 24.0f;
+    const auto at = [&](float x, float y) {
+        return ImVec2(center.x + (x - 12.0f) * unit, center.y + (y - 12.0f) * unit);
+    };
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    drawList->PathLineTo(at(2.2f, 12.0f));
+    drawList->PathBezierCubicCurveTo(at(3.13f, 7.41f), at(7.19f, 4.0f), at(12.0f, 4.0f), 12);
+    drawList->PathBezierCubicCurveTo(at(16.81f, 4.0f), at(20.87f, 7.41f), at(21.8f, 12.0f), 12);
+    drawList->PathBezierCubicCurveTo(at(20.87f, 16.59f), at(16.81f, 20.0f), at(12.0f, 20.0f), 12);
+    drawList->PathBezierCubicCurveTo(at(7.19f, 20.0f), at(3.13f, 16.59f), at(2.2f, 12.0f), 12);
+    drawList->_Path.pop_back(); // the first point again
+    drawList->PathStroke(color, ImDrawFlags_Closed, 2.0f * unit);
+    drawList->AddCircle(center, 3.5f * unit, color, 24, 2.0f * unit);
+}
+
+// The live replay's viewer count: the eye, and the number beside it.
+static void OnScreenDisplayDrawViewerCount(int count)
+{
+    const float fontSize = ImGui::GetFontSize();
+    const float iconSize = fontSize * 1.1f;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    // level with the digits, wherever the font puts them in its line
+    const ImFontGlyph* digit = ImGui::GetFontBaked()->FindGlyph('0');
+    const float centerY = pos.y + (digit->Y0 + digit->Y1) * 0.5f;
+    OnScreenDisplayDrawEye(ImVec2(pos.x + iconSize * 0.5f, centerY), iconSize);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + iconSize + fontSize * 0.35f, pos.y));
+    ImGui::Text("%d", count);
 }
 
 // A large message box centered on screen, drawn over everything else. Used for
@@ -699,6 +960,7 @@ static void OnScreenDisplayRenderCenterMessage(void)
     const float fontScale = (baseScale * 9.0f) / (l_BaseFontSize * std::max(l_MessageScale, 0.1f));
     const ImVec2 padding(16.0f * baseScale, 11.0f * baseScale);
 
+    ImGui::PushFont(l_LabelFont, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.66f));
     ImGui::PushStyleColor(ImGuiCol_Text,     ImVec4(l_TextRed, l_TextGreen, l_TextBlue, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
@@ -717,6 +979,7 @@ static void OnScreenDisplayRenderCenterMessage(void)
 
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
+    ImGui::PopFont();
 }
 
 static bool OnScreenDisplayLagReportVisible(void)
@@ -1053,7 +1316,11 @@ void OnScreenDisplayShutdown(void)
         ImGui_ImplOpenGL3_Shutdown();
     }
     ImGui::DestroyContext();
-    l_CustomFontData.clear();
+    l_TextFont = nullptr;
+    l_LabelFont = nullptr;
+    l_BundledFontData.clear();
+    l_TextFontData.clear();
+    l_LabelFontData.clear();
 
     if (l_FallbackFontLoad.valid())
     {
@@ -1075,10 +1342,7 @@ void OnScreenDisplayShutdown(void)
         l_KailleraPortLabelsNamed = false;
         l_CenterMessage.clear();
     }
-    {
-        std::lock_guard<std::mutex> lock(l_LiveReplayStatusMutex);
-        l_LiveReplayStatus.clear();
-    }
+    l_ViewerCount = -1;
     l_Initialized     = false;
     l_RenderingPaused = false;
 }
@@ -1367,12 +1631,11 @@ void OnScreenDisplaySetLagReport(const std::string& headline, const std::string&
     l_LagReportUntil = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(seconds, 0));
 }
 
-void OnScreenDisplaySetLiveReplayStatus(const std::string& message)
+void OnScreenDisplaySetViewerCount(int count)
 {
-    // Keep this even before ImGui initializes: a spectator may receive the
-    // initial audience count before the streamed game has launched.
-    std::lock_guard<std::mutex> lock(l_LiveReplayStatusMutex);
-    l_LiveReplayStatus = message;
+    // Kept even before the overlay starts: a spectator may receive the first
+    // count before the streamed game has launched.
+    l_ViewerCount = count;
 }
 
 const RmgkVulkanOverlayHooks* OnScreenDisplayGetVulkanHooks(void)
@@ -1449,21 +1712,17 @@ static bool OnScreenDisplayBuildFrame(void)
         }
     }
 
-    std::string liveReplayStatus;
-    {
-        std::lock_guard<std::mutex> lock(l_LiveReplayStatusMutex);
-        liveReplayStatus = l_LiveReplayStatus;
-    }
+    const int viewerCount = l_ViewerCount;
     bool hasPortLabels = false;
     bool hasCenterMessage = false;
     bool hasLagReport = false;
     {
         std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
-        hasPortLabels = l_KailleraPortLabelsEnabled && l_KailleraPortLabelPlayerCount > 0;
+        hasPortLabels = OnScreenDisplayAnyPortLabelShown();
         hasCenterMessage = !l_CenterMessage.empty();
         hasLagReport = OnScreenDisplayLagReportVisible();
     }
-    const bool hasLiveReplayStatus = l_LiveReplayStatusEnabled && !liveReplayStatus.empty();
+    const bool hasLiveReplayStatus = l_LiveReplayStatusEnabled && viewerCount >= 0;
     const bool hasMessages = l_Enabled && (hasVisibleQueueMessage || l_InputPromptActive ||
                                            hasPortLabels || hasCenterMessage || hasLiveReplayStatus ||
                                            hasLagReport);
@@ -1541,6 +1800,12 @@ static bool OnScreenDisplayBuildFrame(void)
         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing;
 
     const bool anchorBottom = (l_MessagePosition == 0 || l_MessagePosition == 3);
+    if (anchorBottom && hasPortLabels)
+    {
+        // clear of the port labels
+        const OnScreenDisplayPortLabelRow row = OnScreenDisplayGetPortLabelRow();
+        baseY = std::min(baseY, row.top - 2.0f * row.baseScale);
+    }
     const float stackSpacingFactor = 1.5f;
     float offsetY = 0.0f;
     int messageIndex = 0;
@@ -1551,13 +1816,15 @@ static bool OnScreenDisplayBuildFrame(void)
         // ordinary notification/chat anchor.
         ImGui::SetNextWindowPos(ImVec2(area.x + l_MessagePaddingX, area.y + l_MessagePaddingY),
                                 ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+        ImGui::PushFont(l_LabelFont, 0.0f);
         ImGui::Begin("OSD Live Replay", nullptr,
             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::Text("%s", liveReplayStatus.c_str());
+        OnScreenDisplayDrawViewerCount(viewerCount);
         const ImVec2 windowSize = ImGui::GetWindowSize();
         ImGui::End();
+        ImGui::PopFont();
         // Stack ordinary top-left messages beneath the persistent badge. Other
         // configured anchors have their own space and need no offset.
         if (l_MessagePosition == 1)

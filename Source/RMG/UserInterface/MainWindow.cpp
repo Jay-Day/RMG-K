@@ -80,6 +80,7 @@
 #include <QLayout>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QWindow>
 
 #ifdef KCA_DRAG_DROP
 #include <KUrlMimeData>
@@ -2660,53 +2661,10 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
     // on their own.
     const bool startInFullscreen = this->ui_LaunchInFullscreen ||
         (CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen) && !this->isStreamViewer());
-#ifdef _WIN32
-    const bool useNativeFullscreenStartup = startInFullscreen &&
-        CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen) &&
-        CoreSettingsGetBoolValue(SettingsID::GUI_BetaFullscreenBackend);
-    qputenv("RMG_GLIDEN64_START_FULLSCREEN", useNativeFullscreenStartup ? "1" : "0");
-    if (useNativeFullscreenStartup)
-    {
-        int nativeWidth = 0;
-        int nativeHeight = 0;
-        QString resolution = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
-        QStringList resolutionParts = resolution.split('x');
-        if (resolutionParts.size() == 2)
-        {
-            bool widthOk = false;
-            bool heightOk = false;
-            nativeWidth = resolutionParts.at(0).toInt(&widthOk);
-            nativeHeight = resolutionParts.at(1).toInt(&heightOk);
-            if (!widthOk || !heightOk)
-            {
-                nativeWidth = 0;
-                nativeHeight = 0;
-            }
-        }
-        if ((nativeWidth <= 0 || nativeHeight <= 0) && this->screen() != nullptr)
-        {
-            QSize screenSize = this->screen()->geometry().size();
-            nativeWidth = screenSize.width();
-            nativeHeight = screenSize.height();
-        }
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_WIDTH", nativeWidth > 0 ? QByteArray::number(nativeWidth) : "");
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_HEIGHT", nativeHeight > 0 ? QByteArray::number(nativeHeight) : "");
-    }
-    else
-    {
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_WIDTH", "");
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_HEIGHT", "");
-    }
-#endif
 
     if (startInFullscreen)
     {
-#ifdef _WIN32
-        if (!useNativeFullscreenStartup)
-#endif
-        {
-            this->ui_FullscreenTimerId = this->startTimer(100);
-        }
+        this->ui_FullscreenTimerId = this->startTimer(100);
         this->ui_LaunchInFullscreen = false;
     }
 
@@ -4601,11 +4559,9 @@ void MainWindow::on_Lobby_SpectateClosed(QString reason)
     this->stopLobbySpectate();
 }
 
-void MainWindow::on_Lobby_LiveReplayViewerCountChanged(int viewerCount, bool isSpectator)
+void MainWindow::on_Lobby_LiveReplayViewerCountChanged(int viewerCount)
 {
-    const QString viewers = (viewerCount == 1 ? tr("%1 viewer") : tr("%1 viewers")).arg(viewerCount);
-    const QString status = isSpectator ? tr("Watching Live | %1").arg(viewers) : viewers;
-    OnScreenDisplaySetLiveReplayStatus(status.toStdString());
+    OnScreenDisplaySetViewerCount(viewerCount);
 }
 
 void MainWindow::stopLobbySpectate()
@@ -4630,7 +4586,7 @@ void MainWindow::stopLobbySpectate()
     this->ui_SpectateBannerPending = false;
     CoreClearSpectateKeyframe(); // drop any staged keyframe
     OnScreenDisplaySetCenterMessage(""); // clear the buffering banner if we stop mid-catch-up
-    OnScreenDisplaySetLiveReplayStatus("");
+    OnScreenDisplaySetViewerCount(-1);
     CoreStopPlaybackSeek(); // undo any headless catch-up state
     n02::playbackStopStream();
     if (this->emulationThread->isRunning())
@@ -4809,6 +4765,12 @@ void MainWindow::on_Action_Playback(void)
 
 void MainWindow::on_Action_Settings_Settings(void)
 {
+    this->showSettings(nullptr);
+}
+
+// over: the window to open over, when it isn't this one.
+void MainWindow::showSettings(QWidget* over)
+{
     bool isRunning = CoreIsEmulationRunning();
     bool isPaused = CoreIsEmulationPaused();
 
@@ -4818,9 +4780,25 @@ void MainWindow::on_Action_Settings_Settings(void)
     }
 
     // the theme applies as it's picked (and reverts on Cancel), in the dialog
-    Dialog::SettingsDialog dialog(this);
+    Dialog::SettingsDialog dialog(over != nullptr ? nullptr : this);
     dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
+    if (over != nullptr)
+    {
+        // Not its child, which would take its style sheet.
+        dialog.winId();
+        dialog.windowHandle()->setTransientParent(over->windowHandle());
+        const QRect screen = over->screen()->availableGeometry();
+        const QPoint at = over->frameGeometry().center() - QPoint(dialog.width() / 2, dialog.height() / 2);
+        dialog.move(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - dialog.width())),
+                    qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - dialog.height())));
+    }
     const int result = dialog.exec();
+
+    // back to that window, unless a game started meanwhile
+    if (over != nullptr && over->isVisible() && (isRunning || !CoreIsEmulationRunning()))
+    {
+        over->activateWindow();
+    }
 
     if (result == QDialog::Accepted)
     {
@@ -5192,6 +5170,12 @@ void MainWindow::ensureRollbackLobbyDialog()
                 if (this->emulationThread && this->emulationThread->isRunning())
                     CoreStopEmulation();
             });
+    this->rollbackLobbyDialog->setSettingsAction(this->action_Settings_Settings);
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::settingsRequested,
+            this, [this]() {
+                if (this->action_Settings_Settings->isEnabled())
+                    this->showSettings(this->rollbackLobbyDialog);
+            });
     // "Back to Game" in the room. Only the minimized flag is cleared, so a
     // maximized or fullscreen game comes back the way it was left; showNormal()
     // would drop fullscreen. Activating the window is what clicking on it does,
@@ -5227,7 +5211,7 @@ void MainWindow::ensureRollbackLobbyDialog()
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::liveReplayViewerCountChanged,
             this, &MainWindow::on_Lobby_LiveReplayViewerCountChanged);
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::liveReplayViewerCountCleared,
-            this, []() { OnScreenDisplaySetLiveReplayStatus(""); });
+            this, []() { OnScreenDisplaySetViewerCount(-1); });
     // The Watching strip's entry for this window's live replay.
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::mainStreamMuteToggleRequested,
             this, [this]() {

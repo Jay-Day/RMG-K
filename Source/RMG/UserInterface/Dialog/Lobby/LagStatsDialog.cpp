@@ -145,6 +145,7 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
         auto* chip = new QPushButton(text, band);
         chip->setObjectName(name);
         chip->setProperty("chip", true);
+        chip->setProperty("choice", true);
         chip->setCheckable(true);
         chip->setAutoDefault(false);
         chip->setCursor(Qt::PointingHandCursor);
@@ -153,8 +154,6 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
     };
     m_recentChip = makeChip(tr("Last %1 s").arg(RollbackLagStats::RecentSeconds), QStringLiteral("LagRecent"));
     m_matchChip = makeChip(tr("Whole match"), QStringLiteral("LagMatch"));
-    m_recentChip->setToolTip(tr("The stretch of the match the numbers cover."));
-    m_matchChip->setToolTip(m_recentChip->toolTip());
     bandLay->addWidget(m_recentChip);
     bandLay->addWidget(m_matchChip);
     connect(m_recentChip, &QPushButton::clicked, this, [this]() { showWindow(false); });
@@ -214,7 +213,6 @@ LagStatsDialog::LagStatsDialog(ReportSource source, QWidget* owner)
     m_copyButton->setObjectName("LagCopyBtn");
     m_copyButton->setIconName(QStringLiteral("file-copy-line"));
     m_copyButton->setAutoDefault(false);
-    m_copyButton->setToolTip(tr("Copy the report as text, to paste into a chat or a bug report."));
     connect(m_copyButton, &QPushButton::clicked, this, [this]() {
         QApplication::clipboard()->setText(LagStats::plainText(m_report));
         m_copyButton->setText(tr("Copied"));
@@ -239,15 +237,15 @@ LagStatsDialog::~LagStatsDialog()
         saveGeometrySetting();
 }
 
-void LagStatsDialog::showAndRaise()
+void LagStatsDialog::showAndRaise(const QWidget* over)
 {
-    // The first time, with no place saved: over the lobby, where a child
-    // window would have opened.
+    // The first time, with no place saved: over the window given, where a
+    // child of it would have opened.
     if (!m_placed)
     {
         m_placed = true;
-        if (m_owner != nullptr && m_owner->isVisible() && !m_owner->isMinimized())
-            move(m_owner->frameGeometry().center() - QPoint(width() / 2, height() / 2));
+        if (over != nullptr && over->isVisible() && !over->isMinimized())
+            move(over->frameGeometry().center() - QPoint(width() / 2, height() / 2));
     }
     if (isMinimized())
         setWindowState(windowState() & ~Qt::WindowMinimized);

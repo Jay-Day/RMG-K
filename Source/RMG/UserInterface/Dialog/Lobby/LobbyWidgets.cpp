@@ -1,8 +1,9 @@
-#ifdef NETPLAY
-
 #include "LobbyWidgets.hpp"
 
+#include <QAbstractItemView>
+#include <QGuiApplication>
 #include <QCoreApplication>
+#include <QScreen>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
@@ -40,6 +41,49 @@
 using namespace UserInterface::Dialog;
 using LobbyTheme::Role;
 using LobbyTheme::Tokens;
+
+QRect UserInterface::Dialog::lobbyPopupBounds(const QWidget* owner)
+{
+    const QScreen* screen = owner ? owner->screen() : QGuiApplication::primaryScreen();
+    const QRect available = screen->availableGeometry();
+    const QWidget* window = owner ? owner->window() : nullptr;
+    while (window && window->windowType() == Qt::Popup)
+        window = window->parentWidget() ? window->parentWidget()->window() : nullptr;
+    if (!window)
+        return available;
+    const QRect inside = available.intersected(QRect(window->mapToGlobal(QPoint()), window->size()));
+    return inside.isEmpty() ? available : inside;
+}
+
+QRect UserInterface::Dialog::fitLobbyPopup(const QRect& desired, const QRect& bounds)
+{
+    const QSize size = desired.size().boundedTo(bounds.size());
+    const int x = std::clamp(desired.x(), bounds.left(), bounds.right() + 1 - size.width());
+    const int y = std::clamp(desired.y(), bounds.top(), bounds.bottom() + 1 - size.height());
+    return QRect(QPoint(x, y), size);
+}
+
+void UserInterface::Dialog::fitLobbyPopup(QComboBox* combo)
+{
+    QWidget* popup = combo->view()->window();
+    if (popup->windowType() == Qt::Popup && popup->isVisible())
+        popup->setGeometry(fitLobbyPopup(popup->geometry(), lobbyPopupBounds(combo)));
+}
+
+void LobbyComboBox::initStyleOption(QStyleOptionComboBox* option) const
+{
+    QComboBox::initStyleOption(option);
+    int room = style()->subControlRect(QStyle::CC_ComboBox, option, QStyle::SC_ComboBoxEditField, this).width() - 2;
+    if (!option->currentIcon.isNull())
+        room -= option->iconSize.width() + 4;
+    option->currentText = option->fontMetrics.elidedText(option->currentText, Qt::ElideRight, room);
+}
+
+void LobbyComboBox::showPopup()
+{
+    QComboBox::showPopup();
+    fitLobbyPopup(this);
+}
 
 namespace
 {
@@ -87,15 +131,6 @@ namespace
         path.lineTo(r.left(), r.bottom() - stepH);
         path.closeSubpath();
         return path;
-    }
-
-    // Dark ink on the yellow and green ports in the dark theme, which are too
-    // bright for white. The light theme's are deep enough to take it.
-    QColor inkOnPort(int slot)
-    {
-        if (!LobbyTheme::tokens().dark || slot == 1 || slot == 2)
-            return Qt::white;
-        return slot == 3 ? QColor("#2a1a00") : QColor("#062a10");
     }
 } // namespace
 
@@ -310,6 +345,13 @@ void LobbyButton::setButtonSize(Size size)
     update();
 }
 
+void LobbyButton::setSidePadding(int padding)
+{
+    m_sidePadding = padding;
+    updateGeometry();
+    update();
+}
+
 void LobbyButton::setDashed(bool dashed)
 {
     m_dashed = dashed;
@@ -347,7 +389,8 @@ QSize LobbyButton::sizeHint() const
 {
     const bool small = m_size <= Size::Small;
     const int height = m_size == Size::Compact ? 24 : small ? 28 : m_size == Size::Medium ? 34 : 44;
-    const int padding = m_size == Size::Compact ? 6 : small ? 8 : m_size == Size::Medium ? 12 : 16;
+    const int padding = m_sidePadding >= 0 ? m_sidePadding
+                      : m_size == Size::Compact ? 6 : small ? 8 : m_size == Size::Medium ? 12 : 16;
     const int iconSide = small ? 14 : 16;
 
     int width = QFontMetrics(labelFont()).horizontalAdvance(labelText());
@@ -399,7 +442,7 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const int gap = text().isEmpty() ? 0 : (small ? 5 : 8);
     const QFont font = labelFont();
     const QFont subFont = LobbyTheme::uiFont(10, QFont::DemiBold);
-    const int padding = small ? 6 : 10;
+    const int padding = m_sidePadding >= 0 ? std::max(0, m_sidePadding - 2) : small ? 6 : 10;
     if (m_subText.isEmpty())
     {
         // The icon and the label as one block centered on the face by their
@@ -496,6 +539,12 @@ void IconButton::paintEvent(QPaintEvent*)
         painter.setBrush(isChecked() ? t.accentTint : t.raise);
         painter.drawRoundedRect(QRectF(rect()), 6, 6);
     }
+    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    {
+        painter.setPen(QPen(t.accent, 1.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    }
 
     QColor color = m_override.isValid() ? m_override
         : !isEnabled() ? t.faint
@@ -504,6 +553,17 @@ void IconButton::paintEvent(QPaintEvent*)
     const int side = m_boxed ? 15 : std::max(10, width() - 10);
     const QPixmap pixmap = LobbyTheme::icon(m_iconName, color, side, devicePixelRatioF());
     painter.drawPixmap(QPointF((width() - side) / 2.0, (height() - side) / 2.0), pixmap);
+}
+
+QHBoxLayout* UserInterface::Dialog::addHeaderIcons(QHBoxLayout* header)
+{
+    QMargins margins = header->contentsMargins();
+    margins.setRight(kHeaderIconInset);
+    header->setContentsMargins(margins);
+    auto* icons = new QHBoxLayout;
+    icons->setSpacing(kHeaderIconGap);
+    header->addLayout(icons);
+    return icons;
 }
 
 // ── IconLabel ────────────────────────────────────────────────────────
@@ -1001,7 +1061,7 @@ void PortChip::paintEvent(QPaintEvent*)
     painter.setBrush(LobbyTheme::portColor(m_slot));
     painter.drawRoundedRect(QRectF(rect()), 3, 3);
     painter.setFont(LobbyTheme::uiFont(9, QFont::Black));
-    painter.setPen(inkOnPort(m_slot));
+    painter.setPen(Qt::white);
     painter.drawText(rect(), Qt::AlignCenter, QString("P%1").arg(m_slot));
 }
 
@@ -1755,20 +1815,20 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
         const Choice& choice = m_choices.at(i);
         const QRect segment = segmentRect(i);
         const bool current = i == m_current;
-        const bool hot = isEnabled() && (current || i == m_hover);
         if (current)
         {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(t.raise);
-            painter.drawRoundedRect(QRectF(segment), 6, 6);
+            const QRectF box = QRectF(segment).adjusted(0.5, 0.5, -0.5, -0.5);
+            painter.setPen(QPen(isEnabled() ? t.accent : t.line2, 1.0));
+            painter.setBrush(t.accentTint);
+            painter.drawRoundedRect(box, 5.5, 5.5);
             if (hasFocus() && m_keyFocus)
             {
-                painter.setPen(QPen(t.accent, 1.5));
+                painter.setPen(QPen(t.accentInk, 1.0, Qt::DotLine));
                 painter.setBrush(Qt::NoBrush);
-                painter.drawRoundedRect(QRectF(segment).adjusted(0.75, 0.75, -0.75, -0.75), 6, 6);
+                painter.drawRoundedRect(box.adjusted(3, 3, -3, -3), 3, 3);
             }
         }
-        const QColor ink = !isEnabled() ? t.faint : hot ? t.ink : t.muted;
+        const QColor ink = !isEnabled() ? (current ? t.muted : t.faint) : current || i == m_hover ? t.ink : t.muted;
         const QString text = fm.elidedText(choice.text, Qt::ElideRight, segment.width() - kSegmentIconSize - 14);
         const int contentWidth = kSegmentIconSize + 5 + fm.horizontalAdvance(text);
         const int x = segment.left() + std::max(4, (segment.width() - contentWidth) / 2);
@@ -1784,6 +1844,12 @@ void SegmentedChoice::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton)
         pick(segmentAt(event->position().toPoint()));
+    event->accept();
+}
+
+void SegmentedChoice::mouseReleaseEvent(QMouseEvent* event)
+{
+    // Left to the menu, it would count as choosing this row, and close the menu.
     event->accept();
 }
 
@@ -1843,55 +1909,6 @@ void SegmentedChoice::focusOutEvent(QFocusEvent* event)
     update();
 }
 
-// ── StatePill ────────────────────────────────────────────────────────
-
-StatePill::StatePill(QWidget* parent)
-    : QWidget(parent)
-{
-    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-}
-
-void StatePill::setState(const QString& text, const QColor& color)
-{
-    m_text = text;
-    m_color = color;
-    updateGeometry();
-    update();
-}
-
-QSize StatePill::sizeHint() const
-{
-    const QFontMetrics fm(LobbyTheme::pixelFont(10, 0.7));
-    return QSize(fm.horizontalAdvance(m_text.toUpper()) + 11 + 8 + 7 + 11, 28);
-}
-
-void StatePill::paintEvent(QPaintEvent*)
-{
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    const QColor color = m_color.isValid() ? m_color : LobbyTheme::tokens().muted;
-    QColor fill = color;
-    fill.setAlphaF(LobbyTheme::tokens().dark ? 0.15 : 0.11);
-    QColor border = color;
-    border.setAlphaF(0.36);
-    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setPen(QPen(border, 1.0));
-    painter.setBrush(fill);
-    painter.drawRoundedRect(box, box.height() / 2, box.height() / 2);
-
-    painter.setPen(Qt::NoPen);
-    QColor halo = color;
-    halo.setAlphaF(0.25);
-    painter.setBrush(halo);
-    painter.drawEllipse(QPointF(15, height() / 2.0), 6, 6);
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(15, height() / 2.0), 3.5, 3.5);
-
-    painter.setFont(LobbyTheme::pixelFont(10, 0.7));
-    painter.setPen(color);
-    painter.drawText(QRectF(26, LobbyTheme::pixelTextDrop(painter.font()), width() - 26, height()), Qt::AlignLeft | Qt::AlignVCenter, m_text.toUpper());
-}
-
 // ── PortCard ─────────────────────────────────────────────────────────
 
 // The player's initial on a tile in the port's colour.
@@ -1901,11 +1918,20 @@ public:
     explicit Portrait(int slot, QWidget* parent)
         : QWidget(parent), m_slot(slot)
     {
-        setFixedSize(56, 56);
         m_spinner = new Spinner(26, this);
-        m_spinner->move(15, 15);
+        setSide(56);
         m_spinner->setColors(QColor(0, 0, 0, 62), Qt::white);
         m_spinner->setVisible(false);
+    }
+
+    // Everything in it scales with it.
+    void setSide(int side)
+    {
+        setFixedSize(side, side);
+        const int spinner = side * 26 / 56 / 2 * 2;
+        m_spinner->setFixedSize(spinner, spinner);
+        m_spinner->move((side - spinner) / 2, (side - spinner) / 2);
+        update();
     }
 
     void setInitial(const QString& initial)
@@ -1930,7 +1956,7 @@ protected:
         if (m_muted)
             base = LobbyTheme::mix(base, LobbyTheme::tokens().portDim, 0.3);
         const QRectF box = QRectF(rect());
-        const QPainterPath path = roundedPath(box, 12);
+        const QPainterPath path = roundedPath(box, width() * 12 / 56.0);
         QLinearGradient fill(box.topLeft(), box.bottomRight());
         fill.setColorAt(0, LobbyTheme::mix(base, Qt::white, 0.85));
         fill.setColorAt(1, LobbyTheme::mix(base, Qt::black, 0.55));
@@ -1939,13 +1965,14 @@ protected:
         painter.save();
         painter.setClipPath(path);
         LobbyTheme::paintScanlines(painter, box, QColor(0, 0, 0, 28));
-        painter.fillRect(QRectF(box.left(), box.bottom() - 4, box.width(), 4), QColor(0, 0, 0, 56));
+        const int lip = width() / 14;
+        painter.fillRect(QRectF(box.left(), box.bottom() - lip, box.width(), lip), QColor(0, 0, 0, 56));
         painter.restore();
 
         if (m_spinner->isVisible())
             return;
-        painter.setFont(LobbyTheme::pixelFont(26));
-        painter.setPen(m_muted ? QColor(Qt::white) : inkOnPort(m_slot));
+        painter.setFont(LobbyTheme::pixelFont(width() * 26 / 56));
+        painter.setPen(Qt::white);
         painter.drawText(QRectF(rect()).translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, m_initial);
     }
 
@@ -1993,12 +2020,42 @@ public:
         m_centered = centered;
     }
 
+    // The label and value on one line, this tall; 0 for a line each.
+    void setSlim(int height)
+    {
+        m_slim = height > 0;
+        setFixedHeight(m_slim ? height : 44);
+        update();
+    }
+
+    // Slim: the width for a value like widest, with the label or without.
+    int slimWidth(const QString& widest, const QString& unit, bool label) const
+    {
+        return 14 + QFontMetrics(LobbyTheme::pixelFont(13)).horizontalAdvance(widest) + unitWidth(unit)
+             + (label ? QFontMetrics(titleFont()).horizontalAdvance(m_title.toUpper()) + 4 : 0);
+    }
+
+    // Slim: whether it has room for its label. Without, its value is centered.
+    void setLabelShown(bool shown)
+    {
+        if (shown == m_labelShown)
+            return;
+        m_labelShown = shown;
+        update();
+    }
+
+    // The value and its unit in the middle when there's no room for the label.
+    void setCenteredAlone(bool centered)
+    {
+        m_centeredAlone = centered;
+    }
+
     // A value with no unit that's wider than the box: drawn elided.
     bool valueElided() const
     {
         if (!m_centered && !m_unit.isEmpty())
             return false;
-        const QFont valueFont = m_pixel ? LobbyTheme::pixelFont(16) : LobbyTheme::uiFont(11, QFont::Bold);
+        const QFont valueFont = this->valueFont();
         return textElided(valueFont, m_value, width() - 14);
     }
 
@@ -2014,15 +2071,18 @@ protected:
         painter.drawRoundedRect(box, 7, 7);
 
         const Qt::Alignment horizontal = m_centered ? Qt::AlignHCenter : Qt::AlignLeft;
-        QFont titleFont = LobbyTheme::uiFont(9, QFont::DemiBold);
-        titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
-        painter.setFont(titleFont);
+        if (m_slim)
+        {
+            paintSlim(painter);
+            return;
+        }
+        painter.setFont(titleFont());
         painter.setPen(t.muted);
         painter.drawText(QRect(7, 5, width() - 14, 13), horizontal | Qt::AlignVCenter, m_title.toUpper());
         if (m_ping >= -1)
             LobbyTheme::paintPingBars(painter, QPointF(width() - 20, 17), m_ping, false);
 
-        const QFont valueFont = m_pixel ? LobbyTheme::pixelFont(16) : LobbyTheme::uiFont(11, QFont::Bold);
+        const QFont valueFont = this->valueFont();
         painter.setFont(valueFont);
         painter.setPen(LobbyTheme::roleColor(m_role));
         const QFontMetrics fm(valueFont);
@@ -2041,18 +2101,74 @@ protected:
     }
 
 private:
+    QFont valueFont() const
+    {
+        return m_pixel ? LobbyTheme::pixelFont(m_slim ? 13 : 16) : LobbyTheme::uiFont(11, QFont::Bold);
+    }
+
+    static QFont titleFont()
+    {
+        QFont font = LobbyTheme::uiFont(9, QFont::DemiBold);
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
+        return font;
+    }
+
+    static int unitWidth(const QString& unit)
+    {
+        return unit.isEmpty() ? 0 : QFontMetrics(LobbyTheme::uiFont(10, QFont::DemiBold)).horizontalAdvance(unit) + 2;
+    }
+
+    // The value on the right, and the label while both fit.
+    void paintSlim(QPainter& painter)
+    {
+        const Tokens& t = LobbyTheme::tokens();
+        const QFont valueFont = this->valueFont();
+        const QFont unitFont = LobbyTheme::uiFont(10, QFont::DemiBold);
+        const QFont titleFont = this->titleFont();
+        QRect area(7, 0, width() - 14, height());
+        const QString title = m_title.toUpper();
+        const int unit = unitWidth(m_unit);
+        const int value = QFontMetrics(valueFont).horizontalAdvance(m_value) + unit;
+        const int needed = QFontMetrics(titleFont).horizontalAdvance(title) + 4 + value;
+        const bool alone = m_centered || !m_labelShown || needed > area.width();
+        if (alone && m_centeredAlone && unit > 0)
+            area.setRight(area.right() - std::max(0, (area.width() - value) / 2));
+        if (!alone)
+        {
+            painter.setFont(titleFont);
+            painter.setPen(t.muted);
+            painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, title);
+        }
+        if (unit > 0)
+        {
+            painter.setFont(unitFont);
+            painter.setPen(t.muted);
+            painter.drawText(area, Qt::AlignRight | Qt::AlignVCenter, m_unit);
+            area.setRight(area.right() - unit);
+        }
+        painter.setFont(valueFont);
+        painter.setPen(LobbyTheme::roleColor(m_role));
+        painter.drawText(QRectF(area).translated(0, LobbyTheme::pixelTextDrop(valueFont)),
+                         (alone && unit == 0 ? Qt::AlignHCenter : Qt::AlignRight) | Qt::AlignVCenter,
+                         QFontMetrics(valueFont).elidedText(m_value, Qt::ElideRight, area.width()));
+    }
+
     QString m_title;
     QString m_value;
     QString m_unit;
     Role m_role = Role::Ink;
     bool m_pixel = true;
     bool m_centered = false;
+    bool m_centeredAlone = false;
+    bool m_labelShown = true;
+    bool m_slim = false;
     int m_ping = -2; // -2: no bars
 };
 
 // The player's name, kept whole: on one line while it fits, else wrapped onto
 // more, at spaces or between CJK characters first and inside a word only when
 // one word is wider than the card. Past three lines the last one ends in "…".
+// In a strip it has one line.
 class PortCard::NameLabel : public QWidget
 {
 public:
@@ -2068,11 +2184,15 @@ public:
     }
 
     // How wide it may get; 0 for as wide as it is.
-    void setLineWidth(int width)
+    void setLineWidth(int width, int maxLines = 3)
     {
         m_width = width;
+        m_maxLines = maxLines;
         relayout();
     }
+
+    // Cut short on its one line.
+    bool elided() const { return m_maxLines == 1 && m_lines.value(0) != m_text; }
 
     int naturalWidth() const { return qCeil(QFontMetricsF(font()).horizontalAdvance(m_text)); }
 
@@ -2094,8 +2214,6 @@ protected:
     }
 
 private:
-    static constexpr int kMaxLines = 3;
-
     void relayout()
     {
         const QFontMetricsF fm(font());
@@ -2103,6 +2221,10 @@ private:
         if (m_width <= 0 || fm.horizontalAdvance(m_text) <= m_width)
         {
             m_lines << m_text;
+        }
+        else if (m_maxLines == 1)
+        {
+            m_lines << fm.elidedText(m_text, Qt::ElideRight, m_width);
         }
         else
         {
@@ -2114,7 +2236,7 @@ private:
             for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
             {
                 line.setLineWidth(m_width);
-                if (m_lines.size() == kMaxLines - 1)
+                if (m_lines.size() == m_maxLines - 1)
                 {
                     // The last line takes the rest, cut short if it must be.
                     m_lines << fm.elidedText(m_text.mid(line.textStart()).trimmed(), Qt::ElideRight, m_width);
@@ -2134,146 +2256,125 @@ private:
     QString m_text;
     QStringList m_lines;
     int m_width = 0;
+    int m_maxLines = 3;
 };
+
+// Around a seat's contents.
+static constexpr int kSeatMargin = 10;
+// Between a filled seat's rows, or its columns when it's wide.
+static constexpr int kSeatRowGap = 3;
+static constexpr int kSeatColumnGap = 24;
+// Between a name and its badges, and between the stat boxes.
+static constexpr int kBadgeGap = 6;
+static constexpr int kStatGap = 6;
+// A wide seat's stats, where there's room.
+static constexpr int kSeatStatsWidth = 160;
+// A tight seat's: around its contents, the least between its columns, and its
+// stats before the columns close up and at their narrowest.
+static constexpr int kTightMargin = 8;
+static constexpr int kTightColumnGap = 10;
+static constexpr int kTightStatsWidth = 88;
+static constexpr int kTightStatsLeast = 64;
+// Between a tight seat's portrait and the tag beside it.
+static constexpr int kTightTagGap = 4;
+// Between a strip's parts.
+static constexpr int kStripGap = 8;
+// A strip's stat boxes, where there's room, and the name's line before they narrow.
+static constexpr int kStripStatWidth = 92;
+static constexpr int kStripNameWidth = 200;
 
 PortCard::PortCard(int slot, QWidget* parent)
     : QFrame(parent), m_slot(slot)
 {
     setObjectName("SeatCard");
-    setMinimumWidth(116);
 
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(0);
+    m_root = new QBoxLayout(QBoxLayout::TopToBottom, this);
+    m_root->setContentsMargins(0, 0, 0, 0);
+    m_root->setSpacing(0);
 
-    // The coloured cap: port number, host badge, and the host's tools.
+    // The coloured cap (a strip's left end): port number, host badge, and a
+    // card's host tools.
     m_cap = new QWidget(this);
-    m_cap->setFixedHeight(30);
-    auto* capLay = new QHBoxLayout(m_cap);
-    capLay->setContentsMargins(10, 0, 6, 0);
-    capLay->setSpacing(6);
     m_capLabel = new QLabel(QString("P%1").arg(slot), m_cap);
     m_capLabel->setFont(LobbyTheme::pixelFont(13, 0.4));
+    m_capLabel->setStyleSheet(QStringLiteral("color: white;"));
     centerDisplayCaps(m_capLabel);
-    capLay->addWidget(m_capLabel);
 
     m_hostBadge = new QWidget(m_cap);
     auto* badgeLay = new QHBoxLayout(m_hostBadge);
-    badgeLay->setContentsMargins(5, 2, 5, 2);
     badgeLay->setSpacing(3);
-    auto* crown = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Ink, 11, m_hostBadge);
-    crown->setColorOverride(inkOnPort(slot));
-    auto* hostText = new QLabel(tr("HOST"), m_hostBadge);
+    m_crown = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Ink, 11, m_hostBadge);
+    m_crown->setColorOverride(Qt::white);
+    m_hostText = new QLabel(tr("HOST"), m_hostBadge);
     QFont hostFont = LobbyTheme::uiFont(9, QFont::Bold);
     hostFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.7);
-    hostText->setFont(hostFont);
-    badgeLay->addWidget(crown);
-    badgeLay->addWidget(hostText);
+    m_hostText->setFont(hostFont);
+    badgeLay->addWidget(m_crown);
+    badgeLay->addWidget(m_hostText);
     m_hostBadge->setObjectName("HostBadge");
     m_hostBadge->setAttribute(Qt::WA_StyledBackground, true);
     m_hostBadge->setVisible(false);
-    capLay->addWidget(m_hostBadge, 0, Qt::AlignVCenter);
-    capLay->addStretch(1);
 
     m_dragHandle = new IconLabel(QStringLiteral("draggable"), Role::Ink, 14, m_cap);
-    m_dragHandle->setColorOverride(inkOnPort(slot));
     m_dragHandle->setCursor(Qt::OpenHandCursor);
     m_dragHandle->setToolTip(tr("Drag onto another seat to swap players"));
     m_dragHandle->setVisible(false);
-    capLay->addWidget(m_dragHandle);
 
     m_kick = new IconButton(QStringLiteral("close-line"), 22, m_cap);
     m_kick->setObjectName("SeatKickButton");
-    m_kick->setIconColorOverride(inkOnPort(slot));
     m_kick->setToolTip(tr("Remove this player from the match"));
     m_kick->setAccessibleName(tr("Remove player"));
     m_kick->setVisible(false);
-    capLay->addWidget(m_kick);
-    root->addWidget(m_cap);
+    m_root->addWidget(m_cap);
 
     // Open seat.
     m_openPage = new QWidget(this);
-    auto* openLay = new QVBoxLayout(m_openPage);
-    openLay->setContentsMargins(10, 10, 10, 10);
-    openLay->setSpacing(6);
-    openLay->addStretch(1);
     m_openSlot = new QLabel(QString("P%1").arg(slot), m_openPage);
-    m_openSlot->setFont(LobbyTheme::pixelFont(18));
     m_openSlot->setAlignment(Qt::AlignCenter);
     m_openSlot->setProperty("role", "faint");
-    openLay->addWidget(m_openSlot);
-    auto* openWord = new QLabel(tr("OPEN"), m_openPage);
-    openWord->setFont(LobbyTheme::pixelFont(10, 0.8));
-    openWord->setAlignment(Qt::AlignCenter);
-    openWord->setProperty("role", "faint");
-    openLay->addWidget(openWord);
+    m_openWord = new QLabel(tr("OPEN"), m_openPage);
+    m_openWord->setFont(LobbyTheme::pixelFont(10, 0.8));
+    m_openWord->setAlignment(Qt::AlignCenter);
+    m_openWord->setProperty("role", "faint");
     m_openHint = new QLabel(m_openPage);
     m_openHint->setFont(LobbyTheme::uiFont(11));
-    m_openHint->setAlignment(Qt::AlignCenter);
     m_openHint->setWordWrap(true);
     m_openHint->setProperty("role", "muted");
-    openLay->addWidget(m_openHint);
-    openLay->addStretch(1);
-    root->addWidget(m_openPage, 1);
+    m_root->addWidget(m_openPage, 1);
 
     // Filled seat.
     m_playerPage = new QWidget(this);
-    auto* playerLay = new QVBoxLayout(m_playerPage);
-    playerLay->setContentsMargins(10, 10, 10, 10);
-    playerLay->setSpacing(3);
-    playerLay->addStretch(1);
     m_youTag = new StatusTag(StatusTag::Kind::Neutral, m_playerPage);
-    playerLay->addWidget(m_youTag, 0, Qt::AlignHCenter);
     m_portrait = new Portrait(slot, m_playerPage);
-    playerLay->addWidget(m_portrait, 0, Qt::AlignHCenter);
-    playerLay->addSpacing(5);
-
-    m_nameRow = new QHBoxLayout;
-    m_nameRow->setSpacing(6);
-    m_nameRow->addStretch(1);
     m_name = new NameLabel(m_playerPage);
     m_name->setObjectName("SeatName");
     m_name->setFont(LobbyTheme::uiFont(14, QFont::Bold));
-    m_nameRow->addWidget(m_name);
+    setToolTipWhenElided(m_name, [name = m_name]() { return name->elided(); });
     m_flag = new CountryFlag(m_playerPage);
-    m_nameRow->addWidget(m_flag);
     // How they're connected, named in its tooltip: no line of its own.
     m_connectionIcon = new ConnectionGlyph(m_playerPage);
-    m_nameRow->addWidget(m_connectionIcon);
-    m_nameRow->addStretch(1);
-    playerLay->addLayout(m_nameRow);
-    // Where the badges go when they'd squeeze the name (refreshNameLayout).
-    m_badgeRow = new QHBoxLayout;
-    m_badgeRow->setSpacing(6);
-    m_badgeRow->addStretch(1);
-    m_badgeRow->addStretch(1);
-    playerLay->addLayout(m_badgeRow);
 
     // How far a connection has got, while it isn't up yet.
     m_progress = new QWidget(m_playerPage);
-    m_progress->setFixedHeight(4);
     m_progress->setObjectName("SeatProgress");
     m_progress->setAttribute(Qt::WA_StyledBackground, true);
     m_progress->setVisible(false);
-    playerLay->addSpacing(2);
-    playerLay->addWidget(m_progress);
     m_progressHint = new QLabel(m_playerPage);
     m_progressHint->setFont(LobbyTheme::uiFont(11));
     m_progressHint->setAlignment(Qt::AlignCenter);
     m_progressHint->setProperty("role", "muted");
     m_progressHint->setVisible(false);
-    playerLay->addWidget(m_progressHint);
 
     m_waitingTag = new StatusTag(StatusTag::Kind::Amber, m_playerPage);
     m_waitingTag->setTag(StatusTag::Kind::Amber, tr("Waiting to join"));
     m_waitingTag->setVisible(false);
-    playerLay->addWidget(m_waitingTag, 0, Qt::AlignHCenter);
-    playerLay->addStretch(1);
 
     m_stats = new QWidget(m_playerPage);
-    auto* statsLay = new QHBoxLayout(m_stats);
-    statsLay->setContentsMargins(0, 0, 0, 0);
-    statsLay->setSpacing(6);
+    // No taller than its boxes, so they stay together when they're stacked.
+    m_stats->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_statsLayout = new QBoxLayout(QBoxLayout::LeftToRight, m_stats);
+    m_statsLayout->setContentsMargins(0, 0, 0, 0);
+    m_statsLayout->setSpacing(kStatGap);
     m_linkStat = new StatBox(tr("Link"), m_stats);
     // A status word (setLinkStatus) as its tooltip, while the box cuts it off.
     setToolTipWhenElided(m_linkStat, [box = m_linkStat]() { return box->valueElided(); });
@@ -2282,22 +2383,278 @@ PortCard::PortCard(int slot, QWidget* parent)
     m_waitingStat->setCentered(true);
     m_waitingStat->setValue(tr("WAITING"), QString(), Role::Warn, false);
     m_waitingStat->setVisible(false);
-    statsLay->addWidget(m_linkStat, 1);
-    statsLay->addWidget(m_delayStat, 1);
-    statsLay->addWidget(m_waitingStat, 1);
-    playerLay->addWidget(m_stats);
+    m_delayStat->setCenteredAlone(true);
+    m_statsLayout->addWidget(m_linkStat, 1);
+    m_statsLayout->addWidget(m_delayStat, 1);
+    m_statsLayout->addWidget(m_waitingStat, 1);
 
     m_admit = new LobbyButton(tr("Add to Game"), LobbyButton::Kind::Primary, m_playerPage);
     m_admit->setObjectName("SeatAdmitButton");
     m_admit->setIconName(QStringLiteral("add-line"));
-    m_admit->setButtonSize(LobbyButton::Size::Medium);
     m_admit->setFocusPolicy(Qt::NoFocus);
     m_admit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_admit->setVisible(false);
-    playerLay->addWidget(m_admit);
-    root->addWidget(m_playerPage, 1);
+    m_root->addWidget(m_playerPage, 1);
 
+    // A strip's host tools.
+    m_tools = new QWidget(this);
+    m_tools->setVisible(false);
+    m_root->addWidget(m_tools);
+
+    // As the buttons are now: a tight seat's are smaller.
+    m_wideMinimum = kSeatMargin + wideNameWidth() + kSeatColumnGap + m_admit->sizeHint().width() + kSeatMargin;
+    arrange();
     showOpen(QString());
+}
+
+int PortCard::stripHeight(Mode mode)
+{
+    return mode == Mode::Slim ? 34 : 62;
+}
+
+void PortCard::setMode(Mode mode)
+{
+    if (mode == m_mode)
+        return;
+    m_mode = mode;
+    arrange();
+}
+
+void PortCard::arrange()
+{
+    // Only the layouts go: the widgets in them are the parts'.
+    for (QWidget* part : { m_cap, m_openPage, m_playerPage, m_tools })
+        delete part->layout();
+    m_badgeRow = nullptr;
+
+    const bool slim = m_mode == Mode::Slim;
+    const bool tight = m_mode == Mode::Tight;
+    m_portrait->setSide(slim ? 24 : tight ? 40 : isStrip() ? 42 : 56);
+    for (StatBox* box : { m_linkStat, m_delayStat, m_waitingStat })
+        box->setSlim(slim ? 24 : tight ? 28 : 0);
+    m_statsLayout->setDirection(isWide() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    m_admit->setButtonSize(slim ? LobbyButton::Size::Compact : tight ? LobbyButton::Size::Small : LobbyButton::Size::Medium);
+    m_admit->setIconName(tight ? QString() : QStringLiteral("add-line"));
+    m_admit->setSidePadding(tight ? 4 : -1);
+    m_delayStat->setLabelShown(true);
+    m_delayStat->setMinimumWidth(0);
+    m_delayStat->setMaximumWidth(QWIDGETSIZE_MAX);
+    for (QWidget* widget : std::initializer_list<QWidget*>{ m_cap, m_openSlot, m_progress, m_stats, m_admit })
+    {
+        widget->setMinimumSize(0, 0);
+        widget->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    }
+    m_progress->setFixedHeight(4);
+
+    // The host's badge: on a strip, only its crown.
+    const int crown = isStrip() ? 14 : 11;
+    m_crown->setFixedSize(crown, crown);
+    m_hostText->setVisible(!isStrip());
+    m_hostBadge->layout()->setContentsMargins(isStrip() ? QMargins() : QMargins(5, 2, 5, 2));
+    m_hostBadge->setStyleSheet(QStringLiteral(
+        "QWidget#HostBadge { background-color: %1; border-radius: 4px; } QLabel { color: white; }")
+        .arg(isStrip() ? QStringLiteral("transparent") : QStringLiteral("rgba(0,0,0,0.24)")));
+
+    // The host's tools: on a card's cap, or at a strip's right end.
+    for (QWidget* tool : std::initializer_list<QWidget*>{ m_dragHandle, m_kick })
+    {
+        const bool hidden = tool->isHidden();
+        tool->setParent(isStrip() ? m_tools : m_cap);
+        tool->setVisible(!hidden);
+    }
+    const QColor toolColor = isStrip() ? QColor() : QColor(Qt::white);
+    m_dragHandle->setColorOverride(toolColor);
+    m_kick->setIconColorOverride(toolColor);
+
+    if (isStrip())
+        arrangeStrip();
+    else
+        arrangeCard();
+    m_tools->setVisible(isStrip() && m_toolsWidth > 0);
+
+    // Last: it can resize the card, which fits the name to the new layout.
+    setMinimumWidth(isStrip() ? 300 : 116);
+    setMinimumHeight(isStrip() ? stripHeight(m_mode) : 0);
+    setMaximumHeight(isStrip() ? stripHeight(m_mode) : QWIDGETSIZE_MAX);
+    refreshBottom();
+    update();
+}
+
+void PortCard::arrangeCard()
+{
+    const bool wide = isWide();
+    const bool tight = m_mode == Mode::Tight;
+    m_root->setDirection(QBoxLayout::TopToBottom);
+
+    m_cap->setFixedHeight(tight ? 26 : 30);
+    auto* capLay = new QHBoxLayout(m_cap);
+    capLay->setContentsMargins(10, 0, 6, 0);
+    capLay->setSpacing(6);
+    capLay->addWidget(m_capLabel);
+    capLay->addWidget(m_hostBadge, 0, Qt::AlignVCenter);
+    capLay->addStretch(1);
+    capLay->addWidget(m_dragHandle);
+    capLay->addWidget(m_kick);
+
+    auto* openLay = new QVBoxLayout(m_openPage);
+    openLay->setContentsMargins(kSeatMargin, kSeatMargin, kSeatMargin, kSeatMargin);
+    openLay->setSpacing(6);
+    openLay->addStretch(1);
+    m_openSlot->setFont(LobbyTheme::pixelFont(18));
+    m_openSlot->setContentsMargins(QMargins());
+    openLay->addWidget(m_openSlot);
+    m_openWord->setContentsMargins(QMargins());
+    openLay->addWidget(m_openWord);
+    m_openHint->setAlignment(Qt::AlignCenter);
+    openLay->addWidget(m_openHint);
+    openLay->addStretch(1);
+
+    // Wide, the columns are centered between two stretches.
+    auto* playerLay = new QBoxLayout(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom, m_playerPage);
+    playerLay->setContentsMargins(tight ? QMargins(kTightMargin, 4, kTightMargin, 4)
+                                        : QMargins(kSeatMargin, kSeatMargin, kSeatMargin, kSeatMargin));
+    playerLay->setSpacing(wide ? kSeatColumnGap : kSeatRowGap);
+    auto* identityLay = new QVBoxLayout;
+    identityLay->setSpacing(tight ? 3 : kSeatRowGap);
+    playerLay->addStretch(wide ? 1 : 0);
+    playerLay->addLayout(identityLay, wide ? 0 : 1);
+    identityLay->addStretch(1);
+    if (tight)
+    {
+        auto* faceRow = new QHBoxLayout;
+        faceRow->setSpacing(kTightTagGap);
+        faceRow->addStretch(1);
+        faceRow->addWidget(m_portrait);
+        faceRow->addWidget(m_youTag, 0, Qt::AlignVCenter);
+        faceRow->addStretch(1);
+        identityLay->addLayout(faceRow);
+    }
+    else
+    {
+        identityLay->addWidget(m_youTag, 0, Qt::AlignHCenter);
+        identityLay->addWidget(m_portrait, 0, Qt::AlignHCenter);
+        identityLay->addSpacing(5);
+    }
+
+    m_nameRow = new QHBoxLayout;
+    m_nameRow->setSpacing(kBadgeGap);
+    m_nameRow->addStretch(1);
+    m_nameRow->addWidget(m_name);
+    m_nameRow->addWidget(m_flag);
+    m_nameRow->addWidget(m_connectionIcon);
+    m_nameRow->addStretch(1);
+    identityLay->addLayout(m_nameRow);
+    // Where the badges go when they'd squeeze the name (refreshNameLayout).
+    m_badgeRow = new QHBoxLayout;
+    m_badgeRow->setSpacing(kBadgeGap);
+    m_badgeRow->addStretch(1);
+    m_badgeRow->addStretch(1);
+    identityLay->addLayout(m_badgeRow);
+
+    identityLay->addSpacing(tight ? 0 : 2);
+    identityLay->addWidget(m_progress);
+    identityLay->addWidget(m_progressHint);
+    identityLay->addWidget(m_waitingTag, 0, Qt::AlignHCenter);
+    identityLay->addStretch(1);
+
+    auto* sideLay = new QVBoxLayout;
+    sideLay->setSpacing(kSeatRowGap);
+    playerLay->addLayout(sideLay);
+    playerLay->setAlignment(sideLay, Qt::AlignVCenter);
+    sideLay->addWidget(m_stats);
+    sideLay->addWidget(m_admit);
+    playerLay->addStretch(wide ? 1 : 0);
+}
+
+void PortCard::arrangeStrip()
+{
+    const bool slim = m_mode == Mode::Slim;
+    m_root->setDirection(QBoxLayout::LeftToRight);
+
+    // The crown under the port number; slim, beside it. Centered left of the
+    // cap's dark edge.
+    const int capWidth = 50;
+    m_cap->setFixedWidth(capWidth);
+    auto* capLay = new QBoxLayout(slim ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom, m_cap);
+    capLay->setContentsMargins(0, 0, 2, 0);
+    capLay->setSpacing(4);
+    capLay->addStretch(1);
+    capLay->addWidget(m_capLabel, 0, Qt::AlignCenter);
+    capLay->addWidget(m_hostBadge, 0, Qt::AlignCenter);
+    capLay->addStretch(1);
+
+    auto* openLay = new QHBoxLayout(m_openPage);
+    openLay->setContentsMargins(0, 0, kSeatMargin, 0);
+    openLay->setSpacing(kStripGap);
+    m_openSlot->setFont(LobbyTheme::pixelFont(13, 0.4));
+    m_openSlot->setFixedWidth(capWidth);
+    centerDisplayCaps(m_openSlot);
+    openLay->addWidget(m_openSlot);
+    centerDisplayCaps(m_openWord);
+    openLay->addWidget(m_openWord);
+    m_openHint->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    openLay->addWidget(m_openHint, 1);
+    openLay->addStretch(0);
+
+    auto* playerLay = new QHBoxLayout(m_playerPage);
+    playerLay->setContentsMargins(kStripGap, 0, kStripGap, 0);
+    playerLay->setSpacing(kStripGap);
+    playerLay->addWidget(m_portrait);
+
+    // The tags over the name; slim, after it.
+    auto* tagRow = new QHBoxLayout;
+    tagRow->setSpacing(kBadgeGap);
+    m_progress->setFixedWidth(56);
+    for (QWidget* tag : std::initializer_list<QWidget*>{ m_youTag, m_waitingTag, m_progressHint, m_progress })
+        tagRow->addWidget(tag, 0, Qt::AlignVCenter);
+    m_nameRow = new QHBoxLayout;
+    m_nameRow->setSpacing(kBadgeGap);
+    m_nameRow->addWidget(m_name);
+    m_nameRow->addWidget(m_flag);
+    m_nameRow->addWidget(m_connectionIcon);
+    auto* lines = new QVBoxLayout;
+    lines->setSpacing(4);
+    lines->addStretch(1);
+    if (slim)
+    {
+        m_nameRow->addLayout(tagRow);
+    }
+    else
+    {
+        tagRow->addStretch(1);
+        lines->addLayout(tagRow);
+    }
+    m_nameRow->addStretch(1);
+    lines->addLayout(m_nameRow);
+    lines->addStretch(1);
+    playerLay->addLayout(lines, 1);
+
+    playerLay->addWidget(m_stats, 0, Qt::AlignVCenter);
+    playerLay->addWidget(m_admit, 0, Qt::AlignVCenter);
+
+    auto* toolsLay = new QHBoxLayout(m_tools);
+    toolsLay->setContentsMargins(0, 0, kSeatMargin, 0);
+    toolsLay->setSpacing(4);
+    toolsLay->addWidget(m_dragHandle);
+    toolsLay->addWidget(m_kick);
+    toolsLay->addStretch(1);
+}
+
+int PortCard::toolsWidth() const
+{
+    if (!isStrip() || (m_dragHandle->isHidden() && m_kick->isHidden()))
+        return 0;
+    return m_tools->layout()->sizeHint().width();
+}
+
+void PortCard::reserveTools(int width)
+{
+    if (width == m_toolsWidth)
+        return;
+    m_toolsWidth = width;
+    m_tools->setFixedWidth(width);
+    m_tools->setVisible(isStrip() && width > 0);
+    refreshNameLayout();
 }
 
 void PortCard::showOpen(const QString& hint)
@@ -2327,17 +2684,11 @@ void PortCard::showPlayer(const QString& name, bool isSelf, bool isHost, const Q
     m_openPage->setVisible(false);
     m_playerPage->setVisible(true);
     m_name->setText(name);
+    m_name->setToolTip(name);
     m_youTag->setTag(StatusTag::Kind::Neutral, selfTag.isEmpty() ? tr("You") : selfTag);
-    m_youTag->setVisible(isSelf);
     m_hostBadge->setVisible(isHost);
     m_portrait->setInitial(LobbyTheme::nameInitial(name));
     refreshNameLayout();
-
-    const QColor capInk = inkOnPort(m_slot);
-    m_capLabel->setStyleSheet(QString("color: %1;").arg(capInk.name()));
-    m_hostBadge->setStyleSheet(QString(
-        "QWidget#HostBadge { background-color: rgba(0,0,0,0.24); border-radius: 4px; }"
-        " QLabel { color: %1; }").arg(capInk.name()));
     update();
 }
 
@@ -2356,27 +2707,105 @@ void PortCard::setConnection(const QString& connection)
     refreshNameLayout();
 }
 
-void PortCard::setDelayTip(const QString& tip)
-{
-    m_delayStat->setToolTip(tip);
-}
-
 void PortCard::resizeEvent(QResizeEvent* event)
 {
     QFrame::resizeEvent(event);
     refreshNameLayout();
 }
 
+int PortCard::wideNameWidth() const
+{
+    // Fits the waiting tag and most names.
+    return std::max(104, m_waitingTag->sizeHint().width());
+}
+
+int PortCard::refreshTags(int room)
+{
+    const bool connecting = m_connecting && !m_waiting;
+    // Tight, the portrait and the stats say it.
+    const bool tight = m_mode == Mode::Tight;
+    const std::pair<QWidget*, bool> tags[] = {
+        { m_youTag, m_self }, { m_waitingTag, m_waiting && !tight }, { m_progressHint, connecting && !tight },
+        { m_progress, connecting && !tight },
+    };
+    int used = 0;
+    for (const auto& [tag, wanted] : tags)
+    {
+        const int width = kBadgeGap + std::max(tag->minimumWidth(), tag->sizeHint().width());
+        const bool shown = wanted && used + width <= room;
+        tag->setVisible(shown);
+        if (shown)
+            used += width;
+    }
+    return used;
+}
+
 void PortCard::refreshNameLayout()
 {
-    const QMargins margins = m_playerPage->layout()->contentsMargins();
-    const int width = std::max(1, this->width() - margins.left() - margins.right());
     int badges = 0;
     QWidget* const nameBadges[] = {m_flag, m_connectionIcon};
     for (QWidget* badge : nameBadges)
     {
         if (!badge->isHidden())
-            badges += badge->sizeHint().width() + m_nameRow->spacing();
+            badges += badge->minimumWidth() + kBadgeGap;
+    }
+    if (isStrip())
+    {
+        // The stats are as wide on every strip, whatever's in them.
+        const bool slim = m_mode == Mode::Slim;
+        const int width = this->width() - m_cap->maximumWidth() - m_toolsWidth - m_portrait->width() - 4 * kStripGap;
+        const int stat = std::clamp((width - kStripNameWidth - kStatGap) / 2, slim ? 60 : 70, kStripStatWidth);
+        // Too narrow for its label, the delay is only as wide as its value can
+        // get. By the same width on every strip, whatever the delays are.
+        const QString widest = QStringLiteral("88");
+        const QString unit = QStringLiteral("F");
+        const bool label = !slim || stat >= m_delayStat->slimWidth(widest, unit, true);
+        const int delay = label ? stat : m_delayStat->slimWidth(widest, unit, false);
+        m_delayStat->setLabelShown(label);
+        m_delayStat->setFixedWidth(delay);
+        const int stats = stat + kStatGap + delay;
+        m_stats->setFixedWidth(stats);
+        m_admit->setFixedWidth(std::max(stats, m_admit->sizeHint().width()));
+        int line = width - (m_admit->isHidden() ? stats : m_admit->maximumWidth());
+        if (slim)
+        {
+            // The tags share the name's line, as many as leave it enough.
+            line -= badges;
+            line -= refreshTags(line - std::min(m_name->naturalWidth(), 90));
+        }
+        else
+        {
+            refreshTags(line + kBadgeGap);
+            line -= badges;
+        }
+        m_name->setLineWidth(std::max(1, line), 1);
+        return;
+    }
+
+    refreshTags(QWIDGETSIZE_MAX);
+    const bool tight = m_mode == Mode::Tight;
+    int width = std::max(1, this->width() - 2 * (tight ? kTightMargin : kSeatMargin));
+    if (isWide())
+    {
+        // The stats narrow before the name wraps, but still fit the Add to
+        // Game button.
+        const int tag = m_portrait->width() + kTightTagGap + m_youTag->sizeHint().width();
+        int name = m_name->naturalWidth() + badges;
+        if (!tight)
+            name = std::max({ name, wideNameWidth(), m_progressHint->isHidden() ? 0 : m_progressHint->sizeHint().width() });
+        else if (m_self)
+            name = std::max(name, tag);
+        const int gap = tight ? std::clamp(width - name - kTightStatsWidth, kTightColumnGap, kSeatColumnGap) : kSeatColumnGap;
+        m_playerPage->layout()->setSpacing(gap);
+        width -= gap;
+        const int least = !tight ? m_admit->sizeHint().width()
+                        : std::max(kTightStatsLeast, m_admit->isHidden() ? 0 : m_admit->sizeHint().width());
+        const int side = std::clamp(width - name, least, std::max(least, kSeatStatsWidth));
+        width = std::max(1, width - side);
+        if (tight)
+            m_youTag->setVisible(m_self && tag <= width);
+        m_stats->setFixedWidth(side);
+        m_admit->setFixedWidth(side);
     }
     const bool besideName = m_name->naturalWidth() + badges <= width;
     QHBoxLayout* row = besideName ? m_nameRow : m_badgeRow;
@@ -2389,7 +2818,7 @@ void PortCard::refreshNameLayout()
             row->insertWidget(at++, badge);
         }
     }
-    m_name->setLineWidth(besideName ? 0 : width);
+    m_name->setLineWidth(besideName ? 0 : width, tight ? 1 : 3);
 }
 
 void PortCard::setDelay(int frames)
@@ -2403,9 +2832,8 @@ void PortCard::setDelay(int frames)
 void PortCard::refreshConnecting()
 {
     const bool connecting = m_connecting && !m_waiting;
-    m_progress->setVisible(connecting);
-    m_progressHint->setVisible(connecting);
     m_portrait->setBusy(connecting, connecting || m_waiting);
+    refreshNameLayout();
 }
 
 void PortCard::setLinkLocal()
@@ -2451,7 +2879,6 @@ void PortCard::setLinkStatus(const QString& text, Role role)
 void PortCard::setWaitingToJoin(bool waiting)
 {
     m_waiting = waiting;
-    m_waitingTag->setVisible(waiting);
     refreshConnecting();
     refreshBottom();
 }
@@ -2466,10 +2893,11 @@ void PortCard::refreshBottom()
 {
     const bool add = m_waiting && m_admitVisible;
     m_admit->setVisible(add);
-    m_stats->setVisible(!add);
+    m_stats->setVisible(!add || m_mode == Mode::Tight);
     m_linkStat->setVisible(!m_waiting);
     m_delayStat->setVisible(!m_waiting);
     m_waitingStat->setVisible(m_waiting);
+    refreshNameLayout();
 }
 
 void PortCard::setHostTools(bool dragHandle, bool kick)
@@ -2487,6 +2915,8 @@ void PortCard::setHostTools(bool dragHandle, bool kick)
         m_cap->unsetCursor();
         m_cap->setToolTip(QString());
     }
+    // RoomWindow keeps the same room for them on every strip.
+    updateGeometry();
 }
 
 void PortCard::setLifted(bool lifted)
@@ -2516,6 +2946,7 @@ void PortCard::paintEvent(QPaintEvent*)
     const Tokens& t = LobbyTheme::tokens();
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     const QRectF ring = QRectF(rect()).adjusted(1, 1, -1, -1);
+    const qreal radius = m_mode == Mode::Slim ? 10 : 12;
 
     if (m_open)
     {
@@ -2523,32 +2954,38 @@ void PortCard::paintEvent(QPaintEvent*)
         {
             painter.setPen(QPen(t.ink, 2.0));
             painter.setBrush(t.tint);
-            painter.drawRoundedRect(ring, 12, 12);
+            painter.drawRoundedRect(ring, radius, radius);
             return;
         }
         painter.setPen(QPen(t.line2, 1.5, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
-        painter.drawRoundedRect(box, 12, 12);
+        painter.drawRoundedRect(box, radius, radius);
         return;
     }
 
     const QColor port = LobbyTheme::portColor(m_slot);
-    const QPainterPath path = roundedPath(box, 12);
+    const QPainterPath path = roundedPath(box, radius);
     QLinearGradient fill(box.topLeft(), box.bottomLeft());
     fill.setColorAt(0, LobbyTheme::mix(port, t.panel, 0.09));
     fill.setColorAt(1, t.panel);
     painter.fillPath(path, fill);
 
-    // The cap, inside the rounded outline.
+    // The cap, inside the rounded outline, dark along the edge it shares with
+    // the contents.
     painter.save();
     painter.setClipPath(path);
-    const QRectF cap(box.left(), box.top(), box.width(), m_cap->height());
+    QRectF cap = box;
+    if (isStrip())
+        cap.setWidth(m_cap->width());
+    else
+        cap.setHeight(m_cap->height());
     QLinearGradient capFill(cap.topLeft(), cap.bottomLeft());
     capFill.setColorAt(0, LobbyTheme::mix(port, Qt::white, 0.92));
     capFill.setColorAt(1, LobbyTheme::mix(port, Qt::black, 0.78));
     painter.fillRect(cap, capFill);
     LobbyTheme::paintScanlines(painter, cap, QColor(0, 0, 0, 18));
-    painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), QColor(0, 0, 0, 56));
+    painter.fillRect(isStrip() ? QRectF(cap.right() - 2, cap.top(), 2, cap.height())
+                               : QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), QColor(0, 0, 0, 56));
     painter.restore();
 
     painter.setBrush(Qt::NoBrush);
@@ -2557,8 +2994,6 @@ void PortCard::paintEvent(QPaintEvent*)
     if (m_dropTarget)
     {
         painter.setPen(QPen(t.ink, 2.0));
-        painter.drawRoundedRect(ring, 12, 12);
+        painter.drawRoundedRect(ring, radius, radius);
     }
 }
-
-#endif // NETPLAY

@@ -410,7 +410,7 @@ class TabAccentPainter final : public QObject
             return false;
         }
         const int current = tabs->currentIndex();
-        if (current < 0 || !tabs->isTabVisible(current))
+        if (current < 0 || !tabs->isTabVisible(current) || tabs->property("tabAccentElsewhere").toBool())
         {
             return false;
         }
@@ -428,15 +428,7 @@ class TabAccentPainter final : public QObject
   private:
     static void paintAccent(QTabBar* tabs, int current)
     {
-        // the tab's border box: its rect but the right margin
-        const QRectF tab = QRectF(tabs->tabRect(current)).adjusted(0, 0, -kTabMargin, 0);
-        QPainterPath shape; // square at the bottom: those corners fall below the tab
-        shape.addRoundedRect(tab.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
-        QPainterPath band;
-        band.addRect(QRectF(tab.left(), tab.top(), tab.width(), kTabAccentHeight));
-
         QPainter painter(tabs);
-        painter.setRenderHint(QPainter::Antialiasing);
         // not under the scroll buttons, which Qt keeps the tabs from too
         QRegion clip(tabs->rect());
         for (const QToolButton* button : tabs->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
@@ -447,7 +439,7 @@ class TabAccentPainter final : public QObject
             }
         }
         painter.setClipRegion(clip);
-        painter.fillPath(shape.intersected(band), AppTheme::tokens().accent);
+        AppTheme::paintTabAccent(painter, QRectF(tabs->tabRect(current)));
     }
 
     // the tab bar whose paint event this filter is sending on
@@ -776,11 +768,6 @@ class AppProxyStyle final : public QProxyStyle
             face = LobbyTheme::paintButton(*painter, outer, t, look, enabled, hover, down, LobbyTheme::kButtonRadius,
                                            lip, false, &ink);
         }
-        // the raised button that turns to danger while hovered (delete beside add)
-        if (hover && widget != nullptr && widget->property("dangerOnHover").toBool())
-        {
-            ink = t.bad;
-        }
         if ((button->state & State_HasFocus) && (button->state & State_KeyboardFocusChange))
         {
             // dotted in the label's color, so it shows on a primary's fill too
@@ -1083,12 +1070,14 @@ QString buildStyleSheet(const Tokens& t)
         QPushButton[chip="true"]:disabled { color: @faint; }
         QFrame[seg="true"] { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
         QPushButton[seg="true"] {
-            min-height: 28px; padding: 0 12px; border: none; border-radius: 6px;
+            min-height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
             background: transparent; color: @muted;
         }
         QPushButton[seg="true"]:hover { color: @ink; }
-        QPushButton[seg="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
+        /* last: one that can't be changed still shows which is picked */
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
+        QPushButton[seg="true"]:checked:disabled { color: @muted; border-color: @line2; }
 
         /* a value set by clicking (a key or button binding): an input's well,
            the way Settings shows shortcuts; listed after :default and kind so
@@ -1166,6 +1155,11 @@ QString buildStyleSheet(const Tokens& t)
         }
         /* the list a combo box drops down (AppProxyStyle: below the box, menu-high rows) */
         QComboBox QAbstractItemView { padding: 3px; }
+        QFrame#EditableComboPopup { border: none; padding: 0; }
+        QFrame#EditableComboPopup QLineEdit { padding: 1px 6px; }
+        QLabel#EditableComboError {
+            background-color: @panel2; color: @bad; border: 1px solid @line2; border-top: none; padding: 5px 8px;
+        }
 
         QTextEdit, QPlainTextEdit {
             background-color: @well; color: @ink; border: 1px solid @line2; border-radius: 6px;
@@ -1565,4 +1559,16 @@ QPalette AppTheme::palette()
 QString AppTheme::styleSheet()
 {
     return buildStyleSheet(tokens());
+}
+
+void AppTheme::paintTabAccent(QPainter& painter, const QRectF& tab)
+{
+    // the tab's border box: its rect but the right margin
+    const QRectF box = tab.adjusted(0, 0, -kTabMargin, 0);
+    QPainterPath shape; // square at the bottom: those corners fall below the tab
+    shape.addRoundedRect(box.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
+    QPainterPath band;
+    band.addRoundedRect(box.adjusted(0, kTabAccentHeight, 0, kTabRadius + kTabAccentHeight), kTabRadius, kTabRadius);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(shape.subtracted(band), tokens().accent);
 }

@@ -172,7 +172,7 @@ void MainWindow::connectStreamViewer(void)
     connect(client, &StreamViewerClient::data, this, &MainWindow::on_Lobby_SpectateData);
     connect(client, &StreamViewerClient::viewers, this, [this](int viewerCount) {
         if (this->ui_SpectateActive)
-            this->on_Lobby_LiveReplayViewerCountChanged(viewerCount, true);
+            this->on_Lobby_LiveReplayViewerCountChanged(viewerCount);
     });
     connect(client, &StreamViewerClient::chat, this, &MainWindow::on_Lobby_SpectatorChatReceived);
     connect(client, &StreamViewerClient::ended, this, [this](const QString&) {

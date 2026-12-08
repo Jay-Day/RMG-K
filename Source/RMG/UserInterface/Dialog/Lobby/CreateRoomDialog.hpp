@@ -22,6 +22,7 @@ class QComboBox;
 class QLineEdit;
 class QPushButton;
 class QLabel;
+class QVBoxLayout;
 
 namespace UserInterface
 {
@@ -29,6 +30,7 @@ namespace Dialog
 {
 
 class CartridgeTile;
+class GameSettingsCombo;
 class LobbyButton;
 class ToggleSwitch;
 struct GameSettingsChoice;
@@ -67,6 +69,9 @@ public:
     // A combo box of pingLimits(), each with its signal bars.
     static void fillPingLimitCombo(QComboBox* combo);
 
+    // The game settings picked for the room.
+    GameSettingsChoice gameSettingsChoice() const;
+
     // The selected game's cover art, for the dialog's header tile.
     void setCoverPath(const QString& coverPath);
     // Checks a set of game options (and their stage lists) against this PC's
@@ -90,9 +95,11 @@ public:
     // The QSettings("RMG-K", "n02") group holding what was chosen for the
     // last room made for this game: this form's choices, and the ones made in
     // the room itself (late join, save data, game settings). Game settings
-    // are "GameSettings" (default, preset, saved or custom),
+    // are the last named choice, "GameSettings" (default, preset or saved),
     // "GameSettingsPreset" (the preset's id), "GameSettingsSaved" (the saved
-    // set's id) and "GameOptions" (the option ids); the game's saved sets are
+    // set's id), "GameOptions" (the option ids) and "GameOptionLists"; the
+    // last set made but not saved is "LastUnsavedGameOptions" and
+    // "LastUnsavedGameOptionLists"; the game's saved sets are
     // "SavedGameSettings" (SavedGameSettings).
     static QString romSettingsGroup(const QString& romMd5);
 
@@ -126,7 +133,8 @@ private:
     // Game settings: the list's entries around the choice made, the choice,
     // and the Custom view that Customize... opens on it.
     void fillGameSettings(const GameSettingsChoice& current);
-    GameSettingsChoice gameSettingsChoice() const;
+    // The custom set made in this dialog, else the last unsaved one.
+    GameSettingsChoice unsavedChoice() const;
     void onGameSettingsPicked();
     void openCustomGameSettings();
 
@@ -137,22 +145,23 @@ private:
     QButtonGroup* m_playersGroup  = nullptr;   // 2, 3 or 4 seats, by button id
     QPushButton* m_anyoneButton   = nullptr;
     QPushButton* m_passwordButton = nullptr;
+    QVBoxLayout* m_body           = nullptr;
+    QWidget*     m_passwordBox    = nullptr;
     QLineEdit*   m_passwordEdit   = nullptr;
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;
     ToggleSwitch* m_liveReplaySwitch = nullptr;
-    // Default, the game options packs' presets, the host's saved sets and,
-    // while it's the choice, "Custom (n)"; null for a game without a pack.
+    // Default, the game options packs' presets, the host's saved sets,
+    // "Custom (n)" while it's the choice, and "Last unsaved (n)"; null for a game without a pack.
     // The choice is its entry's data; a custom set's options are kept apart.
     // Customize... beside it opens the Custom view.
-    QComboBox*   m_gameSettingsCombo = nullptr;
+    GameSettingsCombo* m_gameSettingsCombo = nullptr;
     LobbyButton* m_gameSettingsButton = nullptr;
     QString      m_gameSettingsData;
     QStringList  m_customGameOptions;
     QMap<QString, QString> m_customGameLists;
     bool         m_customGameSettingsOpen = false;
-    QString      m_coverPath;
     QString      m_romPath;
     std::function<bool(const QStringList&, const QMap<QString, QString>&, QString&)> m_gameOptionsCheck;
     LobbyButton* m_createButton   = nullptr;

@@ -184,39 +184,6 @@
                    <number>0</number>
                   </property>
                   <item>
-                   <widget class="QLabel" name="exclusiveFullscreenSectionHeadingLabel">
-                    <property name="text">
-                     <string>Exclusive Fullscreen</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="exclusiveFullscreenCheckBox">
-                    <property name="text">
-                     <string>Use exclusive fullscreen instead of borderless</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="betaFullscreenBackendCheckBox">
-                    <property name="enabled">
-                     <bool>false</bool>
-                    </property>
-                    <property name="toolTip">
-                     <string>This fullscreen mode is beta and does not support toggling fullscreen or OSD messages.</string>
-                    </property>
-                    <property name="text">
-                     <string>Use experimental fullscreen mode</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
                    <layout class="QHBoxLayout" name="exclusiveMonitorLayout">
                     <item>
                      <widget class="QLabel" name="exclusiveMonitorLabel">
@@ -226,11 +193,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveMonitorComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveMonitorComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -244,11 +207,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveResolutionComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveResolutionComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -262,11 +221,7 @@
                      </widget>
                     </item>
                     <item>
-                     <widget class="QComboBox" name="exclusiveRefreshRateComboBox">
-                      <property name="enabled">
-                       <bool>false</bool>
-                      </property>
-                     </widget>
+                     <widget class="QComboBox" name="exclusiveRefreshRateComboBox"/>
                     </item>
                    </layout>
                   </item>
@@ -473,6 +428,18 @@
                  </property>
                </widget>
               </item>
+               <item>
+                <widget class="QCheckBox" name="osdAlignToPictureCheckBox">
+                 <property name="toolTip">
+                  <string>When the game picture doesn't fill the window, keep messages, chat, player labels
+and the viewer count on the picture instead of at the window's edges. Works with
+GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</string>
+                 </property>
+                 <property name="text">
+                  <string>Align the overlay with the game picture</string>
+                 </property>
+                </widget>
+               </item>
               <item>
                 <widget class="QWidget" name="osdGlobalSettings">
                  <layout class="QVBoxLayout" name="osdGlobalSettingsLayout">
@@ -491,19 +458,6 @@
                   <property name="bottomMargin">
                    <number>0</number>
                   </property>
-                  <item>
-                   <widget class="QLabel" name="osdGlobalSettingsHeadingLabel">
-                    <property name="text">
-                     <string>Global OSD settings</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
                   <item>
                    <layout class="QHBoxLayout" name="horizontalLayout_15">
                     <item>
@@ -558,7 +512,7 @@
                      <item>
                       <widget class="QLabel" name="osdFontLabel">
                        <property name="text">
-                        <string>Font</string>
+                        <string>Text Font</string>
                        </property>
                        <property name="buddy">
                         <cstring>osdFontChooseButton</cstring>
@@ -568,14 +522,7 @@
                      <item>
                       <layout class="QHBoxLayout" name="osdFontFieldLayout">
                        <item>
-                        <widget class="QLineEdit" name="osdFontLineEdit">
-                         <property name="readOnly">
-                          <bool>true</bool>
-                         </property>
-                         <property name="placeholderText">
-                          <string>Default</string>
-                         </property>
-                        </widget>
+                        <widget class="QComboBox" name="osdFontCombo"/>
                        </item>
                        <item>
                         <widget class="QPushButton" name="osdFontChooseButton">
@@ -597,18 +544,68 @@
                    </widget>
                   </item>
                   <item>
-                   <widget class="QCheckBox" name="osdAlignToPictureCheckBox">
-                    <property name="toolTip">
-                     <string>When the game picture doesn't fill the window, keep messages, chat, player labels
-and the viewer count on the picture instead of at the window's edges. Works with
-GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</string>
-                    </property>
-                    <property name="text">
-                     <string>Align the overlay with the game picture</string>
-                    </property>
+                   <widget class="QWidget" name="osdLabelFontRow">
+                    <layout class="QHBoxLayout" name="osdLabelFontRowLayout" stretch="1,1">
+                     <property name="leftMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="topMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="rightMargin">
+                      <number>0</number>
+                     </property>
+                     <property name="bottomMargin">
+                      <number>0</number>
+                     </property>
+                     <item>
+                      <widget class="QLabel" name="osdLabelFontLabel">
+                       <property name="text">
+                        <string>Label Font</string>
+                       </property>
+                       <property name="buddy">
+                        <cstring>osdLabelFontChooseButton</cstring>
+                       </property>
+                      </widget>
+                     </item>
+                     <item>
+                      <layout class="QHBoxLayout" name="osdLabelFontFieldLayout">
+                       <item>
+                        <widget class="QComboBox" name="osdLabelFontCombo"/>
+                       </item>
+                       <item>
+                        <widget class="QPushButton" name="osdLabelFontChooseButton">
+                         <property name="text">
+                          <string>Choose...</string>
+                         </property>
+                        </widget>
+                       </item>
+                       <item>
+                        <widget class="QPushButton" name="osdLabelFontDefaultButton">
+                         <property name="text">
+                          <string>Use Default</string>
+                         </property>
+                        </widget>
+                       </item>
+                      </layout>
+                     </item>
+                    </layout>
                    </widget>
                   </item>
                  </layout>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="osdChatSettingsHeadingLabel">
+                 <property name="text">
+                  <string>Chat settings</string>
+                 </property>
+                 <property name="wordWrap">
+                  <bool>true</bool>
+                 </property>
+                 <property name="settingsHeadingOffset" stdset="0">
+                  <number>0</number>
+                 </property>
                 </widget>
                </item>
                <item>
@@ -636,19 +633,6 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                   <property name="bottomMargin">
                    <number>0</number>
                   </property>
-                  <item>
-                   <widget class="QLabel" name="osdChatSettingsHeadingLabel">
-                    <property name="text">
-                     <string>Chat settings</string>
-                    </property>
-                    <property name="wordWrap">
-                     <bool>true</bool>
-                    </property>
-                    <property name="settingsHeadingOffset" stdset="0">
-                     <number>0</number>
-                    </property>
-                   </widget>
-                  </item>
                   <item>
                    <layout class="QGridLayout" name="chatFieldsLayout" columnstretch="1,1">
                     <property name="horizontalSpacing">

@@ -11,6 +11,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLinearGradient>
@@ -76,6 +77,67 @@ namespace
         layout->addStretch(1);
         return note;
     }
+
+    // QSettings("RMG-K", "n02") keys: each list drawn a line a row. A list that
+    // hasn't been switched starts as the old setting for both had it.
+    const char* const kMinimalListsSetting = "RollbackLobby/MinimalLists";
+    const char* const kMinimalLiveSetting = "RollbackLobby/MinimalLive";
+    const char* const kMinimalRoomsSetting = "RollbackLobby/MinimalRooms";
+
+    bool savedMinimal(const char* key)
+    {
+        QSettings settings("RMG-K", "n02");
+        return settings.value(key, settings.value(kMinimalListsSetting, false)).toBool();
+    }
+
+    void refreshCompactButton(IconButton* button, bool on)
+    {
+        button->setIconColorOverride(on ? LobbyTheme::tokens().accentInk : QColor());
+        button->setToolTip(on ? LiveGallery::tr("Show full rows") : LiveGallery::tr("Show as a compact list"));
+    }
+
+    // A list's search box, under its header: the button opens it, and closes
+    // and clears it, as Escape does.
+    class SearchEdit : public QLineEdit
+    {
+    public:
+        SearchEdit(IconButton* button, const QString& placeholder, QWidget* parent)
+            : QLineEdit(parent), m_button(button)
+        {
+            setPlaceholderText(placeholder);
+            setClearButtonEnabled(true);
+            setVisible(false);
+            button->setCheckable(true);
+        }
+
+        void addTo(QVBoxLayout* column)
+        {
+            auto* wrap = new QVBoxLayout;
+            wrap->setContentsMargins(8, 0, 8, 0);
+            wrap->addWidget(this);
+            column->addLayout(wrap);
+            connect(m_button, &QToolButton::toggled, this, [this, wrap](bool on) {
+                setVisible(on);
+                wrap->setContentsMargins(8, on ? 6 : 0, 8, on ? 6 : 0);
+                if (on)
+                    setFocus();
+                else
+                    clear();
+            });
+        }
+
+    protected:
+        void keyPressEvent(QKeyEvent* event) override
+        {
+            if (event->key() == Qt::Key_Escape)
+                m_button->setChecked(false);
+            else
+                QLineEdit::keyPressEvent(event);
+        }
+
+    private:
+        IconButton* m_button;
+    };
 
     // A room's or match's game settings, on a tag beside it: they decide what
     // can be played, so they show before anyone joins or watches. The preset's
@@ -434,14 +496,14 @@ protected:
             button->setEnabled(false);
             button->setDashed(true);
             button->setToolTip(noReplay ? tr("Live replay is off in this room, so the match can't be watched.")
-                                        : tr("You don't have the ROM this match is using."));
+                                        : QString());
         }
         else if (m_view.watching)
         {
             button->setText(tr("Stop"));
             button->setIconName(QStringLiteral("stop-fill"));
             button->setToolTip(m_view.watchingInWindow ? tr("Stop watching this match and close its window.")
-                                                       : tr("Stop watching this match."));
+                                                       : QString());
         }
         else if (m_view.mine)
         {
@@ -592,6 +654,7 @@ public:
         m_watchingTag = new StatusTag(StatusTag::Kind::Purple, m_sub);
         m_watchingTag->setTag(StatusTag::Kind::Purple, tr("Watching"));
         m_game = new ElidedLabel(Role::Muted, m_sub);
+        setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_noReplayTag = new StatusTag(StatusTag::Kind::Neutral, m_sub);
         m_noReplayTag->setTag(StatusTag::Kind::Neutral, tr("No replay"));
@@ -665,7 +728,7 @@ public:
         actions->addWidget(m_watchWindow);
         m_more = new IconButton(QStringLiteral("arrow-right-s-line"), 22, this);
         m_more->setObjectName("MatchMoreButton");
-        m_more->setToolTip(tr("Show details"));
+        m_more->setAccessibleName(tr("Show details"));
         actions->addWidget(m_more);
         line->addLayout(actions);
         // In the minimal list this line is part of what a click opens; until
@@ -691,6 +754,7 @@ public:
         gameLine->setContentsMargins(0, 0, 0, 0);
         gameLine->setSpacing(8);
         m_compactGame = new ElidedLabel(Role::Muted, m_compactGameBox);
+        setToolTipWhenElided(m_compactBadge, [this]() { return !m_compactGame->isVisible() || m_compactGame->isElided(); });
         m_compactGame->setFont(LobbyTheme::uiFont(11));
         m_compactGame->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         gameLine->addWidget(m_compactGame, 1);
@@ -743,7 +807,7 @@ public:
         compact->addWidget(m_compactMeta);
         m_compactMore = new IconButton(QStringLiteral("arrow-right-s-line"), 22, m_compact);
         m_compactMore->setObjectName("MatchMoreButton");
-        m_compactMore->setToolTip(tr("Show details"));
+        m_compactMore->setAccessibleName(tr("Show details"));
         compact->addWidget(m_compactMore);
         root->addWidget(m_compact);
         m_compact->setVisible(false);
@@ -821,7 +885,6 @@ public:
         m_viewers->setText(QString::number(view.viewers));
         m_viewerIcon->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
         m_viewers->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
-        m_viewerBox->setToolTip(m_streaming ? tr("%1 watching").arg(view.viewers) : QString());
         updateDuration();
 
         applyWatchButton(m_watch);
@@ -877,7 +940,6 @@ public:
         m_compactViewers->setText(QString::number(view.viewers));
         m_compactViewerIcon->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
         m_compactViewers->setRole(view.viewers > 0 ? Role::Muted : Role::Faint);
-        m_compactMeta->setToolTip(m_viewerBox->toolTip());
 
         m_hoverWatch->setText(m_watch->text());
         m_hoverWatch->setIconName(m_view.watching ? QStringLiteral("stop-fill") : QStringLiteral("eye-line"));
@@ -900,7 +962,7 @@ public:
         m_expanded = expanded;
         m_details->setVisible(expanded);
         m_more->setIconName(expanded ? QStringLiteral("arrow-down-s-line") : QStringLiteral("arrow-right-s-line"));
-        m_more->setToolTip(expanded ? tr("Hide details") : tr("Show details"));
+        m_more->setAccessibleName(expanded ? tr("Hide details") : tr("Show details"));
         refreshDensity();
         update();
     }
@@ -992,6 +1054,7 @@ private:
     void refreshColumns()
     {
         m_meta->setVisible(width() >= 360);
+        m_full->setToolTip(m_streaming && m_meta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
         // The minimal line: the game's name goes first (the badge still says
         // which), then the numbers.
         const bool roomy = width() >= 520;
@@ -1002,6 +1065,7 @@ private:
             static_cast<QBoxLayout*>(m_compact->layout())->setStretchFactor(m_compactGameBox, roomy ? 2 : 0);
         }
         m_compactMeta->setVisible(width() >= 300);
+        m_compact->setToolTip(m_streaming && m_compactMeta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
     }
 
     void refreshDensity()
@@ -1091,6 +1155,7 @@ public:
         m_mark = new ElidedLabel(Role::Accent, this);
         m_mark->setFont(LobbyTheme::pixelFont(10, 1.0));
         m_game = new ElidedLabel(Role::Muted, this);
+        setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, this);
@@ -1221,7 +1286,7 @@ LiveGallery::LiveGallery(QWidget* parent)
     auto* header = new QWidget(this);
     header->setFixedHeight(42);
     auto* head = new QHBoxLayout(header);
-    head->setContentsMargins(12, 0, 12, 0);
+    head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::OnAir, header));
     head->addWidget(makeSectionLabel(tr("Live now"), header));
@@ -1264,7 +1329,7 @@ LiveGallery::LiveGallery(QWidget* parent)
         rebuild();
     });
 
-    m_sortCombo = new QComboBox(header);
+    m_sortCombo = new LobbyComboBox(header);
     m_sortCombo->setObjectName("LiveSort");
     m_sortCombo->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
     m_sortCombo->setFocusPolicy(Qt::NoFocus);
@@ -1276,7 +1341,7 @@ LiveGallery::LiveGallery(QWidget* parent)
         const int saved = m_sortCombo->findData(settings.value("RollbackLobby/LiveSort", 0).toInt());
         if (saved >= 0)
             m_sortCombo->setCurrentIndex(saved);
-        m_minimal = settings.value(kMinimalListsSetting, false).toBool();
+        m_minimal = savedMinimal(kMinimalLiveSetting);
     }
     connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         QSettings settings("RMG-K", "n02");
@@ -1284,12 +1349,33 @@ LiveGallery::LiveGallery(QWidget* parent)
         m_order.clear();
         rebuild();
     });
+    // Short of room it narrows, to a few letters and its arrow.
+    m_sortCombo->setMinimumWidth(56);
     head->addWidget(m_sortCombo);
+    QHBoxLayout* icons = addHeaderIcons(head);
+    m_compactButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, header);
+    m_compactButton->setObjectName("LiveCompactButton");
+    m_compactButton->setAccessibleName(tr("Compact live list"));
+    icons->addWidget(m_compactButton);
+    connect(m_compactButton, &QToolButton::clicked, this, [this]() {
+        setMinimal(!m_minimal);
+        QSettings("RMG-K", "n02").setValue(kMinimalLiveSetting, m_minimal);
+    });
+    auto* searchButton = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, header);
+    searchButton->setObjectName("LiveSearchButton");
+    searchButton->setAccessibleName(tr("Search live matches"));
+    icons->addWidget(searchButton);
     root->addWidget(header);
 
     auto* rule = new QFrame(this);
     rule->setObjectName("FieldRule");
     root->addWidget(rule);
+
+    auto* search = new SearchEdit(searchButton, tr("Player, room or game…"), this);
+    search->setObjectName("LiveSearch");
+    search->addTo(root);
+    m_searchEdit = search;
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { rebuild(); });
 
     m_scroll = new QScrollArea(this);
     m_scroll->setObjectName("LiveScroll");
@@ -1377,10 +1463,18 @@ void LiveGallery::updateDurations()
 
 QList<LiveMatchView> LiveGallery::visibleMatches() const
 {
+    const QString search = m_searchEdit->text().trimmed();
+    const auto found = [&search](const LiveMatchView& match) {
+        return search.isEmpty() || match.roomName.contains(search, Qt::CaseInsensitive) ||
+            match.game.contains(search, Qt::CaseInsensitive) ||
+            std::any_of(match.players.cbegin(), match.players.cend(), [&search](const LiveMatchView::Player& player) {
+                return player.name.contains(search, Qt::CaseInsensitive);
+            });
+    };
     QList<LiveMatchView> visible;
     for (const auto& match : m_matches)
     {
-        if (!m_thisGameOnly || match.sameGame)
+        if ((!m_thisGameOnly || match.sameGame) && found(match))
             visible.append(match);
     }
 
@@ -1432,6 +1526,7 @@ void LiveGallery::rebuild()
 {
     const QList<LiveMatchView> visible = visibleMatches();
     m_builtWide = wideEnoughToFeature();
+    refreshCompactButton(m_compactButton, m_minimal);
 
     m_order.clear();
     for (const auto& match : visible)
@@ -1503,18 +1598,25 @@ void LiveGallery::rebuild()
     for (auto* row : m_rows)
         row->setExpanded(row->roomId() == m_expandedRoomId);
 
-    // Explain an empty list, including when the game filter hides other matches.
+    // Explain an empty list, including when the game filter or the search
+    // hides other matches.
+    const bool searched = visible.isEmpty() && !m_matches.isEmpty() && !m_searchEdit->text().trimmed().isEmpty();
     if (m_offline)
     {
         m_noteTitle->setText(tr("Not connected").toUpper());
         m_noteBody->setText(tr("Connect to the lobby to see running matches."));
+    }
+    else if (searched)
+    {
+        m_noteTitle->setText(tr("No matches found").toUpper());
+        m_noteBody->setText(tr("Clear the search to see every match."));
     }
     else if (visible.isEmpty())
     {
         m_noteTitle->setText((m_thisGameOnly && !m_matches.isEmpty()
             ? tr("Nothing live for this game") : tr("No Running Games")).toUpper());
     }
-    m_noteBody->setVisible(m_offline);
+    m_noteBody->setVisible(m_offline || searched);
     m_note->setVisible(m_offline || visible.isEmpty());
 }
 
@@ -1527,7 +1629,8 @@ void LiveGallery::setExpandedRoom(quint64 roomId)
 
 void LiveGallery::fitHeader()
 {
-    // A narrow list sheds its header's extras, least useful first.
+    // A narrow list's sort box narrows, then its header sheds its extras,
+    // least useful first.
     QLayout* header = m_sortCombo->parentWidget()->layout();
     QWidget* const extras[] = {m_sortCombo, m_thisGameChip};
     for (QWidget* extra : extras)
@@ -1535,7 +1638,7 @@ void LiveGallery::fitHeader()
     for (QWidget* extra : extras)
     {
         header->invalidate();
-        if (header->sizeHint().width() <= width())
+        if (header->minimumSize().width() <= width())
             break;
         extra->setVisible(false);
     }
@@ -1600,16 +1703,11 @@ public:
         m_name = new ElidedLabel(Role::Ink, m_nameLine);
         m_name->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
         m_name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
-        m_gameOptionsTag->setVisible(false);
         nameRow->addWidget(m_lock);
         nameRow->addWidget(m_inGame);
         nameRow->addWidget(m_name, 1);
-        nameRow->addWidget(m_gameOptionsTag);
-        // Short of room, the room's name always stays, then In game and the
-        // lock, then a few words more of the name; the game's settings go first.
-        m_nameLine->setRanking({ m_name, m_inGame, m_lock, m_name, m_gameOptionsTag });
-        m_nameLine->setReadable(m_name, kNameReadable);
+        // Short of room, the room's name always stays, then In game and the lock.
+        m_nameLine->setRanking({ m_name, m_inGame, m_lock });
         m_nameLine->setWanted(m_name, true);
         // Never shorter than the name, whatever gives way.
         m_nameLine->setMinimumHeight(m_name->sizeHint().height());
@@ -1620,11 +1718,21 @@ public:
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         grid->addWidget(m_game, 1, 0);
 
-        // The room's join limits, when it has any, level with Join: wired
-        // only (an Ethernet port, as the players list shows a wired player),
-        // and the ping limit's bars and number. Short of room they go (Join
-        // says so when one turns you away; refreshLimits).
-        m_limits = new QWidget(this);
+        // The game's settings and the room's join limits, when it has any,
+        // level with Join: wired only (an Ethernet port, as the players list
+        // shows a wired player), and the ping limit's bars and number. Short
+        // of room they go, the settings first (Join says so when a limit
+        // turns you away; refreshLimits).
+        auto* beside = new QWidget(this);
+        m_beside = beside;
+        auto* besideLine = new QHBoxLayout(beside);
+        besideLine->setContentsMargins(0, 0, 0, 0);
+        besideLine->setSpacing(8);
+        m_gameOptionsTag = new StatusTag(StatusTag::Kind::Accent, beside);
+        m_gameOptionsTag->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        besideLine->addWidget(m_gameOptionsTag, 0, Qt::AlignVCenter);
+        m_limits = new QWidget(beside);
+        besideLine->addWidget(m_limits, 0, Qt::AlignVCenter);
         auto* limits = new QHBoxLayout(m_limits);
         limits->setContentsMargins(0, 0, 0, 0);
         limits->setSpacing(6);
@@ -1643,7 +1751,7 @@ public:
         pingLimit->addWidget(m_pingLimit, 0, Qt::AlignVCenter);
         limits->addWidget(m_wired, 0, Qt::AlignVCenter);
         limits->addWidget(m_pingLimitBox, 0, Qt::AlignVCenter);
-        grid->addWidget(m_limits, 0, 1, 2, 1, Qt::AlignVCenter | Qt::AlignRight);
+        grid->addWidget(beside, 0, 1, 2, 1, Qt::AlignVCenter | Qt::AlignRight);
 
         m_join = new LobbyButton(tr("Join"), LobbyButton::Kind::Secondary, this);
         m_join->setObjectName("RoomJoinButton");
@@ -1652,7 +1760,7 @@ public:
         // The minimal list's way to close the row again.
         m_less = new IconButton(QStringLiteral("arrow-down-s-line"), 22, this);
         m_less->setObjectName("RoomMoreButton");
-        m_less->setToolTip(tr("Hide details"));
+        m_less->setAccessibleName(tr("Hide details"));
         m_less->setVisible(false);
         grid->addWidget(m_less, 0, 3, 2, 1, Qt::AlignVCenter);
 
@@ -1753,7 +1861,7 @@ public:
         compact->addWidget(m_compactPing);
         m_more = new IconButton(QStringLiteral("arrow-right-s-line"), 22, m_compact);
         m_more->setObjectName("RoomMoreButton");
-        m_more->setToolTip(tr("Show details"));
+        m_more->setAccessibleName(tr("Show details"));
         compact->addWidget(m_more);
         pages->addWidget(m_compact);
         m_compact->setVisible(false);
@@ -1780,9 +1888,7 @@ public:
         }
         m_nameLine->setWanted(m_lock, view.hasPassword);
         m_nameLine->setWanted(m_inGame, view.inGame);
-        m_nameLine->setWanted(m_gameOptionsTag, !view.gameOptions.isEmpty());
         m_nameLine->fit();
-        refreshLimits();
         m_game->setText(view.game);
         m_flag->setCountry(view.hostCountry);
         m_host->setText(view.host);
@@ -1833,7 +1939,7 @@ public:
         if (view.mine)
         {
             m_join->setText(tr("Return"));
-            m_join->setToolTip(tr("Back to your room."));
+            m_join->setToolTip(QString());
         }
         else if (view.measuring && !blocked && !full)
         {
@@ -1843,7 +1949,7 @@ public:
         else if (!view.hasRom)
         {
             m_join->setText(tr("No ROM"));
-            m_join->setToolTip(tr("You don't have the ROM this room is using."));
+            m_join->setToolTip(QString());
         }
         else if (full)
         {
@@ -1881,6 +1987,7 @@ public:
         }
         m_hoverJoin->setText(m_join->text());
         m_hoverJoin->setToolTip(m_join->toolTip());
+        refreshLimits();
         refreshSelection();
         refreshHover();
         update();
@@ -1979,8 +2086,9 @@ protected:
     }
 
 private:
-    // The join limits beside Join, while the room's name keeps a readable
-    // width: the ping limit's number goes first, then the limits.
+    // The game's settings and the join limits beside Join, while the room's
+    // name keeps a readable width: the settings go first, then the ping
+    // limit's number, then the limits.
     void refreshLimits()
     {
         const bool wired = m_view.wiredOnly;
@@ -1992,6 +2100,26 @@ private:
         m_pingLimitBox->setVisible(ping && some);
         m_pingLimit->setVisible(all);
         m_limits->setVisible((wired || ping) && some);
+
+        // The settings go by the limits in full, so a narrower list never
+        // brings them back.
+        bool tag = !m_view.gameOptions.isEmpty() && all;
+        if (tag)
+        {
+            constexpr int kGap = 8;
+            int room = w - 22 - m_join->sizeHint().width() - 2 * kGap - m_gameOptionsTag->sizeHint().width();
+            if (wired || ping)
+                room -= m_limits->sizeHint().width() + kGap;
+            if (m_minimal)
+                room -= m_less->width() + kGap;
+            if (m_view.hasPassword)
+                room -= m_lock->width() + 5;
+            if (m_view.inGame)
+                room -= m_inGame->sizeHint().width() + 5;
+            tag = room >= std::min(m_name->sizeHint().width(), kNameReadable);
+        }
+        m_gameOptionsTag->setVisible(tag);
+        m_beside->setVisible(tag || !m_limits->isHidden());
     }
 
     static constexpr int kLimitsFrom = 300;    // narrower, the limits go
@@ -2011,7 +2139,7 @@ protected:
 private:
     static constexpr int kFullHeight = 68;
     static constexpr int kCompactHeight = 32;
-    static constexpr int kNameReadable = 64; // about eight letters of a room's name
+    static constexpr int kNameReadable = 88; // about eleven letters of a room's name
 
     void refreshSelection()
     {
@@ -2027,6 +2155,7 @@ private:
         m_full->setVisible(!compact);
         m_less->setVisible(m_minimal && !compact);
         setFixedHeight(compact ? kCompactHeight : kFullHeight);
+        refreshLimits();
         refreshHover();
     }
 
@@ -2083,6 +2212,7 @@ private:
     StatusTag* m_inGame = nullptr;
     ElidedLabel* m_name = nullptr;
     StatusTag* m_gameOptionsTag = nullptr;
+    QWidget* m_beside = nullptr;
     QWidget* m_limits = nullptr;
     IconLabel* m_wired = nullptr;
     QWidget* m_pingLimitBox = nullptr;
@@ -2113,7 +2243,7 @@ RoomsColumn::RoomsColumn(QWidget* parent)
             m_sort = static_cast<Sort>(saved);
         m_thisGameFirst = settings.value("RollbackLobby/RoomsThisGameFirst",
                                          saved == static_cast<int>(Sort::Default)).toBool();
-        m_minimal = settings.value(kMinimalListsSetting, false).toBool();
+        m_minimal = savedMinimal(kMinimalRoomsSetting);
         settings.beginGroup("RollbackLobby/RoomFilters");
         m_inLibraryOnly = settings.value("InLibrary", false).toBool();
         m_hideFull = settings.value("HideFull", false).toBool();
@@ -2131,7 +2261,7 @@ RoomsColumn::RoomsColumn(QWidget* parent)
     header->setObjectName("FieldHeader");
     header->setFixedHeight(42);
     auto* head = new QHBoxLayout(header);
-    head->setContentsMargins(12, 0, 8, 0);
+    head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::Plain, header));
     head->addWidget(makeSectionLabel(tr("Open rooms"), header));
@@ -2140,45 +2270,34 @@ RoomsColumn::RoomsColumn(QWidget* parent)
     m_countLabel->setProperty("role", "muted");
     head->addWidget(m_countLabel);
     head->addStretch(1);
-    m_filterButton = new IconButton(QStringLiteral("filter-3-line"), 26, header);
+    QHBoxLayout* icons = addHeaderIcons(head);
+    m_filterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, header);
     m_filterButton->setObjectName("RoomsFilterButton");
     m_filterButton->setToolTip(tr("Filter and sort rooms"));
     m_filterButton->setAccessibleName(tr("Filter and sort rooms"));
-    head->addWidget(m_filterButton);
-    m_searchButton = new IconButton(QStringLiteral("search-line"), 26, header);
-    m_searchButton->setCheckable(true);
-    m_searchButton->setToolTip(tr("Search rooms"));
-    m_searchButton->setAccessibleName(tr("Search rooms"));
-    head->addWidget(m_searchButton);
+    icons->addWidget(m_filterButton);
+    m_compactButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, header);
+    m_compactButton->setObjectName("RoomsCompactButton");
+    m_compactButton->setAccessibleName(tr("Compact room list"));
+    icons->addWidget(m_compactButton);
+    connect(m_compactButton, &QToolButton::clicked, this, [this]() {
+        setMinimal(!m_minimal);
+        QSettings("RMG-K", "n02").setValue(kMinimalRoomsSetting, m_minimal);
+    });
+    auto* searchButton = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, header);
+    searchButton->setAccessibleName(tr("Search rooms"));
+    icons->addWidget(searchButton);
     root->addWidget(header);
 
     auto* rule = new QFrame(this);
     rule->setObjectName("FieldRule");
     root->addWidget(rule);
 
-    m_searchEdit = new QLineEdit(this);
-    m_searchEdit->setObjectName("RoomsSearch");
-    m_searchEdit->setPlaceholderText(tr("Room, host or game…"));
-    m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setVisible(false);
-    auto* searchWrap = new QVBoxLayout;
-    searchWrap->setContentsMargins(8, 6, 8, 6);
-    searchWrap->addWidget(m_searchEdit);
-    root->addLayout(searchWrap);
+    auto* search = new SearchEdit(searchButton, tr("Room, host or game…"), this);
+    search->setObjectName("RoomsSearch");
+    search->addTo(root);
+    m_searchEdit = search;
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { rebuild(); });
-    connect(m_searchButton, &QToolButton::toggled, this, [this, searchWrap](bool on) {
-        m_searchEdit->setVisible(on);
-        searchWrap->setContentsMargins(8, on ? 6 : 0, 8, on ? 6 : 0);
-        if (on)
-        {
-            m_searchEdit->setFocus();
-        }
-        else
-        {
-            m_searchEdit->clear();
-        }
-    });
-    searchWrap->setContentsMargins(8, 0, 8, 0);
 
     connect(m_filterButton, &QToolButton::clicked, this, &RoomsColumn::showFilterMenu);
 
@@ -2316,6 +2435,21 @@ void RoomsColumn::setMinimal(bool minimal)
     rebuild();
 }
 
+void RoomsColumn::fitHeader()
+{
+    // A narrow list's header goes without the count.
+    QLayout* header = m_countLabel->parentWidget()->layout();
+    m_countLabel->setVisible(true);
+    header->invalidate();
+    m_countLabel->setVisible(header->minimumSize().width() <= width());
+}
+
+void RoomsColumn::resizeEvent(QResizeEvent* event)
+{
+    LobbyCard::resizeEvent(event);
+    fitHeader();
+}
+
 void RoomsColumn::selectRow(quint64 roomId)
 {
     m_selectedRoomId = roomId;
@@ -2432,9 +2566,11 @@ void RoomsColumn::rebuild()
         row->setVisible(true);
     }
 
+    refreshCompactButton(m_compactButton, m_minimal);
     m_filterButton->setIconColorOverride(filtering() ? LobbyTheme::tokens().accentInk : QColor());
     m_countLabel->setText(filtering() ? tr("%1 of %2").arg(visible.size()).arg(m_rooms.size())
                                       : QString::number(m_rooms.size()));
+    fitHeader();
     if (m_offline)
     {
         m_noteTitle->setText(tr("Not connected").toUpper());

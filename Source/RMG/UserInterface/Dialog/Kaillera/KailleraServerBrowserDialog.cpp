@@ -671,7 +671,7 @@ void KailleraServerBrowserDialog::setupUI()
     m_btnSendLobby = new QPushButton(lobbyComposer);
     m_btnSendLobby->setObjectName("KailleraChatComposerSendButton");
     m_btnSendLobby->setProperty("kind", "ghost");
-    m_btnSendLobby->setToolTip("Send lobby chat message");
+    m_btnSendLobby->setAccessibleName("Send lobby chat message");
     m_btnSendLobby->setText("");
     m_btnSendLobby->setIcon(themedLineIcon("play-line"));
     m_btnSendLobby->setIconSize(QSize(13, 13));
@@ -943,7 +943,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     m_btnSwapChat->setProperty("kind", "secondary");
     m_btnSwapChat->setIcon(themedLineIcon("swap-line"));
     configureServerTinyButtonMetrics(m_btnSwapChat);
-    m_btnSwapChat->setToolTip("Show open lobbies");
+    m_btnSwapChat->setAccessibleName("Show open lobbies");
     m_btnSwapChat->setAutoDefault(false);
     m_btnSwapChat->setDefault(false);
     connect(m_btnSwapChat, &QPushButton::clicked, this, &KailleraServerBrowserDialog::onCreateOrSwap);
@@ -983,7 +983,7 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     m_btnSendGame = new QPushButton(gameComposer);
     m_btnSendGame->setObjectName("KailleraChatComposerSendButton");
     m_btnSendGame->setProperty("kind", "ghost");
-    m_btnSendGame->setToolTip("Send game chat message");
+    m_btnSendGame->setAccessibleName("Send game chat message");
     m_btnSendGame->setText("");
     m_btnSendGame->setIcon(themedLineIcon("play-line"));
     m_btnSendGame->setIconSize(QSize(13, 13));
@@ -1380,7 +1380,7 @@ void KailleraServerBrowserDialog::setRoomChatSwapView(bool showLobbies)
     if (m_btnSwapChat != nullptr)
     {
         m_btnSwapChat->setText(showLobbies ? "Show chat" : "Show lobbies");
-        m_btnSwapChat->setToolTip(showLobbies ? "Show lobby chat" : "Show open lobbies");
+        m_btnSwapChat->setAccessibleName(showLobbies ? "Show lobby chat" : "Show open lobbies");
     }
     if (showLobbies)
     {
@@ -1698,13 +1698,10 @@ void KailleraServerBrowserDialog::refreshPlayerCards()
         auto* portBadge = new QLabel(QString::number(row + 1), card);
         portBadge->setFixedSize(22, 22);
         portBadge->setAlignment(Qt::AlignCenter);
-        // the number in whichever of near-black or white reads on the port's color
-        const QColor badgeInk = portColor.lightness() > 150 ? QColor(26, 26, 26) : QColor(Qt::white);
         portBadge->setStyleSheet(QString(
-            "QLabel { border-radius: %2px; background-color: %1; color: %3; font-weight: 700; }")
+            "QLabel { border-radius: %2px; background-color: %1; color: white; font-weight: 700; }")
             .arg(portColor.name())
-            .arg(11)
-            .arg(badgeInk.name()));
+            .arg(11));
 
         auto* textColumn = new QVBoxLayout();
         textColumn->setContentsMargins(0, 0, 0, 0);

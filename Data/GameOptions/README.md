@@ -2,11 +2,11 @@
 
 A game options pack is a JSON file in this folder that offers a room's host extra options for one game. Each option is a set of ROM patches. When the host turns an option on, every client applies its patches to the ROM image in memory at match start, before the game boots, and the replay records them. Packs are matched by the MD5 of the unpatched ROM.
 
-A pack can also name presets: sets of its options the host picks in one go from the Game settings list in Create Room or in the room ("Vanilla Tournament"). The host can still turn options on and off one by one with the Customize... button beside the list, where they're listed under the pack's groups, and save a set there under a name of their own. Its footer says how many of the options it lists are on ("3 on"), and names the limit on how many can be on at once (16, or 8 on a lobby server from before presets) only when the list is longer than that ("3 on · at most 8 at once"). A set that's none of the list's entries shows in the list as "Custom (n)" while it's the one picked. Saved sets are kept on the host's PC per ROM and listed after the presets; a room on one carries it as its preset with the id `user-<8 hex digits>` and the host's name for it, so preset ids starting with `user-` are reserved for those.
+A pack can also name presets: sets of its options the host picks in one go from the Game settings list in Create Room or in the room ("Vanilla Tournament"). The host can still turn options on and off one by one with the Customize... button beside the list, where they're listed under the pack's groups, and save a set there under a name of their own. A set that's none of the list's entries shows in the list as "Custom (n)" while it's the one picked. Saved sets are kept on the host's PC per ROM and listed after the presets; a room on one carries it as its preset with the id `user-<8 hex digits>` and the host's name for it, so preset ids starting with `user-` are reserved for those.
 
-An option made from a stage list (Smash Remix's "Stage list") works the same way one level down: in the Customize... view it's a list of named stage lists (Off, the pack's preset lists such as "Dream Land only", the host's saved lists, and "Custom (n stages)" while that's the one picked) with a Customize... button that opens the stage list editor. A room carries the list's name next to its code, so other players see "Dream Land only" or the host's own name for a saved list.
+An option made from a stage list (Smash Remix's "Stage list") works the same way one level down: with Stage select on Custom, a list picker (the pack's preset lists such as "Dream Land only", the host's saved lists, each with how many stages it has, and "Custom (n stages)" while that's the one picked) with an Edit... button that opens the stage list editor. It's greyed out with the other stage selects. A room carries the list's name next to its code, so other players see "Dream Land only" or the host's own name for a saved list.
 
-An option can be hidden: it's never listed, counted or named, but a match that has it is played with it. That's for rules other rules turn on (a preset with more players, an old option id, a ranked lobby), not for the host to pick. The Smash Remix pack has none hidden now: its two team options are listed like the rest, though its presets also turn one of them on by themselves.
+An option can be hidden: it's never listed, counted or named, but a match that has it is played with it. That's for rules other rules turn on (a preset with more players, an old option id, a ranked lobby), not for the host to pick. The Smash Remix pack hides the Japanese roster patch and the forced team rule.
 
 ## Schema (`format` 1)
 
@@ -64,17 +64,17 @@ An option can be hidden: it's never listed, counted or named, but a match that h
 - If any `expect` doesn't match, the option can't be used with that ROM. Apply all of an option's patches or none of them.
 - `note`: free text for maintainers.
 - `translations`: optional, on options, groups and presets. Keys are UI language codes.
-- `group`: optional. The id of one of the pack's `groups`; the host's list of options shows it under that group's heading, in the order the pack lists the options. Options without one come last, under "Other".
+- `group`: optional. The id of one of the pack's `groups`; the host's list of options shows it under that group's heading, in the order the pack lists the options. Options without one come last, under "Other" (with no heading when they're all there is). The Smash Remix options the panel shows as choices of one above the groups (Character select, Stage select, Region profile and the Stage list) aren't listed under theirs. An option's `description` is the help shown at the bottom while it's hovered.
 - `requires`: optional. Ids of options that must be on whenever this one is (J variants needs Vanilla CSS). Turning this one on turns them on too, and turning one of them off turns this one off.
 - `conflicts`: optional. Ids of options that can't be on together with this one (two stage lists). It goes both ways, so naming it on one side is enough. Turning this one on turns them off.
-- `hidden`: optional (`true` or `false`, default `false`). A hidden option never shows in the Custom view, its "n on" count, "Custom (n)", the room's tag or anyone's read-only view, but it's applied and enforced like any other whenever a match has it. See "Hidden options" below for who turns them on and off.
+- `hidden`: optional (`true` or `false`, default `false`). A hidden option never shows in the Custom view, "Custom (n)", the room's tag or anyone's read-only view, but it's applied and enforced like any other whenever a match has it. See "Hidden options" below for who turns them on and off.
 - `aliases`: optional. Ids the option stood in for before, so a choice remembered on a player's PC (a saved set, the last room's settings) that names one gets this option instead. An entry is the old id as a string, or `{ "id": ..., "stageList": ..., "with": [...] }`: `stageList` names one of the option's preset lists (required for an option with a `stageList` block, which needs a list; not allowed on others), and `with` names other options the old id turns on too. A room's option ids are never read as aliases: a room from an older client shows that client's label for an id this pack no longer has.
 - `saveData`: optional (`"saveData": "blank"`). `"blank"` says the option only works as meant without save data, say because the game reads the settings it changes from its save. While an option with it is on, the room's matches start from a blank save, even when the host picked one with Sync save data: the host's save picker is locked with the reason, and the pick comes back once no such option is on. The host's client applies the rule when the match starts, so it holds for the match whatever the room shows. Prefer fixing the patch so it doesn't depend on save data, where that's cheap.
 - `groups`: optional, in display order. Each has an `id` (`[a-z0-9-]`, up to 32) and a `label`.
 - `presets`: optional, in display order. Each has an `id` (`[a-z0-9-]`, up to 32), a `label` (keep it to 48 characters: the lobby server shows no more), a `description` and the `options` it turns on (at least one; the unchanged game is always offered as Default). Turning on exactly a preset's options shows that preset as the room's choice. Don't start an id with `user-`: clients read that as a host's saved set.
 - `withPlayers` (on a preset): optional. Options the preset also turns on when a match starts with at least `minPlayers` players (2, 3 or 4), each entry naming options that aren't in its `options` or another entry. Every seated player counts, including players on the same PC as another; spectators don't. The room keeps showing the preset (its name, and its `options` in the Custom view, with a line saying what comes on with more players); the host's client adds the options when the match starts, and they're in that match's manifest and replay. A late joiner joins the match as it started, so options don't change mid-match: a match started with 3 players stays without the 4-player options when a fourth joins it. The preset is skipped (logged) when any player count's set can't be on together. An entry's optional `description` (translatable, under `translations` like a label) ends the Custom view's line about it, "With 4 players in the match, <preset> ..."; without one the line names the options it turns on, and an entry of hidden options without one gets no line. Entries can't name an option with a `stageList` block.
 - `aliases` (on a preset): optional. Ids the preset had before. A host's remembered choice of one of them (the last room's game settings) is this preset now. A room's preset id is never read as an alias: a room from an older client on an old id shows that client's label for it.
-- `stageLists` (on a preset): optional, `{ "<option id>": "<preset list id>" }`. A preset can turn on an option with a `stageList` block only with one of that option's preset lists named here (say, Dream Land only with Skip stage select for a ranked format); every option named here must be in its `options`. The list is part of the preset: the same options with another list are another preset, or custom. None of the Smash Remix pack's presets does this yet.
+- `stageLists` (on a preset): optional, `{ "<option id>": "<preset list id>" }`. A preset can turn on an option with a `stageList` block only with one of that option's preset lists named here (say, Dream Land only with Skip stage select for a ranked format); every option named here must be in its `options`. The list is part of the preset: the same options with another list are another preset, or custom. Remix Tournament selects Competitive stages this way.
 - `stageList` (on an option): optional. The option is made from a list of stages the host picks in the stage list editor; see "Stage lists" below.
 
 ### Stage lists (`stageList`)
@@ -105,7 +105,7 @@ An option with a `stageList` block has its fixed `patches` (the same for every l
 - `modes`: a byte per stage id. A listed stage's byte is its mode (bit 0 hazards off, bit 1 movement off); every other byte keeps the unpatched value.
 - `expect` on the three ranges is the unpatched ROM's bytes there, checked like any patch's. The ranges count toward the option's patches and bytes, and two options whose ranges or patches overlap are treated as conflicting, as usual.
 - `maxStages`: at most `pageStages` times the pages, and at most 127. Stages and Random icons together fill at most `pageStages` times the pages (and 127) icons. A list's Random icons after its last stage are taken off (those icons are Random anyway), so a list always ends with a stage.
-- `stages`: every stage a list can have, in the order the editor lists them. `name` is shown as is. A base stage names its `group` (one of `groups`: the editor's headings, in order; for Remix they're the pages of its own stage select). A variant names its base stage in `variantOf` and is shown on its base stage's card as `short`; `kind` names one of `variantKinds`, whose label explains it. `hazards` and `movement` say what the stage has: the editor offers those switches only, and a mode is reduced to what the stage has.
+- `stages`: every stage a list can have: base stages, each followed by its variants. `name` is shown as is. A base stage names its `group` (one of `groups`; for Remix they're the pages of its own stage select). A variant names its base stage in `variantOf` and is shown on its base stage's card as `short`; `kind` names one of `variantKinds`, and the editor's two layout filters list the stages of kind `dl` and `omega`. A base stage can have a `kind` too (Dream Land has `dl`), which only puts it in that filter. `hazards` and `movement` say what the stage has: the editor offers those switches only, and a mode is reduced to what the stage has.
 - `presets`: optional named lists, `[stage id, mode]` pairs (`[random id, 0]` for a Random icon), in the order the host's list of lists shows them (after Off, before the host's saved lists). Ids are `[a-z0-9-]` up to 32 and can't start with `user-`; labels follow the presets' rules (translatable, up to 48 characters). One that breaks the rules, has the id of an earlier one or the same list, is left out (logged). A list with the same stages and settings as a preset list is that preset list wherever it shows, whoever made it, so a saved list can't be one too.
 - `icons`: optional. Where the game keeps the stage select's icons, so the editor can show them: nothing is shipped, they're read from the player's own ROM when the editor opens (names only when it can't be read). The reader handles the original game's file table (vpk0-compressed files, relocation chains) and 16-bit RGBA sprites; `sprites` and `randomSprite` are ROM offsets of `(file index << 24) | offset` words, as Smash Remix's `Stages.icon_offset_table` has them.
 - Share code: `codePrefix` + `-` and Crockford base32 in groups of 4 (`STG-220C-6YA8-2T5V-W0`). Bits, most significant first: 4 bits version, 7 bits count, then 8 bits stage id and 2 bits mode per entry, then a CRC-16/CCITT-FALSE over `codeSalt` and the bits before it (zero-padded to a byte), then zero bits to a whole character. The version is 1 for a list without Random icons and 2 for one with them, whose Random icons are entries with the `random` id and mode 0; the layout is the same. So a list without Random icons has the code it always had, which clients from before Random icons read, and they refuse a version 2 code as made by a newer version. Reading one ignores case, spaces and hyphens, takes O as 0 and I or L as 1, and the prefix may be left out. A code for another `codeSalt` (another game or version) fails its checksum. Codes are canonical: the same list always gives the same code.
@@ -115,13 +115,14 @@ An option with a `stageList` block has its fixed `patches` (the same for every l
 
 ### Hidden options
 
-`hidden` options are rules a host doesn't pick one by one. They come on in three ways, and the rule for each is about who owns them:
+`hidden` options are rules a host doesn't pick one by one. They can be selected in the following ways:
 
 - A preset names one (in `options` or `withPlayers`), or the lobby sends it (ranked): picking a preset, a saved set or Default in the Game settings list replaces the whole set, hidden options included, so a preset brings exactly its own.
+- The Remix panel selects the Japanese roster patch when both Region profile Japan and Vanilla character select are active.
 - An alias turns one on (`with`) when a remembered set is read.
 - A saved set has one because the set it was saved from did.
 
-Editing options one by one in the Custom view never drops them: the view changes the options it shows and keeps the hidden ones as they are, unless an option the host turns on conflicts with one (it goes off, like any conflict) or needs one (it comes on). Save as keeps them with the set, for the host and for a guest saving the room's set. They still take their room in the 16-option limit: with one on, the count names a limit of 15 once the view lists more options than that. `withPlayers` options aren't part of the room's set at all: the host's client adds them when the match starts.
+Hidden options count toward the 16-option limit. Loading an unranked Remix set clears its forced team rule. `withPlayers` options aren't part of the room's set at all: the host's client adds them when the match starts.
 
 Keep patches out of ROM 0x1000-0x101000: the boot code (CIC) checksums that range, so editing it means fixing the header CRCs too.
 
@@ -158,7 +159,7 @@ Porting to a newer Remix: build it with `-sym`, find the same routines, check th
 
 Each option below has its source in `src/`, made and checked the same way as `vanilla-css`: assemble the `.asm` over a copy of the ROM with bass v14, without `-create`, and diff the copy against the original. Code in Remix's own space uses ROM offset = RAM address - 0x7D800000, and code in the VS character select overlay ROM = RAM - 0x80001D80, as above.
 
-Any of them can be on together, except that the three stage options (`vanilla-sss`, `stage-list`, `tournament-layout`) conflict with each other, `teams-default` and `team-battle` conflict, and `j-variants` needs `vanilla-css`. All the state they add lives in emulated RAM. A host-picked starting save loads Remix's settings over the options' defaults at boot, so the options that set Remix settings set them again right after that (`random-vanilla`, `j-gameplay`), and the stage options keep the save's Stage Settings from loading at all. `tournament-profile` is meant to be Remix's whole Tournament profile, so it needs a blank save (`"saveData": "blank"`).
+Any of them can be on together, except that `vanilla-sss` and `stage-list` conflict, `teams-default` and `team-battle` conflict, and `j-variants` needs both `vanilla-css` and `j-gameplay`. All the state they add lives in emulated RAM. A host-picked starting save loads Remix's settings over the options' defaults at boot, so the options that set Remix settings set them again right after that (`random-vanilla`, `j-gameplay`), and the stage options keep the save's Stage Settings from loading at all. `tournament-profile` is meant to be Remix's whole Tournament profile, so it needs a blank save (`"saveData": "blank"`).
 
 Two options of the first presets release are gone: `stages-dream-land` (Dream Land only, without a stage select) and `stages-competitive` (Competitive stages). They're `stage-list`'s preset lists now, and `stage-list`'s `aliases` turn a remembered one into the Stage list on that list, with `skip-sss` for Dream Land only, since that option skipped the stage select. Their generated sources went with them.
 
@@ -166,7 +167,7 @@ Before that, a tester saw Dream Land only give the save's tournament stage list,
 
 ### `j-variants` (J variants)
 
-Needs `vanilla-css`. Players pick among the original 12 on the original character select screen, and every fighter is the Japanese-version variant Remix ships, on the select screen too: the panel shows the J model, its name ("DONKEY KONG", "PURIN"), the announcer's J call and Remix's Japanese flag once picked, as Remix's own select screen does for a J variant. The variants are J Mario, J Fox, J DK, J Samus, J Luigi, J Link, J Yoshi, J Falcon, J Kirby, J Pikachu, Purin and J Ness, for humans, CPUs and random picks; the battle, stock icons and results show them too ("PURIN WIN!").
+The panel selects this automatically with Vanilla character select and Region profile Japan. Players pick among the original 12 on the original character select screen, and every fighter is the Japanese-version variant Remix ships, on the select screen too: the panel shows the J model, its name ("DONKEY KONG", "PURIN"), the announcer's J call and Remix's Japanese flag once picked, as Remix's own select screen does for a J variant. The variants are J Mario, J Fox, J DK, J Samus, J Luigi, J Link, J Yoshi, J Falcon, J Kirby, J Pikachu, Purin and J Ness, for humans, CPUs and random picks; the battle, stock icons and results show them too ("PURIN WIN!").
 
 Source: [`src/smash-remix-2.0.1-j-variants.asm`](src/smash-remix-2.0.1-j-variants.asm).
 
@@ -189,20 +190,9 @@ Source: [`src/smash-remix-2.0.1-vanilla-sss.asm`](src/smash-remix-2.0.1-vanilla-
 - Mushroom Kingdom is never locked, so the screen doesn't depend on save data.
 - A 6-word guard ([`src/smash-remix-2.0.1-stage-save-guard.asm`](src/smash-remix-2.0.1-stage-save-guard.asm)) keeps a starting save's Stage Settings from loading (`Toggles.load_`'s call at RAM 0x804604BC), so the list, layout and hazard mode hold with any save.
 
-### `tournament-rules` (Tournament rules)
-
-Every normal VS match is 4 stocks, 8 minutes (Remix's timed stock rule), no items, no handicap and 100% damage. On the character select the stock/time arrows do nothing; the stock/time picker still flips to show the time limit. A change made in the VS mode menu or VS options is undone the next time the character select opens. Remix's own modes (12-Character Battle, Tag Team, King of the Hill, Smashketball, Tug of War) keep their own rules.
-
-Source: [`src/smash-remix-2.0.1-tournament-rules.asm`](src/smash-remix-2.0.1-tournament-rules.asm).
-
-- These are Remix's boot defaults, so the option is a lock rather than a default. A hook in `mnPlayersVSInitVars` (RAM 0x8013AF38) writes the rules into the character select's variables and the VS battle state each time the screen opens, in normal VS only (`VsRemixMenu.vs_mode_flag` 0).
-- The stock/time arrow hit tests return FALSE in normal VS.
-- `VsRemixMenu.mode_specific_setup_start_` always starts a normal VS match in timed stock mode instead of the rule the VS mode menu saved.
-- The code sits in `Item.ScuttleMinion.stage_setting_` (RAM 0x8044F0C0-0x8044F1B7), a Remix function nothing calls.
-
 ### `team-battle` (Team Battle only)
 
-The lock: every match is a team battle, for a room that's only for teams. Its sibling `teams-default` (Start on Team Battle) only sets where the session starts, and players can change it; the two conflict. Both are listed under Rules, with labels and descriptions that say which is which. The presets' "with 4 players" rule uses `teams-default`. This one was hidden for a while (labeled "Teams"); a set saved with it on then still has it.
+The forced team rule is reserved for ranked formats. Unranked rooms can still start in teams with `teams-default`.
 
 The character select says "Team Battle" and team attack is on. The Free-for-all/Team Battle button does nothing, so the room can't switch back to free-for-all. Players pick team colors on their panels as usual; the first time the screen opens, P1 and P2 are red and P3 and P4 blue, so a 1v1 needs one player to change color. Remix's own modes keep their team rules and the button works there.
 
@@ -212,24 +202,23 @@ Source: [`src/smash-remix-2.0.1-team-battle.asm`](src/smash-remix-2.0.1-team-bat
 - The button's hit test (`mnPlayersVSCheckGameModeInRange`) returns FALSE in normal VS and goes on to Remix's routine in its modes.
 - The code sits in `Hazards.peach_castle_II_setup_` (RAM 0x804906B0-0x8049074B), which nothing references.
 
-### `teams-default` (Start on Team Battle)
+### `teams-default` (Team Battle)
 
-The presets turn it on for a match that starts with 4 players, and the host can turn it on in the Custom view for a room that starts in Team Battle with team attack on whatever the player count. It used to be hidden (labeled "Teams by default"). The first character select screen of the session is in Team Battle ("Team Battle" at the top left, P1 and P2 red, P3 and P4 blue, team attack on), and the Free-for-all/Team Battle button works: whatever the players pick stays, after a match, on every rematch and through the VS mode menu. It conflicts with `team-battle`, which would force Team Battle every time the screen opens.
+The presets turn it on for a match that starts with 4 players, and the host can turn it on in the Custom view for a room that starts in Team Battle with team attack on whatever the player count. It used to be hidden (labeled "Teams by default"), then labeled "Start on Team Battle". The first character select screen of the session is in Team Battle ("Team Battle" at the top left, P1 and P2 red, P3 and P4 blue, team attack on), and the Free-for-all/Team Battle button works: whatever the players pick stays, after a match, on every rematch and through the VS mode menu. It conflicts with `team-battle`, which would force Team Battle every time the screen opens.
 
 Source: [`src/smash-remix-2.0.1-teams-default.asm`](src/smash-remix-2.0.1-teams-default.asm).
 
 - Remix's `Settings.set_vs_settings_` runs once per boot, right after the game copies its default VS battle state, and writes Remix's VS defaults. Its last block now also stores `is_team_battle = TRUE` (RAM 0x800A4D0A); two words at RAM 0x8046F400. From there the game's own handling of the team flag takes over (the character select reads it when it opens and writes it back when it's left; the VS mode menu keeps it).
 - The team flag isn't in save data, so a starting save can't change it.
 
-### `skip-to-css` (Skip to character select)
+### `skip-to-css` (Boot to character select)
 
-After the N64 logo the game goes straight to the VS character select, with no splash, title or menus. Holding B there no longer backs out to the VS mode menu; the Back button at the top right still does.
+After the N64 logo the game goes straight to the VS character select, with no splash, title or menus. Players can hold B or use the Back button to return to the VS mode menu.
 
 Source: [`src/smash-remix-2.0.1-skip-to-css.asm`](src/smash-remix-2.0.1-skip-to-css.asm).
 
 - The N64 logo's next scene (RAM 0x80131C94) is 0x10, the VS character select, instead of Remix's splash (0x37).
 - `VsRemixMenu.global_game_mode` and `global_stocks` are set to what the skipped VS mode menu would have saved (timed stock, 4 stocks). Without that, the first match would be a time match although the screen shows "STOCK 4".
-- `mnPlayersVSDetectBack` (RAM 0x80138140) returns at once.
 
 ### `skip-sss` (Skip stage select)
 
@@ -249,10 +238,10 @@ Remix's settings (hold L on the character select or stage select) start on Remix
 Source: [`src/smash-remix-2.0.1-tournament-profile.asm`](src/smash-remix-2.0.1-tournament-profile.asm).
 
 - Each change is one toggle's value word (entry + 4) in Remix's `Toggles`. With no save data, netplay's default, Remix starts every toggle at that value.
-- The stage toggles the stage options own (Stage Select Layout, Hazard Mode, Random's stage list) and Skip Results Screen are left alone, so "Current Profile" reads Custom. `tournament-layout` sets the Tournament profile's Stage Select Layout, and the Remix Tournament preset turns both on.
+- The stage toggles the stage options own (Stage Select Layout, Hazard Mode, Random's stage list) and Skip Results Screen are left alone, so "Current Profile" reads Custom.
 - It needs a blank save (`"saveData": "blank"`): while it's on, the room plays with a blank save. A save with Remix settings in it would win over these values, and for "Tournament settings" to mean Remix's Tournament profile, every other Remix setting a save can change (Tripping, Game Speed and so on) has to start from Remix's defaults too.
 
-### `random-vanilla` (Random: original 12)
+### `random-vanilla` (Vanilla random characters)
 
 On Remix's own character select, every random pick is one of the original 12: the "?" portrait, L-button random and new CPU panels. Remix Settings shows "Random Select: VANILLA ONLY", and anyone can set it back there. Players can still pick any character by hand.
 
@@ -262,20 +251,21 @@ Source: [`src/smash-remix-2.0.1-random-vanilla.asm`](src/smash-remix-2.0.1-rando
 - With `vanilla-css` on it changes nothing (`vanilla-css` already forces Remix's vanilla random), so it's for rooms with Remix's roster on the screen.
 - It holds with a starting save too: `Boot.load_` sets the toggle again after Remix loads the save (RAM 0x8046F394, code at 0x804FBEC4).
 
-### `j-gameplay` (J gameplay)
+### `j-gameplay` (Japanese Gameplay)
 
-Remix's settings that its Japanese profile changes start on the Japanese values: Hitlag, DI, Japanese Sounds (ALWAYS: every fighter's hits use the Japanese sounds), Japanese Stun/Sleep, Momentum Slide and Shield Stun on the Gameplay page, Whispy Mode on Stage Settings and Pokemon SFX on Pokemon Settings. They're defaults: anyone can change them in Remix's settings during the match. It stacks with `j-variants` or works alone, for rooms with Remix's roster.
+The panel shows it as Region profile: Japan is the option on, North America off. Remix's settings that its Japanese profile changes start on the Japanese values: Hitlag, DI, Japanese Sounds (ALWAYS: every fighter's hits use the Japanese sounds), Japanese Stun/Sleep, Momentum Slide and Shield Stun on the Gameplay page, Whispy Mode on Stage Settings and Pokemon SFX on Pokemon Settings. They're defaults: anyone can change them in Remix's settings during the match. With Vanilla character select, it enables `j-variants` for the original 12. With Remix character select, players keep the full roster and the original 12 start as their Japanese variants (hover Mario for J Mario, Jigglypuff for Purin): D-pad left switches a player to the normal fighters and back, and the choice lasts until the game restarts. Random picks and CPU panels follow their port's choice. Remix's own fighters and 12-Character Battle aren't affected.
 
 Source: [`src/smash-remix-2.0.1-j-gameplay.asm`](src/smash-remix-2.0.1-j-gameplay.asm).
 
 - Remix has no single "J gameplay" toggle. Its Japanese profile (`Toggles.profile_defaults_JP`) differs from the default Community profile in 9 of its 531 toggles; this sets 8 of them. The Pokemon Announcer, which the Japanese profile turns off, belongs to `tournament-profile` (it turns it off too, and options that can be on together can't change the same byte). Hitstun stays NORMAL, as in the Japanese profile.
 - Each toggle's value word is patched, and `Boot.load_`'s `jal Toggles.load_` (RAM 0x8046F384, the save path only) goes through a small routine that loads the save and then sets the eight values again, once per boot, so a starting save's other settings still load (music, player tags and so on). The routine sits in a never-called Remix debug routine (`CharacterSelectDebugMenu.DpadControl.force_settings_for_training_`, RAM 0x80527204).
+- The Japanese variants are Remix's own d-pad variants: `CharacterSelect.variant_offset` (RAM 0x8051FDF4, one byte per port) starts on 3 (left) instead of 0. Random picks don't read it, so `get_random_char_id_` goes through a small routine that does (Random Select on ALL VARIANTS keeps its own roll); it fills the rest of the same debug routine, up to RAM 0x8052727F.
 
 ### `stage-list` (Stage list)
 
 The stage select shows only the stages on the list, in its order: Remix's tournament-style grid, 17 stages per page with Random on the last icon of every page and on unused icons, up to 5 pages (R/Z switch pages). The list can put Random icons between its stages too, to start a stage on a new row or page; a Random icon works like the last one (the roulette can land on it, and A on it picks one of the listed stages), and it takes one of the 85 icons. Hovering a stage shows "Hazards: On/Off" and "Movement: On/Off" as the list sets them for it, and L and C-down don't change them. Random, the roulette and a match with stage select off pick only among the listed stages, each with its setting. Rematches come back to the same list. A stage can be on the list once; Remix's variants (DL, Ω, Remix's versions) are stages of their own, so a second Dream Land is a variant like Winter Dream Land or Dream Land Ω. With `skip-sss` on, the battle starts on one of the listed stages without the stage select.
 
-In the Custom view it's a list rather than a switch: Off, the three preset lists below, the host's saved lists, and "Custom (n stages)" while the host's own unsaved list is the one picked. Customize... beside it opens the stage list editor on the list picked (on the one it had last in the view when it's off): the stages as cards with the stage select's own icons, read from the host's ROM, under Remix's page headings, with search and filters for stages with hazards, movement or neither; variants as chips on their base stage's card. The list shows the stages in match order with the page breaks and a preview of each page; each stage has a Hazards and a Movement switch when it has them. Stages move by dragging their rows or their icons on the preview (a bar shows where one goes; a stage dropped on a Random icon, also one past the list's end, takes that icon and leaves Random where it was), and with the arrows on their rows. Add Random puts a Random icon in front of the selected stage, which then drags and comes off like a stage; a Random icon left after the last stage is taken off. "Start from a list" offers the preset lists and the saved ones; a list can be saved under a name (per game, up to 30; not a preset list's stages or name, nor a list saved already), renamed and deleted, and shared as a code (Copy code / Paste code). Guests see the list by its name (the host's name for a saved one), read-only, and can copy its code or save it, with the host's name filled in. A saved set of game settings with the option on keeps its list.
+Choosing Custom under Stage select turns it on and enables the list picker with the three preset lists below (Competitive stages at first), the host's saved lists, and "Custom (n stages)" while the host's own unsaved list is the one picked. With Remix or Vanilla it's greyed out and shows the list Custom would use. Edit... beside it opens the stage list editor on the list picked: the stages as cards with the stage select's own icons, read from the host's ROM, under the headings Vanilla Stages, Remix Stages and Remix Variant Stages, with search and filters for Dream Land and Omega layouts (which show what they find without the headings); DL and Ω variants as chips on their base stage's card, the others on cards of their own. The list shows the stages in match order with the page breaks and a preview of each page; each stage has a Hazards and a Movement switch when it has them. Stages move by dragging their rows or their icons on the preview (a bar shows where one goes; a stage dropped on a Random icon, also one past the list's end, takes that icon and leaves Random where it was), and with the arrows on their rows; dropped on the stages to pick from, they come off the list. A stage that comes off leaves the other rows as they are: its own row gets a Random icon at the nearer end (the list's last row closes up instead when it has no Random icon). Add Random puts a Random icon in front of the selected stage, which then drags and comes off like a stage; a Random icon left after the last stage is taken off. "Start from a list" offers the preset lists and the saved ones; a list can be saved under a name (per game, up to 30; not a preset list's stages or name, nor a list saved already) and shared as a code (Copy / Paste). Saved lists are renamed and deleted in the list picker. Guests see the list by its name (the host's name for a saved one), read-only, and can copy its code or save it, with the host's name filled in. A saved set of game settings with the option on keeps its list.
 
 | Preset list | Stages |
 |---|---|
@@ -295,30 +285,17 @@ Source: [`src/smash-remix-2.0.1-stage-list.asm`](src/smash-remix-2.0.1-stage-lis
 - Checked headless against the unpatched ROM for 6 lists (1 stage, a full page, 2 pages with every mode, 85 stages, variants, the Competitive stages list), from emulated RAM: every icon of every page, Random draws, stage select off, direct picks and rematch (16/16 checks each), and with a non-default Remix save (17/17).
 - A Random icon of the list is the same byte (`random`) as the unused icons a short list leaves on its page, so nothing in the ROM changes for it: the cursor, the roulette (any icon but a page's last; it doesn't look at what's under it) and A take it as Random, and Random's list only takes stage ids from the table. Every page keeps Random on its last icon, which the roulette counts on, so a page holds 17 entries. Checked headless the same way for three lists the client made (5 stages, a Random icon and 8 more; 2 pages with 7 Random icons; one stage after 16 Random icons): every icon, A on a Random icon of the list (60 draws each, listed stages only), Random, stage select off, direct picks and rematch (18-19 checks each, all pass).
 
-### `tournament-layout` (Tournament stage layout)
-
-The stage select starts on Remix's Tournament layout, the one Remix's own Tournament profile picks: Remix's tournament stages on 3 pages (main stages, more legal stages, Dream Land clones), each with Remix's tournament hazard and movement setting as it's hovered, and Random picks only stages the Tournament profile allows. It's Remix's layout as Remix has it; nothing in it is changed. It's a default: players can switch the layout back in Remix's settings (Stage Settings, Stage Select Layout).
-
-Source: [`src/smash-remix-2.0.1-tournament-layout.asm`](src/smash-remix-2.0.1-tournament-layout.asm), then the Stage Settings guard [`src/smash-remix-2.0.1-stage-save-guard.asm`](src/smash-remix-2.0.1-stage-save-guard.asm).
-
-- One word: the Stage Select Layout toggle (`Toggles.entry_sss_layout` + 4, RAM 0x80466ED4) starts on TOURNAMENT (1) instead of NORMAL (0).
-- The same guard as `vanilla-sss` keeps a starting save's Stage Settings from loading, so the layout holds with any save; the save's other settings still load.
-- It conflicts with `vanilla-sss` (the original screen, and the same guard) and `stage-list` (which fixes the layout itself and writes the same word).
-- Remix's tournament layout sets the hazard mode after a Random pick but not the stage's movement flag, so a Random stage's movement follows the stage hovered before (Remix's bug; `stage-list` fixes it for its lists). This option leaves Remix's code as it is.
-
 ## Smash Remix 2.0.1: presets
 
 | Preset | Options | With 4 players, also | Old ids (aliases) |
 |---|---|---|---|
-| Vanilla Tournament (`vanilla-tournament`) | `vanilla-css`, `vanilla-sss`, `tournament-rules`, `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-vanilla`, `teams-vanilla` |
-| Remix Tournament (`remix-tournament`) | `tournament-rules`, `skip-to-css`, `tournament-profile`, `tournament-layout` | `teams-default` | `1v1-remix`, `teams-remix` |
+| Vanilla Tournament (`vanilla-tournament`) | `vanilla-css`, `vanilla-sss`, `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-vanilla`, `teams-vanilla` |
+| Remix Tournament (`remix-tournament`) | `skip-to-css`, `tournament-profile`, `stage-list` (Competitive stages) | `teams-default` | `1v1-remix`, `teams-remix` |
 
-- Both are competitive formats, so both have the tournament rules (4 stocks, 8 minutes, no items), start at the character select, and use Remix's Tournament settings. Both play from a blank save (`tournament-profile`).
-- There's no separate teams preset: a match that starts with 4 players (players on the same PC count) starts on Team Battle, and players can still switch to free-for-all in the game's menu (`teams-default`). With 2 or 3, it starts on free-for-all. The Custom view says so under the preset's options; its Start on Team Battle switch stays off there, since the preset adds the option only at match start. Turning that switch on makes the set custom, starting on Team Battle with any number of players.
-- The Remix preset leaves the roster as Remix has it, and its stage select starts on Remix's Tournament layout (`tournament-layout`), as Remix's Tournament profile does. The Vanilla preset keeps the original stage select (`vanilla-sss`): Remix's layout setting doesn't apply to that screen.
-- `tournament-layout` joined the Remix preset later. A host's remembered Remix Tournament choice gets it (presets are remembered by id), a set saved from the older preset keeps its own options, and a room an older client hosts on the preset plays without it. Clients from before it play a match that has it like any option (the manifest carries the patches) and show it by the host's label.
+- Both start at character select with Remix tournament settings and a blank save.
+- There's no separate teams preset: a match that starts with 4 players (players on the same PC count) starts on Team Battle, and players can still switch to free-for-all in the game's menu (`teams-default`). With 2 or 3, it starts on free-for-all. The preset adds the option at match start. Turning that switch on makes the set custom, starting on Team Battle with any number of players.
+- Remix Tournament uses the Competitive stages custom list. Saved sets that used the old `tournament-layout` option load that list too.
 - They replaced four presets (1v1 Vanilla, 1v1 Remix, Teams Vanilla, Teams Remix). A host whose last room was on one of those gets the tournament preset with the same roster.
-- `j-variants`, `j-gameplay`, `stage-list`, `skip-sss`, `random-vanilla` and `team-battle` are left for custom sets, as is `teams-default` with fewer than 4 players.
 
 ## How the emulator reads packs
 

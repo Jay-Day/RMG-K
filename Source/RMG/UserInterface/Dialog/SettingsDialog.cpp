@@ -12,6 +12,7 @@
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
 #include "SettingsDialog.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
 #include "Lobby/LobbyTheme.hpp"
 #include "UserInterface/AppTheme.hpp"
 
@@ -30,6 +31,7 @@
 #include <QFileDialog>
 #include <QColorDialog>
 #include <QFontDatabase>
+#include <QCompleter>
 #include <QFontMetrics>
 #include <QMessageBox>
 #include <QDirIterator>
@@ -142,13 +144,56 @@ public:
             QPainterPath shape;
             shape.addRoundedRect(row, radius, radius);
             QPainterPath bar;
-            bar.addRect(QRectF(row.left(), row.top(), barWidth, row.height()));
+            bar.addRoundedRect(row.translated(barWidth, 0), radius, radius);
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing);
-            painter->fillPath(shape.intersected(bar), LobbyTheme::tokens().accent);
+            painter->fillPath(shape.subtracted(bar), LobbyTheme::tokens().accent);
             painter->restore();
         }
     }
+};
+
+// Two check boxes side by side, or one under the other where the page is too
+// narrow for both.
+class CheckBoxRow final : public QWidget
+{
+public:
+    CheckBoxRow(QCheckBox* first, QCheckBox* second, QWidget* parent)
+        : QWidget(parent), m_first(first), m_second(second), m_layout(new QHBoxLayout(this))
+    {
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(kGap);
+        m_layout->addWidget(first, 0, Qt::AlignLeft);
+        m_layout->addWidget(second, 1, Qt::AlignLeft);
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        // the page may make it as narrow as the wider of the two
+        QSize size = QWidget::minimumSizeHint();
+        size.setWidth(qMax(m_first->sizeHint().width(), m_second->sizeHint().width()));
+        return size;
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        const bool fits = m_first->sizeHint().width() + kGap + m_second->sizeHint().width() <= width();
+        const auto direction = fits ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        if (m_layout->direction() != direction)
+        {
+            m_layout->setDirection(direction);
+            m_layout->setSpacing(fits ? kGap : 12);
+            m_layout->setStretch(1, fits ? 1 : 0); // across the page, never down it
+        }
+    }
+
+private:
+    static constexpr int kGap = 24;
+    QCheckBox* const m_first;
+    QCheckBox* const m_second;
+    QBoxLayout* const m_layout;
 };
 }
 
@@ -243,26 +288,43 @@ static QString dataSize(qint64 bytes)
     return QLocale().formattedDataSize(bytes, precision, QLocale::DataSizeTraditionalFormat);
 }
 
-// The overlay font's row: the file in the "fontPath" property, its family in
-// the field (empty shows "Default"; the file is in its tooltip), Use Default
-// while one is set.
-static void showOsdFont(QLineEdit* field, QPushButton* useDefault, const QString& path)
+static void showOsdFont(QComboBox* field, const QString& value)
 {
-    QString text;
-    if (!path.isEmpty())
+    int index = field->findData(value);
+    if (index < 0)
     {
-        const int id = QFontDatabase::addApplicationFont(path);
-        text = id >= 0 ? QFontDatabase::applicationFontFamilies(id).value(0) : QString();
-        if (id >= 0)
-            QFontDatabase::removeApplicationFont(id);
-        if (text.isEmpty())
-            text = QFileInfo(path).fileName();
+        const QString label = value.startsWith(QStringLiteral("family:"))
+            ? value.mid(7) : QFileInfo(value).fileName();
+        field->addItem(label, value);
+        index = field->count() - 1;
     }
-    field->setProperty("fontPath", path);
-    field->setText(text);
-    field->setCursorPosition(0);
-    field->setToolTip(QDir::toNativeSeparators(path));
-    useDefault->setEnabled(!path.isEmpty());
+    field->setCurrentIndex(index);
+}
+
+// Picks the font typed in the field: the one of that name, or the only one
+// with that in its name. False, with nothing changed, when there's no such font.
+static bool pickTypedOsdFont(QComboBox* field)
+{
+    const QString text = field->currentText().trimmed();
+    int index = field->currentIndex();
+    if (text.compare(field->itemText(index), Qt::CaseInsensitive) != 0)
+    {
+        index = text.isEmpty() ? 0 : field->findText(text, Qt::MatchFixedString);
+        if (index < 0)
+        {
+            QList<int> matches;
+            for (int i = 0; i < field->count(); ++i)
+            {
+                if (field->itemText(i).contains(text, Qt::CaseInsensitive))
+                    matches.append(i);
+            }
+            if (matches.size() != 1)
+                return false;
+            index = matches.first();
+        }
+    }
+    field->setCurrentIndex(index);
+    return true;
 }
 
 //
@@ -324,18 +386,27 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 
     connect(this->osdEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
     connect(this->osdChatEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
-    // The overlay's font: a file of the player's choosing, or the bundled one.
-    // It's loaded when the overlay starts, so it shows from the next game.
-    const QString osdFontTip = tr("The overlay uses this font from the next game you start.\n"
-                                  "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
-    for (QWidget* widget : std::initializer_list<QWidget*>{this->osdFontLabel, this->osdFontChooseButton})
-        widget->setToolTip(osdFontTip);
-    this->osdFontChooseButton->setAutoDefault(false);
-    this->osdFontDefaultButton->setAutoDefault(false);
-    // A button beside a field (the overlay font's, a folder's, a PIF ROM's)
+    // The overlay's fonts: one of the player's choosing, or the bundled one.
+    // They're loaded when the overlay starts, so they show from the next game.
+    QStringList osdFontFamilies;
+    for (const QString& family : QFontDatabase::families())
+    {
+        if (QFontDatabase::isPrivateFamily(family) || !QFontDatabase::isSmoothlyScalable(family))
+            continue;
+        // The overlay can't load a font of nothing but symbols.
+        const auto systems = QFontDatabase::writingSystems(family);
+        if (systems.count(QFontDatabase::Symbol) < systems.size())
+            osdFontFamilies.append(family);
+    }
+    this->setupOsdFontRow(this->osdFontLabel, this->osdFontCombo, this->osdFontChooseButton,
+                          this->osdFontDefaultButton, osdFontFamilies);
+    this->setupOsdFontRow(this->osdLabelFontLabel, this->osdLabelFontCombo, this->osdLabelFontChooseButton,
+                          this->osdLabelFontDefaultButton, osdFontFamilies);
+    // A button beside a field (an overlay font's, a folder's, a PIF ROM's)
     // takes the field's height, so their tops and bottoms line up: the app's
     // buttons are a few pixels shorter than this page's fields.
-    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->changeScreenShotDirButton,
+    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->osdLabelFontChooseButton,
+                                this->osdLabelFontDefaultButton, this->changeScreenShotDirButton,
                                 this->changeSaveStateDirButton, this->changeSaveSramDirButton,
                                 this->changeKailleraRecordsDirectoryButton, this->changeNTSCPifRomButton,
                                 this->changePALPifRomButton})
@@ -344,34 +415,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         policy.setVerticalPolicy(QSizePolicy::Preferred);
         button->setSizePolicy(policy);
     }
-    connect(this->osdFontChooseButton, &QPushButton::clicked, this, [this]()
-    {
-        QString start = this->osdFontLineEdit->property("fontPath").toString();
-        if (start.isEmpty())
-        {
-#ifdef _WIN32
-            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
-#else
-            start = QStringLiteral("/usr/share/fonts");
-#endif
-        }
-        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
-                                                          tr("Fonts (*.ttf *.otf *.ttc)"));
-        if (path.isEmpty())
-            return;
-        const int id = QFontDatabase::addApplicationFont(path);
-        if (id < 0)
-        {
-            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
-            return;
-        }
-        QFontDatabase::removeApplicationFont(id);
-        showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton, path);
-    });
-    connect(this->osdFontDefaultButton, &QPushButton::clicked, this, [this]()
-    {
-        showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton, QString());
-    });
 
     setupDirectoryChangeButtonIcon(this->changeScreenShotDirButton);
     setupDirectoryChangeButtonIcon(this->changeSaveStateDirButton);
@@ -484,15 +527,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 #endif // !NETPLAY
 
 #ifdef _WIN32
-    connect(this->exclusiveFullscreenCheckBox, &QCheckBox::toggled,
-            this, &SettingsDialog::setExclusiveFullscreenControlsEnabled);
-    connect(this->betaFullscreenBackendCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        if (checked)
-        {
-            this->automaticFullscreenCheckbox->setChecked(true);
-        }
-    });
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
         this->populateExclusiveFullscreenModes();
@@ -502,7 +536,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    this->exclusiveFullscreenSection->setVisible(false);
+    // takes it off its page, and so out of the page's search terms
+    this->exclusiveFullscreenSection->setParent(this);
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -716,6 +751,25 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     generalLayout->insertWidget(behaviorIndex++, confirmExitWhileInGameCheckBox);
     generalLayout->insertWidget(behaviorIndex, statusDuration);
 
+    // Tab visits the moved controls in the order they're shown.
+    setTabOrder(checkForUpdatesCheckBox, confirmExitWhileInGameCheckBox);
+    setTabOrder(confirmExitWhileInGameCheckBox, statusBarMessageDurationSpinBox);
+    QWidget* previous = exclusiveRefreshRateComboBox;
+    QList<QWidget*> themeControls;
+    for (auto* button : appearanceGroup->buttons()) themeControls << button;
+    themeControls << accentSwatch << accentCombo;
+    for (auto* control : themeControls)
+    {
+        setTabOrder(previous, control);
+        previous = control;
+    }
+
+    // The overlay's switches share a row, and its chat settings stand apart
+    // from the ones above them.
+    auto* overlayLayout = qobject_cast<QVBoxLayout*>(overlay->layout());
+    overlayLayout->insertWidget(0, new CheckBoxRow(osdEnabledCheckBox, osdAlignToPictureCheckBox, overlay));
+    overlayLayout->insertSpacing(overlayLayout->indexOf(osdChatSettingsHeadingLabel), 10);
+
     // Rendering API belongs with video plugin selection, not window behavior.
     auto* renderingApi = new QHBoxLayout;
     renderingApi->addWidget(label_6);
@@ -727,10 +781,11 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         {
             combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             combo->setMinimumContentsLength(12);
-            connect(combo, &QComboBox::currentTextChanged, combo, &QComboBox::setToolTip);
-            combo->setToolTip(combo->currentText());
+            new ClippedFieldToolTip(combo);
         }
     }
+
+    new ClippedFieldToolTip(kailleraRecordsDirectoryLineEdit);
 
     auto* saveNames = new QWidget(this);
     auto* saveNamesLayout = new QHBoxLayout(saveNames);
@@ -747,8 +802,6 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     auto* netplayOverlayLayout = new QVBoxLayout(netplayOverlay);
     netplayOverlayLayout->addWidget(osdKailleraPortLabelsCheckBox);
     netplayOverlayLayout->addWidget(osdLiveReplayStatusCheckBox);
-    netplayOverlayLayout->addWidget(osdChatEnabledCheckBox);
-    netplayOverlayLayout->addWidget(osdChatSettings);
     // The old Netplay tab (tab_7) isn't shown: its Enhancements go last, under a
     // section heading like the overlay's (so its own inner heading is hidden).
     netplayEnhancementsHeadingLabel->hide();
@@ -758,13 +811,21 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
     page(everyday, SettingsDialogTab::InterfaceEmulation,
-        combine({{tr("Theme"), appearanceSection}, {tr("Window"), display}, {tr("Overlay"), overlay}}),
+        combine({
+#ifdef _WIN32
+            {tr("Fullscreen"), exclusiveFullscreenSection},
+#endif
+            {tr("Theme"), appearanceSection}, {tr("On-Screen Display"), overlay}}),
         tr("Display"), {SettingsDialogTab::InterfaceOSD});
+    // found by its short name too
+    auto* displayItem = everyday->child(everyday->childCount() - 1);
+    displayItem->setData(0, Qt::UserRole + 2, displayItem->data(0, Qt::UserRole + 2).toString() + QStringLiteral(" OSD"));
     page(everyday, SettingsDialogTab::Hotkey, hotkeysTab, tr("Shortcuts"));
     page(everyday, SettingsDialogTab::Directory,
         combine({{tr("ROM search"), library}, {tr("Save files"), directoriesTab}}),
         tr("Games & saves"), {SettingsDialogTab::InterfaceRomBrowser});
-    page(everyday, SettingsDialogTab::InterfaceGeneral, general, tr("Application"));
+    page(everyday, SettingsDialogTab::InterfaceGeneral,
+        combine({{QString(), general}, {tr("Window"), display}}), tr("Application"));
     if (showGameSettings)
     {
         auto* game = section(tr("This game"));
@@ -1031,7 +1092,7 @@ void SettingsDialog::setupAppearanceControls(void)
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setHorizontalSpacing(16);
     grid->setVerticalSpacing(12);
-    grid->setColumnStretch(2, 1);
+    grid->setColumnStretch(1, 1);
 
     const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
                                       const QList<std::pair<QString, int>>& choices) {
@@ -1058,7 +1119,7 @@ void SettingsDialog::setupAppearanceControls(void)
             segLayout->addWidget(button);
         }
         name->setBuddy(group->buttons().value(0));
-        grid->addWidget(seg, row, 1);
+        grid->addWidget(seg, row, 1, Qt::AlignRight);
     };
 
     this->appearanceGroup = new QButtonGroup(this);
@@ -1067,11 +1128,9 @@ void SettingsDialog::setupAppearanceControls(void)
            { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
              { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
              { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
-    this->appearanceGroup->button(static_cast<int>(AppTheme::Appearance::System))
-        ->setToolTip(tr("Follow the light or dark mode of your system."));
-
     // The accent: a list (each color as it shows in this light or dark), and
-    // for Custom the color picked, which picks another when clicked.
+    // for Custom the color picked, which picks another when clicked. It shows
+    // to the left of the list, so the list stays put.
     auto* accentLabel = new QLabel(tr("Accent color"), this->appearanceSection);
     grid->addWidget(accentLabel, 1, 0);
     auto* accentRow = new QHBoxLayout;
@@ -1093,22 +1152,21 @@ void SettingsDialog::setupAppearanceControls(void)
         this->accentCombo->addItem(text, static_cast<int>(scheme));
     }
     accentLabel->setBuddy(this->accentCombo);
-    accentRow->addWidget(this->accentCombo);
     this->accentSwatch = new QPushButton(this->appearanceSection);
     this->accentSwatch->setObjectName("AccentSwatch");
     this->accentSwatch->setAutoDefault(false);
     this->accentSwatch->setCursor(Qt::PointingHandCursor);
     this->accentSwatch->setIconSize(QSize(14, 14));
-    this->accentSwatch->setToolTip(tr("Pick another color"));
     this->accentSwatch->hide();
-    accentRow->addWidget(this->accentSwatch);
     accentRow->addStretch();
-    grid->addLayout(accentRow, 1, 1, 1, 2);
+    accentRow->addWidget(this->accentSwatch);
+    accentRow->addWidget(this->accentCombo);
+    grid->addLayout(accentRow, 1, 1);
 
     this->accentNote = new QLabel(this->appearanceSection);
     this->accentNote->setWordWrap(true);
     this->accentNote->setProperty("role", "muted");
-    grid->addWidget(this->accentNote, 2, 1, 1, 2);
+    grid->addWidget(this->accentNote, 2, 0, 1, 2);
     this->refreshAccentNote();
 
     // A pick previews across the whole app (not stored until Save).
@@ -1182,7 +1240,6 @@ void SettingsDialog::refreshAppearanceIcons(void)
     }
 
     const qreal ratio = this->devicePixelRatioF();
-    const QColor ink = LobbyTheme::tokens().ink2;
     const std::pair<AppTheme::Appearance, const char*> appearanceIcons[] = {
         { AppTheme::Appearance::System, "computer-line" },
         { AppTheme::Appearance::Dark, "moon-line" },
@@ -1192,7 +1249,7 @@ void SettingsDialog::refreshAppearanceIcons(void)
     {
         if (QAbstractButton* button = this->appearanceGroup->button(static_cast<int>(appearance)))
         {
-            button->setIcon(QIcon(LobbyTheme::icon(QString::fromLatin1(iconName), ink, 16, ratio)));
+            button->setIcon(LobbyTheme::segmentIcon(QString::fromLatin1(iconName), 16, ratio));
         }
     }
     const bool dark = LobbyTheme::isDark();
@@ -1842,7 +1899,6 @@ void SettingsDialog::load64DDSettings(void)
     this->kailleraPortSpinBox->setValue(kailleraPort);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
@@ -1878,17 +1934,18 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
     this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
     this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen));
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen));
-    this->betaFullscreenBackendCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_BetaFullscreenBackend));
-    if (this->betaFullscreenBackendCheckBox->isChecked())
-    {
-        this->automaticFullscreenCheckbox->setChecked(true);
-    }
     {
         // set saved values into combobox data before populating so they get selected
-        QString savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
-        QString savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
-        int savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        // (without GUI_ExclusiveFullscreen they aren't in use, so the defaults are)
+        QString savedMonitor;
+        QString savedRes;
+        int savedRate = 0;
+        if (CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen))
+        {
+            savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
+            savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
+            savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        }
         this->exclusiveMonitorComboBox->blockSignals(true);
         this->exclusiveMonitorComboBox->clear();
         // monitor combobox is populated in populateExclusiveFullscreenModes
@@ -1920,7 +1977,6 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
         this->exclusiveRefreshRateComboBox->blockSignals(false);
         this->populateExclusiveFullscreenModes();
     }
-    this->setExclusiveFullscreenControlsEnabled(this->exclusiveFullscreenCheckBox->isChecked());
 #endif
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_StatusbarMessageDuration));
@@ -1951,8 +2007,10 @@ void SettingsDialog::loadInterfaceOSDSettings(void)
     this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
     this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
-    showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton,
+    showOsdFont(this->osdFontCombo,
                 QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
 
     std::vector<int> backgroundColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayBackgroundColor);
     std::vector<int> textColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayTextColor);
@@ -2114,7 +2172,6 @@ void SettingsDialog::loadDefaultRecordingSettings(void)
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
@@ -2130,6 +2187,11 @@ void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 {
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_StatusbarMessageDuration));
+    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
+    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
+    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
+    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
+    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
     this->languageComboBox->setCurrentIndex(0);
 #ifdef UPDATER
     this->checkForUpdatesCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_CheckForUpdates));
@@ -2144,14 +2206,7 @@ void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
     this->selectAppearance(static_cast<int>(appearance), static_cast<int>(LobbyTheme::ColorScheme::Green));
     LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
     AppTheme::setAppearance(appearance, false);
-    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
-    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
-    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
-    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
-    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(false);
-    this->betaFullscreenBackendCheckBox->setChecked(false);
     this->exclusiveMonitorComboBox->setCurrentIndex(0);
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);
@@ -2173,8 +2228,17 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
 {
     this->osdEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayEnabled));
     this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
-    showOsdFont(this->osdFontLineEdit, this->osdFontDefaultButton,
+    showOsdFont(this->osdFontCombo,
                 QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
+    this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
+    this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
+    this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
+    this->osdHorizontalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingX));
+    this->osdDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayDuration));
+    this->osdScaleDoubleSpinBox->setValue(CoreSettingsGetDefaultFloatValue(SettingsID::GUI_OnScreenDisplayScale));
+    this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
 #ifndef NETPLAY
     this->loadDefaultNetplayOverlaySettings();
 #endif
@@ -2198,16 +2262,8 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
 
 void SettingsDialog::loadDefaultNetplayOverlaySettings(void)
 {
-    this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
-    this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
-    this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
-    this->osdHorizontalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingX));
-    this->osdDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayDuration));
-    this->osdScaleDoubleSpinBox->setValue(CoreSettingsGetDefaultFloatValue(SettingsID::GUI_OnScreenDisplayScale));
-    this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
     this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
-    this->updateOSDSettingsEnabledState();
 }
 
 void SettingsDialog::loadDefaultInterfaceNetplaySettings(void)
@@ -2461,16 +2517,15 @@ void SettingsDialog::saveInterfaceEmulationSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInFullscreenEmulation, this->hideCursorFullscreenCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_ResumeEmulationOnFocus, this->resumeEmulationOnFocusCheckBox->isChecked());
-#ifdef _WIN32
-    const bool useExperimentalFullscreen = this->betaFullscreenBackendCheckBox->isChecked();
-    CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked() || useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, this->exclusiveFullscreenCheckBox->isChecked());
-    CoreSettingsSetValue(SettingsID::GUI_BetaFullscreenBackend, useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, this->exclusiveMonitorComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, this->exclusiveResolutionComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, this->exclusiveRefreshRateComboBox->currentData().toInt());
-#else
     CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked());
+#ifdef _WIN32
+    const QString monitor = this->exclusiveMonitorComboBox->currentData().toString();
+    const QString resolution = this->exclusiveResolutionComboBox->currentData().toString();
+    const int refreshRate = this->exclusiveRefreshRateComboBox->currentData().toInt();
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, !monitor.isEmpty() || !resolution.isEmpty() || refreshRate != 0);
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, monitor.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, resolution.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, refreshRate);
 #endif
     CoreSettingsSetValue(SettingsID::GUI_ConfirmExitWhileInGame, this->confirmExitWhileInGameCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_StatusbarMessageDuration, this->statusBarMessageDurationSpinBox->value());
@@ -2502,7 +2557,9 @@ void SettingsDialog::saveInterfaceOSDSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus, this->osdLiveReplayStatusCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayAlignToPicture, this->osdAlignToPictureCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayFont,
-                         this->osdFontLineEdit->property("fontPath").toString().toStdString());
+                         this->osdFontCombo->currentData().toString().toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLabelFont,
+                         this->osdLabelFontCombo->currentData().toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayBackgroundColor, std::vector<int>({ this->currentBackgroundColor.red(),
                                                                                             this->currentBackgroundColor.green(),
                                                                                             this->currentBackgroundColor.blue(),
@@ -2789,19 +2846,6 @@ void SettingsDialog::hideEmulationInfoText(void)
     }
 }
 
-#ifdef _WIN32
-void SettingsDialog::setExclusiveFullscreenControlsEnabled(bool enabled)
-{
-    this->betaFullscreenBackendCheckBox->setEnabled(enabled);
-    this->exclusiveMonitorLabel->setEnabled(enabled);
-    this->exclusiveMonitorComboBox->setEnabled(enabled);
-    this->exclusiveResolutionLabel->setEnabled(enabled);
-    this->exclusiveResolutionComboBox->setEnabled(enabled);
-    this->exclusiveRefreshRateLabel->setEnabled(enabled);
-    this->exclusiveRefreshRateComboBox->setEnabled(enabled);
-}
-#endif
-
 void SettingsDialog::updateKailleraRecordingCapControls(void)
 {
     const bool recordingByDefault = this->kailleraRecordByDefaultCheckBox->isChecked();
@@ -2876,12 +2920,69 @@ void SettingsDialog::updateReplayFolderUsage(void)
             .arg(dataSize(cap), playTime(kTwoPlayerReplayBytesPerHour), playTime(kFourPlayerReplayBytesPerHour)));
 }
 
+void SettingsDialog::setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
+                                     const QStringList& families)
+{
+    const QString tip = tr("The overlay uses this font from the next game you start.\n"
+                           "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
+    label->setToolTip(tip);
+    chooseButton->setToolTip(tip);
+    chooseButton->setAutoDefault(false);
+    defaultButton->setAutoDefault(false);
+    fonts->setEditable(true);
+    fonts->setInsertPolicy(QComboBox::NoInsert);
+    fonts->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    fonts->setMinimumContentsLength(12);
+    fonts->addItem(tr("Default"), QString());
+    for (const QString& family : families)
+        fonts->addItem(family, QStringLiteral("family:") + family);
+    fonts->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    fonts->completer()->setFilterMode(Qt::MatchContains);
+    fonts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    connect(fonts->lineEdit(), &QLineEdit::editingFinished, this, [fonts]() { pickTypedOsdFont(fonts); });
+    connect(fonts, &QComboBox::currentIndexChanged, this, [defaultButton](int index) {
+        defaultButton->setEnabled(index > 0);
+    });
+    defaultButton->setEnabled(false);
+    connect(chooseButton, &QPushButton::clicked, this, [this, fonts]()
+    {
+        QString start = fonts->currentData().toString();
+        if (start.isEmpty() || start.startsWith(QStringLiteral("family:")))
+        {
+#ifdef _WIN32
+            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
+#else
+            start = QStringLiteral("/usr/share/fonts");
+#endif
+        }
+        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
+                                                          tr("Fonts (*.ttf *.otf *.ttc *.otc);;All files (*)"), nullptr,
+                                                          QFileDialog::DontUseNativeDialog);
+        if (path.isEmpty())
+            return;
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id < 0)
+        {
+            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
+            return;
+        }
+        QFontDatabase::removeApplicationFont(id);
+        showOsdFont(fonts, path);
+    });
+    connect(defaultButton, &QPushButton::clicked, this, [fonts]()
+    {
+        showOsdFont(fonts, QString());
+    });
+}
+
 void SettingsDialog::updateOSDSettingsEnabledState(void)
 {
     const bool osdEnabled = this->osdEnabledCheckBox->isChecked();
     const bool chatEnabled = this->osdChatEnabledCheckBox->isChecked();
 
+    this->osdAlignToPictureCheckBox->setEnabled(osdEnabled);
     this->osdGlobalSettings->setEnabled(osdEnabled);
+    this->osdChatSettingsHeadingLabel->setEnabled(osdEnabled);
     this->osdChatEnabledCheckBox->setEnabled(osdEnabled);
     this->osdChatSettings->setEnabled(osdEnabled && chatEnabled);
     this->osdKailleraPortLabelsCheckBox->setEnabled(osdEnabled);
@@ -3025,6 +3126,18 @@ void SettingsDialog::on_buttonBox_clicked(QAbstractButton *button)
     QPushButton *cancelButton = this->buttonBox->button(QDialogButtonBox::Cancel);
     QPushButton *okButton = this->buttonBox->button(QDialogButtonBox::Ok);
 
+    // A font typed but not picked is either picked now, or said not to exist.
+    for (QComboBox* fonts : {this->osdFontCombo, this->osdLabelFontCombo})
+    {
+        if (pushButton != okButton || !fonts->isEnabled() || pickTypedOsdFont(fonts))
+            continue;
+        this->selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceEmulation));
+        QMessageBox::warning(this, tr("Overlay Font"),
+                             tr("There's no installed font named \"%1\".").arg(fonts->currentText().trimmed()));
+        fonts->setFocus();
+        fonts->lineEdit()->selectAll();
+        return;
+    }
 
     if (pushButton == cancelButton || pushButton == okButton)
     {
@@ -3099,7 +3212,6 @@ void SettingsDialog::on_changeKailleraRecordsDirectoryButton_clicked(void)
     QString nativePath = QDir::toNativeSeparators(dir);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", nativePath);
     this->kailleraRecordsDirectoryLineEdit->setText(nativePath);
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(nativePath);
     // the new folder's size
     this->updateKailleraRecordingCapControls();
 }
