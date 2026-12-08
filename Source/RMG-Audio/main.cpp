@@ -61,6 +61,10 @@ static int l_Volume = 80;
 // Muted or not
 static bool l_Muted = 0;
 
+// what to play in place of RDRAM, nullptr for RDRAM itself
+typedef const void* (CALL *ptr_GetSamples)(unsigned int address, unsigned int length);
+static ptr_GetSamples l_GetSamples = nullptr;
+
 /* Helper functions */
 static void apply_volume_settings(void)
 {
@@ -185,6 +189,13 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
     return M64ERR_SUCCESS;
 }
 
+// set by the app before emulation starts: the RSP plugin's own mix of the
+// game's sound, if it has one
+extern "C" EXPORT void CALL RmgkSetSampleSource(ptr_GetSamples getSamples)
+{
+    l_GetSamples = getSamples;
+}
+
 /* ----------- Audio Functions ------------- */
 static unsigned int vi_clock_from_system_type(int system_type)
 {
@@ -220,7 +231,11 @@ EXPORT void CALL AiLenChanged(void)
     if (!l_PluginInit || l_sdl_backend == nullptr)
         return;
 
-    sdl_push_samples(l_sdl_backend, l_AudioInfo.RDRAM + (*l_AudioInfo.AI_DRAM_ADDR_REG & 0xffffff), *l_AudioInfo.AI_LEN_REG);
+    const unsigned int address = *l_AudioInfo.AI_DRAM_ADDR_REG & 0xffffff;
+    const unsigned int length = *l_AudioInfo.AI_LEN_REG;
+    const void* samples = (l_GetSamples != nullptr) ? l_GetSamples(address, length) : nullptr;
+
+    sdl_push_samples(l_sdl_backend, (samples != nullptr) ? samples : l_AudioInfo.RDRAM + address, length);
 }
 
 EXPORT int CALL InitiateAudio(AUDIO_INFO Audio_Info)

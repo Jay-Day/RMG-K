@@ -12,6 +12,7 @@
 #include "Screenshot.hpp"
 #include "Callback.hpp"
 #include "Library.hpp"
+#include "Plugins.hpp"
 
 #include <iostream>
 
@@ -75,6 +76,10 @@ void CoreStateCallback(void*, m64p_core_param param, int value)
     if (param == M64CORE_SCREENSHOT_CAPTURED)
     {
         CoreScreenshotWritten();
+    }
+    else if (param == M64CORE_STATE_LOADCOMPLETE)
+    {
+        CoreSmashVolumesReset();
     }
 
     if (!l_SetupCallbacks)

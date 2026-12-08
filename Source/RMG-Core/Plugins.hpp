@@ -111,6 +111,34 @@ bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 // plugin can't (not GLideN64), changing nothing.
 bool CoreApplyCameraSmoothSetting(bool romOpened = false);
 
+// Smash 64 music and reverb volumes, 0 to 100: scales this PC's copy of the
+// game's sound in the HLE RSP plugin, for RMG-Audio to play. Game memory is
+// never written, and nothing about it is sent to other players or kept in a
+// match or its states. Super Smash Bros. (US, JP) and hacks of the US release
+// that keep its header, such as Smash Remix.
+//
+// Applies SettingsID::Audio_SmashMusicVolume and Audio_SmashReverbVolume.
+// romOpened: CoreStartEmulation, with the ROM just opened, which decides
+// whether the ROM counts; otherwise (the settings changed) the ROM of the last
+// start counts. Heard within a frame or two. Returns false when the ROM or a
+// plugin can't.
+bool CoreApplySmashVolumeSettings(bool romOpened = false);
+
+// The same with these volumes, leaving the settings alone (a slider being dragged).
+bool CoreSetSmashVolumes(int music, int reverb);
+
+// Whether the plugins in use can, whatever the ROM.
+bool CoreHasSmashVolumes(void);
+
+#ifdef CORE_INTERNAL
+// A rollback state was saved to or loaded from this buffer.
+void CoreSmashVolumesStateSaved(const void* buffer, int frame);
+void CoreSmashVolumesStateLoaded(const void* buffer, int frame);
+
+// The console was reset, or any other state was loaded.
+void CoreSmashVolumesReset(void);
+#endif // CORE_INTERNAL
+
 // Hands a graphics plugin that renders with Vulkan the hooks it calls to have
 // the app's on-screen display drawn into its frames (see VulkanOverlay.h).
 // Returns false when the plugin can't.

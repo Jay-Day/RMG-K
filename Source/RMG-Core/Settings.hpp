@@ -283,6 +283,8 @@ enum class SettingsID
     Audio_Muted,
     Audio_Synchronize,
     Audio_SimpleBackend,
+    Audio_SmashMusicVolume,
+    Audio_SmashReverbVolume,
 
     // HLE RSP Plugin Settings
     RSP_Version,

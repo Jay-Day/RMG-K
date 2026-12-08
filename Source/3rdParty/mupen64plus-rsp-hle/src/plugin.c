@@ -29,6 +29,7 @@
 #include "hle.h"
 #include "hle_internal.h"
 #include "hle_external.h"
+#include "naudio_mix.h"
 
 #define M64P_PLUGIN_PROTOTYPES 1
 #include "m64p_common.h"
@@ -464,6 +465,8 @@ EXPORT void CALL InitiateRSP(RSP_INFO Rsp_Info, unsigned int* CycleCount)
     g_hle.hle_gfx = ConfigGetParamBool(l_ConfigRspHle, RSP_HLE_CONFIG_HLE_GFX);
     g_hle.hle_aud = ConfigGetParamBool(l_ConfigRspHle, RSP_HLE_CONFIG_HLE_AUD);
 
+    naudio_mix_rom_opened();
+
     /* notify fallback plugin */
     if (l_InitiateRSP) {
         l_InitiateRSP(Rsp_Info, CycleCount);
@@ -473,6 +476,7 @@ EXPORT void CALL InitiateRSP(RSP_INFO Rsp_Info, unsigned int* CycleCount)
 EXPORT void CALL RomClosed(void)
 {
     g_hle.cached_ucodes.count = 0;
+    naudio_mix_rom_closed();
 
     /* notify fallback plugin */
     if (l_RomClosed) {
