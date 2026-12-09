@@ -10,6 +10,7 @@
 #include <UserInterface/MainWindow.hpp>
 #include <UserInterface/WheelGuard.hpp>
 #include <Utilities/Translation.hpp>
+#include <Utilities/GpuSelect.hpp>
 #if defined(NETPLAY)
 #include <Utilities/KailleraExport/KrecMp4Export.hpp>
 #include <UserInterface/StreamViewer/StreamViewerProtocol.hpp>
@@ -256,6 +257,11 @@ int main(int argc, char **argv)
     // to a custom value themselves
     setenv("QT_VULKAN_LIB", "libvulkan.so.1", 0);
 
+    // laptops with two GPUs start apps on the integrated one,
+    // so ask Mesa for the dedicated GPU before anything
+    // loads OpenGL or Vulkan
+    const std::string gpuSelectMessage = Utilities::PreferDedicatedGpu();
+
     // ensure the default OpenGL format
     // doesn't have vsync enabled by default,
     // only needed for linux (for now)
@@ -466,6 +472,12 @@ int main(int argc, char **argv)
 
         CoreAddCallbackMessage(CoreDebugMessageType::Info,
                 "Initializing on " + QGuiApplication::platformName().toStdString());
+#ifndef _WIN32
+        if (!gpuSelectMessage.empty())
+        {
+            CoreAddCallbackMessage(CoreDebugMessageType::Info, gpuSelectMessage);
+        }
+#endif
 
 #if defined(NETPLAY)
         if (streamViewer)
