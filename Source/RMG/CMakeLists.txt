@@ -104,6 +104,7 @@ set(RMG_SOURCES
     Utilities/QtKeyToSdl3Key.cpp
     Utilities/QtMessageBox.cpp
     Utilities/Translation.cpp
+    Utilities/GpuSelect.cpp
     OnScreenDisplay.cpp
     Callbacks.cpp
     VidExt.cpp
