@@ -91,9 +91,10 @@ constexpr std::uint32_t kPsPassiveVar = 0xADCu;      // passive_vars[0] (Samus/D
 // Low 16 bits of fp->status_vars (+0xB18); aliases non-hitstun fields (e.g. GObj*) outside hitstun.
 constexpr std::uint32_t kPsHitstunCounter = 0xB1Au;
 
+// KSEG0 only (0x80000000..0x807FFFFF within rdram.Size()), matching the prototype and 3b.
 bool IsRdramPtr(const RdramView& rdram, std::uint32_t addr) noexcept
 {
-    return rdram.TranslateAddress(addr).has_value();
+    return addr >= 0x80000000u && addr < 0xA0000000u && rdram.TranslateAddress(addr).has_value();
 }
 
 // Accumulates field-read success across a struct so missing a check on one field is impossible.
@@ -205,7 +206,9 @@ std::optional<PortMatchInfo> ReadPortMatchInfo(
 bool HasValidFighter(const RdramView& rdram, std::uint32_t matchInfoPtr, int port) noexcept
 {
     const auto ps = ResolvePlayerStruct(rdram, matchInfoPtr, port);
-    return ps.has_value() && rdram.ReadU32(*ps + kPsActionState).has_value();
+    // +0xB1A (u16) is the highest FTStruct field read by ReadPortPlayerState; checking it
+    // ensures HasValidFighter and ReadPortPlayerState cannot disagree on struct bounds.
+    return ps.has_value() && rdram.ReadU16(*ps + kPsHitstunCounter).has_value();
 }
 
 std::optional<PortPlayerState> ReadPortPlayerState(

@@ -82,7 +82,8 @@ void TestResolveRomVariant()
     CHECK(ResolveRomVariant("19XX TE 1.6") == RomVariant::Te16Na);
     CHECK(ResolveRomVariant("19XXTEJ 1.1") == RomVariant::Te16Jp);
 
-    // Unknown and near-miss names must never match (different dumps/versions shift RDRAM).
+    // Unknown and near-miss names must never match. Note: 19XXTEJ 1.6 resolves via CRC
+    // fallback in mupen64plus.ini to "19XXTEJ 1.1", so "19XXTEJ 1.6" is never produced.
     CHECK(ResolveRomVariant("") == RomVariant::Unknown);
     CHECK(ResolveRomVariant("Super Smash Bros. (USA)") == RomVariant::Unknown);
     CHECK(ResolveRomVariant("SmashRemix2.0.0") == RomVariant::Unknown);
@@ -127,19 +128,21 @@ void TestMatchInfoAndPortMatchInfo()
 
     FakeRdram ram;
     constexpr std::uint32_t kMi = 0x80200000u;
+    // Distinct values per field so swapping/aliasing offsets (e.g. teams/handicap/teamAttack/
+    // gameStatus/gameType/stockCount or reading matchResetFlag from SCBattleState) fails.
     ram.WriteU32(0x800A50E8u, kMi);
-    ram.WriteU8(kMi + 0x01u, 0x06u);         // Dream Land
-    ram.WriteU8(kMi + 0x02u, 1u);            // teams
-    ram.WriteU8(kMi + 0x03u, 3u);            // stock+time
-    ram.WriteU8(kMi + 0x06u, 8u);            // 8 min
-    ram.WriteU8(kMi + 0x07u, 3u);            // 4 stocks (0-based)
-    ram.WriteU8(kMi + 0x08u, 1u);            // handicap on
-    ram.WriteU8(kMi + 0x09u, 1u);            // team attack on
-    ram.WriteU8(kMi + 0x0Bu, 100u);          // 100% damage ratio
-    ram.WriteU32(kMi + 0x0Cu, 0x12345678u);  // item toggles
-    ram.WriteU8(kMi + 0x11u, 1u);            // ongoing
-    ram.WriteU8(kMi + 0x1Cu, 2u);            // item freq
-    ram.WriteU8(0x800A4AE2u, 1u);            // match reset flag
+    ram.WriteU8(kMi + 0x01u, 0x06u);         // stageId: Dream Land
+    ram.WriteU8(kMi + 0x02u, 1u);            // teamsEnabled: true
+    ram.WriteU8(kMi + 0x03u, 3u);            // gameType: stock+time (distinct from stockCount)
+    ram.WriteU8(kMi + 0x06u, 8u);            // timeLimitMinutes
+    ram.WriteU8(kMi + 0x07u, 4u);            // stockCountSetting (0-based -> 5 stocks)
+    ram.WriteU8(kMi + 0x08u, 2u);            // handicapMode: auto (non-zero, distinct from teamAttack=0)
+    ram.WriteU8(kMi + 0x09u, 0u);            // teamAttack: false
+    ram.WriteU8(kMi + 0x0Bu, 100u);          // damageRatio: 100%
+    ram.WriteU32(kMi + 0x0Cu, 0x12345678u);  // itemToggles
+    ram.WriteU8(kMi + 0x11u, 5u);            // gameStatus: ended (distinct from teams=1, handicap=2)
+    ram.WriteU8(kMi + 0x1Cu, 7u);            // itemFrequency
+    ram.WriteU8(0x800A4AE2u, 1u);            // global matchResetFlag = true
     ram.WriteS32(0x8003B940u, 424242);
 
     const auto v = ram.View();
@@ -149,11 +152,18 @@ void TestMatchInfoAndPortMatchInfo()
     {
         CHECK(mi->matchInfoPtr == kMi);
         CHECK(mi->stageId == 0x06u);
-        CHECK(mi->teamsEnabled && mi->teamAttack && mi->matchWasReset);
-        CHECK(mi->gameType == 3u && mi->timeLimitMinutes == 8u && mi->stockCountSetting == 3u);
-        CHECK(mi->handicapMode == 1u && mi->damageRatio == 100u && mi->itemFrequency == 2u);
-        CHECK(mi->itemToggles == 0x12345678u && mi->gameStatus == 1u && mi->rngSeed == 424242);
+        CHECK(mi->teamsEnabled && !mi->teamAttack && mi->matchWasReset);
+        CHECK(mi->gameType == 3u && mi->timeLimitMinutes == 8u && mi->stockCountSetting == 4u);
+        CHECK(mi->handicapMode == 2u && mi->damageRatio == 100u && mi->itemFrequency == 7u);
+        CHECK(mi->itemToggles == 0x12345678u && mi->gameStatus == 5u && mi->rngSeed == 424242);
     }
+
+    // Flip booleans independently (teams=0 while handicap=2, teamAttack=1, global resetFlag=0).
+    ram.WriteU8(kMi + 0x02u, 0u);
+    ram.WriteU8(kMi + 0x09u, 1u);
+    ram.WriteU8(0x800A4AE2u, 0u);
+    const auto mi2 = ReadMatchInfo(v, RomVariant::VanillaNa);
+    CHECK(mi2.has_value() && !mi2->teamsEnabled && mi2->teamAttack && !mi2->matchWasReset && mi2->handicapMode == 2u);
 
     // Port 2 SCPlayerData at kMi + 0x20 + 2 * 0x74.
     const std::uint32_t p2 = kMi + 0x20u + 2u * 0x74u;
@@ -189,14 +199,17 @@ void TestMatchInfoAndPortMatchInfo()
     const auto jpMi = ReadMatchInfo(v, RomVariant::VanillaJp);
     CHECK(jpMi.has_value() && jpMi->matchInfoPtr == kMi && jpMi->matchWasReset && jpMi->rngSeed == 777777);
 
-    // Negative cases: bad pointer, struct spilling past 4 MiB, bad port, Unknown variant.
+    // Negative cases: null/KSEG1 pointer, struct spilling past 4 MiB, bad port, Unknown variant.
     CHECK(!ReadMatchInfo(v, RomVariant::Unknown).has_value());
     ram.WriteU32(0x800A50E8u, 0x00000000u);
+    CHECK(!ReadMatchInfo(v, RomVariant::VanillaNa).has_value());
+    ram.WriteU32(0x800A50E8u, 0xA0200000u); // KSEG1 rejected (KSEG0 only)
     CHECK(!ReadMatchInfo(v, RomVariant::VanillaNa).has_value());
     ram.WriteU32(0x800A50E8u, 0x803FFFF0u); // spills past 4 MiB (+0x1C OOB)
     CHECK(!ReadMatchInfo(v, RomVariant::VanillaNa).has_value());
     CHECK(!ReadPortMatchInfo(v, kMi, -1).has_value());
     CHECK(!ReadPortMatchInfo(v, kMi, 4).has_value());
+    CHECK(!ReadPortMatchInfo(v, 0xA0200000u, 0).has_value());
     CHECK(!ReadPortMatchInfo(v, 0x803FFFF0u, 0).has_value());
     CHECK(!ReadPortMatchInfo(v, 0x00100000u, 0).has_value());
 }
@@ -269,29 +282,39 @@ void TestFighterStateAndHitstunMasking()
         CHECK(s1->hitstunCounter == 0u);
     }
 
-    // 2. is_hitstun bit set -> raw hitstunCounter exposed.
+    // 2. Non-zero statusFlags with bit 0 clear must still mask hitstunCounter to 0.
+    ram.WriteU32(kPs + 0x18Cu, 0xFFFFFFFEu);
+    ram.WriteU16(kPs + 0xB1Au, 0x0154u);
+    const auto s1b = ReadPortPlayerState(v, kMi, 0);
+    CHECK(s1b.has_value() && s1b->hitstunCounter == 0u);
+
+    // 3. is_hitstun bit 0 set -> full u16 hitstunCounter (> 0xFF) exposed.
     ram.WriteU32(kPs + 0x18Cu, 1u);
-    ram.WriteU16(kPs + 0xB1Au, 84u);
     const auto s2 = ReadPortPlayerState(v, kMi, 0);
-    CHECK(s2.has_value() && s2->hitstunCounter == 84u);
+    CHECK(s2.has_value() && s2->hitstunCounter == 0x0154u);
 
-    // 3. is_hitstun == 0 but knockback != 0 (wall-bounce hitstun) -> raw hitstunCounter exposed.
+    // 4. is_hitstun == 0 but knockback != 0 (including -0.0f = 0x80000000 raw u32 per §5.2).
     ram.WriteU32(kPs + 0x18Cu, 0u);
-    ram.WriteF32(kPs + 0x7ECu, 50.0f);
+    ram.WriteU32(kPs + 0x7ECu, 0x80000000u);
     const auto s3 = ReadPortPlayerState(v, kMi, 0);
-    CHECK(s3.has_value() && s3->hitstunCounter == 84u);
+    CHECK(s3.has_value() && s3->hitstunCounter == 0x0154u);
 
-    // 4. Missing optional pointers still return valid state with 0 defaults.
+    // 5. Missing optional pointers still return valid state with 0 defaults.
     ram.WriteU32(kPs + 0x8E8u, 0u);
     ram.WriteU32(kPs + 0x78u, 0u);
     ram.WriteU32(kPs + 0x9C8u, 0u);
     const auto s4 = ReadPortPlayerState(v, kMi, 0);
     CHECK(s4.has_value() && s4->scaleX == 0.0f && s4->positionX == 0.0f && s4->jumpsRemaining == 0);
 
-    // 5. Negative cases: OOB port, null playerObj, FTStruct near end of 4 MiB.
+    // 6. Negative cases: OOB port, null/KSEG1 playerObj, FTStruct near end of 4 MiB (+0x24
+    //    in bounds, +0xB1A past 4 MiB -> both HasValidFighter and ReadPortPlayerState fail).
     CHECK(!ReadPortPlayerState(v, kMi, 1).has_value());
     CHECK(!ReadPortPlayerState(v, kMi, 4).has_value());
-    ram.WriteU32(kGObj + 0x84u, 0x803FFFC0u); // +0xB1A past 4 MiB
+    ram.WriteU32(kGObj + 0x84u, 0xA0220000u); // KSEG1 rejected
+    CHECK(!HasValidFighter(v, kMi, 0));
+    CHECK(!ReadPortPlayerState(v, kMi, 0).has_value());
+    ram.WriteU32(kGObj + 0x84u, 0x803FFFC0u); // +0x24 in bounds, +0xB1A past 4 MiB
+    CHECK(!HasValidFighter(v, kMi, 0));
     CHECK(!ReadPortPlayerState(v, kMi, 0).has_value());
 }
 } // namespace
