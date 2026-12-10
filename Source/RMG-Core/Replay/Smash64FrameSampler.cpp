@@ -9,6 +9,8 @@
  */
 #include "Replay/Smash64FrameSampler.hpp"
 
+#include <limits>
+
 namespace rmgk::replay::smash64
 {
 namespace
@@ -38,7 +40,7 @@ bool HasAllValidSeatedFighters(const RdramView& rdram, std::uint32_t matchInfoPt
 bool RecordGameplayFrame(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant, const MatchInfo& matchInfo,
     bool isCountdown, FrameTrackState& track, CountdownRefList& countdownRefs,
-    std::span<ItemObject> itemScratch, const WarningCallback& warn) noexcept
+    std::span<ItemObject, kMaxItemObjects> itemScratch, const WarningCallback& warn) noexcept
 {
     if (writer.Failed()) { return false; }
     if (!isCountdown)
@@ -50,16 +52,23 @@ bool RecordGameplayFrame(
     const std::int32_t frameNumber = isCountdown ? track.countdownCount : track.frameNumber;
     const bool useRawDeviceInput = isCountdown || track.frameNumber == 0;
     auto writeFrameEvent = [&](auto&& writeFn) noexcept -> bool {
-        if (isCountdown && countdownRefs.Count() >= countdownRefs.Capacity())
+        if (isCountdown)
         {
-            EmitWarning(warn, "Replay: countdown event limit exceeded; aborting match recording");
-            writer.MarkFailed();
-            return false;
+            if (countdownRefs.Count() >= countdownRefs.Capacity() ||
+                writer.Size() >= std::numeric_limits<std::uint32_t>::max())
+            {
+                EmitWarning(warn, "Replay: countdown event limit exceeded; aborting match recording");
+                writer.MarkFailed();
+                return false;
+            }
         }
         // Every countdown event places int32_t frame at payload byte 0 (event start + 1).
         const std::size_t frameFieldOff = writer.Size() + 1u;
         if (!writeFn()) { return false; }
-        if (isCountdown) { (void)countdownRefs.TryPush({frameFieldOff, frameNumber}); }
+        if (isCountdown)
+        {
+            (void)countdownRefs.TryPush({static_cast<std::uint32_t>(frameFieldOff), frameNumber});
+        }
         return true;
     };
 
@@ -143,20 +152,24 @@ bool RecordGameplayFrame(
 
 bool RecordPauseFrame(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant,
-    std::int32_t lastOngoingFrame, std::uint32_t pauseIndex) noexcept
+    FrameTrackState& track) noexcept
 {
     if (writer.Failed()) { return false; }
+    if (track.frameNumber <= 0) { return true; }
+
+    const std::int32_t lastOngoingFrame = track.frameNumber - 1;
     const std::uint8_t pausingPort = ReadPausingPort(rdram, variant).value_or(0u);
     for (int port = 0; port < 4; ++port)
     {
         const ControllerInput raw =
             ReadControllerDevice(rdram, variant, port).value_or(ControllerInput{});
-        if (!WritePauseFrame(writer, lastOngoingFrame, pauseIndex,
+        if (!WritePauseFrame(writer, lastOngoingFrame, track.pauseIndex,
                              static_cast<std::uint8_t>(port), raw, pausingPort))
         {
             return false;
         }
     }
+    ++track.pauseIndex;
     return true;
 }
 
