@@ -90,6 +90,14 @@ struct MatchStartData
         SlotType::Empty, SlotType::Empty, SlotType::Empty, SlotType::Empty};
 };
 
+// Non-owning view for zero-allocation MatchStart serialization on the emulation thread.
+struct MatchStartView
+{
+    std::array<std::string_view, 4> playerNames;
+    std::array<SlotType, 4> slotType = {
+        SlotType::Empty, SlotType::Empty, SlotType::Empty, SlotType::Empty};
+};
+
 struct InputFrameData
 {
     std::int32_t frame = 0;
@@ -132,6 +140,13 @@ struct RawSaveKind
     std::vector<std::uint8_t> bytes;
 };
 
+// Non-owning view of one raw save memory buffer for zero-allocation SaveData serialization.
+struct RawSaveView
+{
+    SaveKind kind = SaveKind::Eeprom;
+    std::span<const std::uint8_t> bytes;
+};
+
 // Serializes container v6 core events into an EventBuffer.
 // All write methods are noexcept: on allocation or validation failure, the
 // current event is rolled back atomically and Failed() remains true until Reset().
@@ -152,11 +167,15 @@ class RmgrWriter
     // Returns true if any prior write failed.
     bool Failed() const noexcept { return this->buffer_.Failed(); }
 
+    // Pre-allocates at least slabCount slabs off the hot path so match-open writes avoid allocating.
+    bool ReserveSlabs(std::size_t slabCount) noexcept { return this->buffer_.ReserveSlabs(slabCount); }
+
     // Writes the mandatory EventPayloads (0x01) table once: 6 core events plus validated family extensions.
     bool WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept;
 
-    // Writes a MatchStart (0x02) event.
+    // Writes a MatchStart (0x02) event (view overload performs zero heap allocations).
     bool WriteMatchStart(const MatchStartData& data) noexcept;
+    bool WriteMatchStartView(const MatchStartView& data) noexcept;
 
     // Writes an InputFrame (0x03) event; fails if port is outside 0..3.
     bool WriteInputFrame(const InputFrameData& data) noexcept;
@@ -172,6 +191,7 @@ class RmgrWriter
 
     // Writes SaveData (0x0E) chunks in cartridge byte order for one save kind.
     bool WriteSaveData(const RawSaveKind& save, std::int32_t frame = 0) noexcept;
+    bool WriteSaveDataView(RawSaveView save, std::int32_t frame = 0) noexcept;
 
     // Writes one game-family extension event previously declared via WriteEventPayloads.
     // Fails atomically if EventPayloads was not written, code is undeclared/core, or size mismatches.

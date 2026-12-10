@@ -135,9 +135,17 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
 
 bool RmgrWriter::WriteMatchStart(const MatchStartData& data) noexcept
 {
+    MatchStartView view;
+    for (std::size_t i = 0; i < 4u; ++i) { view.playerNames[i] = data.playerNames[i]; }
+    view.slotType = data.slotType;
+    return this->WriteMatchStartView(view);
+}
+
+bool RmgrWriter::WriteMatchStartView(const MatchStartView& data) noexcept
+{
     std::array<std::uint8_t, kMatchStartPayloadSize> buf{};
     ByteWriter w(buf.data(), buf.size());
-    for (const std::string& name : data.playerNames)
+    for (std::string_view name : data.playerNames)
     {
         w.WriteFixedUtf8Field(kPlayerNameSize, name);
     }
@@ -217,6 +225,11 @@ bool RmgrWriter::WriteCheatCode(const CheatCodeData& data) noexcept
 }
 
 bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noexcept
+{
+    return this->WriteSaveDataView(RawSaveView{save.kind, save.bytes}, frame);
+}
+
+bool RmgrWriter::WriteSaveDataView(RawSaveView save, std::int32_t frame) noexcept
 {
     if (this->buffer_.Failed()) { return false; }
     const bool unswizzle = NeedsWordUnswizzle(save.kind);

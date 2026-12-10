@@ -256,3 +256,33 @@ endif()
 
 add_dependencies(replay_tests test_smash64_frame_sampler)
 add_test(NAME test_smash64_frame_sampler COMMAND test_smash64_frame_sampler)
+
+add_executable(test_smash64_match_prelude
+    Replay/test_smash64_match_prelude.cpp
+    Replay/TestAllocFail.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Memory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64RemixMemory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Format.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64MatchPrelude.cpp
+)
+
+set_target_properties(test_smash64_match_prelude PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_smash64_match_prelude PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_smash64_match_prelude PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_smash64_match_prelude)
+add_test(NAME test_smash64_match_prelude COMMAND test_smash64_match_prelude)

@@ -56,6 +56,26 @@ bool EventBuffer::Append(const std::uint8_t* data, std::size_t len) noexcept
     return true;
 }
 
+bool EventBuffer::ReserveSlabs(std::size_t slabCount) noexcept
+{
+    try
+    {
+        if (slabCount > this->slabs_.size())
+        {
+            this->slabs_.reserve(slabCount);
+            while (this->slabs_.size() < slabCount)
+            {
+                this->slabs_.push_back(std::make_unique_for_overwrite<Slab>());
+            }
+        }
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 void EventBuffer::TruncateTo(std::size_t newSize) noexcept
 {
     assert(this->size_ <= this->slabs_.size() * kSlabSize);

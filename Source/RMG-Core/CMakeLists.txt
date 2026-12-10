@@ -72,6 +72,7 @@ set(RMG_CORE_SOURCES
     Replay/Smash64RemixMemory.cpp
     Replay/Smash64Format.cpp
     Replay/Smash64FrameSampler.cpp
+    Replay/Smash64MatchPrelude.cpp
 )
 
 if (NETPLAY)

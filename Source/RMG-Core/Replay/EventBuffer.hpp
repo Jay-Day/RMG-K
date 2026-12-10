@@ -76,6 +76,9 @@ class EventBuffer
     // Appends raw bytes across slab boundaries; rolls back and sets Failed() on allocation error.
     bool Append(const std::uint8_t* data, std::size_t len) noexcept;
 
+    // Pre-allocates at least slabCount slabs off the hot path without changing Size() or Failed().
+    bool ReserveSlabs(std::size_t slabCount) noexcept;
+
     // Rewinds the logical length to newSize in O(1) when smaller, keeping slabs allocated for reuse.
     void TruncateTo(std::size_t newSize) noexcept;
 
