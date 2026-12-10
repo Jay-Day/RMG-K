@@ -1,0 +1,120 @@
+/*
+ * Rosalie's Mupen GUI - https://github.com/Rosalie241/RMG
+ *  Copyright (C) 2020-2025 Rosalie Wanders <rosalie@mailbox.org>
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License version 3.
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+#ifndef CORE_REPLAY_SMASH64RECORDER_HPP
+#define CORE_REPLAY_SMASH64RECORDER_HPP
+
+#include "Replay/RdramView.hpp"
+#include "Replay/RmgrFormat.hpp"
+#include "Replay/RmgrWriter.hpp"
+#include "Replay/Smash64FrameSampler.hpp"
+#include "Replay/Smash64MatchPrelude.hpp"
+#include "Replay/Smash64Memory.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+
+namespace rmgk::replay::smash64
+{
+// Per-session immutable configuration supplied at StartSession.
+struct SessionConfig
+{
+    bool enabled = false;
+    std::string goodName;
+    std::string clientName;
+};
+
+// Completed, renumbered match handed to MatchSink on finalize (matches AsyncFileWriter::WriteJob).
+struct FinishedMatch
+{
+    HeaderInfo header;
+    RmgrWriter::DetachedStream events;
+};
+
+using MetadataProvider = std::function<MatchOpenMetadataView()>;
+using MatchSink = std::function<void(FinishedMatch)>;
+
+// Smash 64 match lifecycle state machine driving .rmgr v6 / smash64 fv5 recording.
+// Pure over RdramView: zero m64p, filesystem, or thread calls.
+class Smash64Recorder
+{
+  public:
+    enum class Phase : std::uint8_t
+    {
+        Idle,
+        WaitingForMatch,
+        Recording,
+        WaitingForNextMatch,
+    };
+
+    explicit Smash64Recorder(std::size_t countdownRefCapacity = kMaxCountdownFrameRefs)
+        : countdownRefs_(countdownRefCapacity) {}
+    Smash64Recorder(const Smash64Recorder&) = delete;
+    Smash64Recorder& operator=(const Smash64Recorder&) = delete;
+    Smash64Recorder(Smash64Recorder&&) = delete;
+    Smash64Recorder& operator=(Smash64Recorder&&) = delete;
+
+    // Begins a recording session for one ROM. Emits a single warning and stays Idle if
+    // enabled is true but goodName is not a recognized smash64 build.
+    void StartSession(
+        SessionConfig config,
+        MetadataProvider metadataProvider,
+        MatchSink matchSink,
+        WarningCallback warn = {});
+
+    // Advances the state machine by one emulated frame. Active recording and match-open
+    // frames perform no steady-state heap allocation besides amortized 256 KiB slab growth
+    // (one slab is pre-reserved at StartSession and re-reserved right after Detach on
+    // match finalize, never on match open; warning callbacks may allocate).
+    void StepFrame(const RdramView& rdram, std::uint64_t nowEpochMillis) noexcept;
+
+    // Ends the session, finalizing any in-progress match as Aborted, and returns to Idle.
+    void StopSession(const RdramView& rdram) noexcept;
+
+    Phase CurrentPhase() const noexcept { return this->state_.phase; }
+    RomVariant Variant() const noexcept { return this->variant_; }
+
+  private:
+    struct State
+    {
+        Phase phase = Phase::Idle;
+        FrameTrackState track;
+        std::uint64_t matchOpenedEpochMillis = 0;
+        bool prevSaltyRunbackActive = false;
+        bool invalidatedSawNonCountdown = false;
+        int prevScreen = -1;
+        std::int32_t prevCallbackSeed = 0;
+        std::optional<SceneSnapshot> pendingScene;
+    };
+
+    void FinalizeCurrentMatch(
+        MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
+        const RdramView& rdram, bool reserveNextSlab) noexcept;
+    void AbortFailedRecording() noexcept;
+    void EmitWarning(std::string_view message) noexcept;
+
+    SessionConfig config_;
+    MetadataProvider metadataProvider_;
+    MatchSink matchSink_;
+    WarningCallback warn_;
+    RomVariant variant_ = RomVariant::Unknown;
+    State state_;
+    RmgrWriter writer_;
+    CountdownRefList countdownRefs_;
+    PendingRemixSettings sceneRemixBuf_;
+    PendingRemixSettings fallbackRemixBuf_;
+    std::array<ItemObject, kMaxItemObjects> itemScratch_{};
+};
+} // namespace rmgk::replay::smash64
+
+#endif // CORE_REPLAY_SMASH64RECORDER_HPP
