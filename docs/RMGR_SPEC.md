@@ -19,7 +19,7 @@ A recording is one of two kinds:
 Two things distinguish this format from a plain input-recording format like `.krec`:
 
 - **It's split into two layers.** A small **core** event set (player names, port slot types, controller inputs, match end) is always recorded for *any* N64 title, recognized or not — this layer alone makes a `.rmgr` file at least as useful as a `.krec` recording. A second, **game-family-specific extension** event set (position, damage, stocks, items, stage hazards, …) is only recorded when the loaded ROM's game family is recognized by this recorder. A different, unrecognized N64 game still produces a valid, useful, input-only `.rmgr` file; a recognized game gets the full analysis layer on top. See §2.1.
-- **The event stream is compressed.** Per-frame data is highly redundant frame-to-frame, so the entire event stream (everything after the fixed header) is deflate-compressed as a single block, written once when the match ends. See §3.4.
+- **The event stream is compressed.** Per-frame data is highly redundant frame-to-frame, so the entire event stream (everything after the fixed header) is compressed as a single zlib stream (RFC 1950: a deflate stream with zlib's 2-byte header and Adler-32 trailer), written once when the match ends. See §3.4.
 
 The design is modeled on [Slippi's `.slp` format](https://github.com/project-slippi/slippi-wiki/blob/master/SPEC.md) (Super Smash Bros. Melee / Dolphin) — a self-describing binary event stream — but is **not** byte-compatible with it, and deliberately drops or changes several of Slippi's choices.
 
@@ -51,7 +51,7 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 | --- | --- | --- | --- |
 | Container | UBJSON object: raw event bytes, then a metadata element (startAt, lastFrame, players, playedOn, consoleNick) | Fixed 136-byte binary header, then the event stream; no metadata block | Identity and timestamp are readable without parsing or decompressing the stream |
 | Writing | Streamed during the game; the raw length stays 0 while writing, and the file can be read live | Buffered in memory, written once at match end | No seek-and-patch step, and the whole stream can be compressed. Cost: no live reading, and a crash leaves no file |
-| Compression | None | Event stream deflate-compressed as one block | Per-frame data is highly redundant |
+| Compression | None | Event stream compressed as one zlib stream | Per-frame data is highly redundant |
 | Byte order | Big-endian | Little-endian | Matches the host platforms; structs are written as-is |
 | Scope | Melee only | Any N64 title: core events always, game-family extension events when the game is recognized | One format across N64 games |
 | Versioning | One major.minor.build version in Game Start covers every field | A container version, a version per game family's extension spec, and the writer's name and version | The container, a family's game data and the writer change independently, so each gets its own field |
@@ -72,13 +72,13 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 +----------------+----------------------------------------+
 | File Header    | 136 bytes, fixed, uncompressed          |
 +----------------+----------------------------------------+
-| Event Stream   | deflate-compressed block, decompresses  |
+| Event Stream   | zlib-compressed block, decompresses     |
 | (compressed)   | to the sequence of events described in  |
 |                | §4/§5                                    |
 +----------------+----------------------------------------+
 ```
 
-There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of any kind. The header is followed immediately by exactly `compressedLength` bytes of deflate-compressed data — nothing before it, nothing after it, no framing around the compressed block itself.
+There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of any kind. The header is followed immediately by exactly `compressedLength` bytes of zlib-compressed data — nothing before it, nothing after it, no framing around the compressed block itself.
 
 ### 3.1 File header (136 bytes)
 
@@ -93,7 +93,7 @@ There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of an
 | 0x58 | 32 | `char[32]` | `clientName` | Name and version of the program that wrote the file, UTF-8, NUL-padded — not necessarily NUL-terminated if it fills the field. For example `RMG-K v0.9.16` for a release, or `RMG-K vdev-2310-a1b2c3d4` for a development build (commit count and commit hash). See §3.2. |
 | 0x78 | 8 | `u64` | `recordedAtEpochMillis` | Wall-clock time the recording started, **milliseconds** since the Unix epoch (UTC) — from `std::chrono::system_clock`. Independent of the filename's timestamp (§3.3), though the recorder writes the same instant to both (truncated to whole seconds there). |
 | 0x80 | 4 | `u32` | `uncompressedLength` | Byte length of the event stream *after* decompression. Lets a reader preallocate its decompression output buffer instead of growing it dynamically. |
-| 0x84 | 4 | `u32` | `compressedLength` | Byte length of the deflate-compressed block immediately following the header — i.e. `header_size (136) + compressedLength` is the total file size. Always correct on disk: because the whole match is buffered before anything is written, there is no "0 until finalized" convention, and no truncated-but-valid file is possible — see §2's buffering trade-off. |
+| 0x84 | 4 | `u32` | `compressedLength` | Byte length of the zlib-compressed block immediately following the header — i.e. `header_size (136) + compressedLength` is the total file size. Always correct on disk: because the whole match is buffered before anything is written, there is no "0 until finalized" convention, and no truncated-but-valid file is possible — see §2's buffering trade-off. |
 
 ### 3.2 `gameFamily`, `familyVersion`, `goodName` and `clientName`
 
@@ -118,7 +118,7 @@ For this headless export path, `recordedAtEpochMillis` is derived from the sourc
 
 ### 3.4 Compression
 
-Everything after the 136-byte header is one deflate-compressed block, covering the entire event stream — `EventPayloads` through the final `MatchEnd`/`MatchResult`. Compressed at the highest available deflate level; this only costs CPU time once, at match end, not per frame, since the recorder buffers events in memory during the match rather than compressing incrementally.
+Everything after the 136-byte header is one zlib stream (RFC 1950), covering the entire event stream — `EventPayloads` through the final `MatchEnd`/`MatchResult`. It is not raw deflate (RFC 1951) or gzip (RFC 1952): decompress it with zlib's `uncompress`/`inflate` using the default window bits, or the equivalent in other languages (for example `zlib.decompress` in Python, `inflateSync` in Node.js). Compressed at the highest available level; this only costs CPU time once, at match end, not per frame, since the recorder buffers events in memory during the match rather than compressing incrementally.
 
 The header itself is **not** compressed — `magic`, `version`, `gameFamily`, `familyVersion`, `clientName`, `goodName`, and the timestamp fields are readable by any tool without decompressing anything, which matters for a file browser or library UI that wants to list many recordings' identity/timestamp without paying the cost of decompressing each one's (much larger) event stream.
 
