@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -106,7 +107,11 @@ class ByteWriter
   private:
     bool CanWrite(std::size_t need) noexcept
     {
-        if (!this->ok_ || need > this->capacity_ - this->pos_)
+        // Reject sizes above PTRDIFF_MAX explicitly so both runtime overflow checks and
+        // compiler range analysis prove memcpy/memset bounds stay within valid object sizes.
+        if (!this->ok_ ||
+            need > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) ||
+            need > this->capacity_ - this->pos_)
         {
             this->ok_ = false;
             return false;
