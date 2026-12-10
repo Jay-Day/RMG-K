@@ -134,3 +134,25 @@ endif()
 
 add_dependencies(replay_tests test_async_file_writer)
 add_test(NAME test_async_file_writer COMMAND test_async_file_writer)
+
+add_executable(test_smash64_memory
+    Replay/test_smash64_memory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Memory.cpp
+)
+
+set_target_properties(test_smash64_memory PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_smash64_memory PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_smash64_memory PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_smash64_memory)
+add_test(NAME test_smash64_memory COMMAND test_smash64_memory)
