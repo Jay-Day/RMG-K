@@ -75,6 +75,7 @@
 #include "device/r4300/new_dynarec/new_dynarec.h"
 #include "eventloop.h"
 #include "main.h"
+#include "save_source.h"
 #include "osal/files.h"
 #include "osal/preproc.h"
 #include "osd/osd.h"
@@ -2439,7 +2440,7 @@ static void copy_save_storage(void* storage, const struct storage_backend_interf
 
     if (storage != NULL && istorage != NULL && istorage->data != NULL && istorage->size != NULL)
         length = istorage->size(storage);
-    if (out == NULL || length > (size_t)*size) {
+    if (length == 0 || out == NULL || length > (size_t)*size) {
         *size = 0;
         return;
     }
@@ -2460,6 +2461,20 @@ m64p_error main_get_save_data(m64p_save_data* save)
         save->data[M64SAVEDATA_FLASHRAM], &save->size[M64SAVEDATA_FLASHRAM]);
     save->generation = l_save_generation;
     return M64ERR_SUCCESS;
+}
+
+int main_get_save_source(void)
+{
+    size_t active_sizes[M64SAVEDATA_KINDS];
+    size_t i;
+    for (i = 0; i < M64SAVEDATA_KINDS; ++i) {
+        active_sizes[i] = (l_save_sandbox_data[i] != NULL) ? l_save_sandbox_size[i] : 0;
+    }
+    return main_resolve_save_source(
+        ROM_SETTINGS.savetype,
+        l_save_sandbox,
+        active_sizes,
+        ConfigGetParamBool(g_CoreConfig, "DisableSaveFileLoading"));
 }
 
 int main_save_sandbox_active(void)
