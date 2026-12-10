@@ -167,7 +167,11 @@ class RmgrWriter
     // Returns true if any prior write failed.
     bool Failed() const noexcept { return this->buffer_.Failed(); }
 
-    // Pre-allocates at least slabCount slabs off the hot path so match-open writes avoid allocating.
+    // Pre-allocates at least slabCount slabs off the hot path. Worst-case match-open prelude
+    // with cartridge save kinds 0-2 (2 KiB EEPROM + 32 KiB SRAM + 128 KiB FlashRAM, ~172 KiB
+    // framed, plus ~23 KiB Remix settings) is ~195 KiB and fits in one 256 KiB slab. Controller
+    // Pak kinds 3-6 can exceed one slab and may allocate another (amortized slab growth).
+    // Detach() empties the slabs, so callers re-reserve one slab after Detach(), not on match open.
     bool ReserveSlabs(std::size_t slabCount) noexcept { return this->buffer_.ReserveSlabs(slabCount); }
 
     // Writes the mandatory EventPayloads (0x01) table once: 6 core events plus validated family extensions.

@@ -49,30 +49,37 @@ void ReadRemixIntoBuffer(const RdramView& rdram, RomVariant variant,
     if (const auto css = ReadRemixCssPanelSettings(rdram, variant))
     {
         out.cssPanel = *css;
-        out.hasCssPanel = true;
     }
     else
     {
-        out.hasCssPanel = false;
-        EmitWarning(warn, "Replay: failed reading Remix CSS panel settings; emitting empty kind 1");
+        out.cssPanel.fill(0u);
+        EmitWarning(warn, "Replay: failed reading Remix CSS panel settings; emitting zero-filled kind 1");
     }
 
     if (const auto globals = ReadRemixModeGlobals(rdram, variant))
     {
         out.modeGlobals = *globals;
-        out.hasModeGlobals = true;
     }
     else
     {
-        out.hasModeGlobals = false;
-        EmitWarning(warn, "Replay: failed reading Remix mode globals; emitting empty kind 2");
+        out.modeGlobals.fill(0u);
+        EmitWarning(warn, "Replay: failed reading Remix mode globals; emitting zero-filled kind 2");
     }
+}
+
+const RawSaveView* FindSaveKind(std::span<const RawSaveView> saves, SaveKind kind) noexcept
+{
+    for (const RawSaveView& s : saves)
+    {
+        if (s.kind == kind) { return &s; }
+    }
+    return nullptr;
 }
 } // namespace
 
 std::optional<SceneSnapshot> CaptureSceneSnapshot(
     const RdramView& rdram, RomVariant variant, std::int32_t prevCallbackSeed,
-    PendingRemixSettings& remixOut, const WarningCallback& warn) noexcept
+    PendingRemixSettings& sceneRemixOut, const WarningCallback& warn) noexcept
 {
     const auto seed = ReadRngSeed(rdram, variant);
     if (!seed) { return std::nullopt; }
@@ -90,8 +97,10 @@ std::optional<SceneSnapshot> CaptureSceneSnapshot(
         {
             EmitWarning(warn, "Replay: failed reading Remix Global.frame_counter at screen switch");
         }
-        ReadRemixIntoBuffer(rdram, variant, remixOut, warn);
+        ReadRemixIntoBuffer(rdram, variant, sceneRemixOut, warn);
+        if (++sceneRemixOut.generation == 0u) { ++sceneRemixOut.generation; }
         snap.hasRemixSettings = true;
+        snap.remixGeneration = sceneRemixOut.generation;
     }
     return snap;
 }
@@ -99,8 +108,8 @@ std::optional<SceneSnapshot> CaptureSceneSnapshot(
 bool WriteMatchPrelude(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant, const MatchInfo& matchInfo,
     const std::array<PortMatchInfo, 4>& ports, const MatchOpenMetadataView& meta,
-    const SceneSnapshot* scene, PendingRemixSettings& remixBuf,
-    const WarningCallback& warn) noexcept
+    const SceneSnapshot* scene, const PendingRemixSettings& sceneRemixBuf,
+    PendingRemixSettings& fallbackRemixBuf, const WarningCallback& warn) noexcept
 {
     if (!writer.WriteEventPayloads(kSmash64EventPayloads)) { return false; }
 
@@ -113,15 +122,41 @@ bool WriteMatchPrelude(
     if (!writer.WriteMatchStartView(start)) { return false; }
     if (!writer.WriteSessionSettings(meta.sessionSettings)) { return false; }
 
-    for (CheatCodeData code : meta.cheats)
+    // Match-open cheats carry frame = 0; cheatIndex 0xFFFF (kCheatIndexNone) is reserved for
+    // mid-match disable, so u32 indices >= 0xFFFF clamp to kCheatIndexNone - 1 (docs/RMGR_SPEC.md §4.5).
+    for (const AppliedCheatView& raw : meta.cheats)
     {
+        CheatCodeData code{};
         code.frame = 0;
-        code.cheatIndex = std::min<std::uint16_t>(code.cheatIndex, kCheatIndexNone - 1u);
+        code.cheatIndex = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(raw.cheatIndex, kCheatIndexNone - 1u));
+        code.address = raw.address;
+        code.value = raw.value;
         if (!writer.WriteCheatCode(code)) { return false; }
     }
-    for (const RawSaveView& save : meta.saveData)
+
+    if (meta.saveDataAvailable)
     {
-        if (!writer.WriteSaveDataView(save, 0)) { return false; }
+        // Always emit cartridge save kinds 0, 1, 2 in canonical order regardless of caller order;
+        // omitted/empty kinds emit one totalSize=0 event (docs/RMGR_SPEC.md §4.6).
+        constexpr std::array<SaveKind, 3> kCartridgeKinds = {
+            SaveKind::Eeprom, SaveKind::Sram, SaveKind::FlashRam};
+        for (SaveKind kind : kCartridgeKinds)
+        {
+            const RawSaveView* found = FindSaveKind(meta.saveData, kind);
+            const RawSaveView view = found ? *found : RawSaveView{kind, {}};
+            if (!writer.WriteSaveDataView(view, 0)) { return false; }
+        }
+        constexpr std::array<SaveKind, 4> kPakKinds = {
+            SaveKind::ControllerPak0, SaveKind::ControllerPak1,
+            SaveKind::ControllerPak2, SaveKind::ControllerPak3};
+        for (SaveKind kind : kPakKinds)
+        {
+            if (const RawSaveView* found = FindSaveKind(meta.saveData, kind))
+            {
+                if (!writer.WriteSaveDataView(*found, 0)) { return false; }
+            }
+        }
     }
 
     MatchSettingsInput ms;
@@ -155,22 +190,32 @@ bool WriteMatchPrelude(
 
     if (variant == RomVariant::Remix)
     {
+        // Prefer the 0x16 screen-switch snapshot (captureSource=0) when present and its
+        // generation still matches sceneRemixBuf (docs/RMGR_SPEC.md §5.8). If no scene was
+        // captured, the scene lacked Remix settings (keep its verified sceneSeed in MatchSettings
+        // above rather than discarding it), or a rollback left sceneRemixBuf on a newer
+        // generation, fall back to live match-open reads (captureSource=1) in fallbackRemixBuf.
         std::uint8_t captureSource = 0u;
+        const PendingRemixSettings* source = &sceneRemixBuf;
         if (scene == nullptr || !scene->hasRemixSettings)
         {
             captureSource = 1u;
-            ReadRemixIntoBuffer(rdram, variant, remixBuf, warn);
+            ReadRemixIntoBuffer(rdram, variant, fallbackRemixBuf, warn);
+            source = &fallbackRemixBuf;
         }
-        const std::span<const std::uint32_t> toggles(remixBuf.toggles.data(), remixBuf.toggleCount);
-        const std::span<const std::uint32_t> css =
-            remixBuf.hasCssPanel ? std::span<const std::uint32_t>(remixBuf.cssPanel)
-                                 : std::span<const std::uint32_t>{};
-        const std::span<const std::uint32_t> globals =
-            remixBuf.hasModeGlobals ? std::span<const std::uint32_t>(remixBuf.modeGlobals)
-                                    : std::span<const std::uint32_t>{};
+        else if (scene->remixGeneration == 0u || scene->remixGeneration != sceneRemixBuf.generation)
+        {
+            EmitWarning(warn,
+                "Replay: scene Remix settings buffer generation mismatch; falling back to live capture");
+            captureSource = 1u;
+            ReadRemixIntoBuffer(rdram, variant, fallbackRemixBuf, warn);
+            source = &fallbackRemixBuf;
+        }
+
+        const std::span<const std::uint32_t> toggles(source->toggles.data(), source->toggleCount);
         if (!WriteRemixSettingsKind(writer, 0u, captureSource, toggles) ||
-            !WriteRemixSettingsKind(writer, 1u, captureSource, css) ||
-            !WriteRemixSettingsKind(writer, 2u, captureSource, globals))
+            !WriteRemixSettingsKind(writer, 1u, captureSource, source->cssPanel) ||
+            !WriteRemixSettingsKind(writer, 2u, captureSource, source->modeGlobals))
         {
             return false;
         }
