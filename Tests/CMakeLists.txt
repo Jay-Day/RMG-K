@@ -24,3 +24,26 @@ endif()
 
 add_dependencies(replay_tests test_rdram_view)
 add_test(NAME test_rdram_view COMMAND test_rdram_view)
+
+add_executable(test_rmgr_format_and_buffer
+    Replay/test_rmgr_format_and_buffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+)
+
+set_target_properties(test_rmgr_format_and_buffer PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_rmgr_format_and_buffer PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_rmgr_format_and_buffer PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_rmgr_format_and_buffer)
+add_test(NAME test_rmgr_format_and_buffer COMMAND test_rmgr_format_and_buffer)
