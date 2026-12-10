@@ -2465,15 +2465,10 @@ m64p_error main_get_save_data(m64p_save_data* save)
 
 int main_get_save_source(void)
 {
-    size_t active_sizes[M64SAVEDATA_KINDS];
-    size_t i;
-    for (i = 0; i < M64SAVEDATA_KINDS; ++i) {
-        active_sizes[i] = (l_save_sandbox_data[i] != NULL) ? l_save_sandbox_size[i] : 0;
-    }
     return main_resolve_save_source(
         ROM_SETTINGS.savetype,
         l_save_sandbox,
-        active_sizes,
+        l_save_sandbox_size,
         ConfigGetParamBool(g_CoreConfig, "DisableSaveFileLoading"));
 }
 
