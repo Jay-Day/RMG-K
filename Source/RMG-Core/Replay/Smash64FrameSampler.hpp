@@ -37,21 +37,30 @@ static_assert(kMaxCountdownFrameRefs == 44400u);
 
 using WarningCallback = std::function<void(std::string_view)>;
 
-// Byte offset of a countdown event's leading int32_t frame field plus its provisional
-// 0-based countdown index, patched once at finalize to (provisionalFrame - countdownCount).
+// Byte offset (u32, since uncompressedLength in FileHeader is u32 per §3.1) of a countdown
+// event's leading int32_t frame field plus its provisional 0-based countdown index, patched
+// once at finalize to (provisionalFrame - countdownCount).
 struct CountdownFrameRef
 {
-    std::size_t byteOffset = 0;
+    std::uint32_t byteOffset = 0;
     std::int32_t provisionalFrame = 0;
 };
+static_assert(sizeof(CountdownFrameRef) == 8u);
 
 // Fixed-capacity countdown-offset table pre-allocated once at session start so per-frame
-// sampling never allocates. Overflow fails the match loudly instead of growing or dropping.
+// sampling performs no allocation besides amortized 256 KiB slab growth. Non-copyable and
+// non-movable so it is never copied into a rollback snapshot (snapshots store Count() only).
+// Overflow fails the match loudly instead of growing or dropping events.
 class CountdownRefList
 {
   public:
     explicit CountdownRefList(std::size_t capacity = kMaxCountdownFrameRefs)
         : storage_(capacity) {}
+
+    CountdownRefList(const CountdownRefList&) = delete;
+    CountdownRefList& operator=(const CountdownRefList&) = delete;
+    CountdownRefList(CountdownRefList&&) = delete;
+    CountdownRefList& operator=(CountdownRefList&&) = delete;
 
     bool TryPush(CountdownFrameRef ref) noexcept
     {
@@ -63,7 +72,6 @@ class CountdownRefList
     std::size_t Count() const noexcept { return this->count_; }
     std::size_t Capacity() const noexcept { return this->storage_.size(); }
     void Clear() noexcept { this->count_ = 0; }
-    void TruncateTo(std::size_t n) noexcept { if (n < this->count_) { this->count_ = n; } }
     std::span<const CountdownFrameRef> Span() const noexcept
     {
         return {this->storage_.data(), this->count_};
@@ -74,7 +82,7 @@ class CountdownRefList
     std::size_t count_ = 0;
 };
 
-// Per-match frame tracking counters updated by RecordGameplayFrame.
+// Per-match frame tracking counters updated by RecordGameplayFrame and RecordPauseFrame.
 struct FrameTrackState
 {
     std::int32_t frameNumber = 0;
@@ -88,20 +96,23 @@ struct FrameTrackState
 // Returns true once at least one seated port exists and every seated port has a live FTStruct.
 bool HasAllValidSeatedFighters(const RdramView& rdram, std::uint32_t matchInfoPtr) noexcept;
 
-// Samples one countdown (game_status 0) or ongoing (game_status 1) frame into writer with zero
-// heap allocation, using raw device inputs for countdown and frame 0 (§4.2) and recording
-// countdown event offsets into countdownRefs. Fails the match with a warning if countdownRefs fills.
+// Samples one countdown (game_status 0) or ongoing (game_status 1) frame into writer with no
+// allocation besides amortized 256 KiB slab growth, using raw device inputs for countdown and
+// frame 0 (§4.2) and recording countdown event offsets into countdownRefs. Fails the match with
+// a warning if countdownRefs fills.
 bool RecordGameplayFrame(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant, const MatchInfo& matchInfo,
     bool isCountdown, FrameTrackState& track, CountdownRefList& countdownRefs,
-    std::span<ItemObject> itemScratch, const WarningCallback& warn = {}) noexcept;
+    std::span<ItemObject, kMaxItemObjects> itemScratch, const WarningCallback& warn = {}) noexcept;
 
-// Samples one paused frame (game_status 2 or 3) across all 4 ports (§5.7).
+// Samples one paused frame (game_status 2 or 3) across all 4 ports (§5.7), returning true without
+// emitting if track.frameNumber <= 0 (before GO) and incrementing track.pauseIndex on success.
 bool RecordPauseFrame(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant,
-    std::int32_t lastOngoingFrame, std::uint32_t pauseIndex) noexcept;
+    FrameTrackState& track) noexcept;
 
 // Patches every recorded countdown event's frame field from provisional 0..N-1 to -N..-1 (§4.2).
+// Must be called before RmgrWriter::Detach().
 bool ApplyCountdownRenumbering(
     RmgrWriter& writer, std::span<const CountdownFrameRef> refs,
     std::int32_t countdownCount) noexcept;

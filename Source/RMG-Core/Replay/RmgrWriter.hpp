@@ -203,10 +203,6 @@ class RmgrWriter
     // Current uncompressed byte length of buffered events.
     std::size_t Size() const noexcept { return this->buffer_.Size(); }
 
-    // Truncates buffered events back to newSize (O(1) rollback). Clears EventPayloads/MatchEnd
-    // tracking if truncated before those events.
-    void TruncateTo(std::size_t newSize) noexcept;
-
     // Overwrites a little-endian int32_t at byteOffset (used for deferred countdown renumbering).
     bool PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
     {
@@ -228,8 +224,6 @@ class RmgrWriter
     std::array<std::uint16_t, 256> extensionSizes_{};
     bool eventPayloadsWritten_ = false;
     bool matchEndWritten_ = false;
-    std::size_t eventPayloadsEndOffset_ = 0;
-    std::size_t matchEndEndOffset_ = 0;
 };
 } // namespace rmgk::replay
 
