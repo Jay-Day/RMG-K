@@ -47,3 +47,27 @@ endif()
 
 add_dependencies(replay_tests test_rmgr_format_and_buffer)
 add_test(NAME test_rmgr_format_and_buffer COMMAND test_rmgr_format_and_buffer)
+
+add_executable(test_rmgr_writer
+    Replay/test_rmgr_writer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+)
+
+set_target_properties(test_rmgr_writer PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_rmgr_writer PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_rmgr_writer PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_rmgr_writer)
+add_test(NAME test_rmgr_writer COMMAND test_rmgr_writer)
