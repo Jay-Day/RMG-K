@@ -372,4 +372,16 @@ void RmgrWriter::RestoreDetached(
     this->matchEndWritten_ = std::exchange(detached.hasMatchEnd, false);
     this->matchEndEndOffset_ = std::exchange(detached.matchEndEndOffset, 0u);
 }
+
+void RmgrWriter::SwapSlabsAndReset(
+    std::vector<std::unique_ptr<EventBuffer::Slab>>& spareSlabs) noexcept
+{
+    this->buffer_.SwapSlabs(spareSlabs);
+    this->extensionDeclared_.fill(false);
+    this->extensionSizes_.fill(0u);
+    this->eventPayloadsWritten_ = false;
+    this->eventPayloadsEndOffset_ = 0;
+    this->matchEndWritten_ = false;
+    this->matchEndEndOffset_ = 0;
+}
 } // namespace rmgk::replay

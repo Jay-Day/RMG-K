@@ -226,9 +226,14 @@ class RmgrWriter
     // leaves Failed() sticky so callers must Reset() explicitly before reusing after failure.
     DetachedStream Detach() noexcept;
 
-    // Restores a detached stream back into this writer in O(1) (zero heap allocation, rollback unwind).
+    // Restores a detached stream back into this writer in O(1) without allocating
+    // (frees any previously held slabs; use SwapSlabs first if preserving a spare slab).
     void RestoreDetached(
         DetachedStream&& detached, std::span<const EventPayloadEntry> extensionEntries) noexcept;
+
+    // Swaps internal slab storage with a caller-owned pre-reserved spare slab vector and resets
+    // writer state in O(1) without heap allocation (rollback deferred finalize / unwind).
+    void SwapSlabsAndReset(std::vector<std::unique_ptr<EventBuffer::Slab>>& spareSlabs) noexcept;
 
   private:
     bool WriteRawEvent(std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;

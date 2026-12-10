@@ -91,6 +91,8 @@ class Smash64Recorder
 
     // Begins a recording session for one ROM (resets any leftover prior session state).
     // Emits one warning and stays Idle if enabled is true but goodName is unrecognized.
+    // metadataProvider must be allocation-free and idempotent when rollback re-simulates
+    // across a match open.
     void StartSession(
         SessionConfig config,
         MetadataProvider metadataProvider,
@@ -115,19 +117,23 @@ class Smash64Recorder
     std::size_t CountdownRefCount() const noexcept { return this->countdownRefs_.Count(); }
     bool HasActiveRecording() const noexcept { return this->state_.phase == Phase::Recording; }
 
-    // Steps one frame holding any match finalization unrenumbered in pendingOut/pendingRefsOut
-    // (returns true if a match finalized into pendingOut; drops safely if pendingOut is null).
+    // Steps one frame holding any match finalization unrenumbered in pendingOut/pendingRefsOut,
+    // swapping spareSlabs into the writer so the next match (e.g. Salty Runback) opens with zero
+    // heap allocation. Returns true if a match finalized into pendingOut.
     bool StepFrameDeferred(
         const RdramView& rdram, std::uint64_t nowEpochMillis,
-        PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut) noexcept;
+        PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut,
+        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
 
     // Restores a prior checkpoint state and truncates writer/countdown buffers; returns false
     // if buffer lengths are smaller than recorded (caller must invalidate).
     bool RestoreCheckpoint(
         const State& state, std::size_t writerBytes, std::size_t countdownRefCount) noexcept;
     void RestoreStateOnly(const State& state) noexcept { this->state_ = state; }
+    // Moves writer's empty slabs out into spareSlabsOut before re-attaching pending.events (0 alloc).
     void RestoreSpeculativeMatch(
-        PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs) noexcept;
+        PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs,
+        std::vector<std::unique_ptr<EventBuffer::Slab>>& spareSlabsOut) noexcept;
     void DiscardActiveRecording() noexcept;
     void InvalidateCurrentMatch(const RdramView& rdram) noexcept;
     void DeliverConfirmedMatch(
@@ -138,12 +144,16 @@ class Smash64Recorder
     bool StepFrameImpl(
         const RdramView& rdram, std::uint64_t nowEpochMillis,
         bool deferFinalize, PendingFinalizedMatch* pendingOut,
-        CountdownRefList* pendingRefsOut) noexcept;
+        CountdownRefList* pendingRefsOut,
+        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
     bool FinalizeCurrentMatch(
         MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
         const RdramView& rdram, bool reserveNextSlab,
         bool deferFinalize, PendingFinalizedMatch* pendingOut,
-        CountdownRefList* pendingRefsOut) noexcept;
+        CountdownRefList* pendingRefsOut,
+        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
+    void DeliverFinishedStream(
+        RmgrWriter::DetachedStream&& detached, std::uint64_t openedAt) noexcept;
     void AbortFailedRecording() noexcept;
 
     SessionConfig config_;

@@ -172,4 +172,11 @@ void EventBuffer::Restore(DetachedBuffer&& detached) noexcept
     this->failed_ = std::exchange(detached.failed, false);
     assert(this->size_ <= this->slabs_.size() * kSlabSize);
 }
+
+void EventBuffer::SwapSlabs(std::vector<std::unique_ptr<Slab>>& spareSlabs) noexcept
+{
+    this->slabs_.swap(spareSlabs);
+    this->size_ = 0;
+    this->failed_ = false;
+}
 } // namespace rmgk::replay

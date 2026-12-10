@@ -97,8 +97,12 @@ class EventBuffer
     // emulation thread; leaves Failed() sticky so callers must Clear() explicitly after an error.
     DetachedBuffer Detach() noexcept;
 
-    // Moves a previously detached buffer back in O(1) (zero heap allocation, rollback unwind).
+    // Moves a previously detached buffer back in O(1) without allocating (frees any previously held slabs).
     void Restore(DetachedBuffer&& detached) noexcept;
+
+    // Swaps internal slab storage with a caller-owned spare slab vector in O(1) (no allocation),
+    // resetting Size() to 0 and clearing Failed().
+    void SwapSlabs(std::vector<std::unique_ptr<Slab>>& spareSlabs) noexcept;
 
   private:
     std::vector<std::unique_ptr<Slab>> slabs_;
