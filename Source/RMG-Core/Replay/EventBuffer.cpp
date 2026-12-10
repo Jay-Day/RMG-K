@@ -36,16 +36,7 @@ bool EventBuffer::Append(const std::uint8_t* data, std::size_t len) noexcept
             const std::size_t slabOff = this->size_ % kSlabSize;
             if (slabIdx >= this->slabs_.size())
             {
-                std::unique_ptr<Slab> slab = this->allocator_ != nullptr
-                    ? this->allocator_()
-                    : std::make_unique_for_overwrite<Slab>();
-                if (!slab)
-                {
-                    this->size_ = startSize;
-                    this->failed_ = true;
-                    return false;
-                }
-                this->slabs_.push_back(std::move(slab));
+                this->slabs_.push_back(std::make_unique_for_overwrite<Slab>());
             }
             const std::size_t chunk = std::min(len, kSlabSize - slabOff);
             std::memcpy(this->slabs_[slabIdx]->data() + slabOff, data, chunk);
@@ -80,12 +71,13 @@ void EventBuffer::Clear() noexcept
     this->failed_ = false;
 }
 
-void EventBuffer::PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
+bool EventBuffer::PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
 {
     assert(this->size_ <= this->slabs_.size() * kSlabSize);
     if (this->failed_ || byteOffset > this->size_ || this->size_ - byteOffset < 4u)
     {
-        return;
+        this->failed_ = true;
+        return false;
     }
     const std::uint32_t raw = static_cast<std::uint32_t>(value);
     for (std::size_t i = 0; i < 4u; ++i)
@@ -94,6 +86,7 @@ void EventBuffer::PatchS32At(std::size_t byteOffset, std::int32_t value) noexcep
         (*this->slabs_[pos / kSlabSize])[pos % kSlabSize] =
             static_cast<std::uint8_t>((raw >> (i * 8u)) & 0xFFu);
     }
+    return true;
 }
 
 std::vector<std::uint8_t> EventBuffer::CopyToVector() const

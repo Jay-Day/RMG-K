@@ -27,6 +27,7 @@ add_test(NAME test_rdram_view COMMAND test_rdram_view)
 
 add_executable(test_rmgr_format_and_buffer
     Replay/test_rmgr_format_and_buffer.cpp
+    Replay/TestAllocFail.cpp
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
 )
@@ -39,6 +40,7 @@ set_target_properties(test_rmgr_format_and_buffer PROPERTIES
 
 target_include_directories(test_rmgr_format_and_buffer PRIVATE
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
