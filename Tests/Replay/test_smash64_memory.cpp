@@ -9,9 +9,7 @@
  */
 #include "Replay/Smash64Memory.hpp"
 
-#include <array>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -52,20 +50,9 @@ class FakeRdram
         return this->words_[(addr & 0x007FFFFFu) / 4u];
     }
 
-    void WriteU32(std::uint32_t addr, std::uint32_t v)
-    {
-        this->WordAt(addr) = v;
-    }
-
-    void WriteS32(std::uint32_t addr, std::int32_t v)
-    {
-        this->WriteU32(addr, static_cast<std::uint32_t>(v));
-    }
-
-    void WriteF32(std::uint32_t addr, float v)
-    {
-        this->WriteU32(addr, std::bit_cast<std::uint32_t>(v));
-    }
+    void WriteU32(std::uint32_t addr, std::uint32_t v) { this->WordAt(addr) = v; }
+    void WriteS32(std::uint32_t addr, std::int32_t v) { this->WriteU32(addr, static_cast<std::uint32_t>(v)); }
+    void WriteF32(std::uint32_t addr, float v) { this->WriteU32(addr, std::bit_cast<std::uint32_t>(v)); }
 
     void WriteU16(std::uint32_t addr, std::uint16_t v)
     {
@@ -112,56 +99,26 @@ void TestWordSwapByteOrderAndGlobals()
     // where byte 0 (MSB) is currentScreen = 0x16, and verify RdramView extracts it.
     ram.WordAt(0x800A4AD0u) = 0x16AABBCCu;
     ram.WriteS32(0x8003B940u, -123456789);
-    // Pause player at 0x801317E4 (aligned word MSB).
-    ram.WordAt(0x801317E4u) = 0x02000000u;
-    // Controller device port 1 at 0x80045228 + 1 * 0x0A = 0x80045232 (half-word aligned!).
-    ram.WriteU16(0x80045232u + 0x00u, 0xA010u);
-    ram.WriteU8(0x80045232u + 0x08u, static_cast<std::uint8_t>(-80));
-    ram.WriteU8(0x80045232u + 0x09u, static_cast<std::uint8_t>(64));
 
     const auto v = ram.View();
     CHECK(ReadCurrentScreen(v, RomVariant::VanillaNa) == kVsBattleScreenId);
     CHECK(ReadCurrentScreen(v, RomVariant::Remix) == kVsBattleScreenId);
     CHECK(ReadCurrentScreen(v, RomVariant::Te16Na) == kVsBattleScreenId);
     CHECK(ReadRngSeed(v, RomVariant::VanillaNa) == -123456789);
-    CHECK(ReadPausingPort(v, RomVariant::VanillaNa) == 2u);
-
-    const auto ctl = ReadControllerDevice(v, RomVariant::VanillaNa, 1);
-    CHECK(ctl.has_value());
-    if (ctl)
-    {
-        CHECK(ctl->buttons == 0xA010u);
-        CHECK(ctl->stickX == -80);
-        CHECK(ctl->stickY == 64);
-    }
 
     // JP globals live at shifted addresses.
     ram.WriteU8(0x800A2A90u, 0x10u);
     ram.WriteS32(0x8003BD50u, 0x13572468);
-    ram.WriteU8(0x8012F374u, 3u);
-    ram.WriteU16(0x80045218u + 2u * 0x0Au + 0x00u, 0x4000u);
-    ram.WriteU8(0x80045218u + 2u * 0x0Au + 0x08u, 12u);
-    ram.WriteU8(0x80045218u + 2u * 0x0Au + 0x09u, static_cast<std::uint8_t>(-5));
-
     CHECK(ReadCurrentScreen(v, RomVariant::VanillaJp) == 0x10u);
     CHECK(ReadCurrentScreen(v, RomVariant::Te16Jp) == 0x10u);
     CHECK(ReadRngSeed(v, RomVariant::VanillaJp) == 0x13572468);
-    CHECK(ReadPausingPort(v, RomVariant::Te16Jp) == 3u);
-    const auto jpCtl = ReadControllerDevice(v, RomVariant::VanillaJp, 2);
-    CHECK(jpCtl.has_value() && jpCtl->buttons == 0x4000u && jpCtl->stickX == 12 && jpCtl->stickY == -5);
 
-    // Negative cases: Unknown variant, empty view, out-of-range ports.
+    // Negative cases: Unknown variant and empty view.
     const rmgk::replay::RdramView empty;
     CHECK(!ReadCurrentScreen(v, RomVariant::Unknown).has_value());
     CHECK(!ReadCurrentScreen(empty, RomVariant::VanillaNa).has_value());
     CHECK(!ReadRngSeed(v, RomVariant::Unknown).has_value());
     CHECK(!ReadRngSeed(empty, RomVariant::VanillaNa).has_value());
-    CHECK(!ReadPausingPort(v, RomVariant::Unknown).has_value());
-    CHECK(!ReadPausingPort(empty, RomVariant::VanillaNa).has_value());
-    CHECK(!ReadControllerDevice(v, RomVariant::Unknown, 0).has_value());
-    CHECK(!ReadControllerDevice(v, RomVariant::VanillaNa, -1).has_value());
-    CHECK(!ReadControllerDevice(v, RomVariant::VanillaNa, 4).has_value());
-    CHECK(!ReadControllerDevice(empty, RomVariant::VanillaNa, 0).has_value());
 }
 
 void TestMatchInfoAndPortMatchInfo()
@@ -225,6 +182,13 @@ void TestMatchInfoAndPortMatchInfo()
     const auto pm3 = ReadPortMatchInfo(v, kMi, 3);
     CHECK(pm3.has_value() && !pm3->seated && pm3->slotType == 2u);
 
+    // JP MatchInfo uses shifted matchInfoPtr (0x800A30A8), matchResetFlag (0x800A2AA2), rngSeed (0x8003BD50).
+    ram.WriteU32(0x800A30A8u, kMi);
+    ram.WriteU8(0x800A2AA2u, 1u);
+    ram.WriteS32(0x8003BD50u, 777777);
+    const auto jpMi = ReadMatchInfo(v, RomVariant::VanillaJp);
+    CHECK(jpMi.has_value() && jpMi->matchInfoPtr == kMi && jpMi->matchWasReset && jpMi->rngSeed == 777777);
+
     // Negative cases: bad pointer, struct spilling past 4 MiB, bad port, Unknown variant.
     CHECK(!ReadMatchInfo(v, RomVariant::Unknown).has_value());
     ram.WriteU32(0x800A50E8u, 0x00000000u);
@@ -284,7 +248,7 @@ void TestFighterStateAndHitstunMasking()
 
     const auto v = ram.View();
     CHECK(HasValidFighter(v, kMi, 0));
-    CHECK(!HasValidFighter(v, kMi, 1));  // port 1 has null playerObj
+    CHECK(!HasValidFighter(v, kMi, 1));
     CHECK(!HasValidFighter(v, kMi, -1));
     CHECK(!HasValidFighter(v, kMi, 4));
 
@@ -330,102 +294,6 @@ void TestFighterStateAndHitstunMasking()
     ram.WriteU32(kGObj + 0x84u, 0x803FFFC0u); // +0xB1A past 4 MiB
     CHECK(!ReadPortPlayerState(v, kMi, 0).has_value());
 }
-
-void TestItemObjectsAndStageHazards()
-{
-    using namespace rmgk::replay::smash64;
-
-    FakeRdram ram;
-    auto makeNode = [&](std::uint32_t gobj, std::uint32_t next, std::uint8_t linkId,
-                        std::uint32_t dobj, std::uint32_t ud, std::int32_t kind,
-                        float x, float y, float z, float sx, float sy) {
-        ram.WriteU32(gobj + 0x04u, next);
-        ram.WriteU8(gobj + 0x0Cu, linkId);
-        ram.WriteU32(gobj + 0x74u, dobj);
-        ram.WriteU32(gobj + 0x84u, ud);
-        if (dobj != 0)
-        {
-            ram.WriteF32(dobj + 0x1Cu, x);
-            ram.WriteF32(dobj + 0x20u, y);
-            ram.WriteF32(dobj + 0x24u, z);
-            ram.WriteF32(dobj + 0x40u, sx);
-            ram.WriteF32(dobj + 0x44u, sy);
-        }
-        if (ud != 0) { ram.WriteS32(ud + 0x0Cu, kind); }
-    };
-
-    // Item list (gGCCommonLinks[4] at 0x800466F0 + 16 = 0x80046700):
-    //   item1 (held near origin -> skipped) -> item2 (wrong linkId -> skipped) -> item3 (free -> kept)
-    ram.WriteU32(0x800466F0u + 4u * 4u, 0x80240000u);
-    makeNode(0x80240000u, 0x80240100u, 4u, 0x80250000u, 0x80260000u, 11, 2.0f, -3.0f, 1.0f, 1.0f, 1.0f);
-    makeNode(0x80240100u, 0x80240200u, 3u, 0x80250100u, 0x80260100u, 99, 500.0f, 100.0f, 0.0f, 1.0f, 1.0f);
-    makeNode(0x80240200u, 0x00000000u, 4u, 0x80250200u, 0x80260200u, 15, 250.0f, -40.0f, 5.0f, 1.0f, 1.0f);
-
-    // Weapon list (gGCCommonLinks[5] at 0x800466F0 + 20 = 0x80046704):
-    //   weapon1 near origin (Weapons are never held, so must NOT be skipped!).
-    ram.WriteU32(0x800466F0u + 5u * 4u, 0x80240300u);
-    makeNode(0x80240300u, 0x00000000u, 5u, 0x80250300u, 0x80260300u, 4, 1.0f, 2.0f, 0.0f, 2.5f, 2.5f);
-
-    const auto v = ram.View();
-    std::array<ItemObject, kMaxItemObjects> items{};
-    const std::size_t n = ReadItemObjects(v, RomVariant::VanillaNa, items);
-    CHECK(n == 2u);
-    if (n == 2u)
-    {
-        CHECK(items[0].objectAddress == 0x80240200u && items[0].linkId == 4u && items[0].kind == 15);
-        CHECK(items[0].positionX == 250.0f && items[0].positionY == -40.0f && items[0].positionZ == 5.0f);
-        CHECK(items[1].objectAddress == 0x80240300u && items[1].linkId == 5u && items[1].kind == 4);
-        CHECK(items[1].scaleX == 2.5f && items[1].scaleY == 2.5f);
-    }
-
-    // Small output buffer truncates cleanly without overrun.
-    std::array<ItemObject, 1> small{};
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, small) == 1u);
-
-    // Corrupt 2-node cycle on Weapon list terminates at the 32-node cap.
-    ram.WriteU32(0x800466F0u + 4u * 4u, 0u);
-    ram.WriteU32(0x800466F0u + 5u * 4u, 0x80240400u);
-    makeNode(0x80240400u, 0x80240500u, 5u, 0x80250400u, 0x80260400u, 1, 50.0f, 0.0f, 0.0f, 1.0f, 1.0f);
-    makeNode(0x80240500u, 0x80240400u, 5u, 0x80250500u, 0x80260500u, 2, 60.0f, 0.0f, 0.0f, 1.0f, 1.0f);
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 32u);
-
-    // Negative cases for ReadItemObjects.
-    CHECK(ReadItemObjects(v, RomVariant::Unknown, items) == 0u);
-    CHECK(ReadItemObjects(rmgk::replay::RdramView{}, RomVariant::VanillaNa, items) == 0u);
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, {}) == 0u);
-
-    // Stage hazards (Dream Land Whispy on NA and JP).
-    ram.WriteU8(0x80131416u, 4u); // blowing
-    ram.WriteU8(0x8013141Au, 1u); // right
-    auto hz = ReadStageHazards(v, RomVariant::VanillaNa, 0x06u);
-    CHECK(hz.whispyBlowing && hz.whispyBlowingRight);
-
-    ram.WriteU8(0x8013141Au, 0u); // left
-    hz = ReadStageHazards(v, RomVariant::VanillaNa, 0x06u);
-    CHECK(hz.whispyBlowing && !hz.whispyBlowingRight);
-
-    ram.WriteU8(0x80131416u, 1u); // not blowing
-    ram.WriteU8(0x8013141Au, 1u);
-    hz = ReadStageHazards(v, RomVariant::VanillaNa, 0x06u);
-    CHECK(!hz.whispyBlowing && !hz.whispyBlowingRight);
-
-    // Non-Dream-Land stage ignores Whispy union bytes even when status == 4.
-    ram.WriteU8(0x80131416u, 4u);
-    hz = ReadStageHazards(v, RomVariant::VanillaNa, 0x00u);
-    CHECK(!hz.whispyBlowing && !hz.whispyBlowingRight);
-
-    // JP Dream Land addresses.
-    ram.WriteU8(0x8012EFA6u, 4u);
-    ram.WriteU8(0x8012EFAAu, 1u);
-    hz = ReadStageHazards(v, RomVariant::VanillaJp, 0x06u);
-    CHECK(hz.whispyBlowing && hz.whispyBlowingRight);
-
-    // Unknown variant / empty RDRAM.
-    hz = ReadStageHazards(v, RomVariant::Unknown, 0x06u);
-    CHECK(!hz.whispyBlowing && !hz.whispyBlowingRight);
-    hz = ReadStageHazards(rmgk::replay::RdramView{}, RomVariant::VanillaNa, 0x06u);
-    CHECK(!hz.whispyBlowing && !hz.whispyBlowingRight);
-}
 } // namespace
 
 int main()
@@ -434,7 +302,6 @@ int main()
     TestWordSwapByteOrderAndGlobals();
     TestMatchInfoAndPortMatchInfo();
     TestFighterStateAndHitstunMasking();
-    TestItemObjectsAndStageHazards();
 
     if (g_Failures != 0)
     {

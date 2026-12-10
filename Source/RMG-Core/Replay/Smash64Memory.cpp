@@ -41,19 +41,8 @@ constexpr RegionAddrs kJpAddrs = {
 
 const RegionAddrs* AddrsFor(RomVariant variant) noexcept
 {
-    switch (variant)
-    {
-    case RomVariant::Remix:
-    case RomVariant::VanillaNa:
-    case RomVariant::Te16Na:
-        return &kNaAddrs;
-    case RomVariant::VanillaJp:
-    case RomVariant::Te16Jp:
-        return &kJpAddrs;
-    case RomVariant::Unknown:
-        return nullptr;
-    }
-    return nullptr;
+    if (variant == RomVariant::Unknown) { return nullptr; }
+    return (variant == RomVariant::VanillaJp || variant == RomVariant::Te16Jp) ? &kJpAddrs : &kNaAddrs;
 }
 
 // SYController layout (size 0x0A, docs/RMGR_SPEC.md §4.2).
@@ -82,17 +71,15 @@ constexpr std::uint32_t kPortCpuLevel = 0x00u;
 constexpr std::uint32_t kPortHandicap = 0x01u;
 constexpr std::uint32_t kPortSlotType = 0x02u;
 constexpr std::uint32_t kPortCharacterId = 0x03u;
-// SCPlayerData.player (+0x05): team ID in teams, port index in FFA (FTStruct+0x0C copies this).
-constexpr std::uint32_t kPortTeam = 0x05u;
+constexpr std::uint32_t kPortTeam = 0x05u;       // SCPlayerData.player (team in teams, port in FFA)
 constexpr std::uint32_t kPortCostumeId = 0x06u;
-// SCPlayerData.color (+0x08): team color (+0x07 is alternate shade for duplicate teammates).
-constexpr std::uint32_t kPortTeamColor = 0x08u;
+constexpr std::uint32_t kPortTeamColor = 0x08u;  // SCPlayerData.color (+0x07 is duplicate-teammate shade)
 constexpr std::uint32_t kPortStocksRemaining = 0x0Bu;
 constexpr std::uint32_t kPortComboDamage = 0x50u;
 constexpr std::uint32_t kPortComboHitCount = 0x54u;
 constexpr std::uint32_t kPortPlayerObject = 0x58u;
 
-// GObj and FTStruct offsets (docs/RMGR_SPEC.md §5.2, §5.3).
+// GObj, DObj, and FTStruct offsets (docs/RMGR_SPEC.md §5.2, §5.3).
 constexpr std::uint32_t kGObjNext = 0x04u;
 constexpr std::uint32_t kGObjLinkId = 0x0Cu;
 constexpr std::uint32_t kGObjDObjPtr = 0x74u;
@@ -105,7 +92,6 @@ constexpr std::uint32_t kDObjPosY = 0x20u;
 constexpr std::uint32_t kDObjPosZ = 0x24u;
 constexpr std::uint32_t kDObjScaleX = 0x40u;
 constexpr std::uint32_t kDObjScaleY = 0x44u;
-
 constexpr std::uint32_t kPsActionFrame = 0x1Cu;
 constexpr std::uint32_t kPsActionState = 0x24u;
 constexpr std::uint32_t kPsDamagePercent = 0x2Cu;
@@ -116,20 +102,20 @@ constexpr std::uint32_t kPsVelocityY = 0x4Cu;
 constexpr std::uint32_t kPsPositionPtr = 0x78u;
 constexpr std::uint32_t kPsJumpsUsed = 0x148u;       // u8 (not u32); resets to 0 on landing
 constexpr std::uint32_t kPsKineticState = 0x14Cu;
-constexpr std::uint32_t kPsStatusFlags = 0x18Cu;    // bit 0 is fp->is_hitstun
+constexpr std::uint32_t kPsStatusFlags = 0x18Cu;     // bit 0 is fp->is_hitstun
 constexpr std::uint32_t kPsProcessedButtons = 0x1BCu;
 constexpr std::uint32_t kPsStickX = 0x1C2u;
 constexpr std::uint32_t kPsStickY = 0x1C3u;
 constexpr std::uint32_t kPsSpecialHitStatus = 0x5AFu;
 constexpr std::uint32_t kPsHurtboxState = 0x5BBu;
 constexpr std::uint32_t kPsKnockbackResist = 0x7E8u;
-// fp->damage_knockback_stack (f32 bits): stays non-zero on damage/wall-bounce hitstun where
-// vanilla clears is_hitstun, and resets to 0.0f on every action-state change (§5.2).
+// fp->damage_knockback_stack (f32 bits): non-zero on damage/wall-bounce hitstun where
+// vanilla clears is_hitstun, and cleared to 0.0f on every action-state change (§5.2).
 constexpr std::uint32_t kPsKnockback = 0x7ECu;
-constexpr std::uint32_t kPsTopJointPtr = 0x8E8u;    // joints[0] (TopN DObj*)
-constexpr std::uint32_t kPsAttributesPtr = 0x9C8u;  // FTAttributes*
-constexpr std::uint32_t kFtAttrMaxJumps = 0x64u;    // s32 within FTAttributes
-constexpr std::uint32_t kPsPassiveVar = 0xADCu;     // passive_vars[0] (Samus/DK/Kirby)
+constexpr std::uint32_t kPsTopJointPtr = 0x8E8u;     // joints[0] (TopN DObj*)
+constexpr std::uint32_t kPsAttributesPtr = 0x9C8u;   // FTAttributes*
+constexpr std::uint32_t kFtAttrMaxJumps = 0x64u;     // s32 within FTAttributes
+constexpr std::uint32_t kPsPassiveVar = 0xADCu;      // passive_vars[0] (Samus/DK/Kirby)
 // Low 16 bits of fp->status_vars (+0xB18); aliases non-hitstun fields (e.g. GObj*) outside hitstun.
 constexpr std::uint32_t kPsHitstunCounter = 0xB1Au;
 
@@ -169,11 +155,7 @@ private:
     template <typename T>
     T Take(std::optional<T> v) noexcept
     {
-        if (!v)
-        {
-            ok = false;
-            return T{};
-        }
+        if (!v) { ok = false; return T{}; }
         return *v;
     }
 };
@@ -218,7 +200,6 @@ std::optional<MatchInfo> ReadMatchInfo(const RdramView& rdram, RomVariant varian
 {
     const RegionAddrs* addrs = AddrsFor(variant);
     if (addrs == nullptr) { return std::nullopt; }
-
     const auto ptr = rdram.ReadU32(addrs->matchInfoPtr);
     if (!ptr || !IsRdramPtr(rdram, *ptr)) { return std::nullopt; }
 
@@ -303,30 +284,20 @@ std::optional<PortPlayerState> ReadPortPlayerState(
     if (!r.ok) { return std::nullopt; }
 
     // Sub-pointers are optional: leave scale/position/jumps at 0 if unreadable.
-    if (const auto topJoint = rdram.ReadU32(*ps + kPsTopJointPtr);
-        topJoint && IsRdramPtr(rdram, *topJoint))
-    {
-        if (const auto sx = rdram.ReadF32(*topJoint + kDObjScaleX),
-            sy = rdram.ReadF32(*topJoint + kDObjScaleY);
-            sx && sy)
+    auto readF32Pair = [&](std::uint32_t ptrOff, std::uint32_t a, std::uint32_t b, float& x, float& y) noexcept {
+        const auto p = rdram.ReadU32(*ps + ptrOff);
+        if (!p || !IsRdramPtr(rdram, *p)) { return; }
+        if (const auto fx = rdram.ReadF32(*p + a), fy = rdram.ReadF32(*p + b); fx && fy)
         {
-            st.scaleX = *sx;
-            st.scaleY = *sy;
+            x = *fx;
+            y = *fy;
         }
-    }
-    if (const auto posPtr = rdram.ReadU32(*ps + kPsPositionPtr);
-        posPtr && IsRdramPtr(rdram, *posPtr))
+    };
+    readF32Pair(kPsTopJointPtr, kDObjScaleX, kDObjScaleY, st.scaleX, st.scaleY);
+    readF32Pair(kPsPositionPtr, 0u, 4u, st.positionX, st.positionY);
+    if (const auto attr = rdram.ReadU32(*ps + kPsAttributesPtr); attr && IsRdramPtr(rdram, *attr))
     {
-        if (const auto px = rdram.ReadF32(*posPtr), py = rdram.ReadF32(*posPtr + 4u); px && py)
-        {
-            st.positionX = *px;
-            st.positionY = *py;
-        }
-    }
-    if (const auto attrPtr = rdram.ReadU32(*ps + kPsAttributesPtr);
-        attrPtr && IsRdramPtr(rdram, *attrPtr))
-    {
-        if (const auto jumpsMax = rdram.ReadS32(*attrPtr + kFtAttrMaxJumps); jumpsMax)
+        if (const auto jumpsMax = rdram.ReadS32(*attr + kFtAttrMaxJumps); jumpsMax)
         {
             st.jumpsRemaining = *jumpsMax - static_cast<std::int32_t>(jumpsUsed);
         }
@@ -410,7 +381,7 @@ StageHazards ReadStageHazards(
     // gGRCommonStruct is a per-stage union; only interpret Whispy offsets on Dream Land (§5.4).
     const auto status = rdram.ReadU8(addrs->whispyStatus);
     const auto lr = rdram.ReadU8(addrs->whispyLr);
-    if (status.has_value() && *status == kWhispyStatusBlow)
+    if (status && *status == kWhispyStatusBlow)
     {
         hazards.whispyBlowing = true;
         hazards.whispyBlowingRight = lr.has_value() && (*lr != 0u);

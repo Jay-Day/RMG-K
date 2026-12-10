@@ -22,7 +22,7 @@ namespace rmgk::replay::smash64
 {
 // Recognized smash64-family builds whose exact RDRAM layouts are mapped here
 // (docs/RMGR_SPEC.md §5). NA-layout builds share one set of global addresses;
-// JP-layout builds shift those nine globals while keeping struct offsets identical.
+// JP-layout builds shift those globals while keeping struct offsets identical.
 enum class RomVariant : std::uint8_t
 {
     Unknown,
