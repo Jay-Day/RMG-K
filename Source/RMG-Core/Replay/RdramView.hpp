@@ -21,6 +21,12 @@ namespace rmgk::replay
 // mupen64plus-core stores RDRAM as host-endian 32-bit words whose values
 // match the big-endian N64 words, so sub-word reads extract via bit shifts
 // rather than raw byte pointers.
+//
+// Lifetime and threading: a view returned by CoreGetRdramView() borrows the
+// core's live RDRAM buffer and is only valid while emulation is running.
+// Callers must fetch a fresh view each frame and read it only on the emulation
+// thread (e.g. inside the frame callback); never cache a view across frames or
+// pass it to another thread.
 class RdramView
 {
   public:
@@ -158,6 +164,7 @@ class RdramView
 };
 
 // Returns a live view of emulated N64 RDRAM, or an invalid view when emulation is stopped.
+// Must be called on the emulation thread and never cached across frames or threads.
 RdramView CoreGetRdramView(void) noexcept;
 } // namespace rmgk::replay
 
