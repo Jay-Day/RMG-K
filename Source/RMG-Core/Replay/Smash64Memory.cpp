@@ -9,11 +9,13 @@
  */
 #include "Replay/Smash64Memory.hpp"
 
+#include <cmath>
+
 namespace rmgk::replay::smash64
 {
 namespace
 {
-// Global addresses that shift between NA-layout and JP-layout builds; all
+// Nine global addresses that shift between NA-layout and JP-layout builds; all
 // struct-relative offsets below are identical across all five recognized builds.
 struct RegionAddrs
 {
@@ -21,16 +23,33 @@ struct RegionAddrs
     std::uint32_t matchResetFlag;
     std::uint32_t matchInfoPtr;
     std::uint32_t rngSeed;
+    std::uint32_t gcCommonLinks;
+    std::uint32_t whispyStatus;
+    std::uint32_t whispyLr;
+    std::uint32_t controllerDevices; // gSYControllerDevices[4] (stride 0x0A)
+    std::uint32_t pausePlayer;       // sIFCommonBattlePausePlayer (u8, 0..3)
 };
 
-constexpr RegionAddrs kNaAddrs = {0x800A4AD0u, 0x800A4AE2u, 0x800A50E8u, 0x8003B940u};
-constexpr RegionAddrs kJpAddrs = {0x800A2A90u, 0x800A2AA2u, 0x800A30A8u, 0x8003BD50u};
+constexpr RegionAddrs kNaAddrs = {
+    0x800A4AD0u, 0x800A4AE2u, 0x800A50E8u, 0x8003B940u, 0x800466F0u,
+    0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u,
+};
+constexpr RegionAddrs kJpAddrs = {
+    0x800A2A90u, 0x800A2AA2u, 0x800A30A8u, 0x8003BD50u, 0x800466E0u,
+    0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u,
+};
 
 const RegionAddrs* AddrsFor(RomVariant variant) noexcept
 {
     if (variant == RomVariant::Unknown) { return nullptr; }
     return (variant == RomVariant::VanillaJp || variant == RomVariant::Te16Jp) ? &kJpAddrs : &kNaAddrs;
 }
+
+// SYController layout (size 0x0A, docs/RMGR_SPEC.md §4.2).
+constexpr std::uint32_t kSyControllerStride = 0x0Au;
+constexpr std::uint32_t kSyControllerButtonHold = 0x00u;
+constexpr std::uint32_t kSyControllerStickX = 0x08u;
+constexpr std::uint32_t kSyControllerStickY = 0x09u;
 
 // SCBattleState offsets (docs/RMGR_SPEC.md §5.1).
 constexpr std::uint32_t kMiStageId = 0x01u;
@@ -60,8 +79,17 @@ constexpr std::uint32_t kPortComboDamage = 0x50u;
 constexpr std::uint32_t kPortComboHitCount = 0x54u;
 constexpr std::uint32_t kPortPlayerObject = 0x58u;
 
-// GObj, DObj, and FTStruct offsets (docs/RMGR_SPEC.md §5.2).
+// GObj, DObj, and FTStruct offsets (docs/RMGR_SPEC.md §5.2, §5.3).
+constexpr std::uint32_t kGObjNext = 0x04u;
+constexpr std::uint32_t kGObjLinkId = 0x0Cu;
+constexpr std::uint32_t kGObjDObjPtr = 0x74u;
 constexpr std::uint32_t kGObjUserDataPtr = 0x84u;
+constexpr std::uint8_t kGObjLinkItem = 4u;
+constexpr std::uint8_t kGObjLinkWeapon = 5u;
+constexpr std::uint32_t kItOrWpKind = 0x0Cu;
+constexpr std::uint32_t kDObjPosX = 0x1Cu;
+constexpr std::uint32_t kDObjPosY = 0x20u;
+constexpr std::uint32_t kDObjPosZ = 0x24u;
 constexpr std::uint32_t kDObjScaleX = 0x40u;
 constexpr std::uint32_t kDObjScaleY = 0x44u;
 constexpr std::uint32_t kPsActionFrame = 0x1Cu;
@@ -90,6 +118,21 @@ constexpr std::uint32_t kFtAttrMaxJumps = 0x64u;     // s32 within FTAttributes
 constexpr std::uint32_t kPsPassiveVar = 0xADCu;      // passive_vars[0] (Samus/DK/Kirby)
 // Low 16 bits of fp->status_vars (+0xB18); aliases non-hitstun fields (e.g. GObj*) outside hitstun.
 constexpr std::uint32_t kPsHitstunCounter = 0xB1Au;
+
+constexpr std::size_t kMaxNodesPerGObjList = 32u;
+constexpr float kHeldItemPosEpsilon = 10.0f;
+constexpr std::uint8_t kStageIdDreamLand = 0x06u;
+constexpr std::uint8_t kWhispyStatusBlow = 4u;
+
+// Held items are re-parented onto the fighter's hand bone (lbCommonEjectTreeDObj restores
+// world coordinates on release), so their DObj reads near (0,0,0) while held. ITStruct::owner_gobj
+// stays non-null after release for KO attribution and cannot be used as a held proxy (§5.3).
+bool IsHeldItemPosition(float x, float y, float z) noexcept
+{
+    return std::fabs(x) < kHeldItemPosEpsilon &&
+           std::fabs(y) < kHeldItemPosEpsilon &&
+           std::fabs(z) < kHeldItemPosEpsilon;
+}
 
 bool IsRdramPtr(const RdramView& rdram, std::uint32_t addr) noexcept
 {
@@ -260,5 +303,89 @@ std::optional<PortPlayerState> ReadPortPlayerState(
         }
     }
     return st;
+}
+
+std::optional<ControllerInput> ReadControllerDevice(
+    const RdramView& rdram, RomVariant variant, int port) noexcept
+{
+    const RegionAddrs* addrs = AddrsFor(variant);
+    if (addrs == nullptr || port < 0 || port >= 4) { return std::nullopt; }
+    const std::uint32_t base =
+        addrs->controllerDevices + static_cast<std::uint32_t>(port) * kSyControllerStride;
+
+    FieldReader r{rdram};
+    ControllerInput input;
+    input.buttons = r.U16(base + kSyControllerButtonHold);
+    input.stickX = static_cast<std::int8_t>(r.U8(base + kSyControllerStickX));
+    input.stickY = static_cast<std::int8_t>(r.U8(base + kSyControllerStickY));
+    return r.ok ? std::optional<ControllerInput>{input} : std::nullopt;
+}
+
+std::optional<std::uint8_t> ReadPausingPort(const RdramView& rdram, RomVariant variant) noexcept
+{
+    const RegionAddrs* addrs = AddrsFor(variant);
+    return addrs ? rdram.ReadU8(addrs->pausePlayer) : std::nullopt;
+}
+
+std::size_t ReadItemObjects(
+    const RdramView& rdram, RomVariant variant, std::span<ItemObject> out) noexcept
+{
+    const RegionAddrs* addrs = AddrsFor(variant);
+    if (addrs == nullptr || out.empty()) { return 0; }
+
+    std::size_t written = 0;
+    auto walkList = [&](std::uint8_t linkId) noexcept {
+        auto cur = rdram.ReadU32(addrs->gcCommonLinks + static_cast<std::uint32_t>(linkId) * 4u);
+        // Hard cap guarantees termination even on a corrupt cyclic list (a cycle hits the cap).
+        for (std::size_t step = 0;
+             step < kMaxNodesPerGObjList && written < out.size() && cur && IsRdramPtr(rdram, *cur);
+             ++step)
+        {
+            const std::uint32_t node = *cur;
+            cur = rdram.ReadU32(node + kGObjNext);
+            const auto actualLink = rdram.ReadU8(node + kGObjLinkId);
+            if (!actualLink || *actualLink != linkId) { continue; }
+
+            const auto dObj = rdram.ReadU32(node + kGObjDObjPtr);
+            if (!dObj || !IsRdramPtr(rdram, *dObj)) { continue; }
+            FieldReader dr{rdram};
+            const float px = dr.F32(*dObj + kDObjPosX);
+            const float py = dr.F32(*dObj + kDObjPosY);
+            const float pz = dr.F32(*dObj + kDObjPosZ);
+            const float sx = dr.F32(*dObj + kDObjScaleX);
+            const float sy = dr.F32(*dObj + kDObjScaleY);
+            if (!dr.ok || (linkId == kGObjLinkItem && IsHeldItemPosition(px, py, pz))) { continue; }
+
+            std::int32_t kind = 0;
+            if (const auto userData = rdram.ReadU32(node + kGObjUserDataPtr);
+                userData && IsRdramPtr(rdram, *userData))
+            {
+                if (const auto k = rdram.ReadS32(*userData + kItOrWpKind); k) { kind = *k; }
+            }
+            out[written++] = ItemObject{node, linkId, kind, px, py, pz, sx, sy};
+        }
+    };
+
+    walkList(kGObjLinkItem);
+    walkList(kGObjLinkWeapon);
+    return written;
+}
+
+StageHazards ReadStageHazards(
+    const RdramView& rdram, RomVariant variant, std::uint8_t stageId) noexcept
+{
+    StageHazards hazards;
+    const RegionAddrs* addrs = AddrsFor(variant);
+    if (addrs == nullptr || stageId != kStageIdDreamLand) { return hazards; }
+
+    // gGRCommonStruct is a per-stage union; only interpret Whispy offsets on Dream Land (§5.4).
+    const auto status = rdram.ReadU8(addrs->whispyStatus);
+    const auto lr = rdram.ReadU8(addrs->whispyLr);
+    if (status && *status == kWhispyStatusBlow)
+    {
+        hazards.whispyBlowing = true;
+        hazards.whispyBlowingRight = lr.has_value() && (*lr != 0u);
+    }
+    return hazards;
 }
 } // namespace rmgk::replay::smash64

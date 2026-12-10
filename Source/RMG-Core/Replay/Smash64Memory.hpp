@@ -12,8 +12,10 @@
 
 #include "Replay/RdramView.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace rmgk::replay::smash64
@@ -33,6 +35,9 @@ enum class RomVariant : std::uint8_t
 
 // SCKind id for VS battle (nSCKindVSBattle / Global.screen.VS_BATTLE, docs/RMGR_SPEC.md §5.1).
 constexpr std::uint8_t kVsBattleScreenId = 0x16;
+
+// Upper bound on items + weapons collected in one frame (32 per GObj list x 2 lists).
+constexpr std::size_t kMaxItemObjects = 64;
 
 // Top-level SCBattleState fields read from *gSCManagerBattleState (docs/RMGR_SPEC.md §5.1).
 struct MatchInfo
@@ -95,6 +100,35 @@ struct PortPlayerState
     float knockbackResist = 0.0f;
 };
 
+// Raw controller state from gSYControllerDevices[port], updated even when control-locked
+// during countdown/frame 0 or paused (docs/RMGR_SPEC.md §4.2, §5.7).
+struct ControllerInput
+{
+    std::uint16_t buttons = 0;
+    std::int8_t stickX = 0;
+    std::int8_t stickY = 0;
+};
+
+// One live, non-held Item (linkId 4) or Weapon (linkId 5) GObj (docs/RMGR_SPEC.md §5.3).
+struct ItemObject
+{
+    std::uint32_t objectAddress = 0;
+    std::uint8_t linkId = 0;            // 4 = Item (ITKind), 5 = Weapon (WPKind)
+    std::int32_t kind = 0;
+    float positionX = 0.0f;
+    float positionY = 0.0f;
+    float positionZ = 0.0f;
+    float scaleX = 0.0f;
+    float scaleY = 0.0f;
+};
+
+// Live stage-hazard flags; currently Dream Land's Whispy Woods wind (docs/RMGR_SPEC.md §5.4).
+struct StageHazards
+{
+    bool whispyBlowing = false;
+    bool whispyBlowingRight = false;    // meaningful only when whispyBlowing is true
+};
+
 // Maps an exact mupen64plus.ini GoodName to a recognized RomVariant, or Unknown.
 // Exact matching is intentional so unmapped regional dumps or newer mod releases
 // never chase shifted RDRAM addresses.
@@ -120,6 +154,22 @@ bool HasValidFighter(const RdramView& rdram, std::uint32_t matchInfoPtr, int por
 // Chases SCPlayerData -> GObj -> FTStruct for port 0..3, returning nullopt if not live.
 std::optional<PortPlayerState> ReadPortPlayerState(
     const RdramView& rdram, std::uint32_t matchInfoPtr, int port) noexcept;
+
+// Reads raw gSYControllerDevices[port] for port 0..3 (§4.2, §5.7), or nullopt on failure.
+std::optional<ControllerInput> ReadControllerDevice(
+    const RdramView& rdram, RomVariant variant, int port) noexcept;
+
+// Reads sIFCommonBattlePausePlayer (0..3, §5.7), or nullopt if variant is Unknown or read fails.
+std::optional<std::uint8_t> ReadPausingPort(const RdramView& rdram, RomVariant variant) noexcept;
+
+// Walks gGCCommonLinks[4] (Items) and gGCCommonLinks[5] (Weapons) into caller-supplied out,
+// skipping held Items and capping each list at 32 nodes so corrupt cycles terminate cleanly.
+std::size_t ReadItemObjects(
+    const RdramView& rdram, RomVariant variant, std::span<ItemObject> out) noexcept;
+
+// Reads stage-specific live hazards for stageId (all false for unrecognized stages or variants).
+StageHazards ReadStageHazards(
+    const RdramView& rdram, RomVariant variant, std::uint8_t stageId) noexcept;
 } // namespace rmgk::replay::smash64
 
 #endif // CORE_REPLAY_SMASH64MEMORY_HPP
