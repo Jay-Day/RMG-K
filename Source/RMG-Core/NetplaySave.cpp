@@ -311,7 +311,7 @@ CORE_EXPORT int CoreGetRunningSaveSource(void)
 {
     int source = -1;
     if (!m64p::Core.IsHooked() ||
-        m64p::Core.DoCommand(M64CMD_ROLLBACK_GET_SAVE_SOURCE, 0, &source) != M64ERR_SUCCESS)
+        m64p::Core.DoCommand(M64CMD_GET_SAVE_SOURCE, 0, &source) != M64ERR_SUCCESS)
     {
         return -1;
     }

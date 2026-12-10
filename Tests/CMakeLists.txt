@@ -364,6 +364,7 @@ set_target_properties(test_save_source PROPERTIES
 
 target_include_directories(test_save_source PRIVATE
     ${CMAKE_SOURCE_DIR}/Source/3rdParty/mupen64plus-core/src
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
 )
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
