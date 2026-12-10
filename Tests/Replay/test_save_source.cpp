@@ -188,7 +188,7 @@ void TestAppliedCheatBuilder()
         CoreBuildAppliedCheatCodes({}, out);
         CHECK(out.empty());
 
-        const std::array<CoreLoadedCheatEntry, 3> loaded = {c0, c1, c2};
+        const std::vector<CoreLoadedCheatEntry> loaded = {c0, c1, c2};
         CoreBuildAppliedCheatCodes(loaded, out);
         CHECK(out.size() == 5u);
         if (out.size() == 5u)

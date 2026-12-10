@@ -11,10 +11,9 @@
 #define CORE_CHEATS_HPP
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <format>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -185,6 +184,7 @@ struct CoreLoadedCheatEntry
 };
 
 // Pure helper combining a single option-bearing cheat code with its selected option.
+// Kept C++17-compatible because plugin targets include Cheats.hpp under C++17.
 inline bool CoreCombineCheatCodeAndOption(
     const CoreCheatCode& code, const CoreCheatOption& option, int32_t& combinedValue)
 {
@@ -193,7 +193,13 @@ inline bool CoreCombineCheatCodeAndOption(
         return false;
     }
 
-    std::string codeValueString = std::format("{:04X}", code.Value);
+    char codeBuf[16];
+    const int codeLen = std::snprintf(codeBuf, sizeof(codeBuf), "%04X", static_cast<unsigned int>(code.Value));
+    if (codeLen < 0 || static_cast<size_t>(codeLen) >= sizeof(codeBuf))
+    {
+        return false;
+    }
+    std::string codeValueString(codeBuf, static_cast<size_t>(codeLen));
     if (option.Size <= 0 || option.Size > 8 ||
         code.OptionIndex < 0 ||
         static_cast<size_t>(code.OptionIndex) + static_cast<size_t>(code.OptionSize) > codeValueString.size())
@@ -201,8 +207,16 @@ inline bool CoreCombineCheatCodeAndOption(
         return false;
     }
 
-    const std::string optionValueString = std::format("{:0{}X}", option.Value, option.Size);
-    codeValueString.replace(static_cast<size_t>(code.OptionIndex), static_cast<size_t>(code.OptionSize), optionValueString);
+    char optBuf[16];
+    const int optLen = std::snprintf(
+        optBuf, sizeof(optBuf), "%0*X", option.Size, static_cast<unsigned int>(option.Value));
+    if (optLen < 0 || static_cast<size_t>(optLen) >= sizeof(optBuf))
+    {
+        return false;
+    }
+    codeValueString.replace(
+        static_cast<size_t>(code.OptionIndex), static_cast<size_t>(code.OptionSize),
+        optBuf, static_cast<size_t>(optLen));
     combinedValue = static_cast<int32_t>(std::strtoll(codeValueString.c_str(), nullptr, 16));
     return true;
 }
@@ -210,7 +224,7 @@ inline bool CoreCombineCheatCodeAndOption(
 // Pure expansion of applied (cheat, option) pairs into flat CoreAppliedCheatCode records
 // matching what CoreApplyCheats()/CoreApplyNetplayCheats() handed to mupen64plus-core.
 inline void CoreBuildAppliedCheatCodes(
-    std::span<const CoreLoadedCheatEntry> loadedCheats,
+    const std::vector<CoreLoadedCheatEntry>& loadedCheats,
     std::vector<CoreAppliedCheatCode>& out)
 {
     out.clear();
