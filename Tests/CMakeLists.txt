@@ -75,3 +75,29 @@ endif()
 
 add_dependencies(replay_tests test_rmgr_writer)
 add_test(NAME test_rmgr_writer COMMAND test_rmgr_writer)
+
+find_package(Threads REQUIRED)
+
+add_executable(test_file_publish
+    Replay/test_file_publish.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/FilePublish.cpp
+)
+
+set_target_properties(test_file_publish PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_file_publish PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+target_link_libraries(test_file_publish PRIVATE Threads::Threads)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_file_publish PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_file_publish)
+add_test(NAME test_file_publish COMMAND test_file_publish)

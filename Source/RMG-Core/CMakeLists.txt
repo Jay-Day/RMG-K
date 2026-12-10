@@ -66,6 +66,7 @@ set(RMG_CORE_SOURCES
     Replay/RmgrFormat.cpp
     Replay/EventBuffer.cpp
     Replay/RmgrWriter.cpp
+    Replay/FilePublish.cpp
 )
 
 if (NETPLAY)
