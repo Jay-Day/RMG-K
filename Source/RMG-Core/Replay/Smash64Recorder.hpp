@@ -34,7 +34,7 @@ struct SessionConfig
     std::string clientName;
 };
 
-// Completed, renumbered match handed to MatchSink on finalize (matches AsyncFileWriter::WriteJob).
+// Completed, renumbered match handed to MatchSink on finalize (target path is resolved downstream).
 struct FinishedMatch
 {
     HeaderInfo header;
@@ -51,10 +51,10 @@ class Smash64Recorder
   public:
     enum class Phase : std::uint8_t
     {
-        Idle,
-        WaitingForMatch,
-        Recording,
-        WaitingForNextMatch,
+        Idle,                // Recording disabled, unrecognized ROM, or session stopped.
+        WaitingForMatch,     // Watching for VS battle (screen 0x16) game_status 0 or 1 to open a match.
+        Recording,           // Actively buffering one match until end, reset, runback, or abort.
+        WaitingForNextMatch, // Current match aborted/invalidated; ignore it until it ends or restarts.
     };
 
     explicit Smash64Recorder(std::size_t countdownRefCapacity = kMaxCountdownFrameRefs)
@@ -64,13 +64,13 @@ class Smash64Recorder
     Smash64Recorder(Smash64Recorder&&) = delete;
     Smash64Recorder& operator=(Smash64Recorder&&) = delete;
 
-    // Begins a recording session for one ROM. Emits a single warning and stays Idle if
-    // enabled is true but goodName is not a recognized smash64 build.
+    // Begins a recording session for one ROM (resets any leftover prior session state).
+    // Emits one warning and stays Idle if enabled is true but goodName is unrecognized.
     void StartSession(
         SessionConfig config,
         MetadataProvider metadataProvider,
         MatchSink matchSink,
-        WarningCallback warn = {});
+        WarningCallback warn = {}) noexcept;
 
     // Advances the state machine by one emulated frame. Active recording and match-open
     // frames perform no steady-state heap allocation besides amortized 256 KiB slab growth
@@ -78,11 +78,11 @@ class Smash64Recorder
     // match finalize, never on match open; warning callbacks may allocate).
     void StepFrame(const RdramView& rdram, std::uint64_t nowEpochMillis) noexcept;
 
-    // Ends the session, finalizing any in-progress match as Aborted, and returns to Idle.
+    // Ends the session, finalizing any in-progress match as Aborted, clearing session
+    // callbacks/config, and returning to Idle.
     void StopSession(const RdramView& rdram) noexcept;
 
     Phase CurrentPhase() const noexcept { return this->state_.phase; }
-    RomVariant Variant() const noexcept { return this->variant_; }
 
   private:
     struct State
@@ -91,6 +91,8 @@ class Smash64Recorder
         FrameTrackState track;
         std::uint64_t matchOpenedEpochMillis = 0;
         bool prevSaltyRunbackActive = false;
+        // Set once a non-countdown status is seen in WaitingForNextMatch, so a later
+        // game_status == 0 is known to be a fresh match rather than the invalidated countdown.
         bool invalidatedSawNonCountdown = false;
         int prevScreen = -1;
         std::int32_t prevCallbackSeed = 0;

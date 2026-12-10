@@ -264,9 +264,7 @@ void TestAbortMidCountdownAndResetAndLeaveAndStop()
         rec->StepFrame(ram.View(), 1u);
         rec->StepFrame(ram.View(), 2u);
         rec->StopSession(ram.View());
-        CHECK(finished.size() == 1u &&
-              rec->CurrentPhase() == Smash64Recorder::Phase::Idle &&
-              rec->Variant() == RomVariant::Unknown);
+        CHECK(finished.size() == 1u && rec->CurrentPhase() == Smash64Recorder::Phase::Idle);
         if (finished.size() == 1u)
         {
             const std::vector<EventTag> expected = {
@@ -346,9 +344,7 @@ void TestAbortMidCountdownAndResetAndLeaveAndStop()
         rec->StepFrame(ram.View(), 1u); // frame 0
         rec->StepFrame(ram.View(), 2u); // frame 1
         rec->StopSession(ram.View());
-        CHECK(finished.size() == 1u &&
-              rec->CurrentPhase() == Smash64Recorder::Phase::Idle &&
-              rec->Variant() == RomVariant::Unknown);
+        CHECK(finished.size() == 1u && rec->CurrentPhase() == Smash64Recorder::Phase::Idle);
         if (finished.size() == 1u)
         {
             const std::vector<EventTag> expected = {
@@ -473,6 +469,309 @@ void TestSaltyRunbackBackToBackAndUnknownVariantAndRecovery()
         }
     }
 }
+
+void TestStopSessionReleasesSessionCallbacks()
+{
+    using namespace rmgk::replay::smash64;
+    FakeRdram ram;
+    auto rec = std::make_unique<Smash64Recorder>(16u);
+    auto metaToken = std::make_shared<int>(1);
+    auto sinkToken = std::make_shared<int>(2);
+    auto warnToken = std::make_shared<int>(3);
+    std::weak_ptr<int> wMeta = metaToken;
+    std::weak_ptr<int> wSink = sinkToken;
+    std::weak_ptr<int> wWarn = warnToken;
+    rec->StartSession(
+        {true, "Super Smash Bros. (U) [!]", "t"},
+        [tok = std::move(metaToken)]() { (void)tok; return MatchOpenMetadataView{}; },
+        [tok = std::move(sinkToken)](FinishedMatch) { (void)tok; },
+        [tok = std::move(warnToken)](std::string_view) { (void)tok; });
+    CHECK(!wMeta.expired() && !wSink.expired() && !wWarn.expired());
+    rec->StopSession(ram.View());
+    CHECK(wMeta.expired() && wSink.expired() && wWarn.expired());
+}
+
+void TestFighterDropoutMidCountdownKeepsRecording()
+{
+    // Guards countdownCount > 0 latch: once countdown recording starts, a transient
+    // fighter-struct dropout on a later countdown frame must still record that frame (RngSeed).
+    using namespace rmgk::replay::smash64;
+    FakeRdram ram;
+    SetupBasicMatch(ram, 0x06u, true);
+    SetScreen(ram, kVsBattleScreenId);
+    auto rec = std::make_unique<Smash64Recorder>(64u);
+    std::vector<FinishedMatch> finished;
+    rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {},
+                      [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+    ram.WriteS32(0x8003B940u, 111);
+    rec->StepFrame(ram.View(), 1u); // countdown 0 (port 0 valid)
+    ram.WriteU32(kMi + 0x20u + 0x58u, 0u); // fighter struct drops out on countdown 1
+    ram.WriteS32(0x8003B940u, 222);        // new RNG seed so frame 1 emits RngSeed
+    rec->StepFrame(ram.View(), 2u);        // countdown 1 must STILL be recorded!
+    SetStatus(ram, 5u);
+    rec->StepFrame(ram.View(), 3u);
+    CHECK(finished.size() == 1u);
+    if (finished.size() == 1u)
+    {
+        const std::vector<EventTag> expected = {
+            {0x02, 0, 0}, {0x0A, 0, 0}, {0x08, 0, 0},
+            {0x03, -2, 0}, {0x04, -2, 0}, {0x0C, -2, 0},
+            {0x0C, -1, 0}, // countdown frame 1 recorded despite port 0 dropout
+            {0x05, -1, 1}, {0x09, 0, 0},
+        };
+        CHECK_SEQ(DecodeSequence(finished[0]), expected);
+    }
+}
+
+void TestNoSceneCaptureOnFirstObservedFrame()
+{
+    // Guards prevScreen != -1: starting already on VS screen 0x16 must NOT capture a scene snapshot.
+    using namespace rmgk::replay::smash64;
+    FakeRdram ram8(0x00800000u);
+    SetupBasicMatch(ram8, 0x06u, true);
+    SetScreen(ram8, kVsBattleScreenId);
+    SetStatus(ram8, 1u);
+    ram8.WriteS32(0x8003B940u, 0x12345);
+    ram8.WriteS32(kMi + 0x00u, 0x12345); // matchInfo rngSeed equals current seed
+    auto rec = std::make_unique<Smash64Recorder>(64u);
+    std::vector<FinishedMatch> finished;
+    rec->StartSession({true, "SmashRemix2.0.1", "t"}, {},
+                      [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+    rec->StepFrame(ram8.View(), 1u); // first observed frame already on 0x16
+    SetStatus(ram8, 5u);
+    rec->StepFrame(ram8.View(), 2u);
+    CHECK(finished.size() == 1u);
+    if (finished.size() == 1u)
+    {
+        const std::vector<EventTag> expected = {
+            {0x02, 0, 0}, {0x0A, 0, 0}, {0x08, 0, 0},
+            {0x0F, 0, 1}, {0x0F, 0, 1}, {0x0F, 0, 1}, {0x0F, 0, 1}, // captureSource=1 (no scene)
+            {0x03, 0, 0}, {0x04, 0, 0}, {0x0C, 0, 0},
+            {0x05, 0, 1}, {0x09, 0, 0},
+        };
+        CHECK_SEQ(DecodeSequence(finished[0]), expected);
+    }
+}
+
+void TestStatus7WithoutResetDoesNotEndMatch()
+{
+    // Guards (gameStatus == 7 && matchWasReset): status 7 with matchWasReset==0 must not end match.
+    using namespace rmgk::replay::smash64;
+    FakeRdram ram;
+    SetupBasicMatch(ram, 0x06u, true);
+    SetScreen(ram, kVsBattleScreenId);
+    SetStatus(ram, 1u);
+    auto rec = std::make_unique<Smash64Recorder>(64u);
+    std::vector<FinishedMatch> finished;
+    rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {},
+                      [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+    rec->StepFrame(ram.View(), 1u); // frame 0
+    SetStatus(ram, 7u);
+    ram.WriteU8(0x800A4AE2u, 0u); // matchWasReset = 0
+    rec->StepFrame(ram.View(), 2u);
+    CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::Recording && finished.empty());
+    SetStatus(ram, 1u);
+    rec->StepFrame(ram.View(), 3u); // frame 1
+    SetStatus(ram, 5u);
+    rec->StepFrame(ram.View(), 4u);
+    CHECK(finished.size() == 1u);
+    if (finished.size() == 1u)
+    {
+        const std::vector<EventTag> expected = {
+            {0x02, 0, 0}, {0x0A, 0, 0}, {0x08, 0, 0},
+            {0x03, 0, 0}, {0x04, 0, 0}, {0x0C, 0, 0},
+            {0x03, 1, 0}, {0x04, 1, 0},
+            {0x05, 1, 1}, {0x09, 0, 0},
+        };
+        CHECK_SEQ(DecodeSequence(finished[0]), expected);
+    }
+}
+
+void TestWaitingForNextMatchTransitionsAndSaltyEdge()
+{
+    // Guards: status 6 exits WaitingForNextMatch; no fall-through on nonzero status after exit;
+    // salty flag updates and triggers in WaitingForNextMatch; invalidatedSawNonCountdown gate.
+    using namespace rmgk::replay::smash64;
+
+    // 1. Status 6 exits WaitingForNextMatch -> WaitingForMatch without opening.
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        SetScreen(ram, kVsBattleScreenId);
+        auto rec = std::make_unique<Smash64Recorder>(2u);
+        rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {}, {});
+        rec->StepFrame(ram.View(), 1u); // overflow -> WaitingForNextMatch
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForNextMatch);
+        SetStatus(ram, 6u);
+        rec->StepFrame(ram.View(), 2u);
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForMatch);
+    }
+
+    // 2. Salty edge in WaitingForNextMatch on status 1 must NOT fall through on that frame;
+    //    and a 1->0->1 cycle while in WaitingForNextMatch updates prevSaltyRunbackActive and
+    //    falls through immediately when status == 0!
+    {
+        FakeRdram ram8(0x00800000u);
+        SetupBasicMatch(ram8, 0x06u, true);
+        SetScreen(ram8, kVsBattleScreenId);
+        auto rec = std::make_unique<Smash64Recorder>(2u);
+        std::vector<FinishedMatch> finished;
+        rec->StartSession({true, "SmashRemix2.0.1", "t"}, {},
+                          [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+        ram8.WriteU32(0x8048B174u, 1u); // salty already 1 when match 1 opens
+        rec->StepFrame(ram8.View(), 1u); // overflow -> WaitingForNextMatch (prevSalty=1)
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForNextMatch);
+        SetStatus(ram8, 1u);
+        ram8.WriteU32(0x8048B174u, 0u); // drop to 0 while in WaitingForNextMatch (updates prevSalty=0!)
+        rec->StepFrame(ram8.View(), 2u);
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForNextMatch);
+        // Trigger 0->1 salty edge while status == 1 -> transitions to WaitingForMatch, NO fall-through!
+        ram8.WriteU32(0x8048B174u, 1u);
+        rec->StepFrame(ram8.View(), 3u);
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForMatch && finished.empty());
+    }
+
+    // 3. invalidatedSawNonCountdown: status 0 stays in WaitingForNextMatch; status 1 sets flag;
+    //    subsequent status 0 immediately falls through and opens match 2!
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        SetScreen(ram, kVsBattleScreenId);
+        auto rec = std::make_unique<Smash64Recorder>(2u);
+        rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {}, {});
+        rec->StepFrame(ram.View(), 1u); // overflow on status 0 -> WaitingForNextMatch
+        rec->StepFrame(ram.View(), 2u); // still status 0 -> stays WaitingForNextMatch
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForNextMatch);
+        SetStatus(ram, 1u);
+        rec->StepFrame(ram.View(), 3u); // sets invalidatedSawNonCountdown = true
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForNextMatch);
+        SetStatus(ram, 0u);
+        ram.WriteU32(kMi + 0x20u + 0x58u, 0u); // delay fighter spawn so match 2 opens without overflowing cap 2
+        rec->StepFrame(ram.View(), 4u);        // falls through into WaitingForMatch -> opens match 2!
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::Recording);
+    }
+}
+
+void TestCountdownEndedSceneSeedPrevMatchResultAndRestartWithoutStop()
+{
+    using namespace rmgk::replay::smash64;
+
+    // 1. !countdownEnded guard + MatchResult placements asserted + sceneSeedPrev from prevCallbackSeed.
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        // Seat port 0 (3 stocks) and port 1 (0 stocks); ports 2 & 3 unseated (-1).
+        ram.WriteU8(kMi + 0x20u + 0x0Bu, 3u);
+        const std::uint32_t p1 = kMi + 0x20u + 0x74u;
+        ram.WriteU8(p1 + 0x02u, 1u); // CPU seated
+        ram.WriteU8(p1 + 0x0Bu, 0u); // 0 stocks
+        ram.WriteU32(p1 + 0x58u, 0x80210100u);
+        ram.WriteU32(0x80210100u + 0x84u, 0x80220100u);
+
+        SetScreen(ram, 0x10u); // CSS
+        ram.WriteS32(0x8003B940u, 0x11111111); // prevCallbackSeed on CSS
+        auto rec = std::make_unique<Smash64Recorder>(64u);
+        std::vector<FinishedMatch> finished;
+        std::vector<std::string> warnings;
+        rec->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"}, {},
+            [&](FinishedMatch m) { finished.push_back(std::move(m)); },
+            [&](std::string_view w) { warnings.emplace_back(w); });
+        rec->StepFrame(ram.View(), 1u); // CSS: records prevCallbackSeed = 0x11111111
+
+        SetScreen(ram, kVsBattleScreenId);
+        ram.WriteS32(0x8003B940u, 0x22222222); // sceneSeed at 0x16 switch (differs from prev!)
+        ram.WriteS32(kMi + 0x00u, 0x22222222); // matchInfo rngSeed = sceneSeed (0 draws)
+        SetStatus(ram, 1u);
+        rec->StepFrame(ram.View(), 2u); // opens match, records frame 0, sets countdownEnded=true
+
+        SetStatus(ram, 0u);
+        rec->StepFrame(ram.View(), 3u); // must NOT record countdown because countdownEnded==true!
+        SetStatus(ram, 5u);
+        rec->StepFrame(ram.View(), 4u); // ends normally
+
+        CHECK(finished.size() == 1u && warnings.size() == 1u);
+        if (finished.size() == 1u)
+        {
+            const std::vector<EventTag> expected = {
+                {0x02, 0, 0}, {0x0A, 0, 0}, {0x08, 0, 0},
+                {0x03, 0, 0}, {0x04, 0, 0},
+                {0x03, 0, 0}, {0x04, 0, 0},
+                {0x0C, 0, 0},
+                {0x05, 0, 1}, {0x09, 0, 0},
+            };
+            CHECK_SEQ(DecodeSequence(finished[0]), expected);
+
+            // Inspect raw MatchSettings (sceneSeedPrev at 0x53) and MatchResult (placements {3, 0, -1, -1}).
+            std::vector<std::uint8_t> bytes;
+            bytes.reserve(finished[0].events.buffer.size);
+            finished[0].events.buffer.ForEachSlice([&](const std::uint8_t* ptr, std::size_t len) {
+                bytes.insert(bytes.end(), ptr, ptr + len);
+            });
+            std::size_t pos = 2u + static_cast<std::size_t>(bytes[1]) * 3u;
+            std::array<std::uint16_t, 256> sizes{};
+            for (std::size_t i = 0; i < bytes[1]; ++i)
+            {
+                sizes[bytes[2u + i * 3u]] = ReadLe16(bytes.data() + 2u + i * 3u + 1u);
+            }
+            bool checkedMs = false;
+            bool checkedMr = false;
+            while (pos < bytes.size())
+            {
+                const std::uint8_t code = bytes[pos];
+                const std::uint8_t* p = bytes.data() + pos + 1u;
+                if (code == 0x08u)
+                {
+                    CHECK(ReadLeS32(p + 0x4Cu) == 0x22222222);
+                    CHECK(ReadLeS32(p + 0x53u) == 0x11111111); // sceneSeedPrev from prevCallbackSeed!
+                    checkedMs = true;
+                }
+                else if (code == 0x09u)
+                {
+                    CHECK(static_cast<std::int8_t>(p[0]) == 3);
+                    CHECK(static_cast<std::int8_t>(p[1]) == 0);
+                    CHECK(static_cast<std::int8_t>(p[2]) == -1);
+                    CHECK(static_cast<std::int8_t>(p[3]) == -1);
+                    checkedMr = true;
+                }
+                pos += 1u + sizes[code];
+            }
+            CHECK(checkedMs && checkedMr);
+        }
+    }
+
+    // 2. StartSession without StopSession resets state and drops leftover prior recording.
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        SetScreen(ram, kVsBattleScreenId);
+        SetStatus(ram, 1u);
+        auto rec = std::make_unique<Smash64Recorder>(64u);
+        std::vector<FinishedMatch> finished;
+        rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {},
+                          [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+        rec->StepFrame(ram.View(), 1u); // session 1 Recording (frame 0)
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::Recording);
+
+        // Call StartSession again WITHOUT StopSession -> drops session 1 cleanly!
+        rec->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {},
+                          [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+        CHECK(rec->CurrentPhase() == Smash64Recorder::Phase::WaitingForMatch && finished.empty());
+        rec->StepFrame(ram.View(), 2u); // session 2 frame 0
+        SetStatus(ram, 5u);
+        rec->StepFrame(ram.View(), 3u); // session 2 ends
+        CHECK(finished.size() == 1u);
+        if (finished.size() == 1u)
+        {
+            const std::vector<EventTag> expected = {
+                {0x02, 0, 0}, {0x0A, 0, 0}, {0x08, 0, 0},
+                {0x03, 0, 0}, {0x04, 0, 0}, {0x0C, 0, 0},
+                {0x05, 0, 1}, {0x09, 0, 0},
+            };
+            CHECK_SEQ(DecodeSequence(finished[0]), expected);
+        }
+    }
+}
 } // namespace
 
 int main()
@@ -480,6 +779,12 @@ int main()
     TestFullMatchWithCountdownPauseItemsWhispyAndNormalEnd();
     TestAbortMidCountdownAndResetAndLeaveAndStop();
     TestSaltyRunbackBackToBackAndUnknownVariantAndRecovery();
+    TestStopSessionReleasesSessionCallbacks();
+    TestFighterDropoutMidCountdownKeepsRecording();
+    TestNoSceneCaptureOnFirstObservedFrame();
+    TestStatus7WithoutResetDoesNotEndMatch();
+    TestWaitingForNextMatchTransitionsAndSaltyEdge();
+    TestCountdownEndedSceneSeedPrevMatchResultAndRestartWithoutStop();
 
     if (g_Failures != 0)
     {

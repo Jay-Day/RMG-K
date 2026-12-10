@@ -25,7 +25,7 @@ void Smash64Recorder::EmitWarning(std::string_view message) noexcept
 
 void Smash64Recorder::StartSession(
     SessionConfig config, MetadataProvider metadataProvider,
-    MatchSink matchSink, WarningCallback warn)
+    MatchSink matchSink, WarningCallback warn) noexcept
 {
     this->config_ = std::move(config);
     this->metadataProvider_ = std::move(metadataProvider);
@@ -140,16 +140,21 @@ void Smash64Recorder::StepFrame(const RdramView& rdram, std::uint64_t nowEpochMi
 
         this->state_.matchOpenedEpochMillis = nowEpochMillis;
         this->state_.phase = Phase::Recording;
-        // Re-baseline to current level so a match started by a runback never misfires on frame 0.
+        // Re-baseline to current level, not false: a match started by a runback can begin
+        // with is_salty_runback already 1, so false would misfire on frame 0 (docs/RMGR_SPEC.md §9).
         this->state_.prevSaltyRunbackActive =
             ReadSaltyRunbackActive(rdram, this->variant_).value_or(false);
     }
 
-    // Phase::Recording
+    // Phase::Recording. Salty Runback restarts VS directly without leaving screen 0x16 and
+    // leaves its flag latched through the replacement match, so detect a 0->1 edge rather than
+    // a level; back-to-back runbacks without an intervening drop cannot be separated (§9).
     const bool saltyActive = ReadSaltyRunbackActive(rdram, this->variant_).value_or(false);
     const bool saltyTriggered = saltyActive && !this->state_.prevSaltyRunbackActive;
     this->state_.prevSaltyRunbackActive = saltyActive;
 
+    // End on normal match end (5), pause-menu A+B+R+Z reset (7 with is_reset), or Salty Runback.
+    // Status 6 (BossDefeat) and trailing non-reset status 7 (Set) frames are not recorded (§8.5).
     if (matchInfo->gameStatus == 5u || (matchInfo->gameStatus == 7u && matchInfo->matchWasReset) || saltyTriggered)
     {
         const MatchEndReason reason =
@@ -159,6 +164,10 @@ void Smash64Recorder::StepFrame(const RdramView& rdram, std::uint64_t nowEpochMi
         return;
     }
 
+    // Never re-enter countdown recording once gameplay (status 1) has started (!countdownEnded).
+    // On first boot, game_status starts at 0 in BSS while scVSBattleStartBattle DMA-loads
+    // fighters one port at a time; gate only the first countdown frame on all seated fighters
+    // being live, then latch via countdownCount > 0 so a transient drop cannot stall countdown.
     if (matchInfo->gameStatus == 0u && !this->state_.track.countdownEnded)
     {
         if (this->state_.track.countdownCount > 0 ||
@@ -200,6 +209,10 @@ void Smash64Recorder::StopSession(const RdramView& rdram) noexcept
     }
     this->state_ = State{};
     this->variant_ = RomVariant::Unknown;
+    this->config_ = SessionConfig{};
+    this->metadataProvider_ = {};
+    this->matchSink_ = {};
+    this->warn_ = {};
     this->writer_.Reset();
     this->countdownRefs_.Clear();
 }
@@ -220,8 +233,13 @@ void Smash64Recorder::FinalizeCurrentMatch(
 {
     this->state_.pendingScene.reset();
 
+    // Last ongoing frame (>= 0), or -1 if ended/aborted before GO; endReason is
+    // 0 (Aborted) or 1 (Normal) (docs/RMGR_SPEC.md §4.3).
     const std::int32_t finalFrame =
         (this->state_.track.frameNumber > 0) ? (this->state_.track.frameNumber - 1) : -1;
+    // If matchInfo is invalid at finalize, all ports stay default-unseated so MatchResult
+    // writes -1 for all 4 ports (intentionally differs from prototype zeros; unreachable
+    // with a live static matchInfo global).
     std::array<PortMatchInfo, 4> ports{};
     if (matchInfo)
     {
