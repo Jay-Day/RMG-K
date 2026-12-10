@@ -117,13 +117,24 @@ class Smash64Recorder
     std::size_t CountdownRefCount() const noexcept { return this->countdownRefs_.Count(); }
     bool HasActiveRecording() const noexcept { return this->state_.phase == Phase::Recording; }
 
-    // Steps one frame holding any match finalization unrenumbered in pendingOut/pendingRefsOut,
+    // Callback invoked only when StepFrameDeferred actually finalizes a match, returning the
+    // destination pending slot, spare CountdownRefList, and spare slab vector (zero alloc).
+    struct DeferredSlotAcquirer
+    {
+        void* context = nullptr;
+        void (*acquire)(
+            void* context,
+            PendingFinalizedMatch*& pendingOut,
+            CountdownRefList*& pendingRefsOut,
+            std::vector<std::unique_ptr<EventBuffer::Slab>>*& spareSlabsOut) noexcept = nullptr;
+    };
+
+    // Steps one frame holding any match finalization unrenumbered via slotAcquirer,
     // swapping spareSlabs into the writer so the next match (e.g. Salty Runback) opens with zero
-    // heap allocation. Returns true if a match finalized into pendingOut.
+    // heap allocation. Returns true if a match finalized.
     bool StepFrameDeferred(
         const RdramView& rdram, std::uint64_t nowEpochMillis,
-        PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut,
-        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
+        DeferredSlotAcquirer slotAcquirer) noexcept;
 
     // Restores a prior checkpoint state and truncates writer/countdown buffers; returns false
     // if buffer lengths are smaller than recorded (caller must invalidate).
@@ -143,15 +154,11 @@ class Smash64Recorder
   private:
     bool StepFrameImpl(
         const RdramView& rdram, std::uint64_t nowEpochMillis,
-        bool deferFinalize, PendingFinalizedMatch* pendingOut,
-        CountdownRefList* pendingRefsOut,
-        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
+        bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept;
     bool FinalizeCurrentMatch(
         MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
         const RdramView& rdram, bool reserveNextSlab,
-        bool deferFinalize, PendingFinalizedMatch* pendingOut,
-        CountdownRefList* pendingRefsOut,
-        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept;
+        bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept;
     void DeliverFinishedStream(
         RmgrWriter::DetachedStream&& detached, std::uint64_t openedAt) noexcept;
     void AbortFailedRecording() noexcept;
