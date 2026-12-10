@@ -13,24 +13,39 @@
 #include "Replay/RmgrFormat.hpp"
 #include "Replay/RmgrWriter.hpp"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
 namespace rmgk::replay
 {
+// Builds the ".rmgr" filename stem ("YYYYMMDD-HHMMSS[-Player1...]") in local time,
+// capping each player name at 24 bytes and replacing filename-illegal characters with '_'.
+// Invoked on AsyncFileWriter's worker thread so filename formatting never touches the
+// emulation thread.
+std::string BuildReplayFileStem(
+    std::uint64_t recordedAtEpochMillis,
+    const std::array<std::array<char, 32>, 4>& playerNames);
+
 // Completed match payload moved off the emulation thread to AsyncFileWriter so
-// zlib compression and disk I/O never stall frame pacing.
+// zlib compression, filename formatting, and disk I/O never stall frame pacing.
+// Either targetPath (explicit full path) or outputDir (worker formats stem + ".rmgr")
+// must be non-empty.
 struct WriteJob
 {
     std::filesystem::path targetPath;
     HeaderInfo header;
     RmgrWriter::DetachedStream events;
+    std::filesystem::path outputDir{};
+    std::array<std::array<char, 32>, 4> playerNames{};
 };
 
 // Persistent single-thread worker that deflate-compresses and atomically publishes

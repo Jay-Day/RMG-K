@@ -457,6 +457,79 @@ void TestDeterministicOverflowAndShutdownTimeout()
     CHECK(!std::filesystem::exists(dir.path / "to_1.rmgr"));
     CHECK(!std::filesystem::exists(dir.path / "to_2.rmgr"));
 }
+
+void TestWorkerFileNamingAndCollisionSuffixes()
+{
+    using namespace rmgk::replay;
+
+    auto makeNames = [](const char* p0, const char* p1, const char* p2, const char* p3) {
+        std::array<std::array<char, 32>, 4> out{};
+        const char* src[4] = {p0, p1, p2, p3};
+        for (std::size_t i = 0; i < 4u; ++i)
+        {
+            if (src[i] != nullptr)
+            {
+                const std::size_t n = std::min<std::size_t>(std::strlen(src[i]), 31u);
+                std::memcpy(out[i].data(), src[i], n);
+            }
+        }
+        return out;
+    };
+
+    // Match prototype BuildFileName local-time format, 24-char cap, and sanitize set (/\:*?"<>| -> _).
+    const std::uint64_t epochMs = 1700000000123ULL;
+    const std::time_t now = static_cast<std::time_t>(epochMs / 1000u);
+    std::tm localNow{};
+#ifdef _WIN32
+    localtime_s(&localNow, &now);
+#else
+    localtime_r(&now, &localNow);
+#endif
+    char dateBuf[16]{};
+    std::strftime(dateBuf, sizeof(dateBuf), "%Y%m%d-%H%M%S", &localNow);
+    const std::string dateStr(dateBuf);
+
+    // 1. Empty names -> date only.
+    CHECK(BuildReplayFileStem(epochMs, makeNames("", "", "", "")) == dateStr);
+
+    // 2. Normal 2P names (matching prototype).
+    CHECK(BuildReplayFileStem(epochMs, makeNames("Alice", "Bob", "", "")) == dateStr + "-Alice-Bob");
+
+    // 3. Sparse ports + illegal filename chars replaced with '_' + 24-char cap.
+    const auto tricky = makeNames(
+        "A/B\\C:D*E?F\"G<H>I|J",
+        "",
+        "123456789012345678901234EXTRA",
+        "P4");
+    CHECK(BuildReplayFileStem(epochMs, tricky) ==
+          dateStr + "-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
+
+    // 4. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes!
+    TempDirGuard dir("worker_naming");
+    const auto names = makeNames("Isai", "Boom", "", "");
+    const std::string expectedStem = dateStr + "-Isai-Boom";
+    {
+        AsyncFileWriter writer;
+        CHECK(writer.Start());
+        for (int i = 0; i < 3; ++i)
+        {
+            WriteJob job;
+            job.outputDir = dir.path;
+            job.playerNames = names;
+            job.header.familyVersion = 5u;
+            job.header.gameFamily = "smash64";
+            job.header.goodName = "Super Smash Bros. (U) [!]";
+            job.header.clientName = "RMG-K test";
+            job.header.recordedAtEpochMillis = epochMs;
+            job.events = MakeValidStream(i);
+            CHECK(writer.Enqueue(std::move(job)));
+        }
+        writer.Shutdown(std::chrono::seconds(10));
+    }
+    CHECK(std::filesystem::exists(dir.path / (expectedStem + ".rmgr")));
+    CHECK(std::filesystem::exists(dir.path / (expectedStem + "-2.rmgr")));
+    CHECK(std::filesystem::exists(dir.path / (expectedStem + "-3.rmgr")));
+}
 } // namespace
 
 void CoreAddCallbackMessage(CoreDebugMessageType /*type*/, std::string message)
@@ -472,6 +545,7 @@ int main()
     TestFailureCleanupAndReadOnlyDir();
     TestTwoWritersRacing();
     TestDeterministicOverflowAndShutdownTimeout();
+    TestWorkerFileNamingAndCollisionSuffixes();
 
     if (g_Failures.load() != 0)
     {

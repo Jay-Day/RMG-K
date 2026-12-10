@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
+#include <ctime>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -130,7 +132,53 @@ bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compresse
     compressedOut.resize(produced);
     return true;
 }
+
+std::string SanitizePlayerName(const std::array<char, 32>& raw)
+{
+    const void* nul = std::memchr(raw.data(), '\0', raw.size());
+    const std::size_t len = nul
+        ? static_cast<std::size_t>(static_cast<const char*>(nul) - raw.data())
+        : raw.size();
+    const std::size_t capped = std::min<std::size_t>(len, 24u);
+    std::string out(raw.data(), capped);
+    for (char& c : out)
+    {
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|')
+        {
+            c = '_';
+        }
+    }
+    return out;
+}
 } // namespace
+
+std::string BuildReplayFileStem(
+    std::uint64_t recordedAtEpochMillis,
+    const std::array<std::array<char, 32>, 4>& playerNames)
+{
+    const std::time_t now = static_cast<std::time_t>(recordedAtEpochMillis / 1000u);
+    std::tm localNow{};
+#ifdef _WIN32
+    localtime_s(&localNow, &now);
+#else
+    localtime_r(&now, &localNow);
+#endif
+    char datePart[16]{};
+    std::strftime(datePart, sizeof(datePart), "%Y%m%d-%H%M%S", &localNow);
+
+    std::string stem(datePart);
+    for (const auto& name : playerNames)
+    {
+        std::string sanitized = SanitizePlayerName(name);
+        if (!sanitized.empty())
+        {
+            stem += '-';
+            stem += sanitized;
+        }
+    }
+    return stem;
+}
 
 AsyncFileWriter::AsyncFileWriter(std::size_t maxQueuedJobs, std::function<void()> testOnJobStart)
     : testOnJobStart_(std::move(testOnJobStart))
@@ -169,7 +217,10 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
         Warn(reason, job.targetPath);
         return false;
     };
-    if (job.targetPath.empty()) { return reject("Replay: cannot queue match with empty output path"); }
+    if (job.targetPath.empty() && job.outputDir.empty())
+    {
+        return reject("Replay: cannot queue match with empty output path");
+    }
     if (job.events.buffer.failed) { return reject("Replay: refusing to write failed event stream"); }
     if (job.events.buffer.size == 0) { return reject("Replay: refusing to write empty event stream"); }
     if (!job.events.hasMatchEnd)
@@ -310,22 +361,31 @@ void AsyncFileWriter::WorkerLoop()
 
 bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)
 {
+    const std::filesystem::path dir =
+        !job.targetPath.empty() ? job.targetPath.parent_path() : job.outputDir;
+    const std::filesystem::path stem =
+        !job.targetPath.empty()
+            ? job.targetPath.stem()
+            : std::filesystem::path(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
+    const std::filesystem::path ext =
+        !job.targetPath.empty() ? job.targetPath.extension() : std::filesystem::path(".rmgr");
+    const std::filesystem::path logTarget =
+        !job.targetPath.empty() ? job.targetPath : (dir / (stem.string() + ext.string()));
+
     std::vector<std::uint8_t> compressed;
     std::uint32_t uncompressedLen = 0;
     if (!CompressJobStream(job, compressed, uncompressedLen))
     {
-        Warn("Replay: failed to compress replay", job.targetPath);
+        Warn("Replay: failed to compress replay", logTarget);
         return false;
     }
 
     const auto headerBytes = SerializeHeader(
         job.header, uncompressedLen, static_cast<std::uint32_t>(compressed.size()));
-    const PublishResult res = PublishFile(
-        job.targetPath.parent_path(), job.targetPath.stem(), job.targetPath.extension(),
-        headerBytes, compressed);
+    const PublishResult res = PublishFile(dir, stem, ext, headerBytes, compressed);
     if (!res.path.has_value())
     {
-        Warn("Replay: failed writing replay (" + res.error + ")", job.targetPath);
+        Warn("Replay: failed writing replay (" + res.error + ")", logTarget);
         return false;
     }
     if (!res.warning.empty())

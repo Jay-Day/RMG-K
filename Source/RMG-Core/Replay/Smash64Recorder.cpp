@@ -155,6 +155,14 @@ bool Smash64Recorder::StepFrameImpl(
         this->state_.pendingScene.reset(); // one match per 0x16 screen switch
 
         this->state_.matchOpenedEpochMillis = nowEpochMillis;
+        for (std::size_t p = 0; p < 4u; ++p)
+        {
+            this->state_.matchOpenedPlayerNames[p].fill('\0');
+            WriteFixedUtf8(
+                reinterpret_cast<std::uint8_t*>(this->state_.matchOpenedPlayerNames[p].data()),
+                this->state_.matchOpenedPlayerNames[p].size() - 1u,
+                meta.playerNames[p]);
+        }
         this->state_.phase = Phase::Recording;
         // Re-baseline to current level, not false: a match started by a runback can begin
         // with is_salty_runback already 1, so false would misfire on frame 0 (docs/RMGR_SPEC.md §9).
@@ -283,7 +291,9 @@ void Smash64Recorder::InvalidateCurrentMatch(const RdramView& rdram) noexcept
 }
 
 void Smash64Recorder::DeliverFinishedStream(
-    RmgrWriter::DetachedStream&& detached, std::uint64_t openedAt) noexcept
+    RmgrWriter::DetachedStream&& detached,
+    std::uint64_t openedAt,
+    const std::array<std::array<char, 32>, 4>& playerNames) noexcept
 {
     if (!detached.hasMatchEnd || detached.buffer.failed || !this->matchSink_) { return; }
     try
@@ -294,7 +304,7 @@ void Smash64Recorder::DeliverFinishedStream(
         header.goodName = this->config_.goodName;
         header.clientName = this->config_.clientName;
         header.recordedAtEpochMillis = openedAt;
-        this->matchSink_(FinishedMatch{std::move(header), std::move(detached)});
+        this->matchSink_(FinishedMatch{std::move(header), playerNames, std::move(detached)});
     }
     catch (...)
     {
@@ -314,7 +324,8 @@ void Smash64Recorder::DeliverConfirmedMatch(
     }
     else
     {
-        this->DeliverFinishedStream(std::move(pending.events), pending.recordedAtEpochMillis);
+        this->DeliverFinishedStream(
+            std::move(pending.events), pending.recordedAtEpochMillis, pending.playerNames);
     }
     if (this->state_.phase != Phase::Recording && this->state_.phase != Phase::Idle)
     {
@@ -358,6 +369,7 @@ bool Smash64Recorder::FinalizeCurrentMatch(
 
     const std::int32_t countdownCount = this->state_.track.countdownCount;
     const std::uint64_t openedAt = this->state_.matchOpenedEpochMillis;
+    const auto openedNames = this->state_.matchOpenedPlayerNames;
     bool ok =
         this->writer_.WriteMatchEnd({finalFrame, endReason}) &&
         WriteMatchResult(this->writer_, ports);
@@ -381,6 +393,7 @@ bool Smash64Recorder::FinalizeCurrentMatch(
             if (pendingOut != nullptr && pendingRefsOut != nullptr)
             {
                 pendingOut->recordedAtEpochMillis = openedAt;
+                pendingOut->playerNames = openedNames;
                 pendingOut->events = std::move(detached);
                 pendingOut->countdownCount = countdownCount;
                 this->countdownRefs_.Swap(*pendingRefsOut);
@@ -416,7 +429,7 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     // off the match-open frame) so the next match opens without heap allocation.
     if (reserveNextSlab) { (void)this->writer_.ReserveSlabs(1u); }
 
-    if (ok) { this->DeliverFinishedStream(std::move(detached), openedAt); }
+    if (ok) { this->DeliverFinishedStream(std::move(detached), openedAt, openedNames); }
     return false;
 }
 } // namespace rmgk::replay::smash64
