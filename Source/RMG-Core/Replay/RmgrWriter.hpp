@@ -16,7 +16,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -59,6 +58,13 @@ enum class SlotType : std::uint8_t
     Empty = 2,
 };
 
+// Match termination reason written into MatchEnd (§4.3).
+enum class MatchEndReason : std::uint8_t
+{
+    Aborted = 0,
+    Normal  = 1,
+};
+
 // Cartridge / Controller Pak save memory kind written into SaveData (§4.6).
 enum class SaveKind : std::uint8_t
 {
@@ -96,7 +102,7 @@ struct InputFrameData
 struct MatchEndData
 {
     std::int32_t finalFrame = 0;
-    std::uint8_t endReason = 0;
+    MatchEndReason endReason = MatchEndReason::Aborted;
 };
 
 struct SessionSettingsData
@@ -126,30 +132,26 @@ struct RawSaveKind
     std::vector<std::uint8_t> bytes;
 };
 
-// Serializes container v6 core events and arbitrary family extension events into an EventBuffer.
-// All write methods are noexcept: on failure or invalid input, the current event is rolled back
-// atomically and Failed() remains true until Reset().
+// Serializes container v6 core events into an EventBuffer.
+// All write methods are noexcept: on allocation or validation failure, the
+// current event is rolled back atomically and Failed() remains true until Reset().
 class RmgrWriter
 {
   public:
-    // Constructs a writer; optional slab allocator hook supports allocation-failure tests.
-    explicit RmgrWriter(EventBuffer::SlabAllocator allocator = nullptr) noexcept
-        : buffer_(allocator) {}
-
-    // Resets the event buffer and failure state for a new match.
-    void Reset() noexcept { this->buffer_.Clear(); }
+    // Resets the event buffer and writer state for a new match.
+    void Reset() noexcept;
 
     // Returns true if any prior write failed.
     bool Failed() const noexcept { return this->buffer_.Failed(); }
 
-    // Writes the mandatory EventPayloads (0x01) table: 6 core events plus validated family extensions.
+    // Writes the mandatory EventPayloads (0x01) table once: 6 core events plus validated family extensions.
     bool WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept;
 
     // Writes a MatchStart (0x02) event.
     bool WriteMatchStart(const MatchStartData& data) noexcept;
 
-    // Writes an InputFrame (0x03) event; returns its payload offset for countdown frame patching.
-    std::optional<std::size_t> WriteInputFrame(const InputFrameData& data) noexcept;
+    // Writes an InputFrame (0x03) event; fails if port is outside 0..3.
+    bool WriteInputFrame(const InputFrameData& data) noexcept;
 
     // Writes a MatchEnd (0x05) event.
     bool WriteMatchEnd(const MatchEndData& data) noexcept;
@@ -163,27 +165,14 @@ class RmgrWriter
     // Writes SaveData (0x0E) chunks in cartridge byte order for one save kind.
     bool WriteSaveData(const RawSaveKind& save, std::int32_t frame = 0) noexcept;
 
-    // Appends an arbitrary 1-byte event code + payload; returns its payload offset, or nullopt on failure.
-    std::optional<std::size_t> WriteRawEvent(
-        std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;
-
-    // Returns the current event buffer byte length (checkpoint cursor for rollback).
-    std::size_t BufferSize() const noexcept { return this->buffer_.Size(); }
-
-    // Truncates the event buffer back to a prior checkpoint size in O(1).
-    void TruncateTo(std::size_t size) noexcept { this->buffer_.TruncateTo(size); }
-
-    // Patches a little-endian int32_t at byteOffset inside the event buffer.
-    void PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
-    {
-        this->buffer_.PatchS32At(byteOffset, value);
-    }
-
-    // Copies the buffered event stream into a flat vector.
+    // Copies the buffered event stream into a flat vector (off-thread / test-only).
     std::vector<std::uint8_t> CopyBytes() const { return this->buffer_.CopyToVector(); }
 
   private:
+    bool WriteRawEvent(std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;
+
     EventBuffer buffer_;
+    bool eventPayloadsWritten_ = false;
 };
 } // namespace rmgk::replay
 

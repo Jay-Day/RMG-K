@@ -52,6 +52,7 @@ add_test(NAME test_rmgr_format_and_buffer COMMAND test_rmgr_format_and_buffer)
 
 add_executable(test_rmgr_writer
     Replay/test_rmgr_writer.cpp
+    Replay/TestAllocFail.cpp
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
@@ -65,6 +66,7 @@ set_target_properties(test_rmgr_writer PROPERTIES
 
 target_include_directories(test_rmgr_writer PRIVATE
     ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

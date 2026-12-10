@@ -31,6 +31,12 @@ constexpr bool NeedsWordUnswizzle(SaveKind kind) noexcept
 }
 } // namespace
 
+void RmgrWriter::Reset() noexcept
+{
+    this->buffer_.Clear();
+    this->eventPayloadsWritten_ = false;
+}
+
 bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept
 {
     static constexpr std::array<EventPayloadEntry, 6> kCoreEntries = {{
@@ -42,13 +48,16 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
         {static_cast<std::uint8_t>(CoreEventCode::SaveData), kSaveDataPayloadSize},
     }};
     if (this->buffer_.Failed()) { return false; }
-
-    // Count field is uint8_t (§5.0); refuse overflow, self-listing (0x01), or duplicate codes.
-    if (extensionEntries.size() > 255u - kCoreEntries.size())
+    if (this->eventPayloadsWritten_)
     {
         this->buffer_.MarkFailed();
         return false;
     }
+
+    // Because 0x01 (EventPayloads) plus the 6 core codes are pre-marked in seen[256],
+    // at most 256 - 7 = 249 unique extension codes can pass this loop, guaranteeing
+    // 6 + extensionEntries.size() <= 255 fits in the uint8_t count field (§5.0).
+    static_assert(kCoreEntries.size() + (256u - 1u - kCoreEntries.size()) == 255u);
     std::array<bool, 256> seen{};
     seen[static_cast<std::uint8_t>(CoreEventCode::EventPayloads)] = true;
     for (const EventPayloadEntry& e : kCoreEntries) { seen[e.code] = true; }
@@ -90,6 +99,7 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
         this->buffer_.TruncateTo(startSize);
         return false;
     }
+    this->eventPayloadsWritten_ = true;
     return true;
 }
 
@@ -107,11 +117,17 @@ bool RmgrWriter::WriteMatchStart(const MatchStartData& data) noexcept
     }
     assert(w.Ok() && w.Written() == kMatchStartPayloadSize);
     return this->WriteRawEvent(
-        static_cast<std::uint8_t>(CoreEventCode::MatchStart), buf.data(), buf.size()).has_value();
+        static_cast<std::uint8_t>(CoreEventCode::MatchStart), buf.data(), buf.size());
 }
 
-std::optional<std::size_t> RmgrWriter::WriteInputFrame(const InputFrameData& data) noexcept
+bool RmgrWriter::WriteInputFrame(const InputFrameData& data) noexcept
 {
+    if (this->buffer_.Failed()) { return false; }
+    if (data.port > 3u)
+    {
+        this->buffer_.MarkFailed();
+        return false;
+    }
     std::array<std::uint8_t, kInputFramePayloadSize> buf{};
     ByteWriter w(buf.data(), buf.size());
     w.WriteS32(data.frame);
@@ -129,10 +145,10 @@ bool RmgrWriter::WriteMatchEnd(const MatchEndData& data) noexcept
     std::array<std::uint8_t, kMatchEndPayloadSize> buf{};
     ByteWriter w(buf.data(), buf.size());
     w.WriteS32(data.finalFrame);
-    w.WriteU8(data.endReason);
+    w.WriteU8(static_cast<std::uint8_t>(data.endReason));
     assert(w.Ok() && w.Written() == kMatchEndPayloadSize);
     return this->WriteRawEvent(
-        static_cast<std::uint8_t>(CoreEventCode::MatchEnd), buf.data(), buf.size()).has_value();
+        static_cast<std::uint8_t>(CoreEventCode::MatchEnd), buf.data(), buf.size());
 }
 
 bool RmgrWriter::WriteSessionSettings(const SessionSettingsData& data) noexcept
@@ -148,7 +164,7 @@ bool RmgrWriter::WriteSessionSettings(const SessionSettingsData& data) noexcept
     w.WriteU8(data.saveSource);
     assert(w.Ok() && w.Written() == kSessionSettingsPayloadSize);
     return this->WriteRawEvent(
-        static_cast<std::uint8_t>(CoreEventCode::SessionSettings), buf.data(), buf.size()).has_value();
+        static_cast<std::uint8_t>(CoreEventCode::SessionSettings), buf.data(), buf.size());
 }
 
 bool RmgrWriter::WriteCheatCode(const CheatCodeData& data) noexcept
@@ -161,13 +177,15 @@ bool RmgrWriter::WriteCheatCode(const CheatCodeData& data) noexcept
     w.WriteU32(data.value);
     assert(w.Ok() && w.Written() == kCheatCodePayloadSize);
     return this->WriteRawEvent(
-        static_cast<std::uint8_t>(CoreEventCode::CheatCode), buf.data(), buf.size()).has_value();
+        static_cast<std::uint8_t>(CoreEventCode::CheatCode), buf.data(), buf.size());
 }
 
 bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noexcept
 {
     if (this->buffer_.Failed()) { return false; }
-    if (save.bytes.size() > std::numeric_limits<std::uint32_t>::max())
+    const bool unswizzle = NeedsWordUnswizzle(save.kind);
+    if (save.bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        (unswizzle && (save.bytes.size() & 3u) != 0))
     {
         this->buffer_.MarkFailed();
         return false;
@@ -189,21 +207,17 @@ bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noex
         std::uint8_t* dst = payload.data() + kSaveDataHeaderSize;
         if (srcLen > 0)
         {
-            if (NeedsWordUnswizzle(save.kind) && std::endian::native == std::endian::little)
+            if (unswizzle && std::endian::native == std::endian::little)
             {
-                // mupen64plus-core keeps SRAM/FlashRAM in host 32-bit word order (`^ 3` on LE).
-                std::size_t i = 0;
-                for (; i + 4u <= srcLen; i += 4u)
+                // mupen64plus-core stores SRAM/FlashRAM in host 32-bit word order;
+                // byte-swap each 32-bit word to cartridge byte order (docs/RMGR_SPEC.md §4.6).
+                assert((srcLen & 3u) == 0);
+                for (std::size_t i = 0; i < srcLen; i += 4u)
                 {
                     std::uint32_t word = 0;
                     std::memcpy(&word, src + i, 4u);
                     word = ByteSwap32(word);
                     std::memcpy(dst + i, &word, 4u);
-                }
-                for (; i < srcLen; ++i)
-                {
-                    const std::size_t srcIdx = (offset + i) ^ 3u;
-                    dst[i] = (srcIdx < save.bytes.size()) ? save.bytes[srcIdx] : 0u;
                 }
             }
             else
@@ -213,7 +227,7 @@ bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noex
         }
         return this->WriteRawEvent(
             static_cast<std::uint8_t>(CoreEventCode::SaveData),
-            payload.data(), payload.size()).has_value();
+            payload.data(), payload.size());
     };
 
     if (save.bytes.empty())
@@ -240,21 +254,16 @@ bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noex
     return true;
 }
 
-std::optional<std::size_t> RmgrWriter::WriteRawEvent(
+bool RmgrWriter::WriteRawEvent(
     std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept
 {
-    if (this->buffer_.Failed()) { return std::nullopt; }
+    if (this->buffer_.Failed()) { return false; }
     const std::size_t startSize = this->buffer_.Size();
-    if (!this->buffer_.Append(&code, 1u))
-    {
-        return std::nullopt;
-    }
-    const std::size_t payloadOffset = this->buffer_.Size();
-    if (!this->buffer_.Append(payload, size))
+    if (!this->buffer_.Append(&code, 1u) || !this->buffer_.Append(payload, size))
     {
         this->buffer_.TruncateTo(startSize);
-        return std::nullopt;
+        return false;
     }
-    return payloadOffset;
+    return true;
 }
 } // namespace rmgk::replay

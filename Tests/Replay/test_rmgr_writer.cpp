@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "Replay/RmgrWriter.hpp"
+#include "Replay/TestAllocFail.hpp"
 
 #include <array>
 #include <bit>
@@ -15,7 +16,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <vector>
 
 namespace
@@ -49,18 +49,6 @@ std::uint32_t ReadLe32(const std::uint8_t* p)
 std::int32_t ReadLeS32(const std::uint8_t* p)
 {
     return static_cast<std::int32_t>(ReadLe32(p));
-}
-
-int g_SlabsRemainingBeforeFail = 0;
-
-std::unique_ptr<rmgk::replay::EventBuffer::Slab> FailingSlabAllocator()
-{
-    if (g_SlabsRemainingBeforeFail <= 0)
-    {
-        throw std::bad_alloc();
-    }
-    --g_SlabsRemainingBeforeFail;
-    return std::make_unique_for_overwrite<rmgk::replay::EventBuffer::Slab>();
 }
 
 void TestCoreEventsAndPayloads()
@@ -97,18 +85,16 @@ void TestCoreEventsAndPayloads()
     CHECK(writer.WriteCheatCode(cheat));
 
     InputFrameData input;
-    input.frame = 0;
+    input.frame = -392;
     input.port = 1;
     input.buttons = 0xA010u;
     input.stickX = -80;
     input.stickY = 79;
-    const auto inputOff = writer.WriteInputFrame(input);
-    CHECK(inputOff.has_value());
-    writer.PatchS32At(*inputOff, -392);
+    CHECK(writer.WriteInputFrame(input));
 
     MatchEndData end;
     end.finalFrame = -1;
-    end.endReason = 0;
+    end.endReason = MatchEndReason::Normal;
     CHECK(writer.WriteMatchEnd(end));
     CHECK(!writer.Failed());
 
@@ -162,80 +148,76 @@ void TestCoreEventsAndPayloads()
     CHECK(ReadLe32(stream.data() + cheatOff + 0x0A) == 0x0000ABCDu);
     off += 1u + kCheatCodePayloadSize;
 
-    // InputFrame (1 + 9, patched to -392)
+    // InputFrame (1 + 9)
     CHECK(stream[off] == 0x03u);
-    CHECK(*inputOff == off + 1u);
-    CHECK(ReadLeS32(stream.data() + *inputOff + 0x00) == -392);
-    CHECK(stream[*inputOff + 0x04] == 1u);
-    CHECK(ReadLe16(stream.data() + *inputOff + 0x05) == 0xA010u);
-    CHECK(static_cast<std::int8_t>(stream[*inputOff + 0x07]) == -80);
-    CHECK(static_cast<std::int8_t>(stream[*inputOff + 0x08]) == 79);
+    const std::size_t inputOff = off + 1u;
+    CHECK(ReadLeS32(stream.data() + inputOff + 0x00) == -392);
+    CHECK(stream[inputOff + 0x04] == 1u);
+    CHECK(ReadLe16(stream.data() + inputOff + 0x05) == 0xA010u);
+    CHECK(static_cast<std::int8_t>(stream[inputOff + 0x07]) == -80);
+    CHECK(static_cast<std::int8_t>(stream[inputOff + 0x08]) == 79);
     off += 1u + kInputFramePayloadSize;
 
     // MatchEnd (1 + 5)
     CHECK(stream[off] == 0x05u);
     CHECK(ReadLeS32(stream.data() + off + 1u + 0x00) == -1);
-    CHECK(stream[off + 1u + 0x04] == 0u);
+    CHECK(stream[off + 1u + 0x04] == 1u);
     off += 1u + kMatchEndPayloadSize;
     CHECK(off == stream.size());
 }
 
-void TestEventPayloadsValidation()
+void TestValidationErrors()
 {
     using namespace rmgk::replay;
 
-    // 1. More than 249 extension entries (6 + 250 = 256 > uint8_t max 255) must fail.
-    std::vector<EventPayloadEntry> tooMany;
-    for (int i = 0; i < 250; ++i)
+    // 1. Maximum 249 distinct non-core codes (count == 255) succeeds.
+    std::vector<EventPayloadEntry> maxExt;
+    for (int code = 0; code <= 255; ++code)
     {
-        tooMany.push_back({static_cast<std::uint8_t>(0x10 + (i % 200)), 4u});
+        const auto c = static_cast<std::uint8_t>(code);
+        if (c == 0x01u || c == 0x02u || c == 0x03u || c == 0x05u ||
+            c == 0x0Au || c == 0x0Bu || c == 0x0Eu)
+        {
+            continue;
+        }
+        maxExt.push_back({c, 4u});
     }
-    RmgrWriter w1;
-    CHECK(!w1.WriteEventPayloads(tooMany));
-    CHECK(w1.Failed());
-    CHECK(w1.BufferSize() == 0u);
+    CHECK(maxExt.size() == 249u);
+    RmgrWriter wMax;
+    CHECK(wMax.WriteEventPayloads(maxExt));
+    const auto maxBytes = wMax.CopyBytes();
+    CHECK(maxBytes.size() == 2u + 255u * 3u);
+    CHECK(maxBytes[1] == 255u);
 
-    // 2. Self-listing code 0x01 must fail.
-    RmgrWriter w2;
-    const std::array<EventPayloadEntry, 1> selfCode = {{{0x01, 4u}}};
-    CHECK(!w2.WriteEventPayloads(selfCode));
-    CHECK(w2.Failed());
-    CHECK(w2.BufferSize() == 0u);
+    // 2. Second EventPayloads call in the same match is rejected.
+    CHECK(!wMax.WriteEventPayloads({}));
+    CHECK(wMax.Failed());
+    CHECK(wMax.CopyBytes().size() == maxBytes.size());
 
-    // 3. Duplicate core code (0x02 MatchStart) must fail.
-    RmgrWriter w3;
-    const std::array<EventPayloadEntry, 1> dupCore = {{{0x02, 132u}}};
-    CHECK(!w3.WriteEventPayloads(dupCore));
-    CHECK(w3.Failed());
-    CHECK(w3.BufferSize() == 0u);
+    // 3. Self-listing code 0x01, duplicate core code, and duplicate extension code all fail.
+    const std::array<std::vector<EventPayloadEntry>, 3> badTables = {{
+        {{0x01, 4u}},
+        {{0x02, 132u}},
+        {{0x42, 8u}, {0x42, 12u}},
+    }};
+    for (const auto& table : badTables)
+    {
+        RmgrWriter w;
+        CHECK(!w.WriteEventPayloads(table));
+        CHECK(w.Failed());
+        CHECK(w.CopyBytes().empty());
+    }
 
-    // 4. Duplicate extension code must fail.
-    RmgrWriter w4;
-    const std::array<EventPayloadEntry, 2> dupExt = {{{0x42, 8u}, {0x42, 12u}}};
-    CHECK(!w4.WriteEventPayloads(dupExt));
-    CHECK(w4.Failed());
-    CHECK(w4.BufferSize() == 0u);
+    // 4. InputFrame port > 3 is rejected.
+    RmgrWriter wPort;
+    InputFrameData badInput;
+    badInput.port = 4u;
+    CHECK(!wPort.WriteInputFrame(badInput));
+    CHECK(wPort.Failed());
+    CHECK(wPort.CopyBytes().empty());
 }
 
-void TestWriteRawEvent()
-{
-    using namespace rmgk::replay;
-
-    RmgrWriter w;
-    const std::array<std::uint8_t, 6> payload = {0x00, 0x00, 0x00, 0x00, 0xBE, 0xEF};
-    const auto off = w.WriteRawEvent(0x0Cu, payload.data(), payload.size());
-    CHECK(off.has_value());
-    CHECK(*off == 1u);
-    w.PatchS32At(*off, -7);
-
-    const auto bytes = w.CopyBytes();
-    CHECK(bytes.size() == 7u);
-    CHECK(bytes[0] == 0x0Cu);
-    CHECK(ReadLeS32(bytes.data() + 1u) == -7);
-    CHECK(bytes[5] == 0xBEu && bytes[6] == 0xEFu);
-}
-
-void TestSaveDataLiteralUnswizzleAndTail()
+void TestSaveDataLiteralUnswizzleAndValidation()
 {
     using namespace rmgk::replay;
 
@@ -254,7 +236,7 @@ void TestSaveDataLiteralUnswizzleAndTail()
         CHECK(emptyStream[i] == 0u);
     }
 
-    // 2. EEPROM (SaveKind::Eeprom): verbatim order across 2 chunks (512 bytes).
+    // 2. EEPROM: verbatim order across 2 chunks (512 bytes).
     RawSaveKind eeprom{SaveKind::Eeprom, std::vector<std::uint8_t>(512u)};
     for (std::size_t i = 0; i < 512u; ++i)
     {
@@ -272,7 +254,7 @@ void TestSaveDataLiteralUnswizzleAndTail()
     CHECK(ReadLe32(eepStream.data() + chunk2 + 13u) == 256u);
     CHECK(std::memcmp(eepStream.data() + chunk2 + 1u + kSaveDataHeaderSize, eeprom.bytes.data() + 256u, 256u) == 0);
 
-    // 3. SRAM literal bytes (unswizzle derived from SaveKind::Sram, no formula reuse):
+    // 3. SRAM & FlashRAM literal bytes (unswizzle derived from SaveKind, no formula reuse):
     //    LE host words {04,03,02,01}, {08,07,06,05} -> cart {01,02,03,04}, {05,06,07,08}.
     if constexpr (std::endian::native == std::endian::little)
     {
@@ -290,49 +272,103 @@ void TestSaveDataLiteralUnswizzleAndTail()
             CHECK(sramStream[1u + kSaveDataHeaderSize + i] == 0u);
         }
 
-        // 4. FlashRAM also derives unswizzle from SaveKind::FlashRam, plus non-4-multiple tail (7 bytes):
-        //    bytes [4,5,6] = {0x11, 0x22, 0x33} -> idx 4^3=7 (OOB->0x00), 5^3=6 (0x33), 6^3=5 (0x22).
         w.Reset();
-        const RawSaveKind flashTail{SaveKind::FlashRam, {0x04, 0x03, 0x02, 0x01, 0x11, 0x22, 0x33}};
-        CHECK(w.WriteSaveData(flashTail, 0));
+        const RawSaveKind flash{SaveKind::FlashRam, {0xDD, 0xCC, 0xBB, 0xAA}};
+        CHECK(w.WriteSaveData(flash, 0));
         const auto flashStream = w.CopyBytes();
-        const std::array<std::uint8_t, 7> expectedTail = {0x01, 0x02, 0x03, 0x04, 0x00, 0x33, 0x22};
+        const std::array<std::uint8_t, 4> expectedFlash = {0xAA, 0xBB, 0xCC, 0xDD};
         CHECK(flashStream[5] == static_cast<std::uint8_t>(SaveKind::FlashRam));
-        CHECK(ReadLe32(flashStream.data() + 9u) == 7u);
-        CHECK(std::memcmp(flashStream.data() + 1u + kSaveDataHeaderSize, expectedTail.data(), 7u) == 0);
-        CHECK(flashStream[1u + kSaveDataHeaderSize + 7u] == 0u);
+        CHECK(std::memcmp(flashStream.data() + 1u + kSaveDataHeaderSize, expectedFlash.data(), 4u) == 0);
+    }
+
+    // 4. Non-multiple-of-4 SRAM and FlashRAM sizes must be rejected without writing.
+    for (SaveKind kind : {SaveKind::Sram, SaveKind::FlashRam})
+    {
+        RmgrWriter wBad;
+        CHECK(!wBad.WriteSaveData({kind, {1, 2, 3, 4, 5}}, 0));
+        CHECK(wBad.Failed());
+        CHECK(wBad.CopyBytes().empty());
     }
 }
 
-void TestWriteRawEventBadAllocRollback()
+void TestBadAllocRollbacks()
 {
     using namespace rmgk::replay;
 
     constexpr std::size_t kSlab = EventBuffer::kSlabSize;
-    g_SlabsRemainingBeforeFail = 1; // Allow slab 0 only; slab 1 throws bad_alloc.
-    RmgrWriter w(&FailingSlabAllocator);
 
-    // Fill slab 0 to exactly kSlab - 1 bytes (1 + (kSlab - 2) bytes).
-    std::vector<std::uint8_t> fillPayload(kSlab - 2u, 0x77u);
-    CHECK(w.WriteRawEvent(0x40u, fillPayload.data(), fillPayload.size()).has_value());
-    CHECK(w.BufferSize() == kSlab - 1u);
+    // 1. Mid-WriteRawEvent rollback: 1-byte code fits at kSlab - 1, payload triggers slab 1 bad_alloc.
+    {
+        RmgrWriter w;
+        // 1951 * (1 + 132) = 259,483; plus 153 * (1 + 16) = 2,601 -> 262,084.
+        // Remaining to kSlab - 1 (262,143): 59 bytes = 5 * (1 + 9) + ... let's compute exact remainder:
+        // Use InputFrame (10 B) and MatchEnd (6 B) to hit kSlab - 1 = 262,143 cleanly:
+        // 262,143 = 26,211 * 10 + 33? No: 26,214 * 10 = 262,140 (rem 3);
+        // 26,210 * 10 = 262,100 (rem 43): 1 * 17 (SessionSettings) + 26 = 43 -> 1 * 10 + 16?
+        // Simpler: 133 (MatchStart) = 133; 262,143 - 133 = 262,010 = 26,201 * 10! Exact!
+        CHECK(w.WriteMatchStart(MatchStartData{}));
+        for (int i = 0; i < 26201; ++i)
+        {
+            CHECK(w.WriteInputFrame({i, 0, 0, 0, 0}));
+        }
+        const auto before = w.CopyBytes();
+        CHECK(before.size() == kSlab - 1u);
 
-    // Next WriteRawEvent: 1-byte code fits at slab 0's last byte, then 4-byte payload
-    // throws allocating slab 1. Must roll back BOTH payload and code byte!
-    const std::array<std::uint8_t, 4> payload = {1, 2, 3, 4};
-    CHECK(!w.WriteRawEvent(0x0Cu, payload.data(), payload.size()).has_value());
-    CHECK(w.Failed());
-    CHECK(w.BufferSize() == kSlab - 1u);
+        test::SetAllocFailureCountdown(0, kSlab);
+        CHECK(!w.WriteInputFrame({99999, 0, 0, 0, 0}));
+        test::SetAllocFailureCountdown(-1);
+        CHECK(w.Failed());
+        CHECK(w.CopyBytes() == before);
+    }
+
+    // 2. Multi-chunk SaveData rollback: chunk 0 fits in slab 0, chunk 1 triggers slab 1 bad_alloc.
+    {
+        RmgrWriter w;
+        // Fill slab 0 to leave 300 bytes free (enough for 1 chunk of 273 B, not 2 chunks of 546 B):
+        // 262,144 - 300 = 261,844; 261,844 - 6 (MatchEnd) = 261,838;
+        // 26,184 * 10 = 261,840 (leaves 304 bytes free in slab 0!).
+        for (int i = 0; i < 26184; ++i)
+        {
+            CHECK(w.WriteInputFrame({i, 0, 0, 0, 0}));
+        }
+        const auto before = w.CopyBytes();
+        CHECK(before.size() == kSlab - 304u);
+
+        const RawSaveKind save512{SaveKind::Eeprom, std::vector<std::uint8_t>(512u, 0xABu)};
+        test::SetAllocFailureCountdown(0, kSlab);
+        CHECK(!w.WriteSaveData(save512, 0));
+        test::SetAllocFailureCountdown(-1);
+        CHECK(w.Failed());
+        CHECK(w.CopyBytes() == before);
+    }
+
+    // 3. EventPayloads rollback: header + first entries fit in slab 0, later entry triggers slab 1 bad_alloc.
+    {
+        RmgrWriter w;
+        // Fill slab 0 to leave 10 bytes free (EventPayloads needs 2 + 6*3 = 20 bytes).
+        // 262,144 - 14 = 262,130 = 26,213 * 10 (leaves 14 bytes free in slab 0!).
+        for (int i = 0; i < 26213; ++i)
+        {
+            CHECK(w.WriteInputFrame({i, 0, 0, 0, 0}));
+        }
+        const auto before = w.CopyBytes();
+        CHECK(before.size() == kSlab - 14u);
+
+        test::SetAllocFailureCountdown(0, kSlab);
+        CHECK(!w.WriteEventPayloads({}));
+        test::SetAllocFailureCountdown(-1);
+        CHECK(w.Failed());
+        CHECK(w.CopyBytes() == before);
+    }
 }
 } // namespace
 
 int main()
 {
     TestCoreEventsAndPayloads();
-    TestEventPayloadsValidation();
-    TestWriteRawEvent();
-    TestSaveDataLiteralUnswizzleAndTail();
-    TestWriteRawEventBadAllocRollback();
+    TestValidationErrors();
+    TestSaveDataLiteralUnswizzleAndValidation();
+    TestBadAllocRollbacks();
 
     if (g_Failures != 0)
     {
