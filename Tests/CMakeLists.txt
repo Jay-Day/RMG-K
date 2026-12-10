@@ -101,3 +101,36 @@ endif()
 
 add_dependencies(replay_tests test_file_publish)
 add_test(NAME test_file_publish COMMAND test_file_publish)
+
+find_package(ZLIB REQUIRED)
+
+add_executable(test_async_file_writer
+    Replay/test_async_file_writer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/FilePublish.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/AsyncFileWriter.cpp
+)
+
+set_target_properties(test_async_file_writer PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_async_file_writer PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+target_link_libraries(test_async_file_writer PRIVATE
+    ZLIB::ZLIB
+    Threads::Threads
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_async_file_writer PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_async_file_writer)
+add_test(NAME test_async_file_writer COMMAND test_async_file_writer)
