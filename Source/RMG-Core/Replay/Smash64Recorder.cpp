@@ -49,23 +49,19 @@ void Smash64Recorder::StartSession(
 
 void Smash64Recorder::StepFrame(const RdramView& rdram, std::uint64_t nowEpochMillis) noexcept
 {
-    (void)this->StepFrameImpl(rdram, nowEpochMillis, false, nullptr, nullptr, nullptr);
+    (void)this->StepFrameImpl(rdram, nowEpochMillis, false, DeferredSlotAcquirer{});
 }
 
 bool Smash64Recorder::StepFrameDeferred(
     const RdramView& rdram, std::uint64_t nowEpochMillis,
-    PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut,
-    std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept
+    DeferredSlotAcquirer slotAcquirer) noexcept
 {
-    return this->StepFrameImpl(
-        rdram, nowEpochMillis, true, pendingOut, pendingRefsOut, spareSlabs);
+    return this->StepFrameImpl(rdram, nowEpochMillis, true, slotAcquirer);
 }
 
 bool Smash64Recorder::StepFrameImpl(
     const RdramView& rdram, std::uint64_t nowEpochMillis,
-    bool deferFinalize, PendingFinalizedMatch* pendingOut,
-    CountdownRefList* pendingRefsOut,
-    std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept
+    bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept
 {
     if (this->state_.phase == Phase::Idle) { return false; }
 
@@ -95,7 +91,7 @@ bool Smash64Recorder::StepFrameImpl(
         {
             finalized = this->FinalizeCurrentMatch(
                 MatchEndReason::Aborted, ReadMatchInfo(rdram, this->variant_), rdram,
-                !deferFinalize, deferFinalize, pendingOut, pendingRefsOut, spareSlabs);
+                !deferFinalize, deferFinalize, slotAcquirer);
         }
         this->state_.phase = Phase::WaitingForMatch;
         this->state_.invalidatedSawNonCountdown = false;
@@ -180,8 +176,7 @@ bool Smash64Recorder::StepFrameImpl(
         const MatchEndReason reason =
             matchInfo->matchWasReset ? MatchEndReason::Aborted : MatchEndReason::Normal;
         const bool finalized = this->FinalizeCurrentMatch(
-            reason, matchInfo, rdram, !deferFinalize, deferFinalize,
-            pendingOut, pendingRefsOut, spareSlabs);
+            reason, matchInfo, rdram, !deferFinalize, deferFinalize, slotAcquirer);
         this->state_.phase = Phase::WaitingForMatch;
         return finalized;
     }
@@ -229,7 +224,7 @@ void Smash64Recorder::StopSession(const RdramView& rdram) noexcept
     {
         (void)this->FinalizeCurrentMatch(
             MatchEndReason::Aborted, ReadMatchInfo(rdram, this->variant_), rdram,
-            false, false, nullptr, nullptr, nullptr);
+            false, false, DeferredSlotAcquirer{});
     }
     this->state_ = State{};
     this->variant_ = RomVariant::Unknown;
@@ -340,9 +335,7 @@ void Smash64Recorder::AbortFailedRecording() noexcept
 bool Smash64Recorder::FinalizeCurrentMatch(
     MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
     const RdramView& rdram, bool reserveNextSlab,
-    bool deferFinalize, PendingFinalizedMatch* pendingOut,
-    CountdownRefList* pendingRefsOut,
-    std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs) noexcept
+    bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept
 {
     this->state_.pendingScene.reset();
 
@@ -377,6 +370,13 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     RmgrWriter::DetachedStream detached = this->writer_.Detach();
     if (deferFinalize)
     {
+        PendingFinalizedMatch* pendingOut = nullptr;
+        CountdownRefList* pendingRefsOut = nullptr;
+        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs = nullptr;
+        if (slotAcquirer.acquire != nullptr)
+        {
+            slotAcquirer.acquire(slotAcquirer.context, pendingOut, pendingRefsOut, spareSlabs);
+        }
         const bool canStore =
             ok && detached.hasMatchEnd && !detached.buffer.failed &&
             pendingOut != nullptr && pendingRefsOut != nullptr;
