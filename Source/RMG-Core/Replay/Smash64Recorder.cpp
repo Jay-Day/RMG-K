@@ -370,22 +370,22 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     RmgrWriter::DetachedStream detached = this->writer_.Detach();
     if (deferFinalize)
     {
-        PendingFinalizedMatch* pendingOut = nullptr;
-        CountdownRefList* pendingRefsOut = nullptr;
+        bool stored = false;
         std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs = nullptr;
-        if (slotAcquirer.acquire != nullptr)
+        const bool canStoreStream = ok && detached.hasMatchEnd && !detached.buffer.failed;
+        if (canStoreStream && slotAcquirer.acquire != nullptr)
         {
+            PendingFinalizedMatch* pendingOut = nullptr;
+            CountdownRefList* pendingRefsOut = nullptr;
             slotAcquirer.acquire(slotAcquirer.context, pendingOut, pendingRefsOut, spareSlabs);
-        }
-        const bool canStore =
-            ok && detached.hasMatchEnd && !detached.buffer.failed &&
-            pendingOut != nullptr && pendingRefsOut != nullptr;
-        if (canStore)
-        {
-            pendingOut->recordedAtEpochMillis = openedAt;
-            pendingOut->events = std::move(detached);
-            pendingOut->countdownCount = countdownCount;
-            this->countdownRefs_.Swap(*pendingRefsOut);
+            if (pendingOut != nullptr && pendingRefsOut != nullptr)
+            {
+                pendingOut->recordedAtEpochMillis = openedAt;
+                pendingOut->events = std::move(detached);
+                pendingOut->countdownCount = countdownCount;
+                this->countdownRefs_.Swap(*pendingRefsOut);
+                stored = true;
+            }
         }
         if (spareSlabs != nullptr && !spareSlabs->empty())
         {
@@ -394,13 +394,19 @@ bool Smash64Recorder::FinalizeCurrentMatch(
             this->writer_.SwapSlabsAndReset(*spareSlabs);
             spareSlabs->clear();
         }
+        else if (!stored && !detached.buffer.slabs.empty())
+        {
+            // Recycle the rejected/failed stream's slabs back to the writer so the next
+            // match opens without allocating a fresh 256 KiB slab on the rollback frame.
+            this->writer_.SwapSlabsAndReset(detached.buffer.slabs);
+        }
         else
         {
             this->writer_.Reset();
         }
         this->countdownRefs_.Clear();
         this->state_.track = FrameTrackState{};
-        return canStore;
+        return stored;
     }
 
     this->writer_.Reset();
