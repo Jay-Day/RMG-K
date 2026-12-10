@@ -12,15 +12,12 @@
 
 #include "Emulation.hpp"
 #include "RollbackNetcode.hpp"
+#include "rmgk_gekko_limits.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
-
-// Largest prediction window a GekkoNet session can use. Declared here so rollback
-// replay checkpointing can statically verify its ring covers the full window.
-constexpr int kGekkoMaxPredictionWindow = 10;
 
 // Describes one remote peer in a lobby-driven session. Each non-local
 // slot needs its own endpoint — GekkoNet's gekko_add_actor takes a

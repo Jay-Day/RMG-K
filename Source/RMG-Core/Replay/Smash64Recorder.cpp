@@ -49,20 +49,19 @@ void Smash64Recorder::StartSession(
 
 void Smash64Recorder::StepFrame(const RdramView& rdram, std::uint64_t nowEpochMillis) noexcept
 {
-    (void)this->StepFrameImpl(rdram, nowEpochMillis, false, nullptr, nullptr);
+    (void)this->StepFrameImpl(rdram, nowEpochMillis, false, DeferredSlotAcquirer{});
 }
 
 bool Smash64Recorder::StepFrameDeferred(
     const RdramView& rdram, std::uint64_t nowEpochMillis,
-    PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut) noexcept
+    DeferredSlotAcquirer slotAcquirer) noexcept
 {
-    return this->StepFrameImpl(rdram, nowEpochMillis, true, pendingOut, pendingRefsOut);
+    return this->StepFrameImpl(rdram, nowEpochMillis, true, slotAcquirer);
 }
 
 bool Smash64Recorder::StepFrameImpl(
     const RdramView& rdram, std::uint64_t nowEpochMillis,
-    bool deferFinalize, PendingFinalizedMatch* pendingOut,
-    CountdownRefList* pendingRefsOut) noexcept
+    bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept
 {
     if (this->state_.phase == Phase::Idle) { return false; }
 
@@ -92,7 +91,7 @@ bool Smash64Recorder::StepFrameImpl(
         {
             finalized = this->FinalizeCurrentMatch(
                 MatchEndReason::Aborted, ReadMatchInfo(rdram, this->variant_), rdram,
-                !deferFinalize, deferFinalize, pendingOut, pendingRefsOut);
+                !deferFinalize, deferFinalize, slotAcquirer);
         }
         this->state_.phase = Phase::WaitingForMatch;
         this->state_.invalidatedSawNonCountdown = false;
@@ -177,7 +176,7 @@ bool Smash64Recorder::StepFrameImpl(
         const MatchEndReason reason =
             matchInfo->matchWasReset ? MatchEndReason::Aborted : MatchEndReason::Normal;
         const bool finalized = this->FinalizeCurrentMatch(
-            reason, matchInfo, rdram, !deferFinalize, deferFinalize, pendingOut, pendingRefsOut);
+            reason, matchInfo, rdram, !deferFinalize, deferFinalize, slotAcquirer);
         this->state_.phase = Phase::WaitingForMatch;
         return finalized;
     }
@@ -225,7 +224,7 @@ void Smash64Recorder::StopSession(const RdramView& rdram) noexcept
     {
         (void)this->FinalizeCurrentMatch(
             MatchEndReason::Aborted, ReadMatchInfo(rdram, this->variant_), rdram,
-            false, false, nullptr, nullptr);
+            false, false, DeferredSlotAcquirer{});
     }
     this->state_ = State{};
     this->variant_ = RomVariant::Unknown;
@@ -252,8 +251,11 @@ bool Smash64Recorder::RestoreCheckpoint(
 }
 
 void Smash64Recorder::RestoreSpeculativeMatch(
-    PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs) noexcept
+    PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs,
+    std::vector<std::unique_ptr<EventBuffer::Slab>>& spareSlabsOut) noexcept
 {
+    spareSlabsOut.clear();
+    this->writer_.SwapSlabsAndReset(spareSlabsOut);
     this->writer_.RestoreDetached(std::move(pending.events), kSmash64EventPayloads);
     this->countdownRefs_.Swap(pendingRefs);
     pendingRefs.Clear();
@@ -280,28 +282,39 @@ void Smash64Recorder::InvalidateCurrentMatch(const RdramView& rdram) noexcept
         ReadSaltyRunbackActive(rdram, this->variant_).value_or(false);
 }
 
+void Smash64Recorder::DeliverFinishedStream(
+    RmgrWriter::DetachedStream&& detached, std::uint64_t openedAt) noexcept
+{
+    if (!detached.hasMatchEnd || detached.buffer.failed || !this->matchSink_) { return; }
+    try
+    {
+        HeaderInfo header;
+        header.familyVersion = kSmash64FamilyVersion;
+        header.gameFamily = std::string(kSmash64GameFamily);
+        header.goodName = this->config_.goodName;
+        header.clientName = this->config_.clientName;
+        header.recordedAtEpochMillis = openedAt;
+        this->matchSink_(FinishedMatch{std::move(header), std::move(detached)});
+    }
+    catch (...)
+    {
+        this->EmitWarning("Replay: failed delivering completed match to writer");
+    }
+}
+
 void Smash64Recorder::DeliverConfirmedMatch(
     PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs) noexcept
 {
     const bool ok =
         ApplyCountdownRenumbering(pending.events.buffer, pendingRefs.Span(), pending.countdownCount);
     pendingRefs.Clear();
-    if (ok && pending.events.hasMatchEnd && !pending.events.buffer.failed && this->matchSink_)
+    if (!ok)
     {
-        try
-        {
-            HeaderInfo header;
-            header.familyVersion = kSmash64FamilyVersion;
-            header.gameFamily = std::string(kSmash64GameFamily);
-            header.goodName = this->config_.goodName;
-            header.clientName = this->config_.clientName;
-            header.recordedAtEpochMillis = pending.recordedAtEpochMillis;
-            this->matchSink_(FinishedMatch{std::move(header), std::move(pending.events)});
-        }
-        catch (...)
-        {
-            this->EmitWarning("Replay: failed delivering completed match to writer");
-        }
+        this->EmitWarning("Replay: countdown renumbering failed on confirmed match");
+    }
+    else
+    {
+        this->DeliverFinishedStream(std::move(pending.events), pending.recordedAtEpochMillis);
     }
     if (this->state_.phase != Phase::Recording && this->state_.phase != Phase::Idle)
     {
@@ -322,8 +335,7 @@ void Smash64Recorder::AbortFailedRecording() noexcept
 bool Smash64Recorder::FinalizeCurrentMatch(
     MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
     const RdramView& rdram, bool reserveNextSlab,
-    bool deferFinalize, PendingFinalizedMatch* pendingOut,
-    CountdownRefList* pendingRefsOut) noexcept
+    bool deferFinalize, DeferredSlotAcquirer slotAcquirer) noexcept
 {
     this->state_.pendingScene.reset();
 
@@ -358,6 +370,13 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     RmgrWriter::DetachedStream detached = this->writer_.Detach();
     if (deferFinalize)
     {
+        PendingFinalizedMatch* pendingOut = nullptr;
+        CountdownRefList* pendingRefsOut = nullptr;
+        std::vector<std::unique_ptr<EventBuffer::Slab>>* spareSlabs = nullptr;
+        if (slotAcquirer.acquire != nullptr)
+        {
+            slotAcquirer.acquire(slotAcquirer.context, pendingOut, pendingRefsOut, spareSlabs);
+        }
         const bool canStore =
             ok && detached.hasMatchEnd && !detached.buffer.failed &&
             pendingOut != nullptr && pendingRefsOut != nullptr;
@@ -368,7 +387,17 @@ bool Smash64Recorder::FinalizeCurrentMatch(
             pendingOut->countdownCount = countdownCount;
             this->countdownRefs_.Swap(*pendingRefsOut);
         }
-        this->writer_.Reset();
+        if (spareSlabs != nullptr && !spareSlabs->empty())
+        {
+            // Hand pre-reserved spare slab to writer so an immediate Salty Runback match
+            // opens inside OnRollbackFrame without allocating a fresh 256 KiB slab.
+            this->writer_.SwapSlabsAndReset(*spareSlabs);
+            spareSlabs->clear();
+        }
+        else
+        {
+            this->writer_.Reset();
+        }
         this->countdownRefs_.Clear();
         this->state_.track = FrameTrackState{};
         return canStore;
@@ -381,23 +410,7 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     // off the match-open frame) so the next match opens without heap allocation.
     if (reserveNextSlab) { (void)this->writer_.ReserveSlabs(1u); }
 
-    if (ok && detached.hasMatchEnd && !detached.buffer.failed && this->matchSink_)
-    {
-        try
-        {
-            HeaderInfo header;
-            header.familyVersion = kSmash64FamilyVersion;
-            header.gameFamily = std::string(kSmash64GameFamily);
-            header.goodName = this->config_.goodName;
-            header.clientName = this->config_.clientName;
-            header.recordedAtEpochMillis = openedAt;
-            this->matchSink_(FinishedMatch{std::move(header), std::move(detached)});
-        }
-        catch (...)
-        {
-            this->EmitWarning("Replay: failed delivering completed match to writer");
-        }
-    }
+    if (ok) { this->DeliverFinishedStream(std::move(detached), openedAt); }
     return false;
 }
 } // namespace rmgk::replay::smash64

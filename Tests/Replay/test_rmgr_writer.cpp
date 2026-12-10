@@ -491,6 +491,17 @@ void TestTruncateToBoundariesAndRestoreDetached()
     });
     const std::int32_t patched = static_cast<std::int32_t>(ReadLe32(flat.data() + frameOffset));
     CHECK(patched == -42);
+
+    // 3. DetachedBuffer::PatchS32At exact 4-byte boundary checks (M26).
+    const std::size_t dSize = detached.buffer.size;
+    CHECK(detached.buffer.PatchS32At(dSize - 4u, 0x11223344)); // exact last 4 bytes succeed
+    CHECK(!detached.buffer.failed);
+    CHECK(!detached.buffer.PatchS32At(dSize - 3u, 0)); // 3 bytes left -> fails & sets failed
+    CHECK(detached.buffer.failed);
+    detached.buffer.failed = false;
+    CHECK(!detached.buffer.PatchS32At(dSize, 0) && detached.buffer.failed);
+    detached.buffer.failed = false;
+    CHECK(!detached.buffer.PatchS32At(std::numeric_limits<std::size_t>::max(), 0) && detached.buffer.failed);
 }
 } // namespace
 
