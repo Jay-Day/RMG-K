@@ -318,3 +318,36 @@ endif()
 
 add_dependencies(replay_tests test_smash64_recorder)
 add_test(NAME test_smash64_recorder COMMAND test_smash64_recorder)
+
+add_executable(test_pending_match_queue
+    Replay/test_pending_match_queue.cpp
+    Replay/TestAllocFail.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Memory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64RemixMemory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Format.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64FrameSampler.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64MatchPrelude.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Recorder.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/PendingMatchQueue.cpp
+)
+
+set_target_properties(test_pending_match_queue PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_pending_match_queue PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_pending_match_queue PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_pending_match_queue)
+add_test(NAME test_pending_match_queue COMMAND test_pending_match_queue)
