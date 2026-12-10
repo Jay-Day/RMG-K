@@ -63,6 +63,26 @@ void WarnShutdownTimeout(std::size_t unwritten, bool hadInFlight) noexcept
     catch (...) {}
 }
 
+// Guarantees a thread handle is never left joinable on return (which would std::terminate
+// on destruction): joins unless called on the worker itself, and detaches if join throws.
+void FinishThread(std::thread& t) noexcept
+{
+    if (!t.joinable()) { return; }
+    if (t.get_id() == std::this_thread::get_id())
+    {
+        try { t.detach(); } catch (...) {}
+        return;
+    }
+    try { t.join(); }
+    catch (...)
+    {
+        if (t.joinable())
+        {
+            try { t.detach(); } catch (...) {}
+        }
+    }
+}
+
 // Streaming zlib deflate (Z_BEST_COMPRESSION) directly from detached slabs into compressedOut.
 bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compressedOut,
                        std::uint32_t& uncompressedSizeOut)
@@ -192,6 +212,8 @@ void AsyncFileWriter::Shutdown(std::chrono::milliseconds timeout) noexcept
     constexpr auto kMaxTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::hours(24));
     const auto clamped = std::clamp(timeout, std::chrono::milliseconds::zero(), kMaxTimeout);
 
+    // Hoisted above try so an exception while locking or joining never unwinds a joinable thread.
+    std::thread toJoin;
     std::size_t unwritten = 0;
     bool hadInFlight = false;
     bool shutdownErr = false;
@@ -200,12 +222,12 @@ void AsyncFileWriter::Shutdown(std::chrono::milliseconds timeout) noexcept
         // Serialize shutdown callers under joinMutex_ so concurrent Shutdown()
         // calls all wait until the drain and worker join have completed.
         std::lock_guard<std::mutex> joinLock(this->joinMutex_);
-        std::thread toJoin;
         {
             std::unique_lock<std::mutex> lock(this->mutex_);
             this->stopping_ = true;
             this->workCv_.notify_all();
-            const bool drained = this->doneCv_.wait_for(lock, clamped, [this]() {
+            const bool onWorker = (this->worker_.get_id() == std::this_thread::get_id());
+            const bool drained = !onWorker && this->doneCv_.wait_for(lock, clamped, [this]() {
                 return this->ringCount_ == 0 && !this->writing_;
             });
             if (!drained)
@@ -223,17 +245,28 @@ void AsyncFileWriter::Shutdown(std::chrono::milliseconds timeout) noexcept
             }
             toJoin = std::move(this->worker_);
         }
-        // Join before building any warning strings so bad_alloc can never destroy a joinable thread.
-        if (toJoin.joinable()) { toJoin.join(); }
+        // Finish the worker while still holding joinMutex_ so concurrent Shutdown() calls
+        // all wait for the in-flight write, and before building any warning strings.
+        FinishThread(toJoin);
     }
     catch (...)
     {
         shutdownErr = true;
-        if (this->worker_.joinable())
+        // Ensure the worker sees stopping_ before joining even if acquiring joinMutex_ failed.
+        try
         {
-            try { this->worker_.join(); } catch (...) {}
+            std::lock_guard<std::mutex> lock(this->mutex_);
+            this->stopping_ = true;
+            this->abandonQueued_ = true;
+            this->workCv_.notify_all();
+            if (!toJoin.joinable() && this->worker_.joinable()) { toJoin = std::move(this->worker_); }
+        }
+        catch (...)
+        {
+            if (!toJoin.joinable() && this->worker_.joinable()) { toJoin = std::move(this->worker_); }
         }
     }
+    FinishThread(toJoin);
     if (shutdownErr) { Warn("Replay: unexpected error during writer shutdown"); }
     else if (unwritten > 0 || hadInFlight) { WarnShutdownTimeout(unwritten, hadInFlight); }
 }
