@@ -164,10 +164,14 @@ std::optional<std::uint8_t> ReadPausingPort(const RdramView& rdram, RomVariant v
 
 // Walks gGCCommonLinks[4] (Items) and gGCCommonLinks[5] (Weapons) into caller-supplied out,
 // skipping held Items and capping each list at 32 nodes so corrupt cycles terminate cleanly.
+// Returns a count (not std::optional) because unreadable lists and empty lists both emit zero
+// sparse ItemUpdate events, matching the prototype.
 std::size_t ReadItemObjects(
     const RdramView& rdram, RomVariant variant, std::span<ItemObject> out) noexcept;
 
 // Reads stage-specific live hazards for stageId (all false for unrecognized stages or variants).
+// Returns StageHazards by value (not std::optional) because unreadable and inactive hazards
+// both emit no sparse StageHazardUpdate event, matching the prototype.
 StageHazards ReadStageHazards(
     const RdramView& rdram, RomVariant variant, std::uint8_t stageId) noexcept;
 } // namespace rmgk::replay::smash64
