@@ -10,7 +10,9 @@
 #ifndef CORE_REPLAY_EVENTBUFFER_HPP
 #define CORE_REPLAY_EVENTBUFFER_HPP
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -27,6 +29,32 @@ class EventBuffer
   public:
     static constexpr std::size_t kSlabSize = 256u * 1024u;
     using Slab = std::array<std::uint8_t, kSlabSize>;
+
+    // Ownership handle returned by Detach() so a background writer can compress
+    // recorded slabs directly without copying or blocking the emulation thread.
+    struct DetachedBuffer
+    {
+        std::vector<std::unique_ptr<Slab>> slabs;
+        std::size_t size = 0;
+        bool failed = false;
+
+        // Invokes fn(ptr, len) across each contiguous slab slice covering [0, size)
+        // so streaming compressors can feed slabs without flattening into one allocation.
+        template <typename Fn>
+        void ForEachSlice(Fn&& fn) const
+        {
+            assert(this->size <= this->slabs.size() * kSlabSize);
+            std::size_t pos = 0;
+            while (pos < this->size)
+            {
+                const std::size_t slabIdx = pos / kSlabSize;
+                const std::size_t slabOff = pos % kSlabSize;
+                const std::size_t chunk = std::min(this->size - pos, kSlabSize - slabOff);
+                fn(this->slabs[slabIdx]->data() + slabOff, chunk);
+                pos += chunk;
+            }
+        }
+    };
 
     // Constructs an empty buffer.
     EventBuffer() noexcept = default;
@@ -59,6 +87,10 @@ class EventBuffer
 
     // Copies the full buffer into a flat vector (off-thread / test-only; never call on the emulation thread).
     std::vector<std::uint8_t> CopyToVector() const;
+
+    // Moves slab storage out in O(1) (noexcept) so off-thread compression never copies on the
+    // emulation thread; leaves Failed() sticky so callers must Clear() explicitly after an error.
+    DetachedBuffer Detach() noexcept;
 
   private:
     std::vector<std::unique_ptr<Slab>> slabs_;

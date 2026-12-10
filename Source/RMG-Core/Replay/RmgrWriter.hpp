@@ -138,6 +138,14 @@ struct RawSaveKind
 class RmgrWriter
 {
   public:
+    // Detached match stream handed off for off-thread compression; carries hasMatchEnd
+    // so the background writer can enforce docs/RMGR_SPEC.md §3.4 (no file without MatchEnd).
+    struct DetachedStream
+    {
+        EventBuffer::DetachedBuffer buffer;
+        bool hasMatchEnd = false;
+    };
+
     // Resets the event buffer and writer state for a new match.
     void Reset() noexcept;
 
@@ -168,11 +176,16 @@ class RmgrWriter
     // Copies the buffered event stream into a flat vector (off-thread / test-only).
     std::vector<std::uint8_t> CopyBytes() const { return this->buffer_.CopyToVector(); }
 
+    // Moves buffered slabs out in O(1) (noexcept) for off-thread compression;
+    // leaves Failed() sticky so callers must Reset() explicitly before reusing after failure.
+    DetachedStream Detach() noexcept;
+
   private:
     bool WriteRawEvent(std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;
 
     EventBuffer buffer_;
     bool eventPayloadsWritten_ = false;
+    bool matchEndWritten_ = false;
 };
 } // namespace rmgk::replay
 

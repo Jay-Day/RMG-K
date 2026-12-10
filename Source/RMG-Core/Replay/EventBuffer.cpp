@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace rmgk::replay
 {
@@ -104,6 +105,23 @@ std::vector<std::uint8_t> EventBuffer::CopyToVector() const
         out.insert(out.end(), ptr, ptr + chunk);
         pos += chunk;
     }
+    return out;
+}
+
+EventBuffer::DetachedBuffer EventBuffer::Detach() noexcept
+{
+    assert(this->size_ <= this->slabs_.size() * kSlabSize);
+    if (this->failed_)
+    {
+        this->size_ = 0;
+        return {{}, 0u, true};
+    }
+    DetachedBuffer out;
+    out.slabs = std::move(this->slabs_);
+    this->slabs_.clear();
+    out.size = std::exchange(this->size_, 0u);
+    out.failed = false;
+    assert(this->size_ <= this->slabs_.size() * kSlabSize);
     return out;
 }
 } // namespace rmgk::replay

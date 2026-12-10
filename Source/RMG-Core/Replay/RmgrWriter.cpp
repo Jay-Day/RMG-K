@@ -35,6 +35,7 @@ void RmgrWriter::Reset() noexcept
 {
     this->buffer_.Clear();
     this->eventPayloadsWritten_ = false;
+    this->matchEndWritten_ = false;
 }
 
 bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept
@@ -147,8 +148,13 @@ bool RmgrWriter::WriteMatchEnd(const MatchEndData& data) noexcept
     w.WriteS32(data.finalFrame);
     w.WriteU8(static_cast<std::uint8_t>(data.endReason));
     assert(w.Ok() && w.Written() == kMatchEndPayloadSize);
-    return this->WriteRawEvent(
-        static_cast<std::uint8_t>(CoreEventCode::MatchEnd), buf.data(), buf.size());
+    if (!this->WriteRawEvent(
+            static_cast<std::uint8_t>(CoreEventCode::MatchEnd), buf.data(), buf.size()))
+    {
+        return false;
+    }
+    this->matchEndWritten_ = true;
+    return true;
 }
 
 bool RmgrWriter::WriteSessionSettings(const SessionSettingsData& data) noexcept
@@ -265,5 +271,17 @@ bool RmgrWriter::WriteRawEvent(
         return false;
     }
     return true;
+}
+
+RmgrWriter::DetachedStream RmgrWriter::Detach() noexcept
+{
+    if (this->buffer_.Failed())
+    {
+        return {this->buffer_.Detach(), false};
+    }
+    const bool hasMatchEnd = this->matchEndWritten_;
+    this->eventPayloadsWritten_ = false;
+    this->matchEndWritten_ = false;
+    return {this->buffer_.Detach(), hasMatchEnd};
 }
 } // namespace rmgk::replay

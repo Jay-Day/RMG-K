@@ -361,6 +361,55 @@ void TestBadAllocRollbacks()
         CHECK(w.CopyBytes() == before);
     }
 }
+
+void TestDetachAndHasMatchEnd()
+{
+    using namespace rmgk::replay;
+
+    EventBuffer buf;
+    std::vector<std::uint8_t> data(EventBuffer::kSlabSize + 32u, 0x42u);
+    CHECK(buf.Append(data.data(), data.size()));
+    const auto detached = buf.Detach();
+    CHECK(!detached.failed && detached.size == data.size());
+    CHECK(buf.Size() == 0u && !buf.Failed());
+
+    std::vector<std::uint8_t> reconstructed;
+    detached.ForEachSlice([&](const std::uint8_t* p, std::size_t n) {
+        reconstructed.insert(reconstructed.end(), p, p + n);
+    });
+    CHECK(reconstructed == data);
+
+    // Detach() does not clear Failed(); only Clear() clears it.
+    buf.MarkFailed();
+    const auto failedDetached = buf.Detach();
+    CHECK(failedDetached.failed && failedDetached.size == 0u);
+    CHECK(buf.Failed());
+    const std::array<std::uint8_t, 3> small = {1, 2, 3};
+    CHECK(!buf.Append(small.data(), small.size()));
+    buf.Clear();
+    CHECK(!buf.Failed() && buf.Append(small.data(), small.size()));
+
+    // RmgrWriter tracks MatchEnd across Detach() and Reset().
+    RmgrWriter w;
+    CHECK(w.WriteEventPayloads({}));
+    const auto withoutEnd = w.Detach();
+    CHECK(!withoutEnd.buffer.failed && withoutEnd.buffer.size > 0u && !withoutEnd.hasMatchEnd);
+
+    CHECK(w.WriteEventPayloads({}));
+    CHECK(w.WriteMatchEnd({10, MatchEndReason::Normal}));
+    const auto withEnd = w.Detach();
+    CHECK(!withEnd.buffer.failed && withEnd.buffer.size > 0u && withEnd.hasMatchEnd);
+
+    // Failed writer stays failed across Detach() until Reset().
+    CHECK(!w.WriteInputFrame({0, 99u, 0u, 0, 0}));
+    CHECK(w.Failed());
+    const auto failedStream = w.Detach();
+    CHECK(failedStream.buffer.failed && failedStream.buffer.size == 0u && !failedStream.hasMatchEnd);
+    CHECK(w.Failed());
+    CHECK(!w.WriteEventPayloads({}));
+    w.Reset();
+    CHECK(!w.Failed() && w.WriteEventPayloads({}));
+}
 } // namespace
 
 int main()
@@ -369,6 +418,7 @@ int main()
     TestValidationErrors();
     TestSaveDataLiteralUnswizzleAndValidation();
     TestBadAllocRollbacks();
+    TestDetachAndHasMatchEnd();
 
     if (g_Failures != 0)
     {
