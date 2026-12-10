@@ -105,11 +105,24 @@ void TestWriteExtensionEventValidationAndAtomicity()
     CHECK(!w.WriteExtensionEvent(0x09u, wrongSize));
     CHECK(w.Failed());
 
-    // 4. Atomic rollback on allocation failure mid-event leaves buffer at pre-event size.
+    // 4. Reset() and Detach() clear the declared-extension table so extension writes fail afterward.
+    InitSmash64Writer(w);
+    w.Reset();
+    CHECK(!w.WriteExtensionEvent(0x09u, dummy));
+    CHECK(w.Failed());
+
+    InitSmash64Writer(w);
+    (void)w.Detach();
+    CHECK(!w.WriteExtensionEvent(0x09u, dummy));
+    CHECK(w.Failed());
+
+    // 5. Atomic rollback on allocation failure mid-event leaves buffer at pre-event size.
     InitSmash64Writer(w);
     const std::size_t beforeFail = w.CopyBytes().size();
     // Fill most of the first 256 KiB slab so the next event crosses into a second slab allocation.
-    const std::array<std::int8_t, 4> res = {1, -1, -1, -1};
+    std::array<PortMatchInfo, 4> res{};
+    res[0].seated = true;
+    res[0].stocksRemaining = 1;
     for (std::size_t approx = beforeFail; approx + 5u <= EventBuffer::kSlabSize; approx += 5u)
     {
         CHECK(WriteMatchResult(w, res));
@@ -364,7 +377,14 @@ void TestPerFrameAndResultEvents()
     CHECK(WriteStageHazardUpdate(w, 549, EncodeStageHazardFlags({true, true})));
     CHECK(WriteRngSeed(w, -392, -1833174379));
     CHECK(WritePauseFrame(w, 549, 17u, 3u, ControllerInput{0xA010u, -80, 64}, 1u));
-    CHECK(WriteMatchResult(w, std::array<std::int8_t, 4>{2, -1, 0, -1}));
+    // MatchResult: seated ports write stocksRemaining (including -1 eliminated and 0 last stock);
+    // unseated port 3 has stale stocksRemaining=3 that must be mapped to -1 per §5.5.
+    std::array<PortMatchInfo, 4> endPorts{};
+    endPorts[0].seated = true;  endPorts[0].stocksRemaining = 2;
+    endPorts[1].seated = true;  endPorts[1].stocksRemaining = -1;
+    endPorts[2].seated = true;  endPorts[2].stocksRemaining = 0;
+    endPorts[3].seated = false; endPorts[3].stocksRemaining = 3;
+    CHECK(WriteMatchResult(w, endPorts));
 
     const std::vector<std::uint8_t> all = w.CopyBytes();
     std::size_t off = b;

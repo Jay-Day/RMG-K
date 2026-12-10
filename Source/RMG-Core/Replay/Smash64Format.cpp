@@ -33,7 +33,7 @@ bool EmitExtension(RmgrWriter& writer, Smash64EventCode code, FillFn&& fill) noe
 
 std::optional<std::uint16_t> StepsToReachSeed(std::int32_t from, std::int32_t to) noexcept
 {
-    // O(32) PCG LCG distance: a = 214013 == 1 (mod 4) and c = 2531011 is odd, so the
+    // O(32) Brown LCG jump-ahead distance: a = 214013 == 1 (mod 4) and c = 2531011 is odd, so the
     // LCG has full period 2^32 and reaches `to` in a unique step count (docs/RMGR_SPEC.md §5.1).
     std::uint32_t cur = static_cast<std::uint32_t>(from);
     const std::uint32_t target = static_cast<std::uint32_t>(to);
@@ -220,11 +220,14 @@ bool WritePauseFrame(RmgrWriter& writer, std::int32_t frame, std::uint32_t pause
         });
 }
 
-bool WriteMatchResult(RmgrWriter& writer, const std::array<std::int8_t, 4>& placements) noexcept
+bool WriteMatchResult(RmgrWriter& writer, const std::array<PortMatchInfo, 4>& ports) noexcept
 {
     return EmitExtension<kMatchResultPayloadSize>(writer, Smash64EventCode::MatchResult,
         [&](ByteWriter& w) noexcept {
-            for (std::int8_t stocks : placements) { w.WriteS8(stocks); }
+            for (const PortMatchInfo& p : ports)
+            {
+                w.WriteS8(p.seated ? p.stocksRemaining : static_cast<std::int8_t>(-1));
+            }
         });
 }
 } // namespace rmgk::replay::smash64

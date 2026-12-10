@@ -123,8 +123,8 @@ bool WriteRngSeed(RmgrWriter& writer, std::int32_t frame, std::int32_t seed) noe
 bool WritePauseFrame(RmgrWriter& writer, std::int32_t frame, std::uint32_t pauseIndex,
                      std::uint8_t port, ControllerInput input, std::uint8_t pausingPort) noexcept;
 
-// Writes MatchResult (0x09, 4 B, §5.5).
-bool WriteMatchResult(RmgrWriter& writer, const std::array<std::int8_t, 4>& placements) noexcept;
+// Writes MatchResult (0x09, 4 B, §5.5); maps unseated ports to -1 so stale stocks are never written.
+bool WriteMatchResult(RmgrWriter& writer, const std::array<PortMatchInfo, 4>& ports) noexcept;
 } // namespace rmgk::replay::smash64
 
 #endif // CORE_REPLAY_SMASH64FORMAT_HPP
