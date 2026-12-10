@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -147,13 +148,14 @@ void ApplyFrame(FakeRdram& ram, const FrameSpec& f, bool isRemix = false)
     }
 
     ram.WriteU8(0x801317E4u, f.pausingPort);
-    ram.WriteU32(0x801313FCu, f.whispyBlow ? 1u : 0u);
-    ram.WriteS32(0x801313E0u, f.whispyBlow ? 1 : -1);
+    ram.WriteU8(0x80131416u, f.whispyBlow ? 4u : 0u);
+    ram.WriteU8(0x8013141Au, f.whispyBlow ? 1u : 0u);
 
     if (f.hasItem)
     {
-        ram.WriteU32(0x80046A20u + 4u * 4u, 0x80240000u);
+        ram.WriteU32(0x800466F0u + 4u * 4u, 0x80240000u);
         ram.WriteU32(0x80240000u + 0x04u, 0u);
+        ram.WriteU8(0x80240000u + 0x0Cu, 4u); // kGObjLinkId must match item link 4
         ram.WriteU32(0x80240000u + 0x74u, 0x80250000u);
         ram.WriteU32(0x80240000u + 0x84u, 0x80260000u);
         ram.WriteS32(0x80260000u + 0x0Cu, 12);
@@ -165,7 +167,7 @@ void ApplyFrame(FakeRdram& ram, const FrameSpec& f, bool isRemix = false)
     }
     else
     {
-        ram.WriteU32(0x80046A20u + 4u * 4u, 0u);
+        ram.WriteU32(0x800466F0u + 4u * 4u, 0u);
     }
     if (isRemix)
     {
@@ -234,6 +236,7 @@ void TestRollbackAcrossGoAndPauseAndZeroAlloc()
     rb->StartSession(
         {true, "Super Smash Bros. (U) [!]", "test-client"}, {},
         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+    rb->BeginRollbackMode();
 
     // Arm strict zero-allocation guard across ALL OnRollbackFrame & OnRollbackLoad calls!
     rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
@@ -293,6 +296,7 @@ void TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc()
     rb->StartSession(
         {true, "Super Smash Bros. (U) [!]", "test-client"}, {},
         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+    rb->BeginRollbackMode();
 
     rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
 
@@ -696,6 +700,7 @@ void TestRandomizedRollbackSchedulesByteIdentical()
             {true, "SmashRemix2.0.1", "test-client"}, {},
             [&](FinishedMatch fm) { got.push_back(std::move(fm)); },
             [&](std::string_view w) { warnings.emplace_back(w); });
+        rb->BeginRollbackMode();
 
         int confirmed = -1;
         int cur = 0;
@@ -767,6 +772,7 @@ void TestSaltyRunbackMultiPendingAndOverflowZeroAlloc()
         rb->StartSession(
             {true, "SmashRemix2.0.1", "test-client"}, {},
             [&](FinishedMatch m) { got.push_back(std::move(m)); });
+        rb->BeginRollbackMode();
 
         rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
         for (int f = 0; f < static_cast<int>(canonical.size()); ++f)
@@ -784,7 +790,8 @@ void TestSaltyRunbackMultiPendingAndOverflowZeroAlloc()
         AssertMatchesByteIdentical(got, expected);
     }
 
-    // 2. Overflow (> 3 unconfirmed matches): warns, drops oldest safely, delivers newest 3 in order!
+    // 2. Overflow (> 3 unconfirmed matches): warns, preserves oldest 3 (most likely to confirm),
+    //    and drops newest (most speculative) match without allocating a fresh 256 KiB slab.
     {
         FakeRdram ram;
         auto rb = std::make_unique<RollbackRecorder>(64u);
@@ -794,7 +801,9 @@ void TestSaltyRunbackMultiPendingAndOverflowZeroAlloc()
             {true, "Super Smash Bros. (U) [!]", "t"}, {},
             [&](FinishedMatch m) { got.push_back(std::move(m)); },
             [&](std::string_view w) { warnings.emplace_back(w); });
+        rb->BeginRollbackMode();
 
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1024u);
         int f = 0;
         for (int m = 1; m <= 4; ++m)
         {
@@ -805,14 +814,19 @@ void TestSaltyRunbackMultiPendingAndOverflowZeroAlloc()
             ApplyFrame(ram, end);
             rb->OnRollbackFrame(f++, ram.View(), end.epochMs);
         }
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
         CHECK(warnings.size() == 1u && got.empty());
-        rb->OnRollbackSessionReset(); // delivers remaining 3 (matches 2, 3, 4) in finalize order!
-        CHECK(got.size() == 3u);
+        // StopSession delivers remaining 3 (oldest matches 1, 2, 3) without refilling spare slabs!
+        got.reserve(4u);
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1024u);
+        rb->StopSession(ram.View());
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
+        CHECK(got.size() == 3u && !rb->IsRollbackModeActive());
         if (got.size() == 3u)
         {
-            CHECK(got[0].header.recordedAtEpochMillis == 2000u);
-            CHECK(got[1].header.recordedAtEpochMillis == 3000u);
-            CHECK(got[2].header.recordedAtEpochMillis == 4000u);
+            CHECK(got[0].header.recordedAtEpochMillis == 1000u);
+            CHECK(got[1].header.recordedAtEpochMillis == 2000u);
+            CHECK(got[2].header.recordedAtEpochMillis == 3000u);
         }
     }
 }
@@ -830,6 +844,11 @@ void TestSurvivingMutantsAndWarningDedup()
             {.screen = 0x16u, .status = 5u, .rngSeed = 12, .hasItem = false, .epochMs = 148},
         };
         const auto expected = RunLinear(canonical);
+        std::vector<FrameSpec> withItem = canonical;
+        withItem[1].hasItem = true;
+        const auto expectedWithItem = RunLinear(withItem);
+        CHECK(expected.size() == 1u && expectedWithItem.size() == 1u &&
+              Flatten(expectedWithItem[0]).size() > Flatten(expected[0]).size());
 
         FakeRdram ram;
         auto rb = std::make_unique<RollbackRecorder>(64u);
@@ -890,7 +909,8 @@ void TestSurvivingMutantsAndWarningDedup()
         CHECK(got.size() == 1u);
     }
 
-    // M14: rollback across screen change (0x16 -> 0x10 speculative abort -> rewind to 0x16).
+    // Screen-leave rewind coverage (0x16 -> 0x10 speculative abort -> rewind to 0x16).
+    // (Note: M14 is equivalent because the screen-leave path rewinds via RestoreCheckpoint.)
     {
         std::vector<FrameSpec> canonical = {
             {.screen = 0x16u, .status = 1u, .rngSeed = 1, .epochMs = 10},
@@ -917,8 +937,8 @@ void TestSurvivingMutantsAndWarningDedup()
         AssertMatchesByteIdentical(got, expected);
     }
 
-    // M18: zero allocation on next match open after confirmed delivery + warning dedup on re-sim
-    //      + allocation-free idempotent MetadataProvider.
+    // Spare-slab zero-alloc path after confirmed delivery + (frame, kind) warning dedup
+    // + allocation-free idempotent MetadataProvider.
     {
         FakeRdram ram;
         auto rb = std::make_unique<RollbackRecorder>(64u);
@@ -930,8 +950,9 @@ void TestSurvivingMutantsAndWarningDedup()
             [&]() { ++metaCalls; return MatchOpenMetadataView{}; },
             [&](FinishedMatch m) { got.push_back(std::move(m)); },
             [&](std::string_view w) { warnings.emplace_back(w); });
+        rb->BeginRollbackMode();
 
-        // Frame 0: CSS seed 10; Frame 1: 0x16 seed 20 (triggers sceneSeedPrev != sceneSeed warning!).
+        // Frame 0: CSS seed 10; Frame 1: 0x16 seed 20 (triggers sceneSeedPrev != sceneSeed warning).
         FrameSpec css{.screen = 0x10u, .status = 0u, .rngSeed = 10};
         FrameSpec openWarn{.screen = 0x16u, .status = 1u, .rngSeed = 20};
         ApplyFrame(ram, css);
@@ -939,7 +960,7 @@ void TestSurvivingMutantsAndWarningDedup()
         ApplyFrame(ram, openWarn);
         rb->OnRollbackFrame(1, ram.View(), 20u);
         CHECK(warnings.size() == 1u);
-        // Roll back to frame 0 and re-simulate frame 1 twice -> warning must NOT re-emit!
+        // Roll back to frame 0 and re-simulate frame 1 twice -> identical warning suppressed!
         for (int r = 0; r < 2; ++r)
         {
             rb->OnRollbackLoad(0, ram.View());
@@ -948,13 +969,16 @@ void TestSurvivingMutantsAndWarningDedup()
         }
         CHECK(warnings.size() == 1u && metaCalls == 3);
 
+        // Distinct warning on a re-simulated frame <= previously warned frame (e.g. frame 1
+        // warned on sceneSeedPrev!=sceneSeed, frame 2 warned too, then after rollback to frame 0
+        // a different warning fires on frame 1 or 2) MUST NOT be hidden by frame watermarking!
         FrameSpec end{.screen = 0x16u, .status = 5u, .rngSeed = 20};
         ApplyFrame(ram, end);
         rb->OnRollbackFrame(2, ram.View(), 30u);
-        rb->OnRollbackConfirmed(2); // delivers Match 1 and re-reserves 1 slab!
+        rb->OnRollbackConfirmed(2); // delivers Match 1 and refills spare slab!
         CHECK(got.size() == 1u);
 
-        // Now open Match 2 under strict zero-alloc guard (M18)!
+        // Now open Match 2 under strict zero-alloc guard (verifies spare-slab path)!
         rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
         FrameSpec open2{.screen = 0x16u, .status = 1u, .rngSeed = 30};
         ApplyFrame(ram, open2);
@@ -963,7 +987,48 @@ void TestSurvivingMutantsAndWarningDedup()
         rmgk::replay::test::SetAllocFailureCountdown(-1);
     }
 
-    // Non-rollback StepFrame pass-through matches linear.
+    // Distinct warning on re-simulated frame <= lastWarnedFrame is NOT dropped (Item 2):
+    // frame 1 warns on sceneSeed mismatch, frame 3 bounces 0x16 to bump generation, rollback
+    // to frame 1 then frame 2 emits generation-fallback warning (distinct kind on earlier frame!).
+    {
+        FakeRdram ram8(0x00800000u);
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<std::string> warnings;
+        rb->StartSession(
+            {true, "SmashRemix2.0.1", "t"}, {}, {},
+            [&](std::string_view w) { warnings.emplace_back(w); });
+        rb->BeginRollbackMode();
+
+        FrameSpec css{.screen = 0x10u, .status = 7u, .rngSeed = 10};
+        FrameSpec enter16{.screen = 0x16u, .status = 7u, .rngSeed = 20}; // seed mismatch pending!
+        ApplyFrame(ram8, css, true);
+        rb->OnRollbackFrame(0, ram8.View(), 10u);
+        ApplyFrame(ram8, enter16, true);
+        rb->OnRollbackFrame(1, ram8.View(), 20u); // sceneRemixBuf gen 1
+        ApplyFrame(ram8, css, true);
+        rb->OnRollbackFrame(2, ram8.View(), 30u);
+        ApplyFrame(ram8, enter16, true);
+        rb->OnRollbackFrame(3, ram8.View(), 40u); // sceneRemixBuf gen 2
+        // Frame 4 opens match -> emits sceneSeedPrev!=sceneSeed warning at frame 4!
+        FrameSpec open4{.screen = 0x16u, .status = 1u, .rngSeed = 20};
+        ApplyFrame(ram8, open4, true);
+        rb->OnRollbackFrame(4, ram8.View(), 50u);
+        CHECK(warnings.size() == 1u);
+
+        // Roll back to frame 1 (< 4!) and open match on frame 2 -> emits BOTH sceneSeed warning
+        // AND generation-fallback warning on frame 2 (neither dropped by frame 4 watermark)!
+        rb->OnRollbackLoad(1, ram8.View());
+        ApplyFrame(ram8, open4, true);
+        rb->OnRollbackFrame(2, ram8.View(), 30u);
+        CHECK(warnings.size() == 3u);
+        // Re-simulating frame 2 again suppresses both exact (frame 2, kind) warnings!
+        rb->OnRollbackLoad(1, ram8.View());
+        ApplyFrame(ram8, open4, true);
+        rb->OnRollbackFrame(2, ram8.View(), 30u);
+        CHECK(warnings.size() == 3u);
+    }
+
+    // Offline session (StepFrame pass-through) matches linear AND never allocates pending slots!
     {
         std::vector<FrameSpec> tl = {
             {.screen = 0x16u, .status = 1u, .rngSeed = 1, .epochMs = 10},
@@ -972,15 +1037,39 @@ void TestSurvivingMutantsAndWarningDedup()
         const auto expected = RunLinear(tl);
         FakeRdram ram;
         auto rb = std::make_unique<RollbackRecorder>(64u);
+        CHECK(!rb->IsRollbackModeActive());
         std::vector<FinishedMatch> got;
         rb->StartSession({true, "Super Smash Bros. (U) [!]", "test-client"}, {},
                          [&](FinishedMatch m) { got.push_back(std::move(m)); });
-        for (const FrameSpec& f : tl)
-        {
-            ApplyFrame(ram, f);
-            rb->StepFrame(ram.View(), f.epochMs);
-        }
+        CHECK(!rb->IsRollbackModeActive());
+        // Fail any large allocation >= 100 KiB during the offline match (StartSession already
+        // reserved the single active 256 KiB slab; pending slots must never allocate).
+        // Finalize reserves 1 slab for the next match, so guard the active frames first.
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
+        ApplyFrame(ram, tl[0]);
+        rb->StepFrame(ram.View(), tl[0].epochMs);
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
+        ApplyFrame(ram, tl[1]);
+        rb->StepFrame(ram.View(), tl[1].epochMs);
+        CHECK(!rb->IsRollbackModeActive());
         AssertMatchesByteIdentical(got, expected);
+    }
+
+    // StopSession keeps userWarn_ active until after recorder_.StopSession(rdram) finishes.
+    {
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<std::string> warnings;
+        rb->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"}, {},
+            [](FinishedMatch) { throw std::runtime_error("sink failure"); },
+            [&](std::string_view w) { warnings.emplace_back(w); });
+        FrameSpec open{.screen = 0x16u, .status = 1u, .rngSeed = 1};
+        ApplyFrame(ram, open);
+        rb->StepFrame(ram.View(), 10u);
+        rb->StopSession(ram.View());
+        CHECK(rb->CurrentPhase() == Smash64Recorder::Phase::Idle);
+        CHECK(warnings.size() == 1u);
     }
 }
 } // namespace
