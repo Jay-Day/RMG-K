@@ -79,9 +79,8 @@ namespace
 // RDRAM. A state that doesn't fit fails its save, which ends the session.
 constexpr unsigned int kGekkoFullStateCapacity = 9u * 1024u * 1024u;
 constexpr unsigned int kGekkoDeltaStateCapacity = 256u * 1024u;
-// The largest prediction window a session can have. GekkoNet keeps window + 2
-// states, so a load goes back at most window + 1 frames before its newest save.
-constexpr int kGekkoMaxPredictionWindow = 10;
+// kGekkoMaxPredictionWindow is declared in rmgk_gekko.hpp so rollback replay
+// checkpointing can statically verify its ring covers the full window.
 constexpr int kGekkoMaxLoggedFrames = 600;
 constexpr int kGekkoWaitSleepUs = 100;
 // Lobby matches leave player drops to the lobby (MATCH_PEER_LEFT). GekkoNet's

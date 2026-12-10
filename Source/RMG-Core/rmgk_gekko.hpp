@@ -18,6 +18,10 @@
 #include <string>
 #include <vector>
 
+// Largest prediction window a GekkoNet session can use. Declared here so rollback
+// replay checkpointing can statically verify its ring covers the full window.
+constexpr int kGekkoMaxPredictionWindow = 10;
+
 // Describes one remote peer in a lobby-driven session. Each non-local
 // slot needs its own endpoint — GekkoNet's gekko_add_actor takes a
 // per-actor address, and in a 3-/4-player room every remote talks to
