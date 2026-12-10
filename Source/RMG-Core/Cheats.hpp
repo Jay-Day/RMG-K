@@ -164,4 +164,21 @@ bool CoreApplyNetplayCheats(void);
 // attemps to press the gameshark button
 bool CorePressGamesharkButton(bool enabled);
 
+struct CoreAppliedCheatCode
+{
+    // Index of the cheat this code belongs to, in the order cheats were applied
+    // (codes of one cheat are consecutive and preserve their order).
+    uint32_t CheatIndex = 0;
+
+    // Address and value exactly as handed to the core (options already combined).
+    uint32_t Address = 0;
+    uint32_t Value   = 0;
+};
+
+// Copies currently applied cheat codes into caller-owned storage (read-only, applies
+// nothing; empty when no cheats are in effect). Call outside per-frame emulation hot
+// paths (e.g. at session start) so recording frames only read a non-owning view and
+// never allocate. Not synchronized with functions that apply or clear cheats.
+bool CoreGetAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes);
+
 #endif // CORE_CHEATS_HPP

@@ -351,3 +351,24 @@ endif()
 
 add_dependencies(replay_tests test_rollback_recorder)
 add_test(NAME test_rollback_recorder COMMAND test_rollback_recorder)
+
+add_executable(test_save_source
+    Replay/test_save_source.cpp
+)
+
+set_target_properties(test_save_source PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_save_source PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/3rdParty/mupen64plus-core/src
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_save_source PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_save_source)
+add_test(NAME test_save_source COMMAND test_save_source)

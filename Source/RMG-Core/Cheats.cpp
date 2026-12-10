@@ -1392,3 +1392,41 @@ CORE_EXPORT bool CorePressGamesharkButton(bool enabled)
 
     return true;
 }
+
+CORE_EXPORT bool CoreGetAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes)
+{
+    int32_t combinedValue = 0;
+
+    codes.clear();
+
+    // Mirrors what CoreApplyCheats()/CoreApplyNetplayCheats() handed to the core:
+    // l_LoadedCheats only holds cheats that were added successfully.
+    for (size_t index = 0; index < l_LoadedCheats.size(); index++)
+    {
+        const l_LoadedCheat& loadedCheat = l_LoadedCheats[index];
+
+        for (const CoreCheatCode& code : loadedCheat.cheat.CheatCodes)
+        {
+            CoreAppliedCheatCode appliedCode;
+            appliedCode.CheatIndex = static_cast<uint32_t>(index);
+            appliedCode.Address    = code.Address;
+
+            if (code.UseOptions)
+            {
+                if (!combine_cheat_code_and_option(code, loadedCheat.cheatOption, combinedValue))
+                {
+                    continue;
+                }
+                appliedCode.Value = static_cast<uint32_t>(combinedValue);
+            }
+            else
+            {
+                appliedCode.Value = static_cast<uint32_t>(code.Value);
+            }
+
+            codes.push_back(appliedCode);
+        }
+    }
+
+    return true;
+}
