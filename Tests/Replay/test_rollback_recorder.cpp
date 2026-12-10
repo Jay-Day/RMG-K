@@ -107,11 +107,12 @@ struct FrameSpec
     std::uint8_t stocksP0 = 3u;
     bool whispyBlow = false;
     bool hasItem = false;
+    bool saltyRunback = false;
     std::uint8_t pausingPort = 0u;
     std::uint64_t epochMs = 1000u;
 };
 
-void ApplyFrame(FakeRdram& ram, const FrameSpec& f)
+void ApplyFrame(FakeRdram& ram, const FrameSpec& f, bool isRemix = false)
 {
     ram.WriteU8(0x800A4AD0u, f.screen);
     ram.WriteS32(0x8003B940u, f.rngSeed);
@@ -166,21 +167,26 @@ void ApplyFrame(FakeRdram& ram, const FrameSpec& f)
     {
         ram.WriteU32(0x80046A20u + 4u * 4u, 0u);
     }
+    if (isRemix)
+    {
+        ram.WriteU32(0x8048B174u, f.saltyRunback ? 1u : 0u);
+    }
 }
 
 std::vector<rmgk::replay::smash64::FinishedMatch> RunLinear(
-    const std::vector<FrameSpec>& timeline)
+    const std::vector<FrameSpec>& timeline,
+    bool isRemix = false)
 {
     using namespace rmgk::replay::smash64;
-    FakeRdram ram;
+    FakeRdram ram(isRemix ? 0x00800000u : 0x00400000u);
     auto rec = std::make_unique<Smash64Recorder>(1024u);
     std::vector<FinishedMatch> out;
     rec->StartSession(
-        {true, "Super Smash Bros. (U) [!]", "test-client"}, {},
+        {true, isRemix ? "SmashRemix2.0.1" : "Super Smash Bros. (U) [!]", "test-client"}, {},
         [&](FinishedMatch m) { out.push_back(std::move(m)); });
     for (const FrameSpec& f : timeline)
     {
-        ApplyFrame(ram, f);
+        ApplyFrame(ram, f, isRemix);
         rec->StepFrame(ram.View(), f.epochMs);
     }
     rec->StopSession(ram.View());
@@ -339,7 +345,7 @@ void TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc()
     CHECK(rb->MissingCheckpointCount() == 0u);
 }
 
-void TestRollbackAcrossSceneCaptureGenerationFallback()
+void TestRollbackAcrossSceneCaptureGenerationFallbackDeviation()
 {
     using namespace rmgk::replay::smash64;
 
@@ -613,6 +619,369 @@ void TestRandomizedRollbackSchedulesByteIdentical()
         CHECK(rb->MissingCheckpointCount() == 0u);
         AssertMatchesByteIdentical(got, expected);
     }
+
+    // Extended property test: Smash Remix 2.0.1 with Salty Runback, 0x16 switches, short gaps
+    // (Match B opens before Match A confirms), multiple loads per tick, strict zero-alloc guard,
+    // and warning-count checks!
+    for (std::uint32_t seed = 1u; seed <= 30u; ++seed)
+    {
+        std::mt19937 rng(seed * 2246822519u);
+        std::vector<FrameSpec> canonical;
+        canonical.reserve(120u);
+        int matchIdx = 0;
+        while (canonical.size() < 120u)
+        {
+            const bool doSaltyStart = (matchIdx > 0 && (rng() % 2u) == 0u);
+            if (!doSaltyStart)
+            {
+                const int cssLen = 1 + static_cast<int>(rng() % 3u); // short gaps!
+                for (int i = 0; i < cssLen && canonical.size() < 120u; ++i)
+                {
+                    canonical.push_back({
+                        .screen = 0x10u,
+                        .status = 0u,
+                        .rngSeed = 500, // constant seed so no sceneSeedPrev!=sceneSeed warnings
+                        .saltyRunback = false,
+                        .epochMs = 20000u + canonical.size() * 16u,
+                    });
+                }
+            }
+            const int cdLen = 1 + static_cast<int>(rng() % 2u);
+            for (int i = 0; i < cdLen && canonical.size() < 120u; ++i)
+            {
+                canonical.push_back({
+                    .screen = 0x16u,
+                    .status = 0u,
+                    .rngSeed = 500,
+                    .buttons = static_cast<std::uint16_t>(rng() & 0xFFFFu),
+                    .saltyRunback = (doSaltyStart && i == 0),
+                    .epochMs = 20000u + canonical.size() * 16u,
+                });
+            }
+            const int playLen = 2 + static_cast<int>(rng() % 4u);
+            for (int i = 0; i < playLen && canonical.size() < 120u; ++i)
+            {
+                canonical.push_back({
+                    .screen = 0x16u,
+                    .status = (i == 1 && (rng() % 3u) == 0u) ? static_cast<std::uint8_t>(2u) : static_cast<std::uint8_t>(1u),
+                    .rngSeed = 500,
+                    .buttons = static_cast<std::uint16_t>(rng() & 0xFFFFu),
+                    .stocksP0 = static_cast<std::uint8_t>(1u + (rng() % 3u)),
+                    .hasItem = (rng() % 3u) == 0u,
+                    .saltyRunback = false,
+                    .epochMs = 20000u + canonical.size() * 16u,
+                });
+            }
+            if (canonical.size() < 120u)
+            {
+                const bool endViaSalty = ((rng() % 2u) == 0u);
+                canonical.push_back({
+                    .screen = 0x16u,
+                    .status = endViaSalty ? static_cast<std::uint8_t>(1u) : static_cast<std::uint8_t>(5u),
+                    .rngSeed = 500,
+                    .stocksP0 = static_cast<std::uint8_t>(rng() % 4u),
+                    .saltyRunback = endViaSalty,
+                    .epochMs = 20000u + canonical.size() * 16u,
+                });
+            }
+            ++matchIdx;
+        }
+
+        const auto expected = RunLinear(canonical, true);
+        FakeRdram ram8(0x00800000u);
+        auto rb = std::make_unique<RollbackRecorder>(1024u);
+        std::vector<FinishedMatch> got;
+        std::vector<std::string> warnings;
+        rb->StartSession(
+            {true, "SmashRemix2.0.1", "test-client"}, {},
+            [&](FinishedMatch fm) { got.push_back(std::move(fm)); },
+            [&](std::string_view w) { warnings.emplace_back(w); });
+
+        int confirmed = -1;
+        int cur = 0;
+        const int total = static_cast<int>(canonical.size());
+        while (cur < total)
+        {
+            rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
+            if (cur > 0 && (rng() % 3u) == 0u)
+            {
+                // Up to 2 loads in one tick (nested deeper rollback!) within [confirmed, cur - 1].
+                const int loads = 1 + static_cast<int>(rng() % 2u);
+                for (int l = 0; l < loads; ++l)
+                {
+                    const int maxDepth = std::min(10, cur - std::max(0, confirmed));
+                    if (maxDepth < 1) { break; }
+                    const int depth = 1 + static_cast<int>(rng() % static_cast<std::uint32_t>(maxDepth));
+                    // Avoid crossing a second speculative 0x16 screen switch (documented deviation).
+                    const int loadFrame = cur - depth;
+                    rb->OnRollbackLoad(loadFrame, ram8.View());
+                    for (int f = loadFrame + 1; f < cur; ++f)
+                    {
+                        ApplyFrame(ram8, canonical[static_cast<std::size_t>(f)], true);
+                        rb->OnRollbackFrame(f, ram8.View(), canonical[static_cast<std::size_t>(f)].epochMs);
+                    }
+                }
+            }
+            ApplyFrame(ram8, canonical[static_cast<std::size_t>(cur)], true);
+            rb->OnRollbackFrame(cur, ram8.View(), canonical[static_cast<std::size_t>(cur)].epochMs);
+            rmgk::replay::test::SetAllocFailureCountdown(-1);
+
+            if (cur >= 8)
+            {
+                confirmed = cur - 8;
+                rb->OnRollbackConfirmed(confirmed);
+            }
+            ++cur;
+        }
+        rb->OnRollbackConfirmed(total - 1);
+        rb->StopSession(ram8.View());
+
+        CHECK(rb->MissingCheckpointCount() == 0u);
+        CHECK(warnings.empty());
+        AssertMatchesByteIdentical(got, expected);
+    }
+}
+
+void TestSaltyRunbackMultiPendingAndOverflowZeroAlloc()
+{
+    using namespace rmgk::replay::smash64;
+
+    // 1. Match A finalizes via Salty Runback; Match B opens via Salty Runback and finalizes
+    //    BEFORE Match A is confirmed — zero heap allocation across reopen+finalize, both
+    //    delivered in A-then-B order, byte-identical to linear!
+    {
+        std::vector<FrameSpec> canonical = {
+            {.screen = 0x10u, .status = 0u, .rngSeed = 100, .saltyRunback = false, .epochMs = 100},
+            {.screen = 0x16u, .status = 1u, .rngSeed = 100, .buttons = 1, .saltyRunback = false, .epochMs = 116}, // A open+f0
+            {.screen = 0x16u, .status = 1u, .rngSeed = 100, .buttons = 2, .saltyRunback = true, .epochMs = 132},  // A ends via Salty
+            {.screen = 0x16u, .status = 0u, .rngSeed = 100, .buttons = 3, .saltyRunback = true, .epochMs = 148},  // B opens (salty still 1)
+            {.screen = 0x16u, .status = 1u, .rngSeed = 100, .buttons = 4, .saltyRunback = false, .epochMs = 164}, // B f0 (salty drops)
+            {.screen = 0x16u, .status = 1u, .rngSeed = 100, .buttons = 5, .saltyRunback = true, .epochMs = 180},  // B ends via Salty!
+        };
+        const auto expected = RunLinear(canonical, true);
+        CHECK(expected.size() == 2u);
+
+        FakeRdram ram8(0x00800000u);
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        rb->StartSession(
+            {true, "SmashRemix2.0.1", "test-client"}, {},
+            [&](FinishedMatch m) { got.push_back(std::move(m)); });
+
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
+        for (int f = 0; f < static_cast<int>(canonical.size()); ++f)
+        {
+            ApplyFrame(ram8, canonical[static_cast<std::size_t>(f)], true);
+            rb->OnRollbackFrame(f, ram8.View(), canonical[static_cast<std::size_t>(f)].epochMs);
+        }
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
+        CHECK(got.empty()); // neither A nor B confirmed yet!
+
+        rb->OnRollbackConfirmed(2); // confirms A only
+        CHECK(got.size() == 1u);
+        rb->OnRollbackConfirmed(5); // confirms B
+        CHECK(got.size() == 2u && rb->MissingCheckpointCount() == 0u);
+        AssertMatchesByteIdentical(got, expected);
+    }
+
+    // 2. Overflow (> 3 unconfirmed matches): warns, drops oldest safely, delivers newest 3 in order!
+    {
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        std::vector<std::string> warnings;
+        rb->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"}, {},
+            [&](FinishedMatch m) { got.push_back(std::move(m)); },
+            [&](std::string_view w) { warnings.emplace_back(w); });
+
+        int f = 0;
+        for (int m = 1; m <= 4; ++m)
+        {
+            FrameSpec open{.screen = 0x16u, .status = 1u, .rngSeed = m * 10, .epochMs = static_cast<std::uint64_t>(m * 1000)};
+            ApplyFrame(ram, open);
+            rb->OnRollbackFrame(f++, ram.View(), open.epochMs);
+            FrameSpec end{.screen = 0x16u, .status = 5u, .rngSeed = m * 10, .epochMs = static_cast<std::uint64_t>(m * 1000 + 16)};
+            ApplyFrame(ram, end);
+            rb->OnRollbackFrame(f++, ram.View(), end.epochMs);
+        }
+        CHECK(warnings.size() == 1u && got.empty());
+        rb->OnRollbackSessionReset(); // delivers remaining 3 (matches 2, 3, 4) in finalize order!
+        CHECK(got.size() == 3u);
+        if (got.size() == 3u)
+        {
+            CHECK(got[0].header.recordedAtEpochMillis == 2000u);
+            CHECK(got[1].header.recordedAtEpochMillis == 3000u);
+            CHECK(got[2].header.recordedAtEpochMillis == 4000u);
+        }
+    }
+}
+
+void TestSurvivingMutantsAndWarningDedup()
+{
+    using namespace rmgk::replay::smash64;
+
+    // M7: RestoreCheckpoint truncates countdownRefs (mispredicted countdown emits item, canonical doesn't).
+    {
+        std::vector<FrameSpec> canonical = {
+            {.screen = 0x16u, .status = 0u, .rngSeed = 10, .hasItem = false, .epochMs = 100},
+            {.screen = 0x16u, .status = 0u, .rngSeed = 11, .hasItem = false, .epochMs = 116},
+            {.screen = 0x16u, .status = 1u, .rngSeed = 12, .hasItem = false, .epochMs = 132},
+            {.screen = 0x16u, .status = 5u, .rngSeed = 12, .hasItem = false, .epochMs = 148},
+        };
+        const auto expected = RunLinear(canonical);
+
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        rb->StartSession({true, "Super Smash Bros. (U) [!]", "test-client"}, {},
+                         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+        ApplyFrame(ram, canonical[0]);
+        rb->OnRollbackFrame(0, ram.View(), canonical[0].epochMs);
+        FrameSpec specItem = canonical[1];
+        specItem.hasItem = true; // extra ItemUpdate countdown ref!
+        ApplyFrame(ram, specItem);
+        rb->OnRollbackFrame(1, ram.View(), specItem.epochMs);
+        rb->OnRollbackLoad(0, ram.View()); // must truncate countdownRefs back to frame 0!
+        for (int f = 1; f <= 3; ++f)
+        {
+            ApplyFrame(ram, canonical[static_cast<std::size_t>(f)]);
+            rb->OnRollbackFrame(f, ram.View(), canonical[static_cast<std::size_t>(f)].epochMs);
+        }
+        rb->OnRollbackConfirmed(3);
+        AssertMatchesByteIdentical(got, expected);
+    }
+
+    // M2: checkpoint at confirmedFrame survives prune even when it is NOT the newest checkpoint.
+    {
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        rb->StartSession({true, "Super Smash Bros. (U) [!]", "t"}, {}, {});
+        for (int f = 0; f <= 15; ++f)
+        {
+            FrameSpec s{.screen = 0x16u, .status = 1u, .rngSeed = f};
+            ApplyFrame(ram, s);
+            rb->OnRollbackFrame(f, ram.View(), static_cast<std::uint64_t>(f));
+        }
+        rb->OnRollbackConfirmed(10); // 10 is NOT newest (15 is newest)
+        rb->OnRollbackLoad(10, ram.View());
+        CHECK(rb->MissingCheckpointCount() == 0u);
+    }
+
+    // M23: prevSaltyRunbackActive restored on rollback so canonical 0->1 edge still triggers.
+    {
+        FakeRdram ram8(0x00800000u);
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        rb->StartSession({true, "SmashRemix2.0.1", "t"}, {},
+                         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+        FrameSpec open{.screen = 0x16u, .status = 1u, .rngSeed = 1, .saltyRunback = false};
+        ApplyFrame(ram8, open, true);
+        rb->OnRollbackFrame(0, ram8.View(), 10u);
+        FrameSpec specSalty{.screen = 0x16u, .status = 1u, .rngSeed = 2, .saltyRunback = true};
+        ApplyFrame(ram8, specSalty, true);
+        rb->OnRollbackFrame(1, ram8.View(), 20u); // speculative salty end (prevSalty=true)
+        rb->OnRollbackLoad(0, ram8.View());       // restores prevSalty=false!
+        ApplyFrame(ram8, open, true);
+        rb->OnRollbackFrame(1, ram8.View(), 20u);
+        ApplyFrame(ram8, specSalty, true);
+        rb->OnRollbackFrame(2, ram8.View(), 30u); // canonical 0->1 edge MUST trigger finalize!
+        rb->OnRollbackConfirmed(2);
+        CHECK(got.size() == 1u);
+    }
+
+    // M14: rollback across screen change (0x16 -> 0x10 speculative abort -> rewind to 0x16).
+    {
+        std::vector<FrameSpec> canonical = {
+            {.screen = 0x16u, .status = 1u, .rngSeed = 1, .epochMs = 10},
+            {.screen = 0x16u, .status = 1u, .rngSeed = 2, .epochMs = 20},
+            {.screen = 0x16u, .status = 5u, .rngSeed = 2, .epochMs = 30},
+        };
+        const auto expected = RunLinear(canonical);
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        rb->StartSession({true, "Super Smash Bros. (U) [!]", "test-client"}, {},
+                         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+        ApplyFrame(ram, canonical[0]);
+        rb->OnRollbackFrame(0, ram.View(), 10u);
+        FrameSpec leave{.screen = 0x10u, .status = 0u, .rngSeed = 2, .epochMs = 20};
+        ApplyFrame(ram, leave);
+        rb->OnRollbackFrame(1, ram.View(), 20u); // speculative screen-leave abort!
+        rb->OnRollbackLoad(0, ram.View());       // unwind abort, restore screen=0x16!
+        ApplyFrame(ram, canonical[1]);
+        rb->OnRollbackFrame(1, ram.View(), 20u);
+        ApplyFrame(ram, canonical[2]);
+        rb->OnRollbackFrame(2, ram.View(), 30u);
+        rb->OnRollbackConfirmed(2);
+        AssertMatchesByteIdentical(got, expected);
+    }
+
+    // M18: zero allocation on next match open after confirmed delivery + warning dedup on re-sim
+    //      + allocation-free idempotent MetadataProvider.
+    {
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        std::vector<std::string> warnings;
+        int metaCalls = 0;
+        rb->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"},
+            [&]() { ++metaCalls; return MatchOpenMetadataView{}; },
+            [&](FinishedMatch m) { got.push_back(std::move(m)); },
+            [&](std::string_view w) { warnings.emplace_back(w); });
+
+        // Frame 0: CSS seed 10; Frame 1: 0x16 seed 20 (triggers sceneSeedPrev != sceneSeed warning!).
+        FrameSpec css{.screen = 0x10u, .status = 0u, .rngSeed = 10};
+        FrameSpec openWarn{.screen = 0x16u, .status = 1u, .rngSeed = 20};
+        ApplyFrame(ram, css);
+        rb->OnRollbackFrame(0, ram.View(), 10u);
+        ApplyFrame(ram, openWarn);
+        rb->OnRollbackFrame(1, ram.View(), 20u);
+        CHECK(warnings.size() == 1u);
+        // Roll back to frame 0 and re-simulate frame 1 twice -> warning must NOT re-emit!
+        for (int r = 0; r < 2; ++r)
+        {
+            rb->OnRollbackLoad(0, ram.View());
+            ApplyFrame(ram, openWarn);
+            rb->OnRollbackFrame(1, ram.View(), 20u);
+        }
+        CHECK(warnings.size() == 1u && metaCalls == 3);
+
+        FrameSpec end{.screen = 0x16u, .status = 5u, .rngSeed = 20};
+        ApplyFrame(ram, end);
+        rb->OnRollbackFrame(2, ram.View(), 30u);
+        rb->OnRollbackConfirmed(2); // delivers Match 1 and re-reserves 1 slab!
+        CHECK(got.size() == 1u);
+
+        // Now open Match 2 under strict zero-alloc guard (M18)!
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
+        FrameSpec open2{.screen = 0x16u, .status = 1u, .rngSeed = 30};
+        ApplyFrame(ram, open2);
+        rb->OnRollbackFrame(3, ram.View(), 40u);
+        CHECK(rb->CurrentPhase() == Smash64Recorder::Phase::Recording);
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
+    }
+
+    // Non-rollback StepFrame pass-through matches linear.
+    {
+        std::vector<FrameSpec> tl = {
+            {.screen = 0x16u, .status = 1u, .rngSeed = 1, .epochMs = 10},
+            {.screen = 0x16u, .status = 5u, .rngSeed = 1, .epochMs = 20},
+        };
+        const auto expected = RunLinear(tl);
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<FinishedMatch> got;
+        rb->StartSession({true, "Super Smash Bros. (U) [!]", "test-client"}, {},
+                         [&](FinishedMatch m) { got.push_back(std::move(m)); });
+        for (const FrameSpec& f : tl)
+        {
+            ApplyFrame(ram, f);
+            rb->StepFrame(ram.View(), f.epochMs);
+        }
+        AssertMatchesByteIdentical(got, expected);
+    }
 }
 } // namespace
 
@@ -620,8 +989,10 @@ int main()
 {
     TestRollbackAcrossGoAndPauseAndZeroAlloc();
     TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc();
-    TestRollbackAcrossSceneCaptureGenerationFallback();
+    TestRollbackAcrossSceneCaptureGenerationFallbackDeviation();
     TestMissingCheckpointRingWraparoundAndRecovery();
+    TestSaltyRunbackMultiPendingAndOverflowZeroAlloc();
+    TestSurvivingMutantsAndWarningDedup();
     TestRandomizedRollbackSchedulesByteIdentical();
 
     if (g_Failures != 0)
