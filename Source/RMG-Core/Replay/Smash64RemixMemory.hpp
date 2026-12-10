@@ -27,6 +27,10 @@ constexpr std::size_t kLegacyRemixToggleCount = 39;
 // Hard node cap across all five Toggles.asm linked lists (docs/RMGR_SPEC.md §5.8, kind 0).
 constexpr std::size_t kMaxRemixToggleNodes = 4096;
 
+// Recommended caller buffer capacity (16 KiB, allocated once off the hot path) so
+// ReadRemixTogglesList never fails with BufferTooSmall on any list within the node cap.
+constexpr std::size_t kRemixToggleWalkBufferSize = kMaxRemixToggleNodes;
+
 // 19 VS character-select debug menu per-port u32[4] arrays, item-major (docs/RMGR_SPEC.md §5.8, kind 1).
 constexpr std::size_t kRemixCssPanelElementCount = 76;
 
@@ -46,12 +50,13 @@ struct ToggleWalkResult
 {
     std::size_t count = 0;
     ToggleWalkStatus status = ToggleWalkStatus::Ok;
-    std::size_t failedList = 0;
+    std::size_t failedList = 0; // meaningful only when status != ToggleWalkStatus::Ok
 };
 
-// Reads Smash Remix's GameEnd.is_salty_runback flag (0x8048B174). Callers must treat this
-// as a level and edge-detect 0->1 transitions (it remains non-zero across match restart).
-// Returns nullopt if variant is not Remix or the address is out of range.
+// Reads Smash Remix's GameEnd.is_salty_runback flag (0x8048B174, docs/RMGR_SPEC.md §9).
+// Treat this as a level and edge-detect 0->1 transitions: its hold duration is unconfirmed
+// (it is zeroed in update_screen_'s _end branch), and back-to-back runbacks without a normal
+// match end in between are a known gap. Returns nullopt if variant is not Remix or OOB.
 std::optional<bool> ReadSaltyRunbackActive(const RdramView& rdram, RomVariant variant) noexcept;
 
 // Reads Smash Remix Global.frame_counter (0x8003CB30, docs/RMGR_SPEC.md §5.1 sceneFrameCounter).

@@ -66,7 +66,7 @@ void TestScalarsAndNonRemixRejection()
     FakeRdram ram8(0x00800000u);
     FakeRdram ram4(0x00400000u);
 
-    // Salty Runback: distinguish 0 (present & false) from non-Remix / OOB (nullopt).
+    // Salty Runback (0x8048B174): distinguish 0 (false) from non-Remix / OOB (nullopt).
     ram8.WriteU32(0x8048B174u, 0u);
     CHECK(ReadSaltyRunbackActive(ram8.View(), RomVariant::Remix) == std::optional<bool>{false});
     ram8.WriteU32(0x8048B174u, 1u);
@@ -93,36 +93,45 @@ void TestScalarsAndNonRemixRejection()
     CHECK(!ReadExtendedItemToggles(ram4.View(), RomVariant::Remix).has_value());
 }
 
-void TestLegacyRemixToggles()
+void TestLegacyRemixTogglesAllEntries()
 {
     using namespace rmgk::replay::smash64;
+
+    // Independent expected address table from docs/RMGR_SPEC.md §5.1 / Remix 2.0.1 Toggles.asm.
+    constexpr std::array<std::uint32_t, 39> kExpectedAddrs = {
+        0x804623F8u, 0x80462428u, 0x80462458u, 0x80462484u, 0x804624BCu,
+        0x804624F8u, 0x80462530u, 0x80462564u, 0x80462598u, 0x804625D8u,
+        0x8046260Cu, 0x80462640u, 0x80462670u, 0x804626ACu, 0x804626E0u,
+        0x80462714u, 0x8046274Cu, 0x80462788u, 0x804627C0u, 0x804627F8u,
+        0x80462834u, 0x8046286Cu, 0x804628A4u, 0x804628DCu, 0x80462914u,
+        0x80462948u, 0x80462984u, 0x804629C4u, 0x80462A00u, 0x80462A44u,
+        0x80462A7Cu, 0x80466ED4u, 0x80466F10u, 0x80466F44u, 0x80466F78u,
+        0x80466FB8u, 0x80466FF4u, 0x8046702Cu, 0x80467060u,
+    };
 
     FakeRdram ram8(0x00800000u);
     FakeRdram ram4(0x00400000u);
 
-    // Populate first gameplay toggle (hitstun), last gameplay toggle (stopwatchItem),
-    // first stage toggle (stageSelectLayout), and last stage toggle (yoshiIslandCloudAnims).
-    ram8.WriteU32(0x804623F8u, 2u);  // index 0
-    ram8.WriteU32(0x80462A7Cu, 1u);  // index 30
-    ram8.WriteU32(0x80466ED4u, 3u);  // index 31
-    ram8.WriteU32(0x80467060u, 5u);  // index 38
+    for (std::size_t i = 0; i < kExpectedAddrs.size(); ++i)
+    {
+        ram8.WriteU32(kExpectedAddrs[i], static_cast<std::uint32_t>(i + 1u));
+    }
 
     const auto toggles = ReadLegacyRemixToggles(ram8.View(), RomVariant::Remix);
     CHECK(toggles.has_value());
     if (toggles)
     {
-        CHECK((*toggles)[0] == 2u);
-        CHECK((*toggles)[1] == 0u);
-        CHECK((*toggles)[30] == 1u);
-        CHECK((*toggles)[31] == 3u);
-        CHECK((*toggles)[38] == 5u);
+        for (std::size_t i = 0; i < kExpectedAddrs.size(); ++i)
+        {
+            CHECK((*toggles)[i] == static_cast<std::uint8_t>(i + 1u));
+        }
     }
 
     CHECK(!ReadLegacyRemixToggles(ram8.View(), RomVariant::VanillaNa).has_value());
     CHECK(!ReadLegacyRemixToggles(ram4.View(), RomVariant::Remix).has_value());
 }
 
-void TestRemixTogglesList()
+void TestRemixTogglesListAndBoundaries()
 {
     using namespace rmgk::replay::smash64;
 
@@ -132,53 +141,78 @@ void TestRemixTogglesList()
         ram8.WriteU32(addr + 0x04u, val);
         ram8.WriteU32(addr + 0x1Cu, next);
     };
+    auto clearHeads = [&]() {
+        for (std::uint32_t i = 0; i < 5u; ++i) { ram8.WriteU32(0x80469DECu + i * 4u, 0u); }
+    };
 
-    // List 0: TITLE (skipped) -> BOOL(1) -> INPUT (skipped) -> U32(7)
-    // List 1: empty (0)
-    // List 2: BOOL(0) (zero value must be kept)
-    // List 3, 4: empty (0)
+    // Basic walk: TITLE/INPUT skipped, zero value preserved.
+    clearHeads();
     ram8.WriteU32(0x80469DECu + 0u * 4u, 0x80600000u);
     writeNode(0x80600000u, 0u, 999u, 0x80600020u);  // TITLE -> skip
     writeNode(0x80600020u, 1u, 1u, 0x80600040u);    // kept: 1
     writeNode(0x80600040u, 11u, 888u, 0x80600060u); // INPUT -> skip
     writeNode(0x80600060u, 2u, 7u, 0u);             // kept: 7
-
     ram8.WriteU32(0x80469DECu + 2u * 4u, 0x80600080u);
     writeNode(0x80600080u, 1u, 0u, 0u);             // kept: 0
 
-    std::array<std::uint32_t, 16> buf{};
+    std::vector<std::uint32_t> buf(kRemixToggleWalkBufferSize, 0u);
     const auto ok = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
-    CHECK(ok.status == ToggleWalkStatus::Ok);
-    CHECK(ok.count == 3u);
+    CHECK(ok.status == ToggleWalkStatus::Ok && ok.count == 3u);
     CHECK(buf[0] == 1u && buf[1] == 7u && buf[2] == 0u);
 
-    // Non-Remix returns NotRemix.
+    // Non-Remix, BufferTooSmall, 4 MiB OOB, unaligned, KSEG1.
     const auto nonRemix = ReadRemixTogglesList(ram8.View(), RomVariant::VanillaNa, buf);
     CHECK(nonRemix.status == ToggleWalkStatus::NotRemix && nonRemix.count == 0u);
 
-    // Caller buffer too small returns BufferTooSmall with count == 0.
     std::array<std::uint32_t, 2> tiny{};
     const auto smallRes = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, tiny);
     CHECK(smallRes.status == ToggleWalkStatus::BufferTooSmall && smallRes.count == 0u && smallRes.failedList == 2u);
 
-    // 4 MiB RDRAM cannot read 0x80469DEC -> InvalidPointer on list 0.
     FakeRdram ram4(0x00400000u);
     const auto oob = ReadRemixTogglesList(ram4.View(), RomVariant::Remix, buf);
     CHECK(oob.status == ToggleWalkStatus::InvalidPointer && oob.count == 0u && oob.failedList == 0u);
 
-    // Unaligned node pointer in list 1 -> InvalidPointer on list 1.
-    ram8.WriteU32(0x80469DECu + 1u * 4u, 0x80600002u);
+    ram8.WriteU32(0x80469DECu + 1u * 4u, 0x80600002u); // unaligned
     const auto unaligned = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
     CHECK(unaligned.status == ToggleWalkStatus::InvalidPointer && unaligned.failedList == 1u);
 
-    // KSEG1 pointer (0xA0...) or node spilling past 8 MiB (0x807FFFE4) -> InvalidPointer.
-    ram8.WriteU32(0x80469DECu + 1u * 4u, 0xA0600000u);
-    CHECK(ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf).status == ToggleWalkStatus::InvalidPointer);
-    ram8.WriteU32(0x80469DECu + 1u * 4u, 0x807FFFE4u);
+    ram8.WriteU32(0x80469DECu + 1u * 4u, 0xA0600000u); // KSEG1
     CHECK(ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf).status == ToggleWalkStatus::InvalidPointer);
 
-    // Cyclic list hits kMaxRemixToggleNodes cap cleanly -> NodeLimitExceeded on list 1.
-    // Use TITLE nodes so the cycle hits the node cap rather than BufferTooSmall.
+    // Exact 8 MiB boundary: 0x807FFFE0 accepted (last 0x20-byte node), 0x807FFFE4 rejected.
+    clearHeads();
+    ram8.WriteU32(0x80469DECu + 4u * 4u, 0x807FFFE0u);
+    writeNode(0x807FFFE0u, 1u, 42u, 0u);
+    const auto lastOk = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
+    CHECK(lastOk.status == ToggleWalkStatus::Ok && lastOk.count == 1u && buf[0] == 42u);
+
+    ram8.WriteU32(0x80469DECu + 4u * 4u, 0x807FFFE4u);
+    const auto pastEnd = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
+    CHECK(pastEnd.status == ToggleWalkStatus::InvalidPointer && pastEnd.count == 0u && pastEnd.failedList == 4u);
+
+    // Exact 4096-node chain accepted (Ok), 4097-node chain rejected (NodeLimitExceeded).
+    clearHeads();
+    constexpr std::uint32_t kChainBase = 0x80600000u;
+    ram8.WriteU32(0x80469DECu + 0u * 4u, kChainBase);
+    for (std::uint32_t i = 0; i < 4096u; ++i)
+    {
+        const std::uint32_t addr = kChainBase + i * 0x20u;
+        const std::uint32_t next = (i + 1u < 4096u) ? (addr + 0x20u) : 0u;
+        writeNode(addr, 1u, i + 1u, next);
+    }
+    const auto capOk = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
+    CHECK(capOk.status == ToggleWalkStatus::Ok && capOk.count == 4096u);
+    CHECK(buf[0] == 1u && buf[4095] == 4096u);
+
+    // Append 4097th node -> NodeLimitExceeded.
+    const std::uint32_t node4096 = kChainBase + 4096u * 0x20u;
+    ram8.WriteU32(kChainBase + 4095u * 0x20u + 0x1Cu, node4096);
+    writeNode(node4096, 1u, 4097u, 0u);
+    const auto capFail = ReadRemixTogglesList(ram8.View(), RomVariant::Remix, buf);
+    CHECK(capFail.status == ToggleWalkStatus::NodeLimitExceeded && capFail.count == 0u && capFail.failedList == 0u);
+
+    // Cyclic list also hits NodeLimitExceeded.
+    clearHeads();
     ram8.WriteU32(0x80469DECu + 1u * 4u, 0x80601000u);
     writeNode(0x80601000u, 0u, 0u, 0x80601020u);
     writeNode(0x80601020u, 0u, 0u, 0x80601000u);
@@ -186,56 +220,77 @@ void TestRemixTogglesList()
     CHECK(cyc.status == ToggleWalkStatus::NodeLimitExceeded && cyc.count == 0u && cyc.failedList == 1u);
 }
 
-void TestCssPanelAndModeGlobalsWithWordSwap()
+void TestCssPanelAndModeGlobalsAllEntriesWithWordSwap()
 {
     using namespace rmgk::replay::smash64;
+
+    // Independent expected CSS panel addresses from docs/RMGR_SPEC.md §5.8 (kind 1).
+    constexpr std::array<std::uint32_t, 19> kExpectedCssAddrs = {
+        0x804E0808u, 0x8050ECCCu, 0x80506904u, 0x804EA154u, 0x80528334u,
+        0x8050BEACu, 0x80504F74u, 0x8050CD40u, 0x8050AB20u, 0x8050BE9Cu,
+        0x8048B178u, 0x80453A48u, 0x80453CA8u, 0x80443424u, 0x8058EF10u,
+        0x80526D0Cu, 0x80527410u, 0x80527438u, 0x805275D4u,
+    };
 
     FakeRdram ram8(0x00800000u);
     FakeRdram ram4(0x00400000u);
 
-    // CSS panel: item 0 (Shield) port 3, item 17 (Damage) port 1, item 18 (PoisonDmg) port 2.
-    ram8.WriteU32(0x804E0808u + 3u * 4u, 15u);
-    ram8.WriteU32(0x80527438u + 1u * 4u, 999u);
-    ram8.WriteU32(0x805275D4u + 2u * 4u, 4u);
+    for (std::size_t item = 0; item < kExpectedCssAddrs.size(); ++item)
+    {
+        for (std::uint32_t port = 0; port < 4u; ++port)
+        {
+            ram8.WriteU32(kExpectedCssAddrs[item] + port * 4u,
+                          static_cast<std::uint32_t>(item * 4u + port + 1u));
+        }
+    }
 
     const auto css = ReadRemixCssPanelSettings(ram8.View(), RomVariant::Remix);
     CHECK(css.has_value());
     if (css)
     {
-        CHECK((*css)[0u * 4u + 3u] == 15u);
-        CHECK((*css)[17u * 4u + 1u] == 999u);
-        CHECK((*css)[18u * 4u + 2u] == 4u);
-        CHECK((*css)[0u] == 0u);
+        for (std::size_t i = 0; i < css->size(); ++i)
+        {
+            CHECK((*css)[i] == static_cast<std::uint32_t>(i + 1u));
+        }
     }
     CHECK(!ReadRemixCssPanelSettings(ram8.View(), RomVariant::Te16Na).has_value());
     CHECK(!ReadRemixCssPanelSettings(ram4.View(), RomVariant::Remix).has_value());
 
-    // Mode globals: explicit word-swap byte-order check on StockMode u8[4] tables!
-    // In big-endian N64 memory, host word 0x112233FF at 0x8050CD50 stores bytes [0x11, 0x22, 0x33, 0xFF]
-    // for ports [0, 1, 2, 3], zero-extended to u32 in kind 2 indices 6..9.
-    ram8.WriteU32(0x80444970u, 0x00F7u);      // 0: sramRevision
-    ram8.WriteU32(0x804F7568u, 3u);           // 1: vsModeFlag (KOTH)
-    ram8.WriteU32(0x80502304u, 45u);          // 3: kothTime
-    ram8.WriteU32(0x8050CE6Cu, 0xC7u);        // 5: staminaTotalHp
-    ram8.WordAt(0x8050CD50u) = 0x112233FFu;   // 6..9: stockModeStockCount[0..3]
-    ram8.WordAt(0x8050CD54u) = 0xFF040506u;   // 10..13: stockModePreviousStockCount[0..3]
-    ram8.WriteU32(0x804FD228u, 5u);           // 14: tagTeamStocks
-    ram8.WriteU32(0x80504788u, 1u);           // 20: tugOfWarIs1v1
-    ram8.WriteU32(0x8048B174u, 1u);           // 21: isSaltyRunback
+    // Independent expected mode globals from docs/RMGR_SPEC.md §5.8 (kind 2), all 22 entries.
+    constexpr std::array<std::uint32_t, 6> kHeadAddrs = {
+        0x80444970u, 0x804F7568u, 0x804F7F58u, 0x80502304u, 0x80502308u, 0x8050CE6Cu,
+    };
+    constexpr std::array<std::uint32_t, 8> kTailAddrs = {
+        0x804FD228u, 0x80503804u, 0x80503808u, 0x8050380Cu,
+        0x80504760u, 0x80504764u, 0x80504788u, 0x8048B174u,
+    };
+    for (std::size_t i = 0; i < kHeadAddrs.size(); ++i)
+    {
+        ram8.WriteU32(kHeadAddrs[i], static_cast<std::uint32_t>(i + 1u));
+    }
+    // Explicit word-swap byte-order + unsigned zero-extension check on StockMode u8[4] tables:
+    // host word 0x070809FF at 0x8050CD50 stores bytes [0x07, 0x08, 0x09, 0xFF] for ports 0..3.
+    ram8.WordAt(0x8050CD50u) = 0x070809FFu;
+    ram8.WordAt(0x8050CD54u) = 0xFF0C0D0Eu;
+    for (std::size_t i = 0; i < kTailAddrs.size(); ++i)
+    {
+        ram8.WriteU32(kTailAddrs[i], static_cast<std::uint32_t>(15u + i));
+    }
 
+    constexpr std::array<std::uint32_t, 22> kExpectedModeGlobals = {
+        1u, 2u, 3u, 4u, 5u, 6u,
+        7u, 8u, 9u, 0xFFu,
+        0xFFu, 12u, 13u, 14u,
+        15u, 16u, 17u, 18u, 19u, 20u, 21u, 22u,
+    };
     const auto mg = ReadRemixModeGlobals(ram8.View(), RomVariant::Remix);
     CHECK(mg.has_value());
     if (mg)
     {
-        CHECK((*mg)[0] == 0x00F7u);
-        CHECK((*mg)[1] == 3u);
-        CHECK((*mg)[3] == 45u);
-        CHECK((*mg)[5] == 0xC7u);
-        CHECK((*mg)[6] == 0x11u && (*mg)[7] == 0x22u && (*mg)[8] == 0x33u && (*mg)[9] == 0xFFu);
-        CHECK((*mg)[10] == 0xFFu && (*mg)[11] == 0x04u && (*mg)[12] == 0x05u && (*mg)[13] == 0x06u);
-        CHECK((*mg)[14] == 5u);
-        CHECK((*mg)[20] == 1u);
-        CHECK((*mg)[21] == 1u);
+        for (std::size_t i = 0; i < kExpectedModeGlobals.size(); ++i)
+        {
+            CHECK((*mg)[i] == kExpectedModeGlobals[i]);
+        }
     }
     CHECK(!ReadRemixModeGlobals(ram8.View(), RomVariant::VanillaNa).has_value());
     CHECK(!ReadRemixModeGlobals(ram4.View(), RomVariant::Remix).has_value());
@@ -245,9 +300,9 @@ void TestCssPanelAndModeGlobalsWithWordSwap()
 int main()
 {
     TestScalarsAndNonRemixRejection();
-    TestLegacyRemixToggles();
-    TestRemixTogglesList();
-    TestCssPanelAndModeGlobalsWithWordSwap();
+    TestLegacyRemixTogglesAllEntries();
+    TestRemixTogglesListAndBoundaries();
+    TestCssPanelAndModeGlobalsAllEntriesWithWordSwap();
 
     if (g_Failures != 0)
     {
