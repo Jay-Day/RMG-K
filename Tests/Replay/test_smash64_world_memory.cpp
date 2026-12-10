@@ -143,51 +143,84 @@ void TestItemObjectsAndListBoundaries()
         if (ud != 0) { ram.WriteS32(ud + 0x0Cu, kind); }
     };
 
-    // NA Item list (0x800466F0 + 4*4): held item -> wrong linkId -> free item.
+    // NA Item list (0x800466F0 + 4*4):
+    //   item1 at (9.9, 0, 0) (held threshold < 10 -> skipped)
+    //   -> item2 (wrong linkId 3 -> skipped)
+    //   -> item3 at (10.0, 0, 0) (exactly at threshold -> kept, distinct scaleX/scaleY, null userData -> kind 0)
+    //   -> item4 free with userData -> kind 15
     ram.WriteU32(0x800466F0u + 4u * 4u, 0x80240000u);
-    makeNode(0x80240000u, 0x80240100u, 4u, 0x80250000u, 0x80260000u, 11, 2.0f, -3.0f, 1.0f, 1.0f, 1.0f);
+    makeNode(0x80240000u, 0x80240100u, 4u, 0x80250000u, 0x80260000u, 11, 9.9f, 0.0f, 0.0f, 1.0f, 1.0f);
     makeNode(0x80240100u, 0x80240200u, 3u, 0x80250100u, 0x80260100u, 99, 500.0f, 100.0f, 0.0f, 1.0f, 1.0f);
-    makeNode(0x80240200u, 0x00000000u, 4u, 0x80250200u, 0x80260200u, 15, 250.0f, -40.0f, 5.0f, 1.0f, 1.0f);
+    makeNode(0x80240200u, 0x80240300u, 4u, 0x80250200u, 0x00000000u, 0, 10.0f, 0.0f, 0.0f, 1.25f, 0.75f);
+    makeNode(0x80240300u, 0x00000000u, 4u, 0x80250300u, 0x80260300u, 15, 250.0f, -40.0f, 5.0f, 1.5f, 2.0f);
 
-    // NA Weapon list (0x800466F0 + 5*4): weapon near origin is never filtered as held.
-    ram.WriteU32(0x800466F0u + 5u * 4u, 0x80240300u);
-    makeNode(0x80240300u, 0x00000000u, 5u, 0x80250300u, 0x80260300u, 4, 1.0f, 2.0f, 0.0f, 2.5f, 2.5f);
+    // NA Weapon list (0x800466F0 + 5*4): weapon near origin is never filtered as held; distinct scaleX/Y.
+    ram.WriteU32(0x800466F0u + 5u * 4u, 0x80240600u);
+    makeNode(0x80240600u, 0x00000000u, 5u, 0x80250600u, 0x80260600u, 4, 1.0f, 2.0f, 0.0f, 2.5f, 1.75f);
 
     const auto v = ram.View();
     std::array<ItemObject, kMaxItemObjects> items{};
     const std::size_t n = ReadItemObjects(v, RomVariant::VanillaNa, items);
-    CHECK(n == 2u);
-    if (n == 2u)
+    CHECK(n == 3u);
+    if (n == 3u)
     {
-        CHECK(items[0].objectAddress == 0x80240200u && items[0].linkId == 4u && items[0].kind == 15);
-        CHECK(items[0].positionX == 250.0f && items[0].positionY == -40.0f && items[0].positionZ == 5.0f);
-        CHECK(items[1].objectAddress == 0x80240300u && items[1].linkId == 5u && items[1].kind == 4);
-        CHECK(items[1].scaleX == 2.5f && items[1].scaleY == 2.5f);
+        CHECK(items[0].objectAddress == 0x80240200u && items[0].linkId == 4u && items[0].kind == 0);
+        CHECK(items[0].positionX == 10.0f && items[0].scaleX == 1.25f && items[0].scaleY == 0.75f);
+        CHECK(items[1].objectAddress == 0x80240300u && items[1].linkId == 4u && items[1].kind == 15);
+        CHECK(items[1].positionX == 250.0f && items[1].positionY == -40.0f && items[1].positionZ == 5.0f);
+        CHECK(items[1].scaleX == 1.5f && items[1].scaleY == 2.0f);
+        CHECK(items[2].objectAddress == 0x80240600u && items[2].linkId == 5u && items[2].kind == 4);
+        CHECK(items[2].scaleX == 2.5f && items[2].scaleY == 1.75f);
     }
 
+    // KSEG1 next pointer ends the walk immediately (KSEG0 only).
+    ram.WriteU32(0x80240200u + 0x04u, 0xA0240300u);
+    ram.WriteU32(0x800466F0u + 5u * 4u, 0u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 1u && items[0].objectAddress == 0x80240200u);
+
     // JP gGCCommonLinks base (0x800466E0).
-    ram.WriteU32(0x800466E0u + 4u * 4u, 0x80240200u);
+    ram.WriteU32(0x800466E0u + 4u * 4u, 0x80240300u);
     ram.WriteU32(0x800466E0u + 5u * 4u, 0u);
     CHECK(ReadItemObjects(v, RomVariant::VanillaJp, items) == 1u && items[0].kind == 15);
 
     // Small output buffer truncates cleanly without overrun.
+    ram.WriteU32(0x80240200u + 0x04u, 0x80240300u);
     std::array<ItemObject, 1> small{};
     CHECK(ReadItemObjects(v, RomVariant::VanillaNa, small) == 1u);
 
-    // Exact 32-node list returns all 32; 33-node list caps at 32.
+    // Per-list 32-node cap: fill BOTH Item (link 4) and Weapon (link 5) lists with 33 nodes at once.
+    // All 32 items + 32 weapons (64 total) must be returned, proving the cap is 32 per list.
     ram.WriteU32(0x800466F0u + 4u * 4u, 0x80280000u);
-    ram.WriteU32(0x800466F0u + 5u * 4u, 0u);
+    ram.WriteU32(0x800466F0u + 5u * 4u, 0x802B0000u);
     for (std::uint32_t i = 0; i < 33u; ++i)
     {
-        const std::uint32_t gobj = 0x80280000u + i * 0x100u;
-        const std::uint32_t next = (i < 31u) ? (gobj + 0x100u) : 0u;
-        makeNode(gobj, next, 4u, 0x80290000u + i * 0x80u, 0x802A0000u + i * 0x20u,
+        const std::uint32_t itGobj = 0x80280000u + i * 0x100u;
+        const std::uint32_t itNext = (i < 32u) ? (itGobj + 0x100u) : 0u;
+        makeNode(itGobj, itNext, 4u, 0x80290000u + i * 0x80u, 0x802A0000u + i * 0x20u,
                  static_cast<std::int32_t>(i + 1u), 100.0f + static_cast<float>(i), 0.0f, 0.0f, 1.0f, 1.0f);
+
+        const std::uint32_t wpGobj = 0x802B0000u + i * 0x100u;
+        const std::uint32_t wpNext = (i < 32u) ? (wpGobj + 0x100u) : 0u;
+        makeNode(wpGobj, wpNext, 5u, 0x802C0000u + i * 0x80u, 0x802D0000u + i * 0x20u,
+                 static_cast<std::int32_t>(100u + i + 1u), 200.0f + static_cast<float>(i), 0.0f, 0.0f, 1.0f, 1.0f);
     }
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 32u && items[31].kind == 32);
-    // Link node 31 -> node 32 (33rd node): still capped at 32.
-    ram.WriteU32(0x80280000u + 31u * 0x100u + 0x04u, 0x80280000u + 32u * 0x100u);
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 32u && items[31].kind == 32);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 64u);
+    CHECK(items[31].linkId == 4u && items[31].kind == 32);
+    CHECK(items[32].linkId == 5u && items[32].kind == 101);
+    CHECK(items[63].linkId == 5u && items[63].kind == 132);
+
+    // Skipped nodes (held item + wrong linkId) inside the first 32 still count toward the 32-node cap,
+    // so the 33rd node (kind 33) must NOT be emitted even though fewer than 32 items were written.
+    ram.WriteU32(0x800466F0u + 5u * 4u, 0u);
+    ram.WriteF32(0x80290000u + 0u * 0x80u + 0x1Cu, 0.0f); // node 0: held item near origin
+    ram.WriteU8(0x80280000u + 1u * 0x100u + 0x0Cu, 3u);   // node 1: wrong linkId
+    const std::size_t nSkipped = ReadItemObjects(v, RomVariant::VanillaNa, items);
+    CHECK(nSkipped == 30u);
+    if (nSkipped == 30u)
+    {
+        CHECK(items[0].kind == 3);
+        CHECK(items[29].kind == 32); // node 32 (kind 33) was never reached
+    }
 
     // Corrupt 2-node cycle on Weapon list terminates at the 32-node cap.
     ram.WriteU32(0x800466F0u + 4u * 4u, 0u);
