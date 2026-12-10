@@ -173,6 +173,13 @@ class RmgrWriter
     // Writes SaveData (0x0E) chunks in cartridge byte order for one save kind.
     bool WriteSaveData(const RawSaveKind& save, std::int32_t frame = 0) noexcept;
 
+    // Writes one game-family extension event previously declared via WriteEventPayloads.
+    // Fails atomically if EventPayloads was not written, code is undeclared/core, or size mismatches.
+    bool WriteExtensionEvent(std::uint8_t code, std::span<const std::uint8_t> payload) noexcept;
+
+    // Marks the writer permanently failed until Reset() (used by extension encoders on invalid input).
+    void MarkFailed() noexcept { this->buffer_.MarkFailed(); }
+
     // Copies the buffered event stream into a flat vector (off-thread / test-only).
     std::vector<std::uint8_t> CopyBytes() const { return this->buffer_.CopyToVector(); }
 
@@ -184,6 +191,8 @@ class RmgrWriter
     bool WriteRawEvent(std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;
 
     EventBuffer buffer_;
+    std::array<bool, 256> extensionDeclared_{};
+    std::array<std::uint16_t, 256> extensionSizes_{};
     bool eventPayloadsWritten_ = false;
     bool matchEndWritten_ = false;
 };

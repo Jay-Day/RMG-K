@@ -200,3 +200,30 @@ endif()
 
 add_dependencies(replay_tests test_smash64_remix_memory)
 add_test(NAME test_smash64_remix_memory COMMAND test_smash64_remix_memory)
+
+add_executable(test_smash64_format
+    Replay/test_smash64_format.cpp
+    Replay/TestAllocFail.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Format.cpp
+)
+
+set_target_properties(test_smash64_format PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_smash64_format PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_smash64_format PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_smash64_format)
+add_test(NAME test_smash64_format COMMAND test_smash64_format)

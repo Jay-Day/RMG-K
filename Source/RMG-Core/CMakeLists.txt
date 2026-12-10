@@ -70,6 +70,7 @@ set(RMG_CORE_SOURCES
     Replay/AsyncFileWriter.cpp
     Replay/Smash64Memory.cpp
     Replay/Smash64RemixMemory.cpp
+    Replay/Smash64Format.cpp
 )
 
 if (NETPLAY)

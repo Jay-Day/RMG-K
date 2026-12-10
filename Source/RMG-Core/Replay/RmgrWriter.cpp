@@ -34,6 +34,8 @@ constexpr bool NeedsWordUnswizzle(SaveKind kind) noexcept
 void RmgrWriter::Reset() noexcept
 {
     this->buffer_.Clear();
+    this->extensionDeclared_.fill(false);
+    this->extensionSizes_.fill(0u);
     this->eventPayloadsWritten_ = false;
     this->matchEndWritten_ = false;
 }
@@ -99,6 +101,13 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
     {
         this->buffer_.TruncateTo(startSize);
         return false;
+    }
+    this->extensionDeclared_.fill(false);
+    this->extensionSizes_.fill(0u);
+    for (const EventPayloadEntry& e : extensionEntries)
+    {
+        this->extensionDeclared_[e.code] = true;
+        this->extensionSizes_[e.code] = e.size;
     }
     this->eventPayloadsWritten_ = true;
     return true;
@@ -260,6 +269,19 @@ bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noex
     return true;
 }
 
+bool RmgrWriter::WriteExtensionEvent(
+    std::uint8_t code, std::span<const std::uint8_t> payload) noexcept
+{
+    if (this->buffer_.Failed()) { return false; }
+    if (!this->eventPayloadsWritten_ || !this->extensionDeclared_[code] ||
+        payload.size() != this->extensionSizes_[code])
+    {
+        this->buffer_.MarkFailed();
+        return false;
+    }
+    return this->WriteRawEvent(code, payload.data(), payload.size());
+}
+
 bool RmgrWriter::WriteRawEvent(
     std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept
 {
@@ -280,6 +302,8 @@ RmgrWriter::DetachedStream RmgrWriter::Detach() noexcept
         return {this->buffer_.Detach(), false};
     }
     const bool hasMatchEnd = this->matchEndWritten_;
+    this->extensionDeclared_.fill(false);
+    this->extensionSizes_.fill(0u);
     this->eventPayloadsWritten_ = false;
     this->matchEndWritten_ = false;
     return {this->buffer_.Detach(), hasMatchEnd};
