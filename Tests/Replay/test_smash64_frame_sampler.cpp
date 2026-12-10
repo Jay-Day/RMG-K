@@ -383,6 +383,41 @@ void TestErrorPathsDefaultCapOverflowAndPauseFrame()
             CHECK(ev[1u + 0x0D] == 2u);
         }
     }
+
+    // CountdownRefList::TruncateTo, zero-alloc Swap, and ApplyCountdownRenumbering(DetachedBuffer&).
+    {
+        CountdownRefList a(8u);
+        CountdownRefList b(8u);
+        CHECK(a.TryPush({100u, 0}) && a.TryPush({200u, 1}) && a.TryPush({300u, 2}));
+        a.TruncateTo(2u);
+        CHECK(a.Count() == 2u);
+        a.TruncateTo(99u); // larger count is a no-op
+        CHECK(a.Count() == 2u);
+
+        rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
+        a.Swap(b);
+        rmgk::replay::test::SetAllocFailureCountdown(-1);
+        CHECK(a.Count() == 0u && b.Count() == 2u && b.Span()[1].byteOffset == 200u);
+
+        RmgrWriter w;
+        CHECK(w.WriteEventPayloads(kSmash64EventPayloads));
+        const std::size_t off0 = w.Size() + 1u;
+        CHECK(w.WriteInputFrame({0, 0, 0, 0, 0}));
+        const std::size_t off1 = w.Size() + 1u;
+        CHECK(w.WriteInputFrame({1, 0, 0, 0, 0}));
+        CHECK(w.WriteMatchEnd({-1, MatchEndReason::Normal}));
+        auto detached = w.Detach();
+        const std::array<CountdownFrameRef, 2> refs = {{
+            {static_cast<std::uint32_t>(off0), 0},
+            {static_cast<std::uint32_t>(off1), 1},
+        }};
+        CHECK(ApplyCountdownRenumbering(detached.buffer, refs, 2));
+        std::vector<std::uint8_t> flat;
+        detached.buffer.ForEachSlice([&](const std::uint8_t* p, std::size_t n) {
+            flat.insert(flat.end(), p, p + n);
+        });
+        CHECK(ReadLeS32(flat.data() + off0) == -2 && ReadLeS32(flat.data() + off1) == -1);
+    }
 }
 } // namespace
 

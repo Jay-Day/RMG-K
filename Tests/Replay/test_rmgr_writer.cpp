@@ -410,6 +410,88 @@ void TestDetachAndHasMatchEnd()
     w.Reset();
     CHECK(!w.Failed() && w.WriteEventPayloads({}));
 }
+
+void TestTruncateToBoundariesAndRestoreDetached()
+{
+    using namespace rmgk::replay;
+
+    const std::array<EventPayloadEntry, 1> ext = {{{0x40u, 4u}}};
+    const std::array<std::uint8_t, 4> extPayload = {1, 2, 3, 4};
+
+    // 1. Exact EventPayloads and MatchEnd boundaries.
+    RmgrWriter w;
+    CHECK(w.WriteEventPayloads(ext));
+    const std::size_t epEnd = w.Size();
+    CHECK(w.WriteExtensionEvent(0x40u, extPayload));
+    const std::size_t beforeEnd = w.Size();
+    CHECK(w.WriteMatchEnd({5, MatchEndReason::Normal}));
+    const std::size_t meEnd = w.Size();
+    CHECK(w.WriteExtensionEvent(0x40u, extPayload)); // trailing MatchResult-like event
+
+    // Truncating back to meEnd keeps MatchEnd and EventPayloads intact.
+    w.TruncateTo(meEnd);
+    CHECK(w.Size() == meEnd);
+    auto detachedAtMe = w.Detach();
+    CHECK(detachedAtMe.hasMatchEnd && detachedAtMe.buffer.size == meEnd);
+
+    // RestoreDetached restores slabs + extension table + MatchEnd offset with zero allocation.
+    test::SetAllocFailureCountdown(0, 1u);
+    w.RestoreDetached(std::move(detachedAtMe), ext);
+    test::SetAllocFailureCountdown(-1);
+    CHECK(w.Size() == meEnd && w.WriteExtensionEvent(0x40u, extPayload));
+
+    // Truncating to meEnd - 1 (cutting into MatchEnd) clears hasMatchEnd while keeping EventPayloads.
+    w.TruncateTo(meEnd - 1u);
+    CHECK(w.Size() == meEnd - 1u);
+    w.TruncateTo(beforeEnd);
+    auto detachedNoEnd = w.Detach();
+    CHECK(!detachedNoEnd.hasMatchEnd && detachedNoEnd.buffer.size == beforeEnd);
+    w.RestoreDetached(std::move(detachedNoEnd), ext);
+    CHECK(w.WriteExtensionEvent(0x40u, extPayload)); // EventPayloads still intact
+
+    // Truncating to exact epEnd keeps EventPayloads & extension table intact.
+    w.TruncateTo(epEnd);
+    CHECK(w.Size() == epEnd && w.WriteExtensionEvent(0x40u, extPayload));
+
+    // Truncating to epEnd - 1 clears EventPayloads and extension table (extension write must fail).
+    w.TruncateTo(epEnd - 1u);
+    CHECK(!w.WriteExtensionEvent(0x40u, extPayload) && w.Failed());
+
+    // TruncateTo does NOT clear Failed(); only Reset() clears it.
+    w.TruncateTo(0u);
+    CHECK(w.Failed() && w.Size() == 0u);
+    CHECK(!w.WriteEventPayloads(ext));
+    w.Reset();
+    CHECK(!w.Failed() && w.WriteEventPayloads(ext));
+
+    // 2. Truncate across a 256 KiB slab boundary and DetachedBuffer::PatchS32At across slab boundary.
+    w.Reset();
+    CHECK(w.WriteEventPayloads(ext));
+    const std::size_t afterEp = w.Size();
+    const std::vector<std::uint8_t> bigSave(EventBuffer::kSlabSize + 512u, 0x77u);
+    CHECK(w.WriteSaveDataView({SaveKind::Eeprom, bigSave}, 0));
+    CHECK(w.Size() > EventBuffer::kSlabSize);
+    w.TruncateTo(afterEp);
+    CHECK(w.Size() == afterEp && !w.Failed());
+    // Write InputFrame spanning a slab boundary after filling near kSlabSize - 2, then patch via DetachedBuffer.
+    w.Reset();
+    CHECK(w.WriteEventPayloads({}));
+    while (w.Size() + 10u < EventBuffer::kSlabSize)
+    {
+        CHECK(w.WriteInputFrame({1, 0, 0, 0, 0}));
+    }
+    const std::size_t frameOffset = w.Size() + 1u;
+    CHECK(w.WriteInputFrame({100, 0, 0, 0, 0}));
+    CHECK(w.WriteMatchEnd({100, MatchEndReason::Normal}));
+    auto detached = w.Detach();
+    CHECK(detached.buffer.PatchS32At(frameOffset, -42));
+    std::vector<std::uint8_t> flat;
+    detached.buffer.ForEachSlice([&](const std::uint8_t* p, std::size_t n) {
+        flat.insert(flat.end(), p, p + n);
+    });
+    const std::int32_t patched = static_cast<std::int32_t>(ReadLe32(flat.data() + frameOffset));
+    CHECK(patched == -42);
+}
 } // namespace
 
 int main()
@@ -419,6 +501,7 @@ int main()
     TestSaveDataLiteralUnswizzleAndValidation();
     TestBadAllocRollbacks();
     TestDetachAndHasMatchEnd();
+    TestTruncateToBoundariesAndRestoreDetached();
 
     if (g_Failures != 0)
     {

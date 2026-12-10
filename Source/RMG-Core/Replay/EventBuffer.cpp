@@ -92,6 +92,24 @@ void EventBuffer::Clear() noexcept
     this->failed_ = false;
 }
 
+bool EventBuffer::DetachedBuffer::PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
+{
+    assert(this->size <= this->slabs.size() * kSlabSize);
+    if (this->failed || byteOffset > this->size || this->size - byteOffset < 4u)
+    {
+        this->failed = true;
+        return false;
+    }
+    const std::uint32_t raw = static_cast<std::uint32_t>(value);
+    for (std::size_t i = 0; i < 4u; ++i)
+    {
+        const std::size_t pos = byteOffset + i;
+        (*this->slabs[pos / kSlabSize])[pos % kSlabSize] =
+            static_cast<std::uint8_t>((raw >> (i * 8u)) & 0xFFu);
+    }
+    return true;
+}
+
 bool EventBuffer::PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
 {
     assert(this->size_ <= this->slabs_.size() * kSlabSize);
@@ -143,5 +161,15 @@ EventBuffer::DetachedBuffer EventBuffer::Detach() noexcept
     out.failed = false;
     assert(this->size_ <= this->slabs_.size() * kSlabSize);
     return out;
+}
+
+void EventBuffer::Restore(DetachedBuffer&& detached) noexcept
+{
+    assert(detached.size <= detached.slabs.size() * kSlabSize);
+    this->slabs_ = std::move(detached.slabs);
+    detached.slabs.clear();
+    this->size_ = std::exchange(detached.size, 0u);
+    this->failed_ = std::exchange(detached.failed, false);
+    assert(this->size_ <= this->slabs_.size() * kSlabSize);
 }
 } // namespace rmgk::replay

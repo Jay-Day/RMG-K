@@ -191,4 +191,23 @@ bool ApplyCountdownRenumbering(
     }
     return true;
 }
+
+bool ApplyCountdownRenumbering(
+    EventBuffer::DetachedBuffer& buffer, std::span<const CountdownFrameRef> refs,
+    std::int32_t countdownCount) noexcept
+{
+    if (buffer.failed || countdownCount < 0)
+    {
+        buffer.failed = true;
+        return false;
+    }
+    for (const CountdownFrameRef& ref : refs)
+    {
+        if (!buffer.PatchS32At(ref.byteOffset, ref.provisionalFrame - countdownCount))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace rmgk::replay::smash64

@@ -57,6 +57,31 @@ class Smash64Recorder
         WaitingForNextMatch, // Current match aborted/invalidated; ignore it until it ends or restarts.
     };
 
+    // All mutable per-session lifecycle and frame-tracking state in one compact copyable POD
+    // for whole-struct rollback checkpointing (never copies the ~16 KiB Remix buffers).
+    struct State
+    {
+        Phase phase = Phase::Idle;
+        FrameTrackState track;
+        std::uint64_t matchOpenedEpochMillis = 0;
+        bool prevSaltyRunbackActive = false;
+        // Set once a non-countdown status is seen in WaitingForNextMatch, so a later
+        // game_status == 0 is known to be a fresh match rather than the invalidated countdown.
+        bool invalidatedSawNonCountdown = false;
+        int prevScreen = -1;
+        std::int32_t prevCallbackSeed = 0;
+        std::optional<SceneSnapshot> pendingScene;
+    };
+
+    // Unrenumbered speculatively finalized match held in memory until rollback confirmation
+    // (zero heap allocation; countdown refs are swapped via a pre-allocated spare CountdownRefList).
+    struct PendingFinalizedMatch
+    {
+        std::uint64_t recordedAtEpochMillis = 0;
+        RmgrWriter::DetachedStream events;
+        std::int32_t countdownCount = 0;
+    };
+
     explicit Smash64Recorder(std::size_t countdownRefCapacity = kMaxCountdownFrameRefs)
         : countdownRefs_(countdownRefCapacity) {}
     Smash64Recorder(const Smash64Recorder&) = delete;
@@ -84,26 +109,42 @@ class Smash64Recorder
 
     Phase CurrentPhase() const noexcept { return this->state_.phase; }
 
-  private:
-    struct State
-    {
-        Phase phase = Phase::Idle;
-        FrameTrackState track;
-        std::uint64_t matchOpenedEpochMillis = 0;
-        bool prevSaltyRunbackActive = false;
-        // Set once a non-countdown status is seen in WaitingForNextMatch, so a later
-        // game_status == 0 is known to be a fresh match rather than the invalidated countdown.
-        bool invalidatedSawNonCountdown = false;
-        int prevScreen = -1;
-        std::int32_t prevCallbackSeed = 0;
-        std::optional<SceneSnapshot> pendingScene;
-    };
+    // Rollback checkpointing & speculative finalize primitives (all noexcept, zero heap alloc).
+    State SnapshotState() const noexcept { return this->state_; }
+    std::size_t WriterBytes() const noexcept { return this->writer_.Size(); }
+    std::size_t CountdownRefCount() const noexcept { return this->countdownRefs_.Count(); }
+    bool HasActiveRecording() const noexcept { return this->state_.phase == Phase::Recording; }
 
-    void FinalizeCurrentMatch(
-        MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
-        const RdramView& rdram, bool reserveNextSlab) noexcept;
-    void AbortFailedRecording() noexcept;
+    // Steps one frame holding any match finalization unrenumbered in pendingOut/pendingRefsOut
+    // (returns true if a match finalized into pendingOut; drops safely if pendingOut is null).
+    bool StepFrameDeferred(
+        const RdramView& rdram, std::uint64_t nowEpochMillis,
+        PendingFinalizedMatch* pendingOut, CountdownRefList* pendingRefsOut) noexcept;
+
+    // Restores a prior checkpoint state and truncates writer/countdown buffers; returns false
+    // if buffer lengths are smaller than recorded (caller must invalidate).
+    bool RestoreCheckpoint(
+        const State& state, std::size_t writerBytes, std::size_t countdownRefCount) noexcept;
+    void RestoreStateOnly(const State& state) noexcept { this->state_ = state; }
+    void RestoreSpeculativeMatch(
+        PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs) noexcept;
+    void DiscardActiveRecording() noexcept;
+    void InvalidateCurrentMatch(const RdramView& rdram) noexcept;
+    void DeliverConfirmedMatch(
+        PendingFinalizedMatch&& pending, CountdownRefList& pendingRefs) noexcept;
     void EmitWarning(std::string_view message) noexcept;
+
+  private:
+    bool StepFrameImpl(
+        const RdramView& rdram, std::uint64_t nowEpochMillis,
+        bool deferFinalize, PendingFinalizedMatch* pendingOut,
+        CountdownRefList* pendingRefsOut) noexcept;
+    bool FinalizeCurrentMatch(
+        MatchEndReason endReason, const std::optional<MatchInfo>& matchInfo,
+        const RdramView& rdram, bool reserveNextSlab,
+        bool deferFinalize, PendingFinalizedMatch* pendingOut,
+        CountdownRefList* pendingRefsOut) noexcept;
+    void AbortFailedRecording() noexcept;
 
     SessionConfig config_;
     MetadataProvider metadataProvider_;

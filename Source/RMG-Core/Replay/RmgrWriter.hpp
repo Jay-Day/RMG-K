@@ -159,6 +159,8 @@ class RmgrWriter
     {
         EventBuffer::DetachedBuffer buffer;
         bool hasMatchEnd = false;
+        std::size_t eventPayloadsEndOffset = 0;
+        std::size_t matchEndEndOffset = 0;
     };
 
     // Resets the event buffer and writer state for a new match.
@@ -207,6 +209,10 @@ class RmgrWriter
     // Current uncompressed byte length of buffered events.
     std::size_t Size() const noexcept { return this->buffer_.Size(); }
 
+    // Rewinds buffered events to newSize in O(1) for rollback, updating MatchEnd and
+    // EventPayloads state if truncated past their end offsets. Does not clear Failed().
+    void TruncateTo(std::size_t newSize) noexcept;
+
     // Overwrites a little-endian int32_t at byteOffset (used for deferred countdown renumbering).
     bool PatchS32At(std::size_t byteOffset, std::int32_t value) noexcept
     {
@@ -220,6 +226,10 @@ class RmgrWriter
     // leaves Failed() sticky so callers must Reset() explicitly before reusing after failure.
     DetachedStream Detach() noexcept;
 
+    // Restores a detached stream back into this writer in O(1) (zero heap allocation, rollback unwind).
+    void RestoreDetached(
+        DetachedStream&& detached, std::span<const EventPayloadEntry> extensionEntries) noexcept;
+
   private:
     bool WriteRawEvent(std::uint8_t code, const std::uint8_t* payload, std::size_t size) noexcept;
 
@@ -227,7 +237,9 @@ class RmgrWriter
     std::array<bool, 256> extensionDeclared_{};
     std::array<std::uint16_t, 256> extensionSizes_{};
     bool eventPayloadsWritten_ = false;
+    std::size_t eventPayloadsEndOffset_ = 0;
     bool matchEndWritten_ = false;
+    std::size_t matchEndEndOffset_ = 0;
 };
 } // namespace rmgk::replay
 

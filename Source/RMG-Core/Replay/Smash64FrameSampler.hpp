@@ -20,6 +20,7 @@
 #include <functional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rmgk::replay::smash64
@@ -72,6 +73,15 @@ class CountdownRefList
     std::size_t Count() const noexcept { return this->count_; }
     std::size_t Capacity() const noexcept { return this->storage_.size(); }
     void Clear() noexcept { this->count_ = 0; }
+    void TruncateTo(std::size_t newCount) noexcept
+    {
+        if (newCount < this->count_) { this->count_ = newCount; }
+    }
+    void Swap(CountdownRefList& other) noexcept
+    {
+        this->storage_.swap(other.storage_);
+        std::swap(this->count_, other.count_);
+    }
     std::span<const CountdownFrameRef> Span() const noexcept
     {
         return {this->storage_.data(), this->count_};
@@ -112,9 +122,12 @@ bool RecordPauseFrame(
     FrameTrackState& track) noexcept;
 
 // Patches every recorded countdown event's frame field from provisional 0..N-1 to -N..-1 (§4.2).
-// Must be called before RmgrWriter::Detach().
+// Must be called before RmgrWriter::Detach() (or via the DetachedBuffer overload on confirm).
 bool ApplyCountdownRenumbering(
     RmgrWriter& writer, std::span<const CountdownFrameRef> refs,
+    std::int32_t countdownCount) noexcept;
+bool ApplyCountdownRenumbering(
+    EventBuffer::DetachedBuffer& buffer, std::span<const CountdownFrameRef> refs,
     std::int32_t countdownCount) noexcept;
 } // namespace rmgk::replay::smash64
 

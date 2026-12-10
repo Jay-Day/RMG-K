@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace rmgk::replay
 {
@@ -37,7 +38,9 @@ void RmgrWriter::Reset() noexcept
     this->extensionDeclared_.fill(false);
     this->extensionSizes_.fill(0u);
     this->eventPayloadsWritten_ = false;
+    this->eventPayloadsEndOffset_ = 0;
     this->matchEndWritten_ = false;
+    this->matchEndEndOffset_ = 0;
 }
 
 bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept
@@ -110,6 +113,7 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
         this->extensionSizes_[e.code] = e.size;
     }
     this->eventPayloadsWritten_ = true;
+    this->eventPayloadsEndOffset_ = this->buffer_.Size();
     return true;
 }
 
@@ -170,7 +174,11 @@ bool RmgrWriter::WriteMatchEnd(const MatchEndData& data) noexcept
     {
         return false;
     }
-    this->matchEndWritten_ = true;
+    if (!this->matchEndWritten_)
+    {
+        this->matchEndWritten_ = true;
+        this->matchEndEndOffset_ = this->buffer_.Size();
+    }
     return true;
 }
 
@@ -308,17 +316,60 @@ bool RmgrWriter::WriteRawEvent(
     return true;
 }
 
+void RmgrWriter::TruncateTo(std::size_t newSize) noexcept
+{
+    if (newSize >= this->buffer_.Size()) { return; }
+    this->buffer_.TruncateTo(newSize);
+    if (this->matchEndWritten_ && newSize < this->matchEndEndOffset_)
+    {
+        this->matchEndWritten_ = false;
+        this->matchEndEndOffset_ = 0;
+    }
+    if (this->eventPayloadsWritten_ && newSize < this->eventPayloadsEndOffset_)
+    {
+        this->eventPayloadsWritten_ = false;
+        this->eventPayloadsEndOffset_ = 0;
+        this->extensionDeclared_.fill(false);
+        this->extensionSizes_.fill(0u);
+    }
+}
+
 RmgrWriter::DetachedStream RmgrWriter::Detach() noexcept
 {
     if (this->buffer_.Failed())
     {
-        return {this->buffer_.Detach(), false};
+        return {this->buffer_.Detach(), false, 0u, 0u};
     }
     const bool hasMatchEnd = this->matchEndWritten_;
+    const std::size_t epEnd = this->eventPayloadsEndOffset_;
+    const std::size_t meEnd = this->matchEndEndOffset_;
     this->extensionDeclared_.fill(false);
     this->extensionSizes_.fill(0u);
     this->eventPayloadsWritten_ = false;
+    this->eventPayloadsEndOffset_ = 0;
     this->matchEndWritten_ = false;
-    return {this->buffer_.Detach(), hasMatchEnd};
+    this->matchEndEndOffset_ = 0;
+    return {this->buffer_.Detach(), hasMatchEnd, epEnd, meEnd};
+}
+
+void RmgrWriter::RestoreDetached(
+    DetachedStream&& detached, std::span<const EventPayloadEntry> extensionEntries) noexcept
+{
+    this->buffer_.Restore(std::move(detached.buffer));
+    this->extensionDeclared_.fill(false);
+    this->extensionSizes_.fill(0u);
+    this->eventPayloadsEndOffset_ = std::exchange(detached.eventPayloadsEndOffset, 0u);
+    this->eventPayloadsWritten_ =
+        (this->eventPayloadsEndOffset_ > 0u && this->eventPayloadsEndOffset_ <= this->buffer_.Size());
+    if (this->eventPayloadsWritten_)
+    {
+        for (const EventPayloadEntry& e : extensionEntries)
+        {
+            this->extensionDeclared_[e.code] = true;
+            this->extensionSizes_[e.code] = e.size;
+        }
+    }
+    this->matchEndWritten_ = std::exchange(detached.hasMatchEnd, false);
+    this->matchEndEndOffset_ = std::exchange(detached.matchEndEndOffset, 0u);
 }
 } // namespace rmgk::replay
