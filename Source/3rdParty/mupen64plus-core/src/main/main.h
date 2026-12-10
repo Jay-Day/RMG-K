@@ -108,6 +108,9 @@ unsigned int main_get_save_generation(void);
 void main_set_save_generation(unsigned int generation);
 const uint8_t* main_flashram_boot_data(void);
 
+/* Active RDRAM size in bytes while emulation is running, or 0 when stopped. */
+uint32_t main_get_rdram_size(void);
+
 void main_speedup(int percent);
 void main_speeddown(int percent);
 void main_set_fastforward(int enable);
