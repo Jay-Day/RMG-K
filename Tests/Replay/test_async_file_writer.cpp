@@ -521,7 +521,7 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     CHECK(BuildReplayFileStem(epochMs, tricky) ==
           "20231115-071320-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
 
-    // 3b. Names of 31 and 32 bytes (a full field has no terminator) are both capped at 24 bytes.
+    // Names of 31 and 32 bytes (a full field has no terminator) are both capped at 24 bytes.
     {
         std::array<std::array<char, 32>, 4> full{};
         full[0].fill('a');
@@ -531,18 +531,25 @@ void TestWorkerFileNamingAndCollisionSuffixes()
               "20231115-071320-" + std::string(24u, 'a') + "-" + std::string(24u, 'b'));
     }
 
-    // 4. Control characters 0x01-0x1F sanitized to '_' (deliberate improvement over prototype).
+    // 4. Control characters 0x01-0x1F sanitized to '_'.
     CHECK(BuildReplayFileStem(epochMs, makeNames("A\x01\t\n\x1F" "B", "", "", "")) ==
           "20231115-071320-A____B");
 
-    // 5. Invalid UTF-8 bytes preserved verbatim (prototype parity).
+    // 5. Invalid UTF-8 bytes preserved verbatim.
     CHECK(BuildReplayFileStem(epochMs, makeNames("\xFF\xFE" "raw", "", "", "")) ==
           std::string("20231115-071320-\xFF\xFE" "raw"));
 
-    // 6. 24-byte cap cuts through a multi-byte UTF-8 sequence at byte 24 (prototype parity).
+    // 6. The 24-byte cap never splits a multi-byte UTF-8 character: a character that would
+    // straddle byte 24 is dropped whole, one that ends exactly at byte 24 is kept.
     const std::string multiCut = std::string(23u, 'a') + "\xE3\x81\x82"; // 23 'a' + 3-byte Hiragana 'a'
     CHECK(BuildReplayFileStem(epochMs, makeNames(multiCut.c_str(), "", "", "")) ==
-          "20231115-071320-" + std::string(23u, 'a') + "\xE3");
+          "20231115-071320-" + std::string(23u, 'a'));
+    const std::string multiCut2 = std::string(22u, 'a') + "\xE3\x81\x82";
+    CHECK(BuildReplayFileStem(epochMs, makeNames(multiCut2.c_str(), "", "", "")) ==
+          "20231115-071320-" + std::string(22u, 'a'));
+    const std::string multiFit = std::string(21u, 'a') + "\xE3\x81\x82" + "zz";
+    CHECK(BuildReplayFileStem(epochMs, makeNames(multiFit.c_str(), "", "", "")) ==
+          "20231115-071320-" + std::string(21u, 'a') + "\xE3\x81\x82");
 
     // 7. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes,
     // plus targetPath precedence over outputDir, plus the outputDir in warnings on reject/overflow.

@@ -139,14 +139,23 @@ std::string SanitizePlayerName(const std::array<char, 32>& raw)
     const std::size_t len = nul
         ? static_cast<std::size_t>(static_cast<const char*>(nul) - raw.data())
         : raw.size();
-    const std::size_t capped = std::min<std::size_t>(len, kMaxPlayerNameBytes);
+    std::size_t capped = std::min<std::size_t>(len, kMaxPlayerNameBytes);
+    // Never end on part of a multi-byte UTF-8 character: if the cut lands inside one, drop
+    // the whole character.
+    if (capped < len)
+    {
+        while (capped > 0u && (static_cast<unsigned char>(raw[capped]) & 0xC0u) == 0x80u)
+        {
+            --capped;
+        }
+    }
     std::string out(raw.data(), capped);
     for (char& c : out)
     {
         const auto uc = static_cast<unsigned char>(c);
         // Replace filename-illegal characters and ASCII control bytes (0x01-0x1F) with '_'.
-        // Sanitizing control bytes is a deliberate improvement over the prototype so control
-        // characters in a player name cannot make Windows CreateFileW fail and drop the match.
+        // Control bytes in a player name could otherwise make Windows CreateFileW fail and
+        // drop the match.
         if (uc < 0x20u || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
             c == '"' || c == '<' || c == '>' || c == '|')
         {
@@ -157,9 +166,8 @@ std::string SanitizePlayerName(const std::array<char, 32>& raw)
 }
 
 // Convert a UTF-8 filename component into a filesystem path without ANSI code-page garbling
-// on Windows (deliberate improvement over the prototype's std::filesystem::path(std::string),
-// mirroring FilePublish's wide-character Win32 path handling). Invalid UTF-8 bytes become
-// U+FFFD on Windows (never throwing) and stay verbatim on POSIX byte paths.
+// on Windows, mirroring FilePublish's wide-character Win32 path handling. Invalid UTF-8
+// bytes become U+FFFD on Windows (never throwing) and stay verbatim on POSIX byte paths.
 std::filesystem::path Utf8ComponentToPath(std::string_view utf8)
 {
 #ifdef _WIN32
