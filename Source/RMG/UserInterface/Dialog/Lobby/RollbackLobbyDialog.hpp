@@ -994,6 +994,7 @@ private:
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
     ToggleSwitch* m_recordCheck  = nullptr;
+    ToggleSwitch* m_rmgrRecordCheck = nullptr;
     // The player's own choice. While they wait to join a running game, the
     // switch shows off and this keeps what to restore.
     bool          m_recordLocallyChoice = false;

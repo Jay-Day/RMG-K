@@ -165,6 +165,7 @@ private:
     QPushButton* m_btnOptions = nullptr;
     QPushButton* m_btnAdvertise = nullptr;
     QCheckBox* m_recordCheck = nullptr;
+    QCheckBox* m_rmgrRecordCheck = nullptr;
     QLabel* m_fpsLabel = nullptr;
     QLabel* m_playersInGameCountLabel = nullptr;
     int m_roomMaxPlayers = 0;
