@@ -1839,6 +1839,7 @@ void SettingsDialog::load64DDSettings(void)
 
     this->kailleraRecordByDefaultCheckBox->setChecked(
         CoreSettingsGetBoolValue(SettingsID::Kaillera_RecordingEnabled));
+    this->rmgrRecordingCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
     this->kailleraPortSpinBox->setValue(kailleraPort);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
@@ -2112,6 +2113,7 @@ void SettingsDialog::loadDefaultRecordingSettings(void)
     }
     this->kailleraRecordByDefaultCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
+    this->rmgrRecordingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GameStats_ReplayEnabled));
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
     this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
@@ -2420,6 +2422,7 @@ void SettingsDialog::save64DDSettings(void)
     std::string recordsDirectory = recordsDirectoryRaw.toStdString();
 
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingEnabled, this->kailleraRecordByDefaultCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::GameStats_ReplayEnabled, this->rmgrRecordingCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Kaillera_Port, this->kailleraPortSpinBox->value());
     CoreSettingsSetValue(SettingsID::Kaillera_RecordsDirectory, recordsDirectory);
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingCapEnabled, this->kailleraRecordingCapEnabledCheckBox->isChecked());
