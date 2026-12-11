@@ -361,6 +361,7 @@ void TestRollbackAcrossSceneCaptureGenerationFallbackDeviation()
         {true, "SmashRemix2.0.1", "t"}, {},
         [&](FinishedMatch m) { got.push_back(std::move(m)); },
         [&](std::string_view w) { warnings.emplace_back(w); });
+    rb->BeginRollbackMode();
 
     // Frame 0: CSS.
     FrameSpec f0{.screen = 0x10u, .status = 7u, .rngSeed = 100};
@@ -438,6 +439,7 @@ void TestMissingCheckpointRingWraparoundAndRecovery()
         {true, "Super Smash Bros. (U) [!]", "t"}, {},
         [&](FinishedMatch m) { got.push_back(std::move(m)); },
         [&](std::string_view w) { warnings.emplace_back(w); });
+    rb->BeginRollbackMode();
 
     // Run 80 frames (wraps the 64-entry ring past frame 0..15).
     for (int f = 0; f < 80; ++f)
@@ -572,6 +574,7 @@ void TestRandomizedRollbackSchedulesByteIdentical()
         rb->StartSession(
             {true, "Super Smash Bros. (U) [!]", "test-client"}, {},
             [&](FinishedMatch fm) { got.push_back(std::move(fm)); });
+        rb->BeginRollbackMode();
 
         int confirmed = -1;
         int cur = 0;
@@ -1070,6 +1073,30 @@ void TestSurvivingMutantsAndWarningDedup()
         rb->StopSession(ram.View());
         CHECK(rb->CurrentPhase() == Smash64Recorder::Phase::Idle);
         CHECK(warnings.size() == 1u);
+    }
+
+    // Omitting BeginRollbackMode() before OnRollbackFrame warns once on lazy allocation.
+    {
+        FakeRdram ram;
+        auto rb = std::make_unique<RollbackRecorder>(64u);
+        std::vector<std::string> warnings;
+        rb->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"}, {},
+            [](FinishedMatch) {},
+            [&](std::string_view w) { warnings.emplace_back(w); });
+        FrameSpec spec{.screen = 0x16u, .status = 1u, .rngSeed = 1};
+        ApplyFrame(ram, spec);
+        rb->OnRollbackFrame(0, ram.View(), 10u);
+        rb->OnRollbackFrame(1, ram.View(), 26u);
+        CHECK(warnings.size() == 1u);
+        CHECK(!warnings.empty() && warnings[0].find("BeginRollbackMode") != std::string::npos);
+
+        // Explicit BeginRollbackMode() after OnRollbackSessionReset suppresses the lazy warning.
+        warnings.clear();
+        rb->OnRollbackSessionReset();
+        rb->BeginRollbackMode();
+        rb->OnRollbackFrame(0, ram.View(), 42u);
+        CHECK(warnings.empty());
     }
 }
 } // namespace

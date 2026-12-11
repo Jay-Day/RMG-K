@@ -76,6 +76,7 @@ set(RMG_CORE_SOURCES
     Replay/Smash64Recorder.cpp
     Replay/PendingMatchQueue.cpp
     Replay/RollbackRecorder.cpp
+    Replay/ReplaySession.cpp
 )
 
 if (NETPLAY)

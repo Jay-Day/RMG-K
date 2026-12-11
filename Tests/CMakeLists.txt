@@ -407,3 +407,43 @@ endif()
 
 add_dependencies(replay_tests test_save_source)
 add_test(NAME test_save_source COMMAND test_save_source)
+
+add_executable(test_replay_session
+    Replay/test_replay_session.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrFormat.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/EventBuffer.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RmgrWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/FilePublish.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/AsyncFileWriter.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Memory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64RemixMemory.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Format.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64FrameSampler.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64MatchPrelude.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/Smash64Recorder.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/PendingMatchQueue.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/RollbackRecorder.cpp
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core/Replay/ReplaySession.cpp
+)
+
+set_target_properties(test_replay_session PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_include_directories(test_replay_session PRIVATE
+    ${CMAKE_SOURCE_DIR}/Source/RMG-Core
+)
+
+target_link_libraries(test_replay_session PRIVATE
+    ZLIB::ZLIB
+    Threads::Threads
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_replay_session PRIVATE -Wall -Wextra)
+endif()
+
+add_dependencies(replay_tests test_replay_session)
+add_test(NAME test_replay_session COMMAND test_replay_session)

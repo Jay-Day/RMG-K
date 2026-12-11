@@ -62,6 +62,7 @@ void RollbackRecorder::StartSession(
     this->pendingQueue_.Release();
     this->activeOpenedGekkoFrame_ = -1;
     this->inRollbackFrame_ = false;
+    this->warnedLazyRollbackInit_ = false;
     this->currentRollbackFrame_ = -1;
     this->missingCheckpointCount_ = 0;
     this->userWarn_ = std::move(warn);
@@ -89,6 +90,7 @@ void RollbackRecorder::StartSession(
 void RollbackRecorder::BeginRollbackMode() noexcept
 {
     if (this->recorder_.CurrentPhase() == Smash64Recorder::Phase::Idle) { return; }
+    this->warnedLazyRollbackInit_ = false;
     this->pendingQueue_.Initialize();
 }
 
@@ -104,7 +106,19 @@ void RollbackRecorder::OnRollbackFrame(
     {
         return;
     }
-    if (!this->pendingQueue_.IsInitialized()) { this->pendingQueue_.Initialize(); }
+    if (!this->pendingQueue_.IsInitialized())
+    {
+        // Callers should invoke BeginRollbackMode() before rollback frames so spare slabs
+        // are not allocated on the emulation thread; warn once if this fallback is ever hit.
+        if (!this->warnedLazyRollbackInit_)
+        {
+            this->warnedLazyRollbackInit_ = true;
+            this->EmitDirectWarning(
+                "Replay: BeginRollbackMode() was not called before rollback frame; "
+                "allocating rollback buffers lazily");
+        }
+        this->pendingQueue_.Initialize();
+    }
 
     const bool wasRecording = this->recorder_.HasActiveRecording();
     struct AcquireCtx
@@ -275,6 +289,7 @@ void RollbackRecorder::OnRollbackSessionReset() noexcept
     this->pendingQueue_.DeliverAll(this->recorder_, false);
     this->ClearRing();
     this->ClearWarnDedup();
+    this->warnedLazyRollbackInit_ = false;
     this->activeOpenedGekkoFrame_ = -1;
 }
 

@@ -103,6 +103,7 @@ class RollbackRecorder
     int activeOpenedGekkoFrame_ = -1;
 
     bool inRollbackFrame_ = false;
+    bool warnedLazyRollbackInit_ = false;
     int currentRollbackFrame_ = -1;
     std::array<WarnDedupEntry, kWarnDedupCapacity> warnDedup_{};
     std::size_t warnDedupNext_ = 0;
