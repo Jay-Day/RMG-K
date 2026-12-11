@@ -32,4 +32,20 @@ CORE_EXPORT RdramView CoreGetRdramView(void) noexcept
 
     return RdramView(static_cast<const std::uint32_t*>(dram), rdramSize);
 }
+
+CORE_EXPORT RdramView CoreGetRdramViewAfterStop(std::size_t byteSize) noexcept
+{
+    if (byteSize == 0 || !m64p::Core.IsHooked() || m64p::Core.DebugMemGetPointer == nullptr)
+    {
+        return RdramView();
+    }
+
+    const void* dram = m64p::Core.DebugMemGetPointer(M64P_DBG_PTR_RDRAM);
+    if (dram == nullptr)
+    {
+        return RdramView();
+    }
+
+    return RdramView(static_cast<const std::uint32_t*>(dram), byteSize);
+}
 } // namespace rmgk::replay

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #ifdef RMGK_HAVE_P2P_TRANSPORT
@@ -98,6 +100,13 @@ SessionSettingsData ReadSessionSettings(const CoreRomSettings& rom, bool loadedF
     return s;
 }
 
+// Posts a warning without ever throwing; used on paths that must not unwind.
+void WarnNoThrow(std::string_view message) noexcept
+{
+    try { CoreAddCallbackMessage(CoreDebugMessageType::Warning, std::string(message)); }
+    catch (...) {}
+}
+
 struct SessionState
 {
     std::mutex mutex;
@@ -118,6 +127,22 @@ struct SessionState
     // open keeps recordedAtEpochMillis (and the output filename) identical.
     struct FrameTimestamp { int frame = -1; std::uint64_t epochMillis = 0; };
     std::array<FrameTimestamp, kFrameTimestampSlots> frameTimestamps{};
+    // Size of the last live RDRAM view, so a session that stops after the core's run loop
+    // has returned can still read the final game state.
+    std::size_t lastRdramBytes = 0;
+
+    RdramView LiveRdram() noexcept
+    {
+        RdramView view = CoreGetRdramView();
+        if (view.IsValid()) { this->lastRdramBytes = view.ByteSize(); }
+        return view;
+    }
+
+    RdramView RdramForStop() noexcept
+    {
+        RdramView view = CoreGetRdramView();
+        return view.IsValid() ? view : CoreGetRdramViewAfterStop(this->lastRdramBytes);
+    }
 
     void ResetFrameTimestamps() noexcept { this->frameTimestamps.fill(FrameTimestamp{}); }
 
@@ -160,6 +185,19 @@ struct SessionState
 
     smash64::MatchOpenMetadataView BuildMetadataView() noexcept
     {
+        // The idle-frame refresh can lose a try_lock race with the UI; a recording must
+        // not miss a cheat change, so catch up with a blocking copy as the match opens.
+        const std::uint64_t cheatsGen = CoreGetAppliedCheatsGeneration();
+        if (cheatsGen != this->appliedCheatsGen)
+        {
+            try
+            {
+                CoreGetAppliedCheatCodes(this->rawCheatsScratch);
+                this->appliedCheatsGen = cheatsGen;
+                this->SyncCheatViewsFromRaw();
+            }
+            catch (...) {}
+        }
         smash64::MatchOpenMetadataView view{};
         for (std::size_t p = 0; p < 4u; ++p)
         {
@@ -203,39 +241,35 @@ std::optional<std::string_view> LookupSupportedRomGoodNameByMd5(std::string_view
 void OnEmulationStart(bool enabled, std::filesystem::path outputDir) noexcept
 {
     g_ReplayArmed.store(false, std::memory_order_relaxed);
-    std::unique_ptr<AsyncFileWriter> staleWriter;
-    {
-        SessionState& s = Session();
-        std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.recorder && s.recorder->CurrentPhase() != smash64::Smash64Recorder::Phase::Idle)
-        {
-            s.recorder->StopSession(CoreGetRdramView());
-        }
-        staleWriter = std::move(s.writer);
-        s.loadedFromState = false;
-        s.ResetFrameTimestamps();
-    }
-    if (staleWriter) { staleWriter->Shutdown(); }
-    if (!enabled) { return; }
-
     SessionState& s = Session();
     std::lock_guard<std::mutex> lock(s.mutex);
-    CoreRomSettings romSettings{};
-    if (!CoreGetCurrentRomSettings(romSettings)) { return; }
-    s.romSettings = romSettings;
-    const auto canonicalGoodName = LookupSupportedRomGoodNameByMd5(romSettings.MD5);
-    if (!canonicalGoodName)
+    if (s.recorder && s.recorder->CurrentPhase() != smash64::Smash64Recorder::Phase::Idle)
     {
-        CoreAddCallbackMessage(
-            CoreDebugMessageType::Info,
-            "Replay: recording is unavailable for this ROM (" + romSettings.GoodName +
-                ", MD5 " + romSettings.MD5 + ")");
-        return;
+        s.recorder->StopSession(s.RdramForStop());
     }
+    s.loadedFromState = false;
+    s.lastRdramBytes = 0;
+    s.ResetFrameTimestamps();
+    if (!enabled) { return; }
+
     try
     {
+        CoreRomSettings romSettings{};
+        if (!CoreGetCurrentRomSettings(romSettings)) { return; }
+        const auto canonicalGoodName = LookupSupportedRomGoodNameByMd5(romSettings.MD5);
+        if (!canonicalGoodName)
+        {
+            CoreAddCallbackMessage(
+                CoreDebugMessageType::Info,
+                "Replay: recording is unavailable for this ROM (" + romSettings.GoodName +
+                    ", MD5 " + romSettings.MD5 + ")");
+            return;
+        }
+        s.romSettings = std::move(romSettings);
         s.outputDir = outputDir.empty() ? std::filesystem::path("replays") : std::move(outputDir);
         if (!s.recorder) { s.recorder = std::make_unique<smash64::RollbackRecorder>(); }
+        // The writer outlives emulation sessions: matches queued when a session stops are
+        // written in the background, and FlushPendingWrites() drains it at shutdown.
         if (!s.writer) { s.writer = std::make_unique<AsyncFileWriter>(); }
         if (!s.writer->Start()) { return; }
 
@@ -252,18 +286,28 @@ void OnEmulationStart(bool enabled, std::filesystem::path outputDir) noexcept
             std::move(cfg),
             [&s]() noexcept { return s.BuildMetadataView(); },
             [&s](smash64::FinishedMatch match) noexcept {
-                if (!s.writer) { return; }
-                WriteJob job;
-                job.outputDir = s.outputDir;
-                job.playerNames = match.playerNames;
-                job.header = std::move(match.header);
-                job.events = std::move(match.events);
-                (void)s.writer->Enqueue(std::move(job));
+                try
+                {
+                    if (!s.writer)
+                    {
+                        WarnNoThrow("Replay: recording has stopped, dropping match");
+                        return;
+                    }
+                    WriteJob job;
+                    job.outputDir = s.outputDir;
+                    job.playerNames = match.playerNames;
+                    job.header = std::move(match.header);
+                    job.events = std::move(match.events);
+                    (void)s.writer->Enqueue(std::move(job));
+                }
+                catch (...) { WarnNoThrow("Replay: failed to queue match for writing"); }
             },
-            [](std::string_view msg) { CoreAddCallbackMessage(CoreDebugMessageType::Warning, std::string(msg)); });
+            [](std::string_view msg) { WarnNoThrow(msg); });
         if (s.recorder->CurrentPhase() != smash64::Smash64Recorder::Phase::Idle)
         {
             g_ReplayArmed.store(true, std::memory_order_release);
+            CoreAddCallbackMessage(
+                CoreDebugMessageType::Info, "Replay: enabled, watching for a match");
         }
     }
     catch (...) { g_ReplayArmed.store(false, std::memory_order_relaxed); }
@@ -272,16 +316,14 @@ void OnEmulationStart(bool enabled, std::filesystem::path outputDir) noexcept
 void OnEmulationStop() noexcept
 {
     g_ReplayArmed.store(false, std::memory_order_relaxed);
-    std::unique_ptr<AsyncFileWriter> writerToShutdown;
-    {
-        SessionState& s = Session();
-        std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.recorder) { s.recorder->StopSession(CoreGetRdramView()); }
-        s.loadedFromState = false;
-        s.ResetFrameTimestamps();
-        writerToShutdown = std::move(s.writer);
-    }
-    if (writerToShutdown) { writerToShutdown->Shutdown(); }
+    SessionState& s = Session();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    // Aborts a match still being recorded; its file is queued on the writer, which keeps
+    // draining in the background so stopping never waits on disk I/O.
+    if (s.recorder) { s.recorder->StopSession(s.RdramForStop()); }
+    s.loadedFromState = false;
+    s.lastRdramBytes = 0;
+    s.ResetFrameTimestamps();
 }
 
 void OnFrameSlow() noexcept
@@ -290,7 +332,7 @@ void OnFrameSlow() noexcept
     std::lock_guard<std::mutex> lock(s.mutex);
     if (!s.recorder) { return; }
     s.RefreshCheatsIfIdleOrWaiting();
-    s.recorder->StepFrame(CoreGetRdramView(), NowEpochMillis());
+    s.recorder->StepFrame(s.LiveRdram(), NowEpochMillis());
 }
 
 void OnRollbackFrameSlow(int gekkoFrame) noexcept
@@ -299,14 +341,14 @@ void OnRollbackFrameSlow(int gekkoFrame) noexcept
     std::lock_guard<std::mutex> lock(s.mutex);
     if (!s.recorder || gekkoFrame < 0) { return; }
     s.RefreshCheatsIfIdleOrWaiting();
-    s.recorder->OnRollbackFrame(gekkoFrame, CoreGetRdramView(), s.TimestampForRollbackFrame(gekkoFrame));
+    s.recorder->OnRollbackFrame(gekkoFrame, s.LiveRdram(), s.TimestampForRollbackFrame(gekkoFrame));
 }
 
 void OnRollbackLoadSlow(int loadFrame) noexcept
 {
     SessionState& s = Session();
     std::lock_guard<std::mutex> lock(s.mutex);
-    if (s.recorder) { s.recorder->OnRollbackLoad(loadFrame, CoreGetRdramView()); }
+    if (s.recorder) { s.recorder->OnRollbackLoad(loadFrame, s.LiveRdram()); }
 }
 
 void OnRollbackConfirmedSlow(int confirmedFrame) noexcept
@@ -352,12 +394,49 @@ void MarkLoadedFromState() noexcept
 
 void FlushPendingWrites(std::chrono::milliseconds timeout) noexcept
 {
-    std::unique_ptr<AsyncFileWriter> writerToFlush;
+    g_ReplayArmed.store(false, std::memory_order_relaxed);
+    std::unique_ptr<AsyncFileWriter> writer;
     {
         SessionState& s = Session();
         std::lock_guard<std::mutex> lock(s.mutex);
-        writerToFlush = std::move(s.writer);
+        writer = std::move(s.writer);
     }
-    if (writerToFlush) { writerToFlush->Shutdown(timeout); }
+    if (!writer) { return; }
+
+    // Shutdown() joins an in-flight write without a limit, which can take forever on a
+    // stalled network share. Run it on its own thread and give up waiting after the
+    // timeout; the thread keeps the writer alive until its write ends or the process exits.
+    struct Drain
+    {
+        std::mutex mutex;
+        std::condition_variable doneCv;
+        bool done = false;
+        std::unique_ptr<AsyncFileWriter> writer;
+    };
+    std::shared_ptr<Drain> drain;
+    try
+    {
+        drain = std::make_shared<Drain>();
+        drain->writer = std::move(writer);
+        std::thread([drain, timeout]() noexcept {
+            drain->writer->Shutdown(timeout);
+            std::lock_guard<std::mutex> lock(drain->mutex);
+            drain->done = true;
+            drain->doneCv.notify_all();
+        }).detach();
+    }
+    catch (...)
+    {
+        if (drain && drain->writer) { drain->writer->Shutdown(timeout); }
+        return;
+    }
+
+    constexpr std::chrono::seconds kJoinGrace{2};
+    std::unique_lock<std::mutex> lock(drain->mutex);
+    if (!drain->doneCv.wait_for(lock, timeout + kJoinGrace, [&drain]() { return drain->done; }))
+    {
+        lock.unlock();
+        WarnNoThrow("Replay: gave up waiting for a pending write to finish");
+    }
 }
 } // namespace rmgk::replay

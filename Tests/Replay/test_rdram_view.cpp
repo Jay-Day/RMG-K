@@ -306,6 +306,39 @@ void TestCoreGetRdramView()
     CHECK(view8.ByteSize() == 0x800000u);
     CHECK(view8.ReadU32(0x807FFFFCu) == 0x01020304u);
 }
+
+void TestCoreGetRdramViewAfterStop()
+{
+    using rmgk::replay::CoreGetRdramView;
+    using rmgk::replay::CoreGetRdramViewAfterStop;
+
+    std::vector<std::uint32_t> dram(0x400000u / sizeof(std::uint32_t), 0u);
+    dram[0] = 0xA1B2C3D4u;
+
+    // The core reports size 0 once its run loop has returned, but still hands out the pointer.
+    m64p::g_MockHooked = true;
+    m64p::Core.DoCommand = MockDoCommand;
+    m64p::Core.DebugMemGetPointer = MockDebugMemGetPointer;
+    g_MockState = {dram.data(), 0u, M64ERR_SUCCESS, M64CMD_NOP, M64P_DBG_PTR_PI_REG};
+    CHECK(!CoreGetRdramView().IsValid());
+
+    const auto view = CoreGetRdramViewAfterStop(0x400000u);
+    CHECK(view.IsValid());
+    CHECK(view.ByteSize() == 0x400000u);
+    CHECK(view.ReadU32(0x80000000u) == 0xA1B2C3D4u);
+    CHECK(g_MockState.lastPtrType == M64P_DBG_PTR_RDRAM);
+
+    // Without a remembered size, a null pointer, or hooks, the view stays invalid.
+    CHECK(!CoreGetRdramViewAfterStop(0).IsValid());
+    g_MockState.rdramPtr = nullptr;
+    CHECK(!CoreGetRdramViewAfterStop(0x400000u).IsValid());
+    g_MockState.rdramPtr = dram.data();
+    m64p::Core.DebugMemGetPointer = nullptr;
+    CHECK(!CoreGetRdramViewAfterStop(0x400000u).IsValid());
+    m64p::Core.DebugMemGetPointer = MockDebugMemGetPointer;
+    m64p::g_MockHooked = false;
+    CHECK(!CoreGetRdramViewAfterStop(0x400000u).IsValid());
+}
 } // namespace
 
 int main()
@@ -314,6 +347,7 @@ int main()
     TestBigEndianReadsAndSegments();
     Test4MiBAnd8MiBBoundaries();
     TestCoreGetRdramView();
+    TestCoreGetRdramViewAfterStop();
 
     if (g_Failures != 0)
     {

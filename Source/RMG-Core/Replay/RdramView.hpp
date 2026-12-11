@@ -157,6 +157,13 @@ class RdramView
 // Returns a live view of emulated N64 RDRAM, or an invalid view when emulation is stopped.
 // Must be called on the emulation thread and never cached across frames or threads.
 RdramView CoreGetRdramView(void) noexcept;
+
+// Returns a view of RDRAM after emulation has returned from its run loop, when
+// CoreGetRdramView() is already empty. The core keeps RDRAM mapped and unchanged until it
+// is shut down, so a session that stops mid-match can still read the final game state.
+// byteSize is the size a live view reported earlier in the same session; 0 yields an
+// invalid view. Same threading rules as CoreGetRdramView().
+RdramView CoreGetRdramViewAfterStop(std::size_t byteSize) noexcept;
 } // namespace rmgk::replay
 
 #endif // CORE_REPLAY_RDRAMVIEW_HPP

@@ -31,12 +31,6 @@ void OnRollbackFrameSlow(int gekkoFrame) noexcept;
 void OnRollbackLoadSlow(int loadFrame) noexcept;
 void OnRollbackConfirmedSlow(int confirmedFrame) noexcept;
 
-inline void OnFrameFast() noexcept
-{
-    if (!IsReplayArmed()) [[likely]] { return; }
-    OnFrameSlow();
-}
-
 inline void OnRollbackFrameFast(int gekkoFrame) noexcept
 {
     if (!IsReplayArmed()) [[likely]] { return; }
@@ -71,10 +65,11 @@ void OnEmulationStop() noexcept;
 void OnRollbackSessionStart() noexcept;
 // Flushes unconfirmed rollback matches on session reset. Pass continueRollback = true
 // when another rollback session will immediately keep recording so spare slabs are refilled.
-void OnRollbackSessionReset(bool continueRollback = false) noexcept;
+void OnRollbackSessionReset(bool continueRollback) noexcept;
 void MarkLoadedFromState() noexcept;
-void FlushPendingWrites(
-    std::chrono::milliseconds timeout = AsyncFileWriter::kDefaultShutdownTimeout) noexcept;
+// Writes out everything still queued and stops the background writer. Waits at most timeout
+// (plus a short grace period) so a stalled disk cannot hang application shutdown.
+void FlushPendingWrites(std::chrono::milliseconds timeout) noexcept;
 } // namespace rmgk::replay
 
 #endif // CORE_REPLAY_REPLAYSESSION_HPP

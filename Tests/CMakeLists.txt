@@ -445,5 +445,7 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_replay_session PRIVATE -Wall -Wextra)
 endif()
 
+target_compile_definitions(test_replay_session PRIVATE RMGK_HAVE_P2P_TRANSPORT)
+
 add_dependencies(replay_tests test_replay_session)
 add_test(NAME test_replay_session COMMAND test_replay_session)
