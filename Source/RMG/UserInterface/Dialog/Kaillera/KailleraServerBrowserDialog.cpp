@@ -550,6 +550,7 @@ KailleraServerBrowserDialog::KailleraServerBrowserDialog(const QString& serverNa
 
 KailleraServerBrowserDialog::~KailleraServerBrowserDialog()
 {
+    CoreSetReplayRecordingForSession(true);
     if (m_statsTimer)
     {
         m_statsTimer->stop();
@@ -1200,6 +1201,14 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
 
     m_recordCheck = new QCheckBox("Record game", rightWidget);
     rightVBox->addWidget(m_recordCheck);
+
+    m_rmgrRecordCheck = new QCheckBox("Record replay (.rmgr)", rightWidget);
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    rightVBox->addWidget(m_rmgrRecordCheck);
 
     m_fpsLabel = new QLabel("<span style='color:" + LobbyTheme::tokens().muted.name() + ";'>Rate</span> <span style='font-weight:600;'>0 fps / 0 pps</span>", rightWidget);
     m_fpsLabel->setObjectName("KailleraStatValue");

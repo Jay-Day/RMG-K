@@ -774,6 +774,7 @@ KailleraP2PDialog::KailleraP2PDialog(bool isHost, const QString& gameName,
 
 KailleraP2PDialog::~KailleraP2PDialog()
 {
+    CoreSetReplayRecordingForSession(true);
     cleanupSessionForClose();
 }
 
@@ -1230,6 +1231,14 @@ void KailleraP2PDialog::setupUI()
         n02_kaillera_recording_enabled = checked;
     });
     hostLayout->addWidget(m_recordCheck);
+
+    m_rmgrRecordCheck = new QCheckBox("Record replay (.rmgr)", m_hostGroup);
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    hostLayout->addWidget(m_rmgrRecordCheck);
 
     const int formLabelWidth = std::max(
         m_frameDelayLabel->sizeHint().width(),

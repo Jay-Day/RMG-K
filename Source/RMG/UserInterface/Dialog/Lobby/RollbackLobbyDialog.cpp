@@ -1166,6 +1166,8 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
 
 RollbackLobbyDialog::~RollbackLobbyDialog()
 {
+    CoreSetReplayRecordingForSession(true);
+
     // A drag holds the cursor shape app-wide.
     endSeatDrag(QPoint(), false);
 
@@ -1918,6 +1920,15 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
         n02_kaillera_recording_enabled = checked;
     });
     switches->addWidget(m_recordCheck, 0, 0);
+
+    m_rmgrRecordCheck = new ToggleSwitch(tr("Record replay (.rmgr)"), net);
+    m_rmgrRecordCheck->setObjectName("RmgrRecordSwitch");
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    switches->addWidget(m_rmgrRecordCheck, 2, 0);
 
     // Broadcast replay bytes to the server without requiring a local file.
     m_broadcastCheck = new ToggleSwitch(tr("Allow spectators"), net);
@@ -6123,6 +6134,8 @@ void RollbackLobbyDialog::updateRecordingControls()
         m_recordCheck->setChecked(!joiningMidGame && m_recordLocallyChoice);
     }
     m_recordCheck->setEnabled(editable);
+    if (m_rmgrRecordCheck)
+        m_rmgrRecordCheck->setEnabled(editable);
     if (joiningMidGame)
     {
         m_recordCheck->setToolTip(
