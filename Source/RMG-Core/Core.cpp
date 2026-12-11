@@ -188,7 +188,7 @@ CORE_EXPORT bool CoreUserFilesReadOnly(void)
 
 CORE_EXPORT void CoreShutdown(void)
 {
-    rmgk::replay::FlushPendingWrites(std::chrono::seconds(30));
+    rmgk::replay::FlushPendingWrites(std::chrono::seconds(4));
 
     CorePluginsShutdown();
 

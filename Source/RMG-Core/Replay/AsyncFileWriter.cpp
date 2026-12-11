@@ -243,6 +243,13 @@ AsyncFileWriter::AsyncFileWriter(std::size_t maxQueuedJobs, std::function<void()
 
 AsyncFileWriter::~AsyncFileWriter() noexcept { this->Shutdown(); }
 
+void AsyncFileWriter::Silence() noexcept { this->quiet_.store(true, std::memory_order_relaxed); }
+
+void AsyncFileWriter::Notify(std::string_view message, const std::filesystem::path& path) const noexcept
+{
+    if (!this->quiet_.load(std::memory_order_relaxed)) { Warn(message, path); }
+}
+
 bool AsyncFileWriter::Start() noexcept
 {
     try
@@ -250,7 +257,7 @@ bool AsyncFileWriter::Start() noexcept
         std::lock_guard<std::mutex> lock(this->mutex_);
         if (this->stopping_)
         {
-            Warn("Replay: cannot start writer after shutdown");
+            this->Notify("Replay: cannot start writer after shutdown");
             return false;
         }
         if (this->started_) { return true; }
@@ -260,7 +267,7 @@ bool AsyncFileWriter::Start() noexcept
     }
     catch (...)
     {
-        Warn("Replay: failed to start background writer thread");
+        this->Notify("Replay: failed to start background writer thread");
         return false;
     }
 }
@@ -269,7 +276,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
 {
     // If Enqueue rejects a job, its DetachedStream frees on the caller thread (rare error path).
     auto reject = [&](std::string_view reason) noexcept {
-        Warn(reason, QueueTargetForLog(job));
+        this->Notify(reason, QueueTargetForLog(job));
         return false;
     };
     if (job.targetPath.empty() && job.outputDir.empty())
@@ -299,7 +306,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
         {
             const std::size_t cap = this->ring_.size();
             lock.unlock();
-            Warn("Replay: write queue full (" + std::to_string(cap) + " pending), dropping match",
+            this->Notify("Replay: write queue full (" + std::to_string(cap) + " pending), dropping match",
                  QueueTargetForLog(job));
             return false;
         }
@@ -373,8 +380,11 @@ void AsyncFileWriter::Shutdown(std::chrono::milliseconds timeout) noexcept
         }
     }
     FinishThread(toJoin);
-    if (shutdownErr) { Warn("Replay: unexpected error during writer shutdown"); }
-    else if (unwritten > 0 || hadInFlight) { WarnShutdownTimeout(unwritten, hadInFlight); }
+    if (shutdownErr) { this->Notify("Replay: unexpected error during writer shutdown"); }
+    else if ((unwritten > 0 || hadInFlight) && !this->quiet_.load(std::memory_order_relaxed))
+    {
+        WarnShutdownTimeout(unwritten, hadInFlight);
+    }
 }
 
 void AsyncFileWriter::WorkerLoop()
@@ -404,7 +414,7 @@ void AsyncFileWriter::WorkerLoop()
             if (this->testOnJobStart_) { this->testOnJobStart_(); }
             WriteJobToDisk(job);
         }
-        catch (...) { Warn("Replay: unexpected error writing replay", DescribeJobTarget(job)); }
+        catch (...) { this->Notify("Replay: unexpected error writing replay", DescribeJobTarget(job)); }
 
         {
             std::lock_guard<std::mutex> lock(this->mutex_);
@@ -433,7 +443,7 @@ bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)
     std::uint32_t uncompressedLen = 0;
     if (!CompressJobStream(job, compressed, uncompressedLen))
     {
-        Warn("Replay: failed to compress replay", logTarget);
+        this->Notify("Replay: failed to compress replay", logTarget);
         return false;
     }
 
@@ -442,12 +452,12 @@ bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)
     const PublishResult res = PublishFile(dir, stem, ext, headerBytes, compressed);
     if (!res.path.has_value())
     {
-        Warn("Replay: failed writing replay (" + res.error + ")", logTarget);
+        this->Notify("Replay: failed writing replay (" + res.error + ")", logTarget);
         return false;
     }
     if (!res.warning.empty())
     {
-        Warn("Replay: replay published with warning (" + res.warning + ")", *res.path);
+        this->Notify("Replay: replay published with warning (" + res.warning + ")", *res.path);
     }
     return true;
 }

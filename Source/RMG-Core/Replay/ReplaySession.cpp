@@ -437,11 +437,13 @@ void FlushPendingWrites(std::chrono::milliseconds timeout) noexcept
         return;
     }
 
-    constexpr std::chrono::seconds kJoinGrace{2};
+    constexpr std::chrono::seconds kJoinGrace{1};
     std::unique_lock<std::mutex> lock(drain->mutex);
     if (!drain->doneCv.wait_for(lock, timeout + kJoinGrace, [&drain]() { return drain->done; }))
     {
         lock.unlock();
+        // The drain thread outlives this call; keep it from logging after we return.
+        drain->writer->Silence();
         WarnNoThrow("Replay: gave up waiting for a pending write to finish");
     }
 }

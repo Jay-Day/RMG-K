@@ -5,6 +5,7 @@
 #include "Replay/RmgrWriter.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -74,9 +76,14 @@ class AsyncFileWriter
     // on expiry, and always joins after any in-flight write finishes (never detaches).
     void Shutdown(std::chrono::milliseconds timeout = kDefaultShutdownTimeout) noexcept;
 
+    // Stops this writer from logging anything further. Used when the caller has given up
+    // waiting for it, so a late message cannot reach an application that has shut down.
+    void Silence() noexcept;
+
   private:
+    void Notify(std::string_view message, const std::filesystem::path& path = {}) const noexcept;
     void WorkerLoop();
-    static bool WriteJobToDisk(const WriteJob& job);
+    bool WriteJobToDisk(const WriteJob& job);
 
     std::function<void()> testOnJobStart_; // tests only
     std::mutex mutex_;
@@ -90,6 +97,7 @@ class AsyncFileWriter
     bool writing_ = false;
     bool stopping_ = false;
     bool abandonQueued_ = false;
+    std::atomic<bool> quiet_{false};
     std::thread worker_;
 };
 } // namespace rmgk::replay
