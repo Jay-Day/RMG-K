@@ -176,6 +176,15 @@ std::filesystem::path Utf8ComponentToPath(std::string_view utf8)
 #endif
 }
 
+// Cheap target for warnings raised on the emulation thread, where formatting the file stem
+// (local time conversion, string building) is not acceptable: the explicit path, or else
+// the output directory.
+std::filesystem::path QueueTargetForLog(const WriteJob& job) noexcept
+{
+    return job.targetPath.empty() ? job.outputDir : job.targetPath;
+}
+
+// Full file path a job is (or would be) written to; runs on the worker thread only.
 std::filesystem::path DescribeJobTarget(const WriteJob& job) noexcept
 {
     if (!job.targetPath.empty()) { return job.targetPath; }
@@ -252,7 +261,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
 {
     // If Enqueue rejects a job, its DetachedStream frees on the caller thread (rare error path).
     auto reject = [&](std::string_view reason) noexcept {
-        Warn(reason, DescribeJobTarget(job));
+        Warn(reason, QueueTargetForLog(job));
         return false;
     };
     if (job.targetPath.empty() && job.outputDir.empty())
@@ -283,7 +292,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
             const std::size_t cap = this->ring_.size();
             lock.unlock();
             Warn("Replay: write queue full (" + std::to_string(cap) + " pending), dropping match",
-                 DescribeJobTarget(job));
+                 QueueTargetForLog(job));
             return false;
         }
         const std::size_t tail = (this->ringHead_ + this->ringCount_) % this->ring_.size();

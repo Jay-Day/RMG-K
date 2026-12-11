@@ -521,6 +521,16 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     CHECK(BuildReplayFileStem(epochMs, tricky) ==
           "20231115-071320-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
 
+    // 3b. Names of 31 and 32 bytes (a full field has no terminator) are both capped at 24 bytes.
+    {
+        std::array<std::array<char, 32>, 4> full{};
+        full[0].fill('a');
+        full[1].fill('b');
+        full[1][31] = '\0';
+        CHECK(BuildReplayFileStem(epochMs, full) ==
+              "20231115-071320-" + std::string(24u, 'a') + "-" + std::string(24u, 'b'));
+    }
+
     // 4. Control characters 0x01-0x1F sanitized to '_' (deliberate improvement over prototype).
     CHECK(BuildReplayFileStem(epochMs, makeNames("A\x01\t\n\x1F" "B", "", "", "")) ==
           "20231115-071320-A____B");
@@ -535,8 +545,9 @@ void TestWorkerFileNamingAndCollisionSuffixes()
           "20231115-071320-" + std::string(23u, 'a') + "\xE3");
 
     // 7. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes,
-    // plus targetPath precedence over outputDir, plus non-empty outputDir/stem warnings on reject/overflow.
+    // plus targetPath precedence over outputDir, plus the outputDir in warnings on reject/overflow.
     TempDirGuard dir("worker_naming");
+    TempDirGuard targetDir("worker_target");
     const auto names = makeNames("Isai", "Boom", "", "");
     const std::string expectedStem = "20231115-071320-Isai-Boom";
     {
@@ -556,9 +567,10 @@ void TestWorkerFileNamingAndCollisionSuffixes()
             CHECK(writer.Enqueue(std::move(job)));
         }
 
-        // targetPath takes precedence when both targetPath and outputDir are set.
+        // targetPath takes precedence when both targetPath and outputDir are set, even
+        // when they name different directories.
         WriteJob bothJob;
-        bothJob.targetPath = dir.path / "explicit_override.rmgr";
+        bothJob.targetPath = targetDir.path / "explicit_override.rmgr";
         bothJob.outputDir = dir.path;
         bothJob.playerNames = names;
         bothJob.header.recordedAtEpochMillis = epochMs;
@@ -578,14 +590,15 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     CHECK(std::filesystem::exists(dir.path / (expectedStem + ".rmgr")));
     CHECK(std::filesystem::exists(dir.path / (expectedStem + "-2.rmgr")));
     CHECK(std::filesystem::exists(dir.path / (expectedStem + "-3.rmgr")));
-    CHECK(std::filesystem::exists(dir.path / "explicit_override.rmgr"));
+    CHECK(std::filesystem::exists(targetDir.path / "explicit_override.rmgr"));
+    CHECK(!std::filesystem::exists(dir.path / "explicit_override.rmgr"));
     {
         const std::string utf8Name = "20231115-071320-\xE3\x82\xBD\xE3\x83\x8B\xE3\x83\x83\xE3\x82\xAF.rmgr";
         const std::u8string u8(reinterpret_cast<const char8_t*>(utf8Name.data()), utf8Name.size());
         CHECK(std::filesystem::exists(dir.path / std::filesystem::path(u8)));
     }
 
-    // Rejecting an outputDir job (unstarted writer) includes outputDir/stem in the warning.
+    // Rejecting an outputDir job (unstarted writer) names the output directory in the warning.
     ClearWarnings();
     {
         AsyncFileWriter unstarted;
@@ -595,7 +608,8 @@ void TestWorkerFileNamingAndCollisionSuffixes()
         bad.header.recordedAtEpochMillis = epochMs;
         bad.events = MakeValidStream(7);
         CHECK(!unstarted.Enqueue(std::move(bad)));
-        CHECK(HasWarningContaining((expectedStem + ".rmgr").c_str()));
+        // The warning names the output directory; the stem is only built on the worker.
+        CHECK(HasWarningContaining(dir.path.string().c_str()));
     }
 }
 } // namespace
