@@ -24,6 +24,13 @@
 #include <string_view>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace rmgk::replay
 {
 namespace
@@ -135,21 +142,61 @@ bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compresse
 
 std::string SanitizePlayerName(const std::array<char, 32>& raw)
 {
+    // Cap each player name at 24 bytes for parity with .krec replay filenames.
+    constexpr std::size_t kMaxPlayerNameBytes = 24u;
     const void* nul = std::memchr(raw.data(), '\0', raw.size());
     const std::size_t len = nul
         ? static_cast<std::size_t>(static_cast<const char*>(nul) - raw.data())
         : raw.size();
-    const std::size_t capped = std::min<std::size_t>(len, 24u);
+    const std::size_t capped = std::min<std::size_t>(len, kMaxPlayerNameBytes);
     std::string out(raw.data(), capped);
     for (char& c : out)
     {
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+        const auto uc = static_cast<unsigned char>(c);
+        // Replace filename-illegal characters and ASCII control bytes (0x01-0x1F) with '_'.
+        // Sanitizing control bytes is a deliberate improvement over the prototype so control
+        // characters in a player name cannot make Windows CreateFileW fail and drop the match.
+        if (uc < 0x20u || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
             c == '"' || c == '<' || c == '>' || c == '|')
         {
             c = '_';
         }
     }
     return out;
+}
+
+// Convert a UTF-8 filename component into a filesystem path without ANSI code-page garbling
+// on Windows (deliberate improvement over the prototype's std::filesystem::path(std::string),
+// mirroring FilePublish's wide-character Win32 path handling). Invalid UTF-8 bytes become
+// U+FFFD on Windows (never throwing) and stay verbatim on POSIX byte paths.
+std::filesystem::path Utf8ComponentToPath(std::string_view utf8)
+{
+#ifdef _WIN32
+    if (utf8.empty()) { return {}; }
+    const int srcLen = static_cast<int>(
+        std::min<std::size_t>(utf8.size(), static_cast<std::size_t>(std::numeric_limits<int>::max())));
+    const int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), srcLen, nullptr, 0);
+    if (wideLen <= 0) { return std::filesystem::path(std::string(utf8)); }
+    std::wstring wide(static_cast<std::size_t>(wideLen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), srcLen, wide.data(), wideLen);
+    return std::filesystem::path(std::move(wide));
+#else
+    return std::filesystem::path(std::string(utf8));
+#endif
+}
+
+std::filesystem::path DescribeJobTarget(const WriteJob& job) noexcept
+{
+    if (!job.targetPath.empty()) { return job.targetPath; }
+    if (job.outputDir.empty()) { return {}; }
+    try
+    {
+        std::filesystem::path name =
+            Utf8ComponentToPath(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
+        name += ".rmgr";
+        return job.outputDir / name;
+    }
+    catch (...) { return job.outputDir; }
 }
 } // namespace
 
@@ -214,7 +261,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
 {
     // If Enqueue rejects a job, its DetachedStream frees on the caller thread (rare error path).
     auto reject = [&](std::string_view reason) noexcept {
-        Warn(reason, job.targetPath);
+        Warn(reason, DescribeJobTarget(job));
         return false;
     };
     if (job.targetPath.empty() && job.outputDir.empty())
@@ -245,7 +292,7 @@ bool AsyncFileWriter::Enqueue(WriteJob job) noexcept
             const std::size_t cap = this->ring_.size();
             lock.unlock();
             Warn("Replay: write queue full (" + std::to_string(cap) + " pending), dropping match",
-                 job.targetPath);
+                 DescribeJobTarget(job));
             return false;
         }
         const std::size_t tail = (this->ringHead_ + this->ringCount_) % this->ring_.size();
@@ -349,7 +396,7 @@ void AsyncFileWriter::WorkerLoop()
             if (this->testOnJobStart_) { this->testOnJobStart_(); }
             WriteJobToDisk(job);
         }
-        catch (...) { Warn("Replay: unexpected error writing replay", job.targetPath); }
+        catch (...) { Warn("Replay: unexpected error writing replay", DescribeJobTarget(job)); }
 
         {
             std::lock_guard<std::mutex> lock(this->mutex_);
@@ -366,11 +413,13 @@ bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)
     const std::filesystem::path stem =
         !job.targetPath.empty()
             ? job.targetPath.stem()
-            : std::filesystem::path(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
+            : Utf8ComponentToPath(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
     const std::filesystem::path ext =
         !job.targetPath.empty() ? job.targetPath.extension() : std::filesystem::path(".rmgr");
+    std::filesystem::path fileName = stem;
+    fileName += ext;
     const std::filesystem::path logTarget =
-        !job.targetPath.empty() ? job.targetPath : (dir / (stem.string() + ext.string()));
+        !job.targetPath.empty() ? job.targetPath : (dir.empty() ? fileName : (dir / fileName));
 
     std::vector<std::uint8_t> compressed;
     std::uint32_t uncompressedLen = 0;

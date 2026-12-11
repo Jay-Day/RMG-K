@@ -28,7 +28,8 @@
 namespace rmgk::replay
 {
 // Builds the ".rmgr" filename stem ("YYYYMMDD-HHMMSS[-Player1...]") in local time,
-// capping each player name at 24 bytes and replacing filename-illegal characters with '_'.
+// capping each player name at 24 bytes (for .krec parity) and replacing filename-illegal
+// characters and ASCII control bytes (0x01-0x1F) with '_'.
 // Invoked on AsyncFileWriter's worker thread so filename formatting never touches the
 // emulation thread.
 std::string BuildReplayFileStem(
@@ -38,7 +39,7 @@ std::string BuildReplayFileStem(
 // Completed match payload moved off the emulation thread to AsyncFileWriter so
 // zlib compression, filename formatting, and disk I/O never stall frame pacing.
 // Either targetPath (explicit full path) or outputDir (worker formats stem + ".rmgr")
-// must be non-empty.
+// must be non-empty. When both are set, targetPath takes precedence over outputDir.
 struct WriteJob
 {
     std::filesystem::path targetPath;

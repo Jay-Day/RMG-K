@@ -12,6 +12,8 @@
 #include "Replay/Smash64Format.hpp"
 #include "Replay/Smash64RemixMemory.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace rmgk::replay::smash64
@@ -155,13 +157,18 @@ bool Smash64Recorder::StepFrameImpl(
         this->state_.pendingScene.reset(); // one match per 0x16 screen switch
 
         this->state_.matchOpenedEpochMillis = nowEpochMillis;
+        // Snapshot player names at match open so later lobby/disconnect changes cannot alter the
+        // filename. Copy raw bytes (capped to 31 + NUL) rather than passing through WriteFixedUtf8
+        // so non-UTF-8 netplay nicknames keep prototype parity; WriteFixedUtf8 stays for the header.
         for (std::size_t p = 0; p < 4u; ++p)
         {
             this->state_.matchOpenedPlayerNames[p].fill('\0');
-            WriteFixedUtf8(
-                reinterpret_cast<std::uint8_t*>(this->state_.matchOpenedPlayerNames[p].data()),
-                this->state_.matchOpenedPlayerNames[p].size() - 1u,
-                meta.playerNames[p]);
+            const std::size_t n = std::min<std::size_t>(
+                meta.playerNames[p].size(), this->state_.matchOpenedPlayerNames[p].size() - 1u);
+            if (n > 0u)
+            {
+                std::memcpy(this->state_.matchOpenedPlayerNames[p].data(), meta.playerNames[p].data(), n);
+            }
         }
         this->state_.phase = Phase::Recording;
         // Re-baseline to current level, not false: a match started by a runback can begin

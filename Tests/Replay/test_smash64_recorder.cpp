@@ -772,6 +772,101 @@ void TestCountdownEndedSceneSeedPrevMatchResultAndRestartWithoutStop()
         }
     }
 }
+
+void TestPlayerNamesCapturedAtOpenDirectAndDeferred()
+{
+    using namespace rmgk::replay::smash64;
+
+    // 1. Direct path: names snapshotted at match open, raw invalid UTF-8 preserved (not sanitized
+    // by WriteFixedUtf8), and later metadata changes before match end do not alter delivered names.
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        SetScreen(ram, kVsBattleScreenId);
+        SetStatus(ram, 1u);
+
+        std::array<std::string, 4> liveNames = {"\xFF\xFE" "Isai", "Boom", "", "P4"};
+        auto rec = std::make_unique<Smash64Recorder>(64u);
+        std::vector<FinishedMatch> finished;
+        rec->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"},
+            [&]() {
+                MatchOpenMetadataView m{};
+                for (std::size_t i = 0; i < 4u; ++i) { m.playerNames[i] = liveNames[i]; }
+                return m;
+            },
+            [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+
+        rec->StepFrame(ram.View(), 1000u); // opens match and snapshots liveNames
+        liveNames = {"Mutated1", "Mutated2", "Mutated3", "Mutated4"};
+        SetStatus(ram, 5u);
+        rec->StepFrame(ram.View(), 2000u); // direct finalize -> delivers snapshotted names
+
+        CHECK(finished.size() == 1u);
+        if (finished.size() == 1u)
+        {
+            CHECK(std::string(finished[0].playerNames[0].data()) == std::string("\xFF\xFE" "Isai"));
+            CHECK(std::string(finished[0].playerNames[1].data()) == "Boom");
+            CHECK(std::string(finished[0].playerNames[2].data()).empty());
+            CHECK(std::string(finished[0].playerNames[3].data()) == "P4");
+        }
+    }
+
+    // 2. Rollback/deferred path: names kept in PendingFinalizedMatch and delivered via DeliverConfirmedMatch.
+    {
+        FakeRdram ram;
+        SetupBasicMatch(ram, 0x06u, true);
+        SetScreen(ram, kVsBattleScreenId);
+        SetStatus(ram, 1u);
+
+        std::array<std::string, 4> liveNames = {"RollbackP1", "\x80" "RawP2", "", ""};
+        auto rec = std::make_unique<Smash64Recorder>(64u);
+        std::vector<FinishedMatch> finished;
+        rec->StartSession(
+            {true, "Super Smash Bros. (U) [!]", "t"},
+            [&]() {
+                MatchOpenMetadataView m{};
+                for (std::size_t i = 0; i < 4u; ++i) { m.playerNames[i] = liveNames[i]; }
+                return m;
+            },
+            [&](FinishedMatch m) { finished.push_back(std::move(m)); });
+
+        struct SlotHolder
+        {
+            Smash64Recorder::PendingFinalizedMatch pending;
+            CountdownRefList refs;
+            std::vector<std::unique_ptr<rmgk::replay::EventBuffer::Slab>> spare;
+        } holder;
+        holder.spare.push_back(std::make_unique<rmgk::replay::EventBuffer::Slab>());
+        Smash64Recorder::DeferredSlotAcquirer acquirer{
+            &holder,
+            [](void* ctx, Smash64Recorder::PendingFinalizedMatch*& pOut, CountdownRefList*& rOut,
+               std::vector<std::unique_ptr<rmgk::replay::EventBuffer::Slab>>*& sOut) noexcept {
+                auto* h = static_cast<SlotHolder*>(ctx);
+                pOut = &h->pending;
+                rOut = &h->refs;
+                sOut = &h->spare;
+            }};
+
+        CHECK(!rec->StepFrameDeferred(ram.View(), 3000u, acquirer)); // opens & records f0
+        liveNames = {"Changed", "After", "Open", ""};
+        SetStatus(ram, 5u);
+        CHECK(rec->StepFrameDeferred(ram.View(), 4000u, acquirer)); // deferred finalize
+        CHECK(finished.empty());
+        CHECK(std::string(holder.pending.playerNames[0].data()) == "RollbackP1");
+        CHECK(std::string(holder.pending.playerNames[1].data()) == std::string("\x80" "RawP2"));
+
+        rec->DeliverConfirmedMatch(std::move(holder.pending), holder.refs);
+        CHECK(finished.size() == 1u);
+        if (finished.size() == 1u)
+        {
+            CHECK(std::string(finished[0].playerNames[0].data()) == "RollbackP1");
+            CHECK(std::string(finished[0].playerNames[1].data()) == std::string("\x80" "RawP2"));
+            CHECK(std::string(finished[0].playerNames[2].data()).empty());
+            CHECK(std::string(finished[0].playerNames[3].data()).empty());
+        }
+    }
+}
 } // namespace
 
 int main()
@@ -785,6 +880,7 @@ int main()
     TestStatus7WithoutResetDoesNotEndMatch();
     TestWaitingForNextMatchTransitionsAndSaltyEdge();
     TestCountdownEndedSceneSeedPrevMatchResultAndRestartWithoutStop();
+    TestPlayerNamesCapturedAtOpenDirectAndDeferred();
 
     if (g_Failures != 0)
     {

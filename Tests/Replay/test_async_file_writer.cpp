@@ -462,6 +462,38 @@ void TestWorkerFileNamingAndCollisionSuffixes()
 {
     using namespace rmgk::replay;
 
+    struct ScopedTz
+    {
+        bool hadPrev = false;
+        std::string prev;
+        explicit ScopedTz(const char* tz)
+        {
+            if (const char* cur = std::getenv("TZ"))
+            {
+                hadPrev = true;
+                prev = cur;
+            }
+#ifdef _WIN32
+            _putenv_s("TZ", tz);
+            _tzset();
+#else
+            setenv("TZ", tz, 1);
+            tzset();
+#endif
+        }
+        ~ScopedTz()
+        {
+#ifdef _WIN32
+            _putenv_s("TZ", hadPrev ? prev.c_str() : "");
+            _tzset();
+#else
+            if (hadPrev) { setenv("TZ", prev.c_str(), 1); }
+            else { unsetenv("TZ"); }
+            tzset();
+#endif
+        }
+    };
+
     auto makeNames = [](const char* p0, const char* p1, const char* p2, const char* p3) {
         std::array<std::array<char, 32>, 4> out{};
         const char* src[4] = {p0, p1, p2, p3};
@@ -476,38 +508,46 @@ void TestWorkerFileNamingAndCollisionSuffixes()
         return out;
     };
 
-    // Match prototype BuildFileName local-time format, 24-char cap, and sanitize set (/\:*?"<>| -> _).
+    // Pin TZ to UTC+9 (POSIX "JST-9", no DST) with fixed epoch 1700000000123 ms
+    // (2023-11-14 22:13:20 UTC == 2023-11-15 07:13:20 JST) and assert literal strings so a
+    // gmtime_r mutant fails even when CI runs under TZ=UTC.
+    ScopedTz tzGuard("JST-9");
     const std::uint64_t epochMs = 1700000000123ULL;
-    const std::time_t now = static_cast<std::time_t>(epochMs / 1000u);
-    std::tm localNow{};
-#ifdef _WIN32
-    localtime_s(&localNow, &now);
-#else
-    localtime_r(&now, &localNow);
-#endif
-    char dateBuf[16]{};
-    std::strftime(dateBuf, sizeof(dateBuf), "%Y%m%d-%H%M%S", &localNow);
-    const std::string dateStr(dateBuf);
 
-    // 1. Empty names -> date only.
-    CHECK(BuildReplayFileStem(epochMs, makeNames("", "", "", "")) == dateStr);
+    // 1. Empty names -> literal local-time date only.
+    CHECK(BuildReplayFileStem(epochMs, makeNames("", "", "", "")) == "20231115-071320");
 
-    // 2. Normal 2P names (matching prototype).
-    CHECK(BuildReplayFileStem(epochMs, makeNames("Alice", "Bob", "", "")) == dateStr + "-Alice-Bob");
+    // 2. Normal 2P names.
+    CHECK(BuildReplayFileStem(epochMs, makeNames("Alice", "Bob", "", "")) ==
+          "20231115-071320-Alice-Bob");
 
-    // 3. Sparse ports + illegal filename chars replaced with '_' + 24-char cap.
+    // 3. Sparse ports + illegal filename chars replaced with '_' + 24-byte cap.
     const auto tricky = makeNames(
         "A/B\\C:D*E?F\"G<H>I|J",
         "",
         "123456789012345678901234EXTRA",
         "P4");
     CHECK(BuildReplayFileStem(epochMs, tricky) ==
-          dateStr + "-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
+          "20231115-071320-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
 
-    // 4. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes!
+    // 4. Control characters 0x01-0x1F sanitized to '_' (deliberate improvement over prototype).
+    CHECK(BuildReplayFileStem(epochMs, makeNames("A\x01\t\n\x1F" "B", "", "", "")) ==
+          "20231115-071320-A____B");
+
+    // 5. Invalid UTF-8 bytes preserved verbatim (prototype parity).
+    CHECK(BuildReplayFileStem(epochMs, makeNames("\xFF\xFE" "raw", "", "", "")) ==
+          std::string("20231115-071320-\xFF\xFE" "raw"));
+
+    // 6. 24-byte cap cuts through a multi-byte UTF-8 sequence at byte 24 (prototype parity).
+    const std::string multiCut = std::string(23u, 'a') + "\xE3\x81\x82"; // 23 'a' + 3-byte Hiragana 'a'
+    CHECK(BuildReplayFileStem(epochMs, makeNames(multiCut.c_str(), "", "", "")) ==
+          "20231115-071320-" + std::string(23u, 'a') + "\xE3");
+
+    // 7. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes,
+    // plus targetPath precedence over outputDir, plus non-empty outputDir/stem warnings on reject/overflow.
     TempDirGuard dir("worker_naming");
     const auto names = makeNames("Isai", "Boom", "", "");
-    const std::string expectedStem = dateStr + "-Isai-Boom";
+    const std::string expectedStem = "20231115-071320-Isai-Boom";
     {
         AsyncFileWriter writer;
         CHECK(writer.Start());
@@ -524,11 +564,48 @@ void TestWorkerFileNamingAndCollisionSuffixes()
             job.events = MakeValidStream(i);
             CHECK(writer.Enqueue(std::move(job)));
         }
+
+        // targetPath takes precedence when both targetPath and outputDir are set.
+        WriteJob bothJob;
+        bothJob.targetPath = dir.path / "explicit_override.rmgr";
+        bothJob.outputDir = dir.path;
+        bothJob.playerNames = names;
+        bothJob.header.recordedAtEpochMillis = epochMs;
+        bothJob.events = MakeValidStream(99);
+        CHECK(writer.Enqueue(std::move(bothJob)));
+
+        // Non-ASCII UTF-8 player name publishes cleanly (exercises wide path conversion on Windows).
+        WriteJob utf8Job;
+        utf8Job.outputDir = dir.path;
+        utf8Job.playerNames = makeNames("\xE3\x82\xBD\xE3\x83\x8B\xE3\x83\x83\xE3\x82\xAF", "", "", "");
+        utf8Job.header.recordedAtEpochMillis = epochMs;
+        utf8Job.events = MakeValidStream(100);
+        CHECK(writer.Enqueue(std::move(utf8Job)));
+
         writer.Shutdown(std::chrono::seconds(10));
     }
     CHECK(std::filesystem::exists(dir.path / (expectedStem + ".rmgr")));
     CHECK(std::filesystem::exists(dir.path / (expectedStem + "-2.rmgr")));
     CHECK(std::filesystem::exists(dir.path / (expectedStem + "-3.rmgr")));
+    CHECK(std::filesystem::exists(dir.path / "explicit_override.rmgr"));
+    {
+        const std::string utf8Name = "20231115-071320-\xE3\x82\xBD\xE3\x83\x8B\xE3\x83\x83\xE3\x82\xAF.rmgr";
+        const std::u8string u8(reinterpret_cast<const char8_t*>(utf8Name.data()), utf8Name.size());
+        CHECK(std::filesystem::exists(dir.path / std::filesystem::path(u8)));
+    }
+
+    // Rejecting an outputDir job (unstarted writer) includes outputDir/stem in the warning.
+    ClearWarnings();
+    {
+        AsyncFileWriter unstarted;
+        WriteJob bad;
+        bad.outputDir = dir.path;
+        bad.playerNames = names;
+        bad.header.recordedAtEpochMillis = epochMs;
+        bad.events = MakeValidStream(7);
+        CHECK(!unstarted.Enqueue(std::move(bad)));
+        CHECK(HasWarningContaining((expectedStem + ".rmgr").c_str()));
+    }
 }
 } // namespace
 
