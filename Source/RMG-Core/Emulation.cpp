@@ -1576,9 +1576,18 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         CoreSetError("");
         s_EmulationStartError.clear();
         s_SpectateKeyframeLoadPending.store(false);
+        // Spectating a live match and playing back a .krec both run through the
+        // Kaillera playback mode; neither records, just like krec recording.
+#ifdef NETPLAY
+        const bool viewingRecording = address == "KAILLERA" && CoreIsKailleraPlaybackMode();
+#else
+        const bool viewingRecording = false;
+#endif
         rmgk::replay::OnEmulationStart(
-            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled) &&
-            s_ReplayRecordingForSession.load());
+            rmgk::replay::ShouldRecordSession(
+                CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled),
+                s_ReplayRecordingForSession.load(),
+                viewingRecording));
 
         if (rollbackExecute)
         {

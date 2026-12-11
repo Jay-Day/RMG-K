@@ -55,6 +55,15 @@ inline void OnRollbackConfirmedFast(int confirmedFrame) noexcept
     OnRollbackConfirmedSlow(confirmedFrame);
 }
 
+// Decides whether a starting emulation session may record. Recording needs both the user
+// setting and the per-session switch, and never happens while this client is only watching
+// a recording (spectating a live match or playing back a .krec).
+constexpr bool ShouldRecordSession(
+    bool settingEnabled, bool sessionEnabled, bool watchingRecording) noexcept
+{
+    return settingEnabled && sessionEnabled && !watchingRecording;
+}
+
 // Session lifecycle hooks called from Emulation.cpp, Callback.cpp, and rmgk_gekko.cpp.
 // outputDir defaults to "replays" (relative to CWD, beside .krec "records").
 void OnEmulationStart(bool enabled, std::filesystem::path outputDir = "replays") noexcept;

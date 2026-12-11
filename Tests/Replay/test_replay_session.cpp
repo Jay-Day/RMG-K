@@ -190,6 +190,16 @@ void TestMd5WhitelistAndRomGating()
     CHECK(!IsReplayArmed());
 }
 
+void TestRecordingGate()
+{
+    using rmgk::replay::ShouldRecordSession;
+    CHECK(ShouldRecordSession(true, true, false));
+    CHECK(!ShouldRecordSession(false, true, false));
+    CHECK(!ShouldRecordSession(true, false, false));
+    CHECK(!ShouldRecordSession(true, true, true));
+    CHECK(!ShouldRecordSession(false, false, true));
+}
+
 void TestRollbackContractsAndEndToEndWrite()
 {
     using namespace rmgk::replay;
@@ -302,6 +312,7 @@ RdramView CoreGetRdramView() noexcept
 int main()
 {
     TestMd5WhitelistAndRomGating();
+    TestRecordingGate();
     TestRollbackContractsAndEndToEndWrite();
 
     if (g_Failures != 0)
