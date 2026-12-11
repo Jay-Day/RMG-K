@@ -551,6 +551,9 @@ static void playback_seek_step(void)
 // keeps it across ROMs). -1 = not playing back.
 static std::atomic<int> s_PlaybackSpeedRestore{-1};
 
+// See CoreSetReplayRecordingForSession().
+static std::atomic<bool> s_ReplayRecordingForSession{true};
+
 // Kaillera PIF sync callback (called from mupen64plus-core after netplay sync)
 static void KailleraPifSyncCallback(struct pif* pif)
 {
@@ -1574,7 +1577,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         s_EmulationStartError.clear();
         s_SpectateKeyframeLoadPending.store(false);
         rmgk::replay::OnEmulationStart(
-            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled) &&
+            s_ReplayRecordingForSession.load());
 
         if (rollbackExecute)
         {
@@ -1958,4 +1962,9 @@ CORE_EXPORT bool CoreAreOnPCHooksSupported(void)
     // JIT/dynarec (2+) doesn't support per-instruction callbacks
     int cpuEmulator = CoreSettingsGetIntValue(SettingsID::Core_CPU_Emulator);
     return cpuEmulator < 2;
+}
+
+CORE_EXPORT void CoreSetReplayRecordingForSession(bool enabled)
+{
+    s_ReplayRecordingForSession.store(enabled);
 }

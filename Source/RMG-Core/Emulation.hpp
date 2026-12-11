@@ -98,6 +98,11 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
+// Per-session choice for .rmgr replay recording, set by a netplay room's
+// "Record replay" checkbox. Recording also needs the experimental setting
+// that enables it. Defaults to true; reset it to true when the room closes.
+void CoreSetReplayRecordingForSession(bool enabled);
+
 #ifdef CORE_INTERNAL
 // Called from CoreStateCallback on M64CORE_STATE_LOADCOMPLETE so a deferred
 // spectate keyframe load marks the replay as state-sourced only after it succeeds.
