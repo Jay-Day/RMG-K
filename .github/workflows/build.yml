@@ -112,6 +112,30 @@ jobs:
           cmake --build "$build_dir" --parallel "$(nproc)"
           cmake --install "$build_dir" --strip --prefix="$bin_dir/usr"
         shell: bash
+      - name: Run Replay Unit Tests
+        if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
+        run: |
+          set -euo pipefail
+          src_dir="$(pwd)"
+
+          for cfg in Release ASan; do
+            if [ "$cfg" = "Release" ]; then
+              build_type="Release"
+              cxx_flags="-Werror"
+            else
+              build_type="Debug"
+              cxx_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -Werror"
+            fi
+            test_dir="$src_dir/Build/Tests-$cfg"
+            cmake -S "$src_dir" -B "$test_dir" \
+                  -DCMAKE_BUILD_TYPE="$build_type" \
+                  -DRMGK_BUILD_TESTS=ON \
+                  -DCMAKE_CXX_FLAGS="$cxx_flags" \
+                  -G "Unix Makefiles"
+            cmake --build "$test_dir" --target replay_tests --parallel "$(nproc)"
+            ctest --test-dir "$test_dir" --output-on-failure
+          done
+        shell: bash
       - name: Create AppImage
         if: ${{ matrix.features == 'ON' && matrix.architecture == 'x86_64' && matrix.configuration == 'Release' }}
         run: |
@@ -211,6 +235,20 @@ jobs:
           cmake --build "$build_dir" --parallel "$(nproc)"
           cmake --install "$build_dir" --strip --prefix="$src_dir"
           cmake --build "$build_dir" --target=bundle_dependencies
+        shell: msys2 {0}
+      - name: Run Replay Unit Tests
+        if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
+        run: |
+          set -euo pipefail
+          src_dir="$(pwd)"
+          test_dir="$src_dir/Build/Tests"
+          cmake -S "$src_dir" -B "$test_dir" \
+                -DCMAKE_BUILD_TYPE="Release" \
+                -DRMGK_BUILD_TESTS=ON \
+                -DCMAKE_CXX_FLAGS="-Werror" \
+                -G "MSYS Makefiles"
+          cmake --build "$test_dir" --target replay_tests --parallel "$(nproc)"
+          ctest --test-dir "$test_dir" --output-on-failure
         shell: msys2 {0}
       - name: Create Installer
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
