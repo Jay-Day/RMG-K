@@ -3929,7 +3929,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
                 write_gekko_log("cut_resim result=fail");
                 return false;
             }
-            if (!event->data.adv.running_ahead)
+            if (rmgk::replay::IsReplayArmed() && !event->data.adv.running_ahead)
             {
                 rmgk::replay::OnRollbackFrameFast(event->data.adv.frame);
             }
@@ -4581,7 +4581,8 @@ int rollback_execute_begin_frame(void* userData)
                         write_gekko_log("advance_frame result=fail reason=run_frame");
                         return 0;
                     }
-                    if (event->data.adv.rolling_back && !event->data.adv.running_ahead)
+                    if (rmgk::replay::IsReplayArmed() &&
+                        event->data.adv.rolling_back && !event->data.adv.running_ahead)
                     {
                         rmgk::replay::OnRollbackFrameFast(event->data.adv.frame);
                     }
@@ -4842,7 +4843,8 @@ int rollback_execute_end_frame(void* userData)
     {
         const int confirmedFrame = gekko_confirmed_frame(g_GekkoSession);
         CoreNetplaySaveTrackEndFrame(confirmedFrame);
-        if (g_GekkoHasLatchedInput && g_GekkoLatchedFrame >= 0 && !g_GekkoLatchedRunningAhead)
+        if (rmgk::replay::IsReplayArmed() &&
+            g_GekkoHasLatchedInput && g_GekkoLatchedFrame >= 0 && !g_GekkoLatchedRunningAhead)
         {
             rmgk::replay::OnRollbackFrameFast(g_GekkoLatchedFrame);
         }
