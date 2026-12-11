@@ -440,7 +440,6 @@ static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
-static std::atomic<bool>   s_SpectateKeyframeLoadPending{false};
 
 // Spectate keyframe divergence probe (diagnostic): after loading a keyframe, hash the
 // just-restored state (= the broadcaster's S(frame)) and the state at the start of each
@@ -624,10 +623,6 @@ static void KailleraPifSyncCallback(struct pif* pif)
                 kfState.len    = static_cast<int>(s_SpectateKeyframeLoadBuf.size());
                 kfState.frame  = s_SpectateKeyframeFrame;
                 const bool deferOk = CoreRollbackLoadGameStateDeferred(kfState);
-                if (deferOk)
-                {
-                    s_SpectateKeyframeLoadPending.store(true);
-                }
 
                 // Realign the krec reader to the first record after the snapshot. ROM boot
                 // may poll controllers before the deferred load lands; seeking to zero
@@ -876,7 +871,6 @@ CORE_EXPORT void CoreStageSpectateKeyframe(const unsigned char* data, int len, i
     s_SpectateKeyframeFrame  = frame;
     s_SpectateKeyframeStaged = (data != nullptr && len > 0);
     s_SpectateKeyframeLoaded = false;
-    s_SpectateKeyframeLoadPending.store(false);
 }
 
 CORE_EXPORT bool CoreStartPlaybackSeek(int record, bool pauseOnArrival)
@@ -945,7 +939,6 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
     s_SpectateKeyframeFrame  = -1;
     s_SpectateKeyframeStaged = false;
     s_SpectateKeyframeLoaded = false;
-    s_SpectateKeyframeLoadPending.store(false);
     // Disarm the divergence probe so a partial window can't fire into a later session.
     s_SpectateProbeSeq        = -1;
     s_SpectateProbeFrameBase  = -1;
@@ -954,11 +947,7 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
 
 void CoreOnStateLoadComplete(bool succeeded)
 {
-    if (!s_SpectateKeyframeLoadPending.exchange(false))
-    {
-        return;
-    }
-
+    // Every state load replaces the cartridge's save memory with the state's copy.
     if (succeeded)
     {
         rmgk::replay::MarkLoadedFromState();
@@ -1575,7 +1564,6 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // lookup left behind.
         CoreSetError("");
         s_EmulationStartError.clear();
-        s_SpectateKeyframeLoadPending.store(false);
         // Spectating a live match and playing back a .krec both run through the
         // Kaillera playback mode; neither records, just like krec recording.
 #ifdef NETPLAY
@@ -1657,7 +1645,6 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     }
 #endif // NETPLAY
 
-    s_SpectateKeyframeLoadPending.store(false);
     rmgk::replay::OnEmulationStop();
 
     CoreClearCheats();
