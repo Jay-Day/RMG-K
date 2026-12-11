@@ -98,4 +98,10 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
+#ifdef CORE_INTERNAL
+// Called from CoreStateCallback on M64CORE_STATE_LOADCOMPLETE so a deferred
+// spectate keyframe load marks the replay as state-sourced only after it succeeds.
+void CoreOnStateLoadComplete(bool succeeded);
+#endif
+
 #endif // CORE_EMULATION_HPP

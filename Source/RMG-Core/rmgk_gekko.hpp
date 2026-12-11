@@ -243,6 +243,7 @@ class rmgk_gekko
     static int   get_local_delay();
     static int   get_prediction_window();
     static bool  is_rolling_back();
+    static bool  is_executing();
     static float get_frames_ahead();
     // Transport-layer ping (matches the value shown in the netplay UI).
     static int   get_transport_ping();

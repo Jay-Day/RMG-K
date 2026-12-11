@@ -586,6 +586,9 @@ enum class SettingsID
     GCAInput_TriggerModePromptShown,
     Input_AxisRange,
 
+    // Game Stats / Replay Settings
+    GameStats_ReplayEnabled,
+
     Invalid
 };
 

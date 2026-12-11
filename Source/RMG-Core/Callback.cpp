@@ -9,6 +9,7 @@
  */
 #define CORE_INTERNAL
 #include "ConvertStringEncoding.hpp"
+#include "Emulation.hpp"
 #include "Screenshot.hpp"
 #include "Callback.hpp"
 #include "Library.hpp"
@@ -75,6 +76,10 @@ void CoreStateCallback(void*, m64p_core_param param, int value)
     if (param == M64CORE_SCREENSHOT_CAPTURED)
     {
         CoreScreenshotWritten();
+    }
+    else if (param == M64CORE_STATE_LOADCOMPLETE)
+    {
+        CoreOnStateLoadComplete(value != 0);
     }
 
     if (!l_SetupCallbacks)

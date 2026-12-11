@@ -27,6 +27,7 @@
 #include "SpeedLimiter.hpp"
 #include "SpeedFactor.hpp"
 #include "Callback.hpp"
+#include "Replay/ReplaySession.hpp"
 #include "rmgk_gekko.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
@@ -374,6 +375,17 @@ static void FrameCallback(unsigned int frameIndex)
     // This ensures we sync exactly once per frame regardless of PIF polling timing
     s_SyncedThisFrame = false;
 #endif
+
+    // Check armed first (single relaxed atomic load) before querying GekkoNet so
+    // disarmed sessions never touch rmgk_gekko::is_executing() on the per-frame path.
+    // During GekkoNet rollback execution, rmgk_gekko drives OnRollbackFrameFast() directly.
+    if (rmgk::replay::IsReplayArmed()) [[unlikely]]
+    {
+        if (!rmgk_gekko::is_executing())
+        {
+            rmgk::replay::OnFrameSlow();
+        }
+    }
     
     if (CoreGetScriptingHooks().onFrameUpdate) {
         // If the core exports debugger functions, sample the current PC once per frame.
@@ -428,6 +440,7 @@ static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
+static std::atomic<bool>   s_SpectateKeyframeLoadPending{false};
 
 // Spectate keyframe divergence probe (diagnostic): after loading a keyframe, hash the
 // just-restored state (= the broadcaster's S(frame)) and the state at the start of each
@@ -608,6 +621,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
                 kfState.len    = static_cast<int>(s_SpectateKeyframeLoadBuf.size());
                 kfState.frame  = s_SpectateKeyframeFrame;
                 const bool deferOk = CoreRollbackLoadGameStateDeferred(kfState);
+                if (deferOk)
+                {
+                    s_SpectateKeyframeLoadPending.store(true);
+                }
 
                 // Realign the krec reader to the first record after the snapshot. ROM boot
                 // may poll controllers before the deferred load lands; seeking to zero
@@ -856,6 +873,7 @@ CORE_EXPORT void CoreStageSpectateKeyframe(const unsigned char* data, int len, i
     s_SpectateKeyframeFrame  = frame;
     s_SpectateKeyframeStaged = (data != nullptr && len > 0);
     s_SpectateKeyframeLoaded = false;
+    s_SpectateKeyframeLoadPending.store(false);
 }
 
 CORE_EXPORT bool CoreStartPlaybackSeek(int record, bool pauseOnArrival)
@@ -924,10 +942,24 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
     s_SpectateKeyframeFrame  = -1;
     s_SpectateKeyframeStaged = false;
     s_SpectateKeyframeLoaded = false;
+    s_SpectateKeyframeLoadPending.store(false);
     // Disarm the divergence probe so a partial window can't fire into a later session.
     s_SpectateProbeSeq        = -1;
     s_SpectateProbeFrameBase  = -1;
     s_SpectateInputProbeCount = -1;
+}
+
+void CoreOnStateLoadComplete(bool succeeded)
+{
+    if (!s_SpectateKeyframeLoadPending.exchange(false))
+    {
+        return;
+    }
+
+    if (succeeded)
+    {
+        rmgk::replay::MarkLoadedFromState();
+    }
 }
 
 //
@@ -1540,6 +1572,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // lookup left behind.
         CoreSetError("");
         s_EmulationStartError.clear();
+        s_SpectateKeyframeLoadPending.store(false);
+        rmgk::replay::OnEmulationStart(
+            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
 
         if (rollbackExecute)
         {
@@ -1608,6 +1643,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
     }
 #endif // NETPLAY
+
+    s_SpectateKeyframeLoadPending.store(false);
+    rmgk::replay::OnEmulationStop();
 
     CoreClearCheats();
     CoreDetachPlugins();
