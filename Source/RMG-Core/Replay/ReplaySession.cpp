@@ -114,10 +114,9 @@ struct SessionState
     std::unique_ptr<AsyncFileWriter> writer;
     CoreRomSettings romSettings{};
     bool loadedFromState = false;
-    // Bare relative path, resolved against CWD — mirrors krec's own "records" directory
-    // convention (Source/n02/n02_client.cpp) so .rmgr files land beside .krec files.
-    std::filesystem::path outputDir{"replays"};
+    std::filesystem::path outputDir;
     std::array<std::array<char, 32>, 4> playerNamesScratch{};
+    bool netplaySession = false;
     std::vector<CoreAppliedCheatCode> rawCheatsScratch;
     std::vector<smash64::AppliedCheatView> cheatViewsScratch;
     std::uint64_t appliedCheatsGen = 0;
@@ -203,7 +202,12 @@ struct SessionState
         {
             this->playerNamesScratch[p].fill('\0');
 #ifdef RMGK_HAVE_P2P_TRANSPORT
-            std::memcpy(this->playerNamesScratch[p].data(), recording_player_names[p], 31u);
+            // recording_player_names is filled by netplay and playback and never cleared,
+            // so an offline session must not read it.
+            if (this->netplaySession)
+            {
+                std::memcpy(this->playerNamesScratch[p].data(), recording_player_names[p], 31u);
+            }
 #endif
             const void* nul = std::memchr(this->playerNamesScratch[p].data(), '\0', 32u);
             const std::size_t len = nul
@@ -238,7 +242,8 @@ std::optional<std::string_view> LookupSupportedRomGoodNameByMd5(std::string_view
     return std::nullopt;
 }
 
-void OnEmulationStart(bool enabled, std::filesystem::path outputDir) noexcept
+void OnEmulationStart(
+    bool enabled, std::filesystem::path outputDir, bool netplaySession) noexcept
 {
     g_ReplayArmed.store(false, std::memory_order_relaxed);
     SessionState& s = Session();
@@ -266,7 +271,8 @@ void OnEmulationStart(bool enabled, std::filesystem::path outputDir) noexcept
             return;
         }
         s.romSettings = std::move(romSettings);
-        s.outputDir = outputDir.empty() ? std::filesystem::path("replays") : std::move(outputDir);
+        s.netplaySession = netplaySession;
+        s.outputDir = std::move(outputDir);
         if (!s.recorder) { s.recorder = std::make_unique<smash64::RollbackRecorder>(); }
         // The writer outlives emulation sessions: matches queued when a session stops are
         // written in the background, and FlushPendingWrites() drains it at shutdown.

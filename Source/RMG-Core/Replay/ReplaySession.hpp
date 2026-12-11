@@ -59,8 +59,11 @@ constexpr bool ShouldRecordSession(
 }
 
 // Session lifecycle hooks called from Emulation.cpp, Callback.cpp, and rmgk_gekko.cpp.
-// outputDir defaults to "replays" (relative to CWD, beside .krec "records").
-void OnEmulationStart(bool enabled, std::filesystem::path outputDir = "replays") noexcept;
+// outputDir is where .rmgr files are written; the caller passes an absolute path so the
+// writer never depends on the working directory. netplaySession is true for Kaillera and
+// online rollback sessions; only those carry player names, offline sessions record zeroed ones.
+void OnEmulationStart(
+    bool enabled, std::filesystem::path outputDir, bool netplaySession = false) noexcept;
 void OnEmulationStop() noexcept;
 void OnRollbackSessionStart() noexcept;
 // Flushes unconfirmed rollback matches on session reset. Pass continueRollback = true

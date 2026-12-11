@@ -316,10 +316,11 @@ std::uint64_t NowMillis()
 }
 
 // Records one offline match start-to-end through the per-frame hook and returns its file.
-RmgrContents RecordOfflineMatch(const std::filesystem::path& dir, bool loadedFromState)
+RmgrContents RecordOfflineMatch(
+    const std::filesystem::path& dir, bool loadedFromState, bool netplaySession = true)
 {
     using namespace rmgk::replay;
-    OnEmulationStart(true, dir);
+    OnEmulationStart(true, dir, netplaySession);
     if (loadedFromState) { MarkLoadedFromState(); }
     SetupMinimalVanillaNaMatch(0x16u, 1u);
     OnFrameSlow();
@@ -441,7 +442,7 @@ void TestRollbackContractsAndEndToEndWrite()
     // 1. OnRollbackSessionStart() and OnRollbackSessionReset(true) both prepare rollback
     // mode, so rollback frames never hit the lazy allocation fallback warning.
     ClearLogs();
-    OnEmulationStart(true, dir.path);
+    OnEmulationStart(true, dir.path, true);
     CHECK(IsReplayArmed());
 
     OnRollbackSessionStart();
@@ -493,7 +494,7 @@ void TestRollbackContractsAndEndToEndWrite()
     // 2. Omitting OnRollbackSessionStart() on a fresh session warns once on lazy init.
     TempDirGuard lazyDir("rollback_lazy");
     ClearLogs();
-    OnEmulationStart(true, lazyDir.path);
+    OnEmulationStart(true, lazyDir.path, true);
     CHECK(IsReplayArmed());
     MarkLoadedFromState();
     SetupMinimalVanillaNaMatch(0x16u, 1u);
@@ -542,6 +543,22 @@ void TestOfflineFramePath()
     }
 }
 
+void TestOfflineSessionIgnoresStalePlayerNames()
+{
+    // recording_player_names is left over from earlier netplay or playback; an offline
+    // session must record zeroed names and use the unnamed filename.
+    TempDirGuard dir("offline_names");
+    UseSmash64UsRom();
+    SetPlayerNames("Alice", "Bob");
+    const RmgrContents file = RecordOfflineMatch(dir.path, false, false);
+    CHECK(file.ok);
+    CHECK(file.path.filename().string().find("Alice") == std::string::npos);
+    CHECK(file.path.filename().string().find("Bob") == std::string::npos);
+    CHECK(file.MatchStartPayload("Alice") == 0u);
+    CHECK(file.MatchStartPayload("Bob") == 0u);
+    SetPlayerNames("");
+}
+
 void TestAbortedMatchReadsRdramAfterStop()
 {
     using namespace rmgk::replay;
@@ -554,7 +571,7 @@ void TestAbortedMatchReadsRdramAfterStop()
 
     for (const bool rollback : {false, true})
     {
-        OnEmulationStart(true, dir.path);
+        OnEmulationStart(true, dir.path, true);
         if (rollback) { OnRollbackSessionStart(); }
         SetupMinimalVanillaNaMatch(0x16u, 1u);
         if (rollback) { OnRollbackFrameFast(0); } else { OnFrameSlow(); }
@@ -643,7 +660,7 @@ void TestRollbackLoadAndConfirmHooks()
     // A match that finished on frame 2 stays queued until the rollback window confirms it.
     {
         TempDirGuard dir("confirm");
-        OnEmulationStart(true, dir.path);
+        OnEmulationStart(true, dir.path, true);
         OnRollbackSessionStart();
         SetupMinimalVanillaNaMatch(0x16u, 7u);
         OnRollbackFrameFast(0);
@@ -664,7 +681,7 @@ void TestRollbackLoadAndConfirmHooks()
     // Rolling back to before the match's first frame throws the speculative match away.
     {
         TempDirGuard dir("load");
-        OnEmulationStart(true, dir.path);
+        OnEmulationStart(true, dir.path, true);
         OnRollbackSessionStart();
         SetupMinimalVanillaNaMatch(0x16u, 7u);
         OnRollbackFrameFast(0);
@@ -693,7 +710,7 @@ void TestRollbackTimestamps()
     // so the recording's time (and file name) does not depend on how often it ran.
     {
         TempDirGuard dir("ts_resim");
-        OnEmulationStart(true, dir.path);
+        OnEmulationStart(true, dir.path, true);
         OnRollbackSessionStart();
         SetupMinimalVanillaNaMatch(0x16u, 7u);
         OnRollbackFrameFast(0);
@@ -720,7 +737,7 @@ void TestRollbackTimestamps()
     // timestamps instead of the previous session's.
     {
         TempDirGuard dir("ts_reset");
-        OnEmulationStart(true, dir.path);
+        OnEmulationStart(true, dir.path, true);
         OnRollbackSessionStart();
         for (int session = 0; session < 2; ++session)
         {
@@ -796,6 +813,7 @@ int main()
     TestRecordingGate();
     TestRollbackContractsAndEndToEndWrite();
     TestOfflineFramePath();
+    TestOfflineSessionIgnoresStalePlayerNames();
     TestAbortedMatchReadsRdramAfterStop();
     TestSaveSourceInSessionSettings();
     TestRollbackLoadAndConfirmHooks();

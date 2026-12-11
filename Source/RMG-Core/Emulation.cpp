@@ -27,6 +27,7 @@
 #include "SpeedLimiter.hpp"
 #include "SpeedFactor.hpp"
 #include "Callback.hpp"
+#include "Directories.hpp"
 #include "Replay/ReplaySession.hpp"
 #include "rmgk_gekko.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
@@ -40,6 +41,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -1571,11 +1573,24 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 #else
         const bool viewingRecording = false;
 #endif
-        rmgk::replay::OnEmulationStart(
-            rmgk::replay::ShouldRecordSession(
-                CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled),
-                s_ReplayRecordingForSession.load(),
-                viewingRecording));
+        const bool recordReplay = rmgk::replay::ShouldRecordSession(
+            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled),
+            s_ReplayRecordingForSession.load(),
+            viewingRecording);
+        std::filesystem::path replayDirectory;
+        if (recordReplay)
+        {
+            // Absolute, so the background writer never depends on the working directory.
+            std::error_code replayDirError;
+            replayDirectory = std::filesystem::absolute(CoreGetDefaultReplayDirectory(), replayDirError);
+            if (!replayDirError)
+            {
+                std::filesystem::create_directories(replayDirectory, replayDirError);
+            }
+        }
+        // Only netplay carries player names; local rollback testing is offline.
+        const bool replayNetplaySession = (netplay && !localRollbackEnabled);
+        rmgk::replay::OnEmulationStart(recordReplay, std::move(replayDirectory), replayNetplaySession);
 
         if (rollbackExecute)
         {

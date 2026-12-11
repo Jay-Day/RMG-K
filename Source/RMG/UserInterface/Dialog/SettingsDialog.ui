@@ -3503,7 +3503,7 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
               <item>
                <widget class="QCheckBox" name="rmgrRecordingCheckBox">
                 <property name="toolTip">
-                 <string>Records the inputs and game state of supported Smash 64 matches, frame by frame, to a .rmgr file in a replays folder next to the records folder. This is separate from the krec recording.</string>
+                 <string>Records the inputs and game state of supported Smash 64 matches, frame by frame, to a .rmgr file in the Replays folder in the user data folder (next to the program in portable mode). This is separate from the krec recording.</string>
                 </property>
                 <property name="text">
                  <string>Enable RMGR Recording (experimental)</string>
