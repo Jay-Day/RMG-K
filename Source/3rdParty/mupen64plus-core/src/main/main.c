@@ -3461,3 +3461,10 @@ m64p_error close_pif(void)
     g_start_address = UINT32_C(0xa4000040);
     return M64ERR_SUCCESS;
 }
+
+uint32_t main_get_rdram_size(void)
+{
+    if (!g_EmulatorRunning || g_dev.rdram.dram == NULL)
+        return 0;
+    return (uint32_t)g_dev.rdram.dram_size;
+}
