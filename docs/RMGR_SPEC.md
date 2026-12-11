@@ -39,7 +39,7 @@ The design is modeled on [Slippi's `.slp` format](https://github.com/project-sli
 
 Every `.rmgr` file from a current writer contains the **core** event set (older files may have fewer; see §6): `MatchStart` (player names, port slot types), `SessionSettings`, `CheatCode` and `SaveData` (the emulator settings, cheats and save data the match was played with, needed to reproduce it), `InputFrame` (controller state, one per seated port per frame), and `MatchEnd` (final frame count, end reason). This is deliberately close to a `.krec`-equivalent recording — enough to know who played, on which ports, and what they pressed, for *any* N64 title, whether or not this recorder has ever heard of it.
 
-A file *additionally* contains a **game-family extension** event set when `FileHeader.gameFamily` is non-empty — i.e. when this recorder specifically knows how to read that title's memory layout. Currently exactly one family is defined, `smash64` (§5), covering Smash Remix, vanilla SSB64 (NA and JP), and 19XXTE 1.6 (NA and JP). A future family (e.g. Mario Kart 64) would define its own, entirely separate extension event set under its own `gameFamily` string — it would never carry Smash-only fields like `damagePercent` or `stocksRemaining`, the same way `smash64` files never carry fields a future racing-game family would need.
+A file *additionally* contains a **game-family extension** event set when `FileHeader.gameFamily` is non-empty — i.e. when this recorder specifically knows how to read that title's memory layout. Currently exactly one family is defined, `smash64` (§5), covering Smash Remix, vanilla SSB64 (NA and JP), and 19XXTE 1.6 (NA). A future family (e.g. Mario Kart 64) would define its own, entirely separate extension event set under its own `gameFamily` string — it would never carry Smash-only fields like `damagePercent` or `stocksRemaining`, the same way `smash64` files never carry fields a future racing-game family would need.
 
 `gameFamily` is a coarser identity than `goodName` (§3.2): `goodName` pins down the exact ROM build a file came from; `gameFamily` tells a reader which extension event *definitions* apply, without that reader needing to maintain its own list of every `goodName` string that has ever meant "this is Smash." A new Smash Remix build is automatically readable by any tool that already understands `gameFamily == "smash64"`, with zero changes to that tool, the moment its recorder starts stamping that family string.
 
@@ -247,15 +247,16 @@ The contents are the emulated save memory when the recorder opened the file, whi
 
 Present only when `FileHeader.gameFamily == "smash64"`, except `EventPayloads` (§5.0), which every file has. The events below are `smash64` family version `5` (`FileHeader.familyVersion == 5`). Readers must also accept earlier versions (including `familyVersion` 4, which lacks `RemixSettings`, `sceneFrameCounter`, and `itemToggles`, and `familyVersion` 3, which also lacks negative countdown frames and `PauseFrame` events); see §6.
 
-**Recognized builds.** All recognized builds are matched by mupen64plus-core's ROM database `GoodName` (`mupen64plus.ini`, written verbatim to `FileHeader.goodName` per §3.1):
+**Recognized builds.** The recorder recognizes 4 builds by ROM MD5 (writing their canonical `mupen64plus.ini` `GoodName` to `FileHeader.goodName` per §3.1):
 
 - `SmashRemix2.0.1` — Smash Remix 2.0.1
 - `Super Smash Bros. (U) [!]` — vanilla NTSC-U v1.0
 - `Nintendo All-Star! Dairantou Smash Brothers (J) [!]` — vanilla NTSC-J
 - `19XX TE 1.6` — 19XXTE 1.6 (NA)
-- `19XXTEJ 1.1` — 19XXTE (JP) (in `mupen64plus.ini`, the later `19XXTEJ 1.6` release shares CRC `05C898D6 00E56C73` and resolves to this same `GoodName` via CRC fallback). **Untested:** no recording from this build has been re-simulated yet.
 
-All five builds share the same `familyVersion` and the exact same event layouts (§3.2), with these differences for vanilla and 19XXTE:
+19XXTE has no official 1.6 JP release (the JP build exists only on the 19XX source's master branch, post-1.6). Earlier prototype builds may have written files with `goodName` `19XXTEJ 1.1`; readers should accept them, but they are untested.
+
+All four builds share the same `familyVersion` and the exact same event layouts (§3.2), with these differences for vanilla and 19XXTE:
 
 - `MatchSettings` is the same size (99 bytes), but the 39 Remix `Toggles.asm` fields, `sceneFrameCounter`, and the upper 32 bits of `itemToggles` are always `0` (not applicable; see §3.2), and `RemixSettings` (`0x0F`) is declared in `EventPayloads` with zero events written.
 - **Hold-to-pause:** vanilla NA and vanilla JP pause immediately on a 1-frame START tap (`button_tap & 0x1000`); 19XXTE 1.6 requires holding START for 30 consecutive frames and pauses on the 31st (hardcoded, with no toggle); Smash Remix uses its live `Hold To Pause` toggle (`RemixSettings` `kind 0`, index `1` on `SmashRemix2.0.1`, §5.8).
@@ -263,9 +264,9 @@ All five builds share the same `familyVersion` and the exact same event layouts 
 - `gameType` is the raw byte (vanilla stock-only is `2`, not Remix's forced `3`); don't infer stock mode from it.
 - Combo fields keep the same addresses but use vanilla combo rules (no Remix `Combo.asm` chain extension). Playable character IDs are `0x00`-`0x0B` (vanilla range `0x00`-`0x1C` in §8.1), stage IDs `0x00`-`0x10`. On 19XXTE, stage `0x0E` is labeled "Battlefield" (Duel Zone in vanilla).
 - 19XXTE's handicap hook (starting stocks = handicap − 1) and its `Stages.frozen_mode` flag (`0x8038D7A8`) are not recorded yet.
-- On the JP releases (`Nintendo All-Star! Dairantou Smash Brothers (J) [!]`, `19XXTEJ 1.1`), the absolute addresses of global data (screen, reset flag, match info pointer, RNG seed, GObj link table, Whispy) differ from NA while all struct offsets are identical. JP gameplay constants differ from NA by design (e.g. reflect multiplier 1.5 vs 1.8), so `goodName` tells a reader which ruleset the match was played under.
+- On JP releases (`Nintendo All-Star! Dairantou Smash Brothers (J) [!]`, and earlier prototype files with `19XXTEJ 1.1`), the absolute addresses of global data (screen, reset flag, match info pointer, RNG seed, GObj link table, Whispy) differ from NA while all struct offsets are identical. JP gameplay constants differ from NA by design (e.g. reflect multiplier 1.5 vs 1.8), so `goodName` tells a reader which ruleset the match was played under.
 
-The addresses are derived from the SSB64 decompilation, the 19XX source and Smash Remix's source. They have been checked by re-simulation in testing: recordings from vanilla NA, vanilla JP, 19XXTE 1.6 (NA) and Smash Remix 2.0.1 replay frame-identically from `sceneSeed` (§5.1), subject to the gaps listed in §9. `19XXTEJ 1.1` has not been tested yet.
+The addresses are derived from the SSB64 decompilation, the 19XX source and Smash Remix's source. They have been checked by re-simulation in testing: recordings from vanilla NA, vanilla JP, 19XXTE 1.6 (NA) and Smash Remix 2.0.1 replay frame-identically from `sceneSeed` (§5.1), subject to the gaps listed in §9. Earlier prototype `19XXTEJ 1.1` files have not been tested.
 
 ### 5.0 Event Payloads — code `0x01`
 
@@ -1258,3 +1259,7 @@ Dense 0-based index (`0..530`, `totalCount == 531`, `sramRevision == 0x00F7`) pr
 - **Unbounded in-memory buffer while paused.** Because all events are buffered in memory until match end and each paused frame emits four `PauseFrame` events (60 bytes/frame at 60 fps, roughly 13 MB/hour), leaving a match paused indefinitely grows the replay buffer without bound.
 - **Savestate loads across countdown boundaries.** Rewinding via savestate during the pre-match countdown inflates `N` because previously buffered countdown frames remain (§8.5). Loading a savestate from mid-match (`game_status == 1`) back into the countdown (`game_status == 0`) drops the replayed countdown frames (the countdown buffer is not reopened after GO), and when GO arrives again it is recorded as an ongoing frame with zeroed fighter input (`input.pl` is control-locked on frame `0` and raw `gSYControllerDevices` is only read for `frame <= 0`).
 - **Global frame counter drift on re-simulation.** Smash Remix's King of the Hill (and any mode that reads the global frame counter `0x8003CB30`) can drift during re-simulation because the loading or countdown length can differ by one frame from the original run. This does not affect the recorded replay data itself, only exact re-simulation.
+- **Classic vs Modern Sonic is not recorded.** Smash Remix's `Sonic.classic_table` (`0x80563BC0`) is not captured. Classic and Modern Sonic have different physics (maximum air speed `39.0` vs `37.5`), so Classic Sonic matches do not re-simulate exactly and a reader cannot tell which Sonic was played.
+- **12-Character Battle state is not recorded.** Smash Remix's runtime-only `TwelveCharBattle.config` state is not captured. Re-simulation of 12-Character Battle matches diverges at frame 0, and the rosters, game number, and remaining stocks per character are not available to readers.
+- **Salty Runback rematches have no `sceneSeed`.** Because the recorder does not detect the `0x16`→`0x16` reload on a Salty Runback, runback rematches carry `sceneSeedValid == 0` and cannot be re-simulated; their recorded data is complete.
+- **Smashketball spawn sides are not recorded.** Smash Remix's Smashketball spawn-side table is not captured, though it follows deterministically from the teams.
