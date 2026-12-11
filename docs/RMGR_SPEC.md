@@ -13,12 +13,12 @@ A `.rmgr` file is a self-contained binary recording of one N64 match. It serves 
 
 A recording is one of two kinds:
 
-1. **Inputs only.** Player names, port slot types and controller inputs (§4). This works for any N64 title and serves the same purpose as a `.krec`, scoped to a single recording session.
+1. **Inputs only.** Player names, port slot types and controller inputs (§4). The format allows this for any N64 title, and it serves the same purpose as a `.krec`, scoped to a single recording session. RMG-K does not write these files: it records only the four recognized builds (§5), so every file it writes is of the second kind.
 2. **Inputs plus game state.** Adds detailed per-frame game state for analysis and replay (§5). This needs a game family the recorder recognizes (§2.1); today that is `smash64`.
 
 Two things distinguish this format from a plain input-recording format like `.krec`:
 
-- **It's split into two layers.** A small **core** event set (player names, port slot types, controller inputs, match end) is always recorded for *any* N64 title, recognized or not — this layer alone makes a `.rmgr` file at least as useful as a `.krec` recording. A second, **game-family-specific extension** event set (position, damage, stocks, items, stage hazards, …) is only recorded when the loaded ROM's game family is recognized by this recorder. A different, unrecognized N64 game still produces a valid, useful, input-only `.rmgr` file; a recognized game gets the full analysis layer on top. See §2.1.
+- **It's split into two layers.** A small **core** event set (player names, port slot types, controller inputs, match end) is defined for *any* N64 title — this layer alone makes a `.rmgr` file at least as useful as a `.krec` recording. A second, **game-family-specific extension** event set (position, damage, stocks, items, stage hazards, …) is recorded when the loaded ROM's game family is recognized by this recorder. A file with only the core layer (empty `gameFamily`) is valid and readers must accept it, but RMG-K writes no such files: it records only the four recognized builds and does nothing for other ROMs. See §2.1.
 - **The event stream is compressed.** Per-frame data is highly redundant frame-to-frame, so the entire event stream (everything after the fixed header) is compressed as a single zlib stream (RFC 1950: a deflate stream with zlib's 2-byte header and Adler-32 trailer), written once when the match ends. See §3.4.
 
 The design is modeled on [Slippi's `.slp` format](https://github.com/project-slippi/slippi-wiki/blob/master/SPEC.md) (Super Smash Bros. Melee / Dolphin) — a self-describing binary event stream — but is **not** byte-compatible with it, and deliberately drops or changes several of Slippi's choices.
@@ -29,7 +29,7 @@ The design is modeled on [Slippi's `.slp` format](https://github.com/project-sli
 
 - **Complete per-frame state, kept compact.** Every frame records the game state itself (position, damage, stocks, action state, …), so a reader can use it without reimplementing game logic. For example, each fighter's current damage is recorded on every frame, rather than recording hits and expecting the reader to add them up and reset when the player loses a stock. Compression keeps files small despite that redundancy: payloads are plain fixed-size layouts, and space is saved by compressing the stream, not by bit-packing or delta-encoding.
 - **Robust versioning.** The container format and the game-specific data it records can both change without breaking compatibility. Every event is a 1-byte command code followed by a payload whose size the first event declares (`EventPayloads`), so a parser can skip events and trailing fields it doesn't know (§6). Each game family's event definitions are versioned separately from the container, and the header names the program that wrote the file and its version (§3.2).
-- **Game-agnostic, with game families.** Core events are recorded for any N64 title. A game family (§2.1) groups a game's regional variants and mods under one shared set of extension events, so a reader that supports the family reads every build in it.
+- **Game-agnostic, with game families.** Core events are defined for any N64 title. A game family (§2.1) groups a game's regional variants and mods under one shared set of extension events, so a reader that supports the family reads every build in it.
 
 **Non-goals:**
 
@@ -37,7 +37,7 @@ The design is modeled on [Slippi's `.slp` format](https://github.com/project-sli
 
 ### 2.1 The core / game-family-extension split
 
-Every `.rmgr` file from a current writer contains the **core** event set (older files may have fewer; see §6): `MatchStart` (player names, port slot types), `SessionSettings`, `CheatCode` and `SaveData` (the emulator settings, cheats and save data the match was played with, needed to reproduce it), `InputFrame` (controller state, one per seated port per frame), and `MatchEnd` (final frame count, end reason). This is deliberately close to a `.krec`-equivalent recording — enough to know who played, on which ports, and what they pressed, for *any* N64 title, whether or not this recorder has ever heard of it.
+Every `.rmgr` file from a current writer contains the **core** event set (older files may have fewer; see §6): `MatchStart` (player names, port slot types), `SessionSettings`, `CheatCode` and `SaveData` (the emulator settings, cheats and save data the match was played with, needed to reproduce it), `InputFrame` (controller state, one per seated port per frame), and `MatchEnd` (final frame count, end reason). This is deliberately close to a `.krec`-equivalent recording — enough to know who played, on which ports, and what they pressed, for any N64 title the format is applied to. RMG-K itself records only the recognized builds below, so each of its files also carries the extension layer.
 
 A file *additionally* contains a **game-family extension** event set when `FileHeader.gameFamily` is non-empty — i.e. when this recorder specifically knows how to read that title's memory layout. Currently exactly one family is defined, `smash64` (§5), covering Smash Remix, vanilla SSB64 (NA and JP), and 19XXTE 1.6 (NA). A future family (e.g. Mario Kart 64) would define its own, entirely separate extension event set under its own `gameFamily` string — it would never carry Smash-only fields like `damagePercent` or `stocksRemaining`, the same way `smash64` files never carry fields a future racing-game family would need.
 
@@ -53,7 +53,7 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 | Writing | Streamed during the game; the raw length stays 0 while writing, and the file can be read live | Buffered in memory, written once at match end | No seek-and-patch step, and the whole stream can be compressed. Cost: no live reading, and a crash leaves no file |
 | Compression | None | Event stream compressed as one zlib stream | Per-frame data is highly redundant |
 | Byte order | Big-endian | Little-endian | Matches the host platforms; structs are written as-is |
-| Scope | Melee only | Any N64 title: core events always, game-family extension events when the game is recognized | One format across N64 games |
+| Scope | Melee only | Any N64 title: core events always, game-family extension events when the game is recognized (RMG-K records only recognized builds) | One format across N64 games |
 | Versioning | One major.minor.build version in Game Start covers every field | A container version, a version per game family's extension spec, and the writer's name and version | The container, a family's game data and the writer change independently, so each gets its own field |
 | Event codes | 0x35–0x41; Event Payloads begins with its own byte size (3n+1) | 0x01–0x0F; Event Payloads begins with an entry count | Arbitrary; no practical difference. A count byte allows up to 255 event types; a 3n+1 size byte caps the list at 84 |
 | Per-frame events | Frame Start, Pre-Frame, Post-Frame, Item Update, Frame Bookend | InputFrame (core); StateFrame, ItemUpdate, StageHazardUpdate, PauseFrame (smash64); no frame start or end markers | Inputs are game-agnostic; state and pause frames belong to the game family |
@@ -88,7 +88,7 @@ There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of an
 | 0x04 | 1 | `u8` | `version` | Container format version. `6` for everything described here. |
 | 0x05 | 2 | `u16` | `familyVersion` | Version of the `gameFamily` extension spec this file follows, e.g. `5` for the `smash64` events in §5. `0` when `gameFamily` is empty. See §3.2. |
 | 0x07 | 1 | `u8` | `reserved` | Always zero. Reserved for future header fields. |
-| 0x08 | 16 | `char[16]` | `gameFamily` | NUL-padded ASCII identifier for which game-family extension event set (§5) applies, e.g. `"smash64"`. **All-zero** (empty) if the loaded ROM's game family isn't recognized by this recorder — the file is still a fully valid core-only recording in that case, just with no extension events. Truncated if longer than 16 bytes (no defined family name is expected to need that much room). |
+| 0x08 | 16 | `char[16]` | `gameFamily` | NUL-padded ASCII identifier for which game-family extension event set (§5) applies, e.g. `"smash64"`. **All-zero** (empty) for a core-only recording with no extension events, which is valid; RMG-K does not write these, since it records only recognized builds. Truncated if longer than 16 bytes (no defined family name is expected to need that much room). |
 | 0x18 | 64 | `char[64]` | `goodName` | The recorded ROM's `GoodName` (mupen64plus-core's ROM database identity string), UTF-8, NUL-padded — not necessarily NUL-terminated if it fills the field. Truncated (at a character boundary, §7) if longer than 64 bytes. All-zero if the ROM database has no identity for the loaded ROM. |
 | 0x58 | 32 | `char[32]` | `clientName` | Name and version of the program that wrote the file, UTF-8, NUL-padded — not necessarily NUL-terminated if it fills the field. For example `RMG-K v0.9.16` for a release, or `RMG-K vdev-2310-a1b2c3d4` for a development build (commit count and commit hash). See §3.2. |
 | 0x78 | 8 | `u64` | `recordedAtEpochMillis` | Wall-clock time the recording started, **milliseconds** since the Unix epoch (UTC) — from `std::chrono::system_clock`. Independent of the filename's timestamp (§3.3), though the recorder writes the same instant to both (truncated to whole seconds there). |
@@ -99,7 +99,7 @@ There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of an
 
 Four header fields describe what produced a file. Each answers a different question:
 
-- **`gameFamily`** says *which extension event definitions apply*. It changes rarely. Empty means core events only: the loaded ROM isn't recognized.
+- **`gameFamily`** says *which extension event definitions apply*. It changes rarely. Empty means core events only; RMG-K does not write such files.
 - **`familyVersion`** says *which version of that family's extension spec* the file follows. It is bumped whenever the family's event definitions change, for example when a new event type or a new trailing field is added to the `smash64` events. Every build in a family shares one numbering, so `smash64` version 2 means the same events for every `goodName`. Every build writes the full layout for its family version. When a field doesn't exist in a particular ROM (vanilla SSB64 has none of Smash Remix's gameplay settings, for example), the writer stores `0` there, and `goodName` tells a reader whether that `0` is a real value. `0` when `gameFamily` is empty.
 - **`goodName`** says *which exact ROM build* produced the file. `SmashRemix2.0.1` and a hypothetical `SmashRemix2.0.2` are different `goodName`s under the same `gameFamily`, because their memory layouts can differ. It never changes for a given ROM.
 - **`clientName`** says *which program and version wrote the file*, such as `RMG-K v0.9.16`. When a writer bug is fixed (for example, a field read from the wrong memory offset), readers can use `clientName` to tell affected files from fixed ones. A fix like that changes no event definition, so it doesn't bump `familyVersion`.
@@ -108,13 +108,11 @@ A reader should check `gameFamily` and `familyVersion` before trusting an extens
 
 ### 3.3 Filename convention
 
-Not part of the on-disk format itself (a reader must not depend on it — the header's own `recordedAtEpochMillis` is the source of truth for when a recording started), but the recorder names files `YYYYMMDD-HHMMSS[-Player1][-Player2]...rmgr` — 4-digit year, 24-hour clock, local time, one hyphen-joined segment per seated player's name (each sourced from `MatchStart.playerNames`, capped at 24 characters, filesystem-unsafe characters replaced with `_`). The timestamp reflects the same instant written to `recordedAtEpochMillis`, just truncated to whole seconds and rendered as local wall-clock time instead of a UTC epoch value.
+Not part of the on-disk format itself (a reader must not depend on it — the header's own `recordedAtEpochMillis` is the source of truth for when a recording started), but the recorder names files `YYYYMMDD-HHMMSS[-Player1][-Player2]...rmgr` — 4-digit year, 24-hour clock, local time, one hyphen-joined segment per seated player's name (each sourced from `MatchStart.playerNames`, capped at 24 bytes, never splitting a UTF-8 character, filesystem-unsafe characters replaced with `_`). The timestamp reflects the same instant written to `recordedAtEpochMillis`, just truncated to whole seconds and rendered as local wall-clock time instead of a UTC epoch value.
 
 If that name is already taken (e.g. two matches recorded within the same second), the recorder appends `-2`, `-3`, ... before the extension until it finds a free name, rather than overwriting an existing file.
 
-Headless export of an existing `.krec` uses a different, caller-chosen base name instead — by convention `<krec name>.rmgr`, the same stem as the source `.krec` it was exported from. Each match within that `.krec` gets its own explicitly-numbered file: `<krec name>-1.rmgr`, `<krec name>-2.rmgr`, ... The same collision-avoidance above still applies on top.
-
-For this headless export path, `recordedAtEpochMillis` is derived from the source `.krec`'s own recording-start timestamp plus elapsed frames converted to milliseconds under a constant-60fps assumption.
+RMG-K writes files to a `Replays` folder: in portable mode, next to the program; otherwise in the user data folder (`~/.local/share/RMG/Replays` on Linux, `%APPDATA%\RMG\Replays` on Windows).
 
 ### 3.4 Compression
 
@@ -178,7 +176,7 @@ Final per-port results (e.g. Smash's stocks-remaining placements) are not a univ
 
 ### 4.4 Session Settings — code `0x0A`
 
-Written exactly once, immediately after `MatchStart`. The emulator settings the match was recorded under. They change the emulated hardware's timing or memory, so replaying the same inputs under different values can drift or desync (a different `countPerOp` shifts menu timing by several frames, for example). The writer reads each value from the running emulator core, where it has already been resolved, so it is right however the session was started: offline, a lobby or Kaillera match, `.krec` playback or a headless export.
+Written exactly once, immediately after `MatchStart`. The emulator settings the match was recorded under. They change the emulated hardware's timing or memory, so replaying the same inputs under different values can drift or desync (a different `countPerOp` shifts menu timing by several frames, for example). The writer reads each value from the running emulator core, where it has already been resolved, so it is right however the session was started: offline, a lobby or Kaillera match. RMG-K does not record while playing back a `.krec` or spectating, so those sessions produce no file.
 
 Payload size: **16 bytes.**
 
@@ -254,7 +252,7 @@ Present only when `FileHeader.gameFamily == "smash64"`, except `EventPayloads` (
 - `Nintendo All-Star! Dairantou Smash Brothers (J) [!]` — vanilla NTSC-J
 - `19XX TE 1.6` — 19XXTE 1.6 (NA)
 
-19XXTE has no official 1.6 JP release (the JP build exists only on the 19XX source's master branch, post-1.6). Earlier prototype builds may have written files with `goodName` `19XXTEJ 1.1`; readers should accept them, but they are untested.
+19XXTE has no official 1.6 JP release (the JP build exists only on the 19XX source's master branch, post-1.6). Early writers may have written files with `goodName` `19XXTEJ 1.1`; readers should accept them, but they are untested.
 
 All four builds share the same `familyVersion` and the exact same event layouts (§3.2), with these differences for vanilla and 19XXTE:
 
@@ -264,9 +262,9 @@ All four builds share the same `familyVersion` and the exact same event layouts 
 - `gameType` is the raw byte (vanilla stock-only is `2`, not Remix's forced `3`); don't infer stock mode from it.
 - Combo fields keep the same addresses but use vanilla combo rules (no Remix `Combo.asm` chain extension). Playable character IDs are `0x00`-`0x0B` (vanilla range `0x00`-`0x1C` in §8.1), stage IDs `0x00`-`0x10`. On 19XXTE, stage `0x0E` is labeled "Battlefield" (Duel Zone in vanilla).
 - 19XXTE's handicap hook (starting stocks = handicap − 1) and its `Stages.frozen_mode` flag (`0x8038D7A8`) are not recorded yet.
-- On JP releases (`Nintendo All-Star! Dairantou Smash Brothers (J) [!]`, and earlier prototype files with `19XXTEJ 1.1`), the absolute addresses of global data (screen, reset flag, match info pointer, RNG seed, GObj link table, Whispy) differ from NA while all struct offsets are identical. JP gameplay constants differ from NA by design (e.g. reflect multiplier 1.5 vs 1.8), so `goodName` tells a reader which ruleset the match was played under.
+- On JP releases (`Nintendo All-Star! Dairantou Smash Brothers (J) [!]`, and files from early writers with `19XXTEJ 1.1`), the absolute addresses of global data (screen, reset flag, match info pointer, RNG seed, GObj link table, Whispy) differ from NA while all struct offsets are identical. JP gameplay constants differ from NA by design (e.g. reflect multiplier 1.5 vs 1.8), so `goodName` tells a reader which ruleset the match was played under.
 
-The addresses are derived from the SSB64 decompilation, the 19XX source and Smash Remix's source. They have been checked by re-simulation in testing: recordings from vanilla NA, vanilla JP, 19XXTE 1.6 (NA) and Smash Remix 2.0.1 replay frame-identically from `sceneSeed` (§5.1), subject to the gaps listed in §9. Earlier prototype `19XXTEJ 1.1` files have not been tested.
+The addresses are derived from the SSB64 decompilation, the 19XX source and Smash Remix's source. They have been checked by re-simulation in testing: recordings from vanilla NA, vanilla JP, 19XXTE 1.6 (NA) and Smash Remix 2.0.1 replay frame-identically from `sceneSeed` (§5.1), subject to the gaps listed in §9. Early `19XXTEJ 1.1` files have not been tested.
 
 ### 5.0 Event Payloads — code `0x01`
 
@@ -1249,7 +1247,7 @@ Dense 0-based index (`0..530`, `totalCount == 531`, `sramRevision == 0x00F7`) pr
 - **`MatchEnd.endReason` cannot currently distinguish time-out from stock-out, or either from a "no contest"/Salty Runback-triggered end** — all three collapse to `1` ("normal end"). Salty Runback (a button combination — Remix toggle `Salty Runback`, §8.8 index 16 — on the results screen that restarts the match without leaving screen `0x16`) is at least correctly recognized as its own match boundary (a runback match has no `sceneSeed`, §5.1). **Known gap**: two runbacks triggered back-to-back, with no non-runback match end between them, may not be recorded as separate matches.
 - **Character-specific action states (`>= 0x0DC`) are only documented for the original 12 characters** (§8.3.1). This is a gap in this document, not in the format: the values are recorded for every character, but Remix-added characters (Bowser, Marth, Sonic, Ganondorf, Wolf, Mewtwo, Dr. Mario/Luigi, Dark Samus, and so on) don't have a named table here yet, so a reader should show a generic label (e.g. `Special 0x0DC`).
 - **Remix-specific stage IDs (`0x29`+) are not enumerated** in §8.2. This is a gap in this document, not in the format: the stage ID is recorded for every match.
-- **No ROM-identity check for the extension layer.** Nothing currently verifies the loaded ROM matches `gameFamily`'s expectations beyond `goodName` comparison; a mismatch would produce an extension layer full of garbage bytes rather than falling back to core-only recording. A writer should add such a check; it is not an accepted limitation of the design itself.
+- **ROM identity is checked by MD5 only.** RMG-K records only ROMs whose MD5 matches one of the four recognized builds (§5), so an unrecognized or modified ROM is never recorded under a `smash64` header. A different tool writing this format needs its own check; the format itself carries only `goodName`, not the MD5.
 - **No live reading.** The file is written only at match end, so nothing can read a match in progress (spectating, stream overlays), and a crash leaves no file. `.slp` supports live reading (§2.2). Adding it would mean writing events as they happen with the header's length fields left at `0` until the end; dropping compression, or flushing the deflate stream periodically so a reader can decompress what is already written; and adding an end-of-frame marker event. A crash would then leave a truncated file, so readers would need rules for handling one.
 - **Seed capture can be missed.** `sceneSeed` (§5.1) needs the recorder to observe the switch to the battle screen. Matches that begin without one (recording enabled mid-session, Salty Runback) carry `sceneSeedValid == 0`, and a savestate loaded straight into the battle scene can capture a post-setup value. `rngSeed` is route-dependent and not a substitute. `.slp` avoids this by recording the seed at the start of every frame.
 - **No attacker attribution.** `StateFrame` (§5.2) does not record who last hit a fighter or with which move, so damage and KOs can't be credited to an attacker. `.slp` records both (Last Hit By, Last Hitting Attack ID).
