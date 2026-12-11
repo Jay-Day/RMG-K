@@ -64,11 +64,13 @@ std::string FormatError(std::string_view prefix, OsError code)
            " (code " + std::to_string(code) + ")";
 }
 
+#ifndef _WIN32
 void AppendWarning(std::string& warningOut, const std::string& msg)
 {
     if (!warningOut.empty()) { warningOut += "; "; }
     warningOut += msg;
 }
+#endif
 
 void RemoveQuietly(const std::filesystem::path& path) noexcept
 {
