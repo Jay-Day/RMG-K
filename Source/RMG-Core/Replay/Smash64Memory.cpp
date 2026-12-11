@@ -125,7 +125,7 @@ bool IsHeldItemPosition(float x, float y, float z) noexcept
            std::fabs(z) < kHeldItemPosEpsilon;
 }
 
-// KSEG0 only (0x80000000..0x807FFFFF within rdram.Size()), matching the prototype and 3b.
+// KSEG0 only (0x80000000..0x807FFFFF within rdram.Size()).
 bool IsRdramPtr(const RdramView& rdram, std::uint32_t addr) noexcept
 {
     return addr >= 0x80000000u && addr < 0xA0000000u && rdram.TranslateAddress(addr).has_value();

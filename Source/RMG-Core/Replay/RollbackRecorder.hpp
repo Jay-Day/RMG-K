@@ -20,9 +20,9 @@ inline constexpr std::size_t kMaxRollbackCheckpoints = 64u;
 // BeginRollbackMode() allocates the 3 slots and spare slabs up front so OnRollbackFrame()
 // and OnRollbackLoad() stay allocation-free (besides slab growth past 1 slab and warnings).
 //
-// Deliberate deviation from the prototype: PendingRemixSettings (~16 KiB) is not copied into
-// the checkpoint ring, so rolling back across a second 0x16 screen switch detects a
-// generation mismatch and falls back to captureSource=1 live reads.
+// PendingRemixSettings (~16 KiB) is not copied into the checkpoint ring, so rolling back
+// across a second 0x16 screen switch detects a generation mismatch and falls back to
+// captureSource=1 live reads.
 class RollbackRecorder
 {
   public:

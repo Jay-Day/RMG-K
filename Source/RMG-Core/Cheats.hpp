@@ -262,7 +262,8 @@ uint64_t CoreGetAppliedCheatsGeneration(void);
 // latest published snapshot and copies into caller-owned storage (returning false
 // without blocking if the UI thread is swapping snapshots so the caller retries
 // next frame). Callers should poll CoreGetAppliedCheatsGeneration() and refresh
-// pre-sized storage during WaitingForMatch/Idle frames, never on a match-open frame.
+// pre-sized storage during WaitingForMatch/Idle frames. If that try-copy lost the race,
+// the match-open path catches up with the blocking CoreGetAppliedCheatCodes() below.
 bool CoreTryCopyAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes, uint64_t& generation);
 
 // Blocking copy of the latest published applied-cheats snapshot into caller-owned storage.

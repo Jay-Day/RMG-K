@@ -150,7 +150,7 @@ bool Smash64Recorder::StepFrameImpl(
         this->state_.matchOpenedEpochMillis = nowEpochMillis;
         // Snapshot player names at match open so later lobby/disconnect changes cannot alter the
         // filename. Copy raw bytes (capped to 31 + NUL) rather than passing through WriteFixedUtf8
-        // so non-UTF-8 netplay nicknames keep prototype parity; WriteFixedUtf8 stays for the header.
+        // so non-UTF-8 netplay nicknames pass through unchanged; WriteFixedUtf8 stays for the header.
         for (std::size_t p = 0; p < 4u; ++p)
         {
             this->state_.matchOpenedPlayerNames[p].fill('\0');
@@ -353,8 +353,7 @@ bool Smash64Recorder::FinalizeCurrentMatch(
     const std::int32_t finalFrame =
         (this->state_.track.frameNumber > 0) ? (this->state_.track.frameNumber - 1) : -1;
     // If matchInfo is invalid at finalize, all ports stay default-unseated so MatchResult
-    // writes -1 for all 4 ports (intentionally differs from prototype zeros; unreachable
-    // with a live static matchInfo global).
+    // writes -1 for all 4 ports (unreachable with a live static matchInfo global).
     std::array<PortMatchInfo, 4> ports{};
     if (matchInfo)
     {
