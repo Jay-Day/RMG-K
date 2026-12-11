@@ -641,9 +641,10 @@ void TestSaveSourceInSessionSettings()
     // A state load from a previous session does not leak into the next one.
     g_MockRom.SaveType = 0;
     {
-        TempDirGuard dir("save_source_reset");
-        (void)RecordOfflineMatch(dir.path, true);
-        const RmgrContents next = RecordOfflineMatch(dir.path, false);
+        TempDirGuard first("save_source_reset_first");
+        TempDirGuard second("save_source_reset_second");
+        (void)RecordOfflineMatch(first.path, true);
+        const RmgrContents next = RecordOfflineMatch(second.path, false);
         const std::size_t start = next.ok ? next.MatchStartPayload("Alice") : 0u;
         CHECK(start > 0u);
         if (start > 0u) { CHECK(next.SessionSetting(start, 0x0Fu) == 0u); }
