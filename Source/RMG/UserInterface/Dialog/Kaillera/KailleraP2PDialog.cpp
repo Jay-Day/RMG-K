@@ -2431,6 +2431,10 @@ void KailleraP2PDialog::applyGameLayerUI()
     // row down for the duration of an active game.
     const bool inGame = (rollback && m_rollbackGameActive) || n02::isGameRunning();
 
+    // Likewise the .rmgr choice is read when the game starts.
+    if (m_rmgrRecordCheck != nullptr)
+        m_rmgrRecordCheck->setEnabled(!inGame);
+
     if (m_frameDelayRow != nullptr)
     {
         m_frameDelayRow->setVisible(true);

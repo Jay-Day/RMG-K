@@ -1371,11 +1371,21 @@ void KailleraServerBrowserDialog::switchToGameRoom()
 
 void KailleraServerBrowserDialog::showBottomGameList()
 {
+    CoreSetReplayRecordingForSession(true);
     m_bottomStack->setCurrentIndex(0);
 }
 
 void KailleraServerBrowserDialog::showBottomGameRoom()
 {
+    // Each room starts with .rmgr recording on, and the box follows the
+    // current setting.
+    {
+        const QSignalBlocker blocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setEnabled(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    }
+    CoreSetReplayRecordingForSession(true);
     m_bottomStack->setCurrentIndex(1);
 }
 
@@ -2494,6 +2504,9 @@ void KailleraServerBrowserDialog::onGameStarted(QString game, int player, int nu
         playerNames[i] = recording_player_names[i];
     }
     OnScreenDisplaySetKailleraPortLabels(numPlayers, playerNames);
+
+    // The .rmgr choice is read when the game starts.
+    m_rmgrRecordCheck->setEnabled(false);
 }
 
 void KailleraServerBrowserDialog::onGameEnded()
@@ -2505,6 +2518,7 @@ void KailleraServerBrowserDialog::onGameEnded()
         return;
 
     OnScreenDisplayClearKailleraPortLabels();
+    m_rmgrRecordCheck->setEnabled(true);
     CoreMarkKailleraGameInactive();
     CoreStopEmulation();
 }

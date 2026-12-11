@@ -5209,6 +5209,15 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     m_roomLateJoinEnabled = false;
     if (m_recordCheck)
         m_recordCheck->setChecked(recordingDefault);
+    // Every room starts with .rmgr recording on, and the box follows the
+    // current setting.
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    }
+    CoreSetReplayRecordingForSession(true);
 
     // Being in a room is mutually exclusive with searching. A successful Quick
     // Match drops us straight into an auto-created room without the server ever
@@ -8215,6 +8224,8 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    // Offline play must not inherit this room's .rmgr choice.
+    CoreSetReplayRecordingForSession(true);
     if (m_lateJoin.role != LateJoinRole::None)
         abortLateJoin(QStringLiteral("left_room"), false);
     m_roomLateJoin = false;
