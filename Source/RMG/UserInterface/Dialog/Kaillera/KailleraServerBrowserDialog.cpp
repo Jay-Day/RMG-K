@@ -2514,11 +2514,11 @@ void KailleraServerBrowserDialog::onGameEnded()
     // Guard: kaillera_end_game_callback() can fire multiple times
     // (once from kaillera_game_drop(), again from server echo GAMRDROP,
     // and possibly again from GAMESHUT). Only act on the first.
+    m_rmgrRecordCheck->setEnabled(true);
     if (!CoreHasInitKaillera())
         return;
 
     OnScreenDisplayClearKailleraPortLabels();
-    m_rmgrRecordCheck->setEnabled(true);
     CoreMarkKailleraGameInactive();
     CoreStopEmulation();
 }

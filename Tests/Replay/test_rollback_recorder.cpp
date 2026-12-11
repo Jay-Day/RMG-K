@@ -340,7 +340,7 @@ void TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc()
     CHECK(rb->MissingCheckpointCount() == 0u);
 }
 
-void TestRollbackAcrossSceneCaptureGenerationFallbackDeviation()
+void TestRollbackAcrossSceneCaptureGenerationFallback()
 {
     using namespace rmgk::replay::smash64;
 
@@ -711,7 +711,7 @@ void TestRandomizedRollbackSchedulesByteIdentical()
                     const int maxDepth = std::min(10, cur - std::max(0, confirmed));
                     if (maxDepth < 1) { break; }
                     const int depth = 1 + static_cast<int>(rng() % static_cast<std::uint32_t>(maxDepth));
-                    // Avoid crossing a second speculative 0x16 screen switch (documented deviation).
+                    // Avoid crossing a second speculative 0x16 screen switch (PendingRemixSettings is not checkpointed, so the recorder falls back to live reads).
                     const int loadFrame = cur - depth;
                     rb->OnRollbackLoad(loadFrame, ram8.View());
                     for (int f = loadFrame + 1; f < cur; ++f)
@@ -829,7 +829,7 @@ void TestSurvivingMutantsAndWarningDedup()
 {
     using namespace rmgk::replay::smash64;
 
-    // M7: RestoreCheckpoint truncates countdownRefs (mispredicted countdown emits item, canonical doesn't).
+    // RestoreCheckpoint truncates countdownRefs (mispredicted countdown emits item, canonical doesn't).
     {
         std::vector<FrameSpec> canonical = {
             {.screen = 0x16u, .status = 0u, .rngSeed = 10, .hasItem = false, .epochMs = 100},
@@ -865,7 +865,7 @@ void TestSurvivingMutantsAndWarningDedup()
         AssertMatchesByteIdentical(got, expected);
     }
 
-    // M2: checkpoint at confirmedFrame survives prune even when it is NOT the newest checkpoint.
+    // Checkpoint at confirmedFrame survives prune even when it is NOT the newest checkpoint.
     {
         FakeRdram ram;
         auto rb = std::make_unique<RollbackRecorder>(64u);
@@ -1096,7 +1096,7 @@ int main()
 {
     TestRollbackAcrossGoAndPauseAndZeroAlloc();
     TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc();
-    TestRollbackAcrossSceneCaptureGenerationFallbackDeviation();
+    TestRollbackAcrossSceneCaptureGenerationFallback();
     TestMissingCheckpointRingWraparoundAndRecovery();
     TestSaltyRunbackMultiPendingAndOverflowZeroAlloc();
     TestSurvivingMutantsAndWarningDedup();

@@ -4945,6 +4945,14 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // None of this state owns gameplay transport. Once the lobby connection is
     // gone, retaining it can only display a room/roster that may no longer exist
     // (the server keeps rooms in memory and loses them across a restart).
+    // A dropped connection skips onRoomLeft, so release the per-room .rmgr choice here.
+    CoreSetReplayRecordingForSession(true);
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    }
     m_canReorderSeats = false;
     endSeatDrag(QPoint(), false);
 

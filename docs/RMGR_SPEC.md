@@ -112,7 +112,7 @@ Not part of the on-disk format itself (a reader must not depend on it — the he
 
 If that name is already taken (e.g. two matches recorded within the same second), the recorder appends `-2`, `-3`, ... before the extension until it finds a free name, rather than overwriting an existing file.
 
-RMG-K writes files to a `Replays` folder: in portable mode, next to the program; otherwise in the user data folder (`~/.local/share/RMG/Replays` on Linux, `%APPDATA%\RMG\Replays` on Windows).
+RMG-K writes files to a `Replays` folder: in portable mode, next to the program; otherwise in the user data folder (`$XDG_DATA_HOME/RMG/Replays` on Linux, defaulting to `~/.local/share/RMG/Replays`; `%APPDATA%\RMG\Replays` on Windows).
 
 ### 3.4 Compression
 

@@ -1573,7 +1573,7 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 #else
         const bool viewingRecording = false;
 #endif
-        const bool recordReplay = rmgk::replay::ShouldRecordSession(
+        bool recordReplay = rmgk::replay::ShouldRecordSession(
             CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled),
             s_ReplayRecordingForSession.load(),
             viewingRecording);
@@ -1587,9 +1587,17 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
             {
                 std::filesystem::create_directories(replayDirectory, replayDirError);
             }
+            if (replayDirError)
+            {
+                CoreAddCallbackMessage(CoreDebugMessageType::Warning,
+                    "Replay: cannot use the replay folder, recording is off for this session: " +
+                    replayDirError.message());
+                recordReplay = false;
+                replayDirectory.clear();
+            }
         }
-        // Only netplay carries player names; local rollback testing is offline.
-        const bool replayNetplaySession = (netplay && !localRollbackEnabled);
+        // Only synced Kaillera and online rollback sessions carry player names.
+        const bool replayNetplaySession = syncedNetplay;
         rmgk::replay::OnEmulationStart(recordReplay, std::move(replayDirectory), replayNetplaySession);
 
         if (rollbackExecute)

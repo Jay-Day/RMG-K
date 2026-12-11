@@ -5,7 +5,6 @@
 #include "Replay/RmgrWriter.hpp"
 
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -21,7 +20,7 @@
 namespace rmgk::replay
 {
 // Builds the ".rmgr" filename stem ("YYYYMMDD-HHMMSS[-Player1...]") in local time,
-// capping each player name at 24 bytes (for .krec parity) and replacing filename-illegal
+// capping each player name at 24 bytes and replacing filename-illegal
 // characters and ASCII control bytes (0x01-0x1F) with '_'.
 // Invoked on AsyncFileWriter's worker thread so filename formatting never touches the
 // emulation thread.
@@ -97,7 +96,8 @@ class AsyncFileWriter
     bool writing_ = false;
     bool stopping_ = false;
     bool abandonQueued_ = false;
-    std::atomic<bool> quiet_{false};
+    mutable std::mutex noticeMutex_;
+    bool quiet_ = false; // guarded by noticeMutex_
     std::thread worker_;
 };
 } // namespace rmgk::replay

@@ -133,7 +133,7 @@ bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compresse
 
 std::string SanitizePlayerName(const std::array<char, 32>& raw)
 {
-    // Cap each player name at 24 bytes for parity with .krec replay filenames.
+    // Cap each player name at 24 bytes to keep filenames short.
     constexpr std::size_t kMaxPlayerNameBytes = 24u;
     const void* nul = std::memchr(raw.data(), '\0', raw.size());
     const std::size_t len = nul
@@ -243,11 +243,25 @@ AsyncFileWriter::AsyncFileWriter(std::size_t maxQueuedJobs, std::function<void()
 
 AsyncFileWriter::~AsyncFileWriter() noexcept { this->Shutdown(); }
 
-void AsyncFileWriter::Silence() noexcept { this->quiet_.store(true, std::memory_order_relaxed); }
+// Silence() takes noticeMutex_, so once it returns no message is being logged or will be.
+void AsyncFileWriter::Silence() noexcept
+{
+    try
+    {
+        std::lock_guard<std::mutex> lock(this->noticeMutex_);
+        this->quiet_ = true;
+    }
+    catch (...) {}
+}
 
 void AsyncFileWriter::Notify(std::string_view message, const std::filesystem::path& path) const noexcept
 {
-    if (!this->quiet_.load(std::memory_order_relaxed)) { Warn(message, path); }
+    try
+    {
+        std::lock_guard<std::mutex> lock(this->noticeMutex_);
+        if (!this->quiet_) { Warn(message, path); }
+    }
+    catch (...) {}
 }
 
 bool AsyncFileWriter::Start() noexcept
@@ -381,9 +395,14 @@ void AsyncFileWriter::Shutdown(std::chrono::milliseconds timeout) noexcept
     }
     FinishThread(toJoin);
     if (shutdownErr) { this->Notify("Replay: unexpected error during writer shutdown"); }
-    else if ((unwritten > 0 || hadInFlight) && !this->quiet_.load(std::memory_order_relaxed))
+    else if (unwritten > 0 || hadInFlight)
     {
-        WarnShutdownTimeout(unwritten, hadInFlight);
+        try
+        {
+            std::lock_guard<std::mutex> lock(this->noticeMutex_);
+            if (!this->quiet_) { WarnShutdownTimeout(unwritten, hadInFlight); }
+        }
+        catch (...) {}
     }
 }
 
