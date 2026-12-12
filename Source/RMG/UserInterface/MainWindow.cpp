@@ -2392,7 +2392,11 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
     if (this->ui_MainHeader != nullptr)
     {
         this->ui_MainHeader->SetPlaying(inEmulation);
-        this->ui_StatusBar_GameCount->setVisible(!inEmulation && !this->ui_StatusBar_GameCount->text().isEmpty());
+        // a viewer window has no game count
+        if (this->ui_StatusBar_GameCount != nullptr)
+        {
+            this->ui_StatusBar_GameCount->setVisible(!inEmulation && !this->ui_StatusBar_GameCount->text().isEmpty());
+        }
     }
 
     if (inEmulation)
