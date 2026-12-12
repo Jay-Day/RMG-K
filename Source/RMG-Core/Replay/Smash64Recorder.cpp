@@ -302,6 +302,7 @@ void Smash64Recorder::DeliverFinishedStream(
         header.goodName = this->config_.goodName;
         header.clientName = this->config_.clientName;
         header.recordedAtEpochMillis = openedAt;
+        header.fileId = GenerateFileId();
         this->matchSink_(FinishedMatch{std::move(header), playerNames, std::move(detached)});
     }
     catch (...)

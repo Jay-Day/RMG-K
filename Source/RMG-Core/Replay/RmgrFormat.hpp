@@ -12,15 +12,16 @@
 
 namespace rmgk::replay
 {
-// Container v6 wire constants (docs/RMGR_SPEC.md §3.1).
-inline constexpr std::uint8_t kContainerVersion = 6;
-inline constexpr std::size_t kHeaderSize = 136;
+// Container v7 wire constants (docs/RMGR_SPEC.md §3.1).
+inline constexpr std::uint8_t kContainerVersion = 7;
+inline constexpr std::size_t kHeaderSize = 152;
+inline constexpr std::size_t kFileIdSize = 16;
 inline constexpr std::size_t kGameFamilySize = 16;
 inline constexpr std::size_t kGoodNameSize = 64;
 inline constexpr std::size_t kClientNameSize = 32;
 
 static_assert(
-    4u + 1u + 2u + 1u + kGameFamilySize + kGoodNameSize + kClientNameSize + 8u + 4u + 4u == kHeaderSize,
+    4u + 1u + 2u + 1u + kGameFamilySize + kGoodNameSize + kClientNameSize + 8u + 4u + 4u + kFileIdSize == kHeaderSize,
     "FileHeader field sizes must sum to kHeaderSize");
 
 struct HeaderInfo
@@ -30,7 +31,12 @@ struct HeaderInfo
     std::string goodName;
     std::string clientName;
     std::uint64_t recordedAtEpochMillis = 0;
+    // Random RFC 4122 version-4 UUID in canonical byte order; identifies this file (§3.1).
+    std::array<std::uint8_t, kFileIdSize> fileId{};
 };
+
+// Returns a fresh random RFC 4122 version-4 UUID (16 bytes, canonical byte order).
+std::array<std::uint8_t, kFileIdSize> GenerateFileId();
 
 // Copies sanitized UTF-8 into a NUL-padded fixed-width field, truncating on character boundaries (§7).
 void WriteFixedUtf8(std::uint8_t* dest, std::size_t destSize, std::string_view text) noexcept;
@@ -126,7 +132,7 @@ class ByteWriter
     bool ok_ = true;
 };
 
-// Serializes the uncompressed 136-byte container v6 file header (§3.1).
+// Serializes the uncompressed 152-byte container v7 file header (§3.1).
 std::array<std::uint8_t, kHeaderSize> SerializeHeader(
     const HeaderInfo& info,
     std::uint32_t uncompressedLength,

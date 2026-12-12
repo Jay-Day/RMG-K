@@ -1,8 +1,6 @@
 # RMG-K Replay File Format (`.rmgr`) — Specification
 
-**Status:** format version `6`. This is the first stable version of the format.
-
-Versions before `6` were used only for prototyping and are not covered by this spec.
+**Status:** format version `7`. Versions before `6` were used only for prototyping and are not covered by this spec. Version `6` files are still valid and readable (§6).
 
 ## 1. Overview
 
@@ -49,7 +47,7 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 
 | Aspect | .slp | .rmgr | Why |
 | --- | --- | --- | --- |
-| Container | UBJSON object: raw event bytes, then a metadata element (startAt, lastFrame, players, playedOn, consoleNick) | Fixed 136-byte binary header, then the event stream; no metadata block | Identity and timestamp are readable without parsing or decompressing the stream |
+| Container | UBJSON object: raw event bytes, then a metadata element (startAt, lastFrame, players, playedOn, consoleNick) | Fixed 152-byte binary header, then the event stream; no metadata block | Identity and timestamp are readable without parsing or decompressing the stream |
 | Writing | Streamed during the game; the raw length stays 0 while writing, and the file can be read live | Buffered in memory, written once at match end | No seek-and-patch step, and the whole stream can be compressed. Cost: no live reading, and a crash leaves no file |
 | Compression | None | Event stream compressed as one zlib stream | Per-frame data is highly redundant |
 | Byte order | Big-endian | Little-endian | Matches the host platforms; structs are written as-is |
@@ -70,7 +68,7 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 
 ```
 +----------------+----------------------------------------+
-| File Header    | 136 bytes, fixed, uncompressed          |
+| File Header    | 152 bytes, fixed, uncompressed          |
 +----------------+----------------------------------------+
 | Event Stream   | zlib-compressed block, decompresses     |
 | (compressed)   | to the sequence of events described in  |
@@ -80,12 +78,12 @@ A file *additionally* contains a **game-family extension** event set when `FileH
 
 There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of any kind. The header is followed immediately by exactly `compressedLength` bytes of zlib-compressed data — nothing before it, nothing after it, no framing around the compressed block itself.
 
-### 3.1 File header (136 bytes)
+### 3.1 File header (152 bytes)
 
 | Offset | Size | Type | Field | Notes |
 | --: | --: | --- | --- | --- |
 | 0x00 | 4 | `char[4]` | `magic` | Always the ASCII bytes `R`, `M`, `G`, `R` (no NUL). |
-| 0x04 | 1 | `u8` | `version` | Container format version. `6` for everything described here. |
+| 0x04 | 1 | `u8` | `version` | Container format version. `7` for everything described here. |
 | 0x05 | 2 | `u16` | `familyVersion` | Version of the `gameFamily` extension spec this file follows, e.g. `5` for the `smash64` events in §5. `0` when `gameFamily` is empty. See §3.2. |
 | 0x07 | 1 | `u8` | `reserved` | Always zero. Reserved for future header fields. |
 | 0x08 | 16 | `char[16]` | `gameFamily` | NUL-padded ASCII identifier for which game-family extension event set (§5) applies, e.g. `"smash64"`. **All-zero** (empty) for a core-only recording with no extension events, which is valid; RMG-K does not write these, since it records only recognized builds. Truncated if longer than 16 bytes (no defined family name is expected to need that much room). |
@@ -93,7 +91,8 @@ There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of an
 | 0x58 | 32 | `char[32]` | `clientName` | Name and version of the program that wrote the file, UTF-8, NUL-padded — not necessarily NUL-terminated if it fills the field. For example `RMG-K v0.9.16` for a release, or `RMG-K vdev-2310-a1b2c3d4` for a development build (commit count and commit hash). See §3.2. |
 | 0x78 | 8 | `u64` | `recordedAtEpochMillis` | Wall-clock time the recording started, **milliseconds** since the Unix epoch (UTC) — from `std::chrono::system_clock`. Independent of the filename's timestamp (§3.3), though the recorder writes the same instant to both (truncated to whole seconds there). |
 | 0x80 | 4 | `u32` | `uncompressedLength` | Byte length of the event stream *after* decompression. Lets a reader preallocate its decompression output buffer instead of growing it dynamically. |
-| 0x84 | 4 | `u32` | `compressedLength` | Byte length of the zlib-compressed block immediately following the header — i.e. `header_size (136) + compressedLength` is the total file size. Always correct on disk: because the whole match is buffered before anything is written, there is no "0 until finalized" convention, and no truncated-but-valid file is possible — see §2's buffering trade-off. |
+| 0x84 | 4 | `u32` | `compressedLength` | Byte length of the zlib-compressed block immediately following the header — i.e. `header_size (152) + compressedLength` is the total file size. Always correct on disk: because the whole match is buffered before anything is written, there is no "0 until finalized" convention, and no truncated-but-valid file is possible — see §2's buffering trade-off. |
+| 0x88 | 16 | `u8[16]` | `fileId` | Random identifier of this file: an RFC 4122 version-4 UUID, stored as the 16 raw bytes in the order of its canonical hex string (so `123e4567-e89b-42d3-a456-426614174000` is stored as `12 3e 45 67 e8 9b 42 d3 a4 56 42 66 14 17 40 00`; byte `6` has high nibble `4`, byte `8` has top bits `10`). Generated once, when the file is created, and never derived from the file's content. It lets a tool recognise a file after its metadata has been edited and its bytes, hash and filename have changed. It identifies the *file*, not the match: in netplay, each player's recording of the same match has a different `fileId`. Editing and creation rules are in §6. |
 
 ### 3.2 `gameFamily`, `familyVersion`, `goodName` and `clientName`
 
@@ -116,11 +115,11 @@ RMG-K writes files to a `Replays` folder: in portable mode, next to the program;
 
 ### 3.4 Compression
 
-Everything after the 136-byte header is one zlib stream (RFC 1950), covering the entire event stream — `EventPayloads` through the final `MatchEnd`/`MatchResult`. It is not raw deflate (RFC 1951) or gzip (RFC 1952): decompress it with zlib's `uncompress`/`inflate` using the default window bits, or the equivalent in other languages (for example `zlib.decompress` in Python, `inflateSync` in Node.js). Compressed at the highest available level; this only costs CPU time once, at match end, not per frame, since the recorder buffers events in memory during the match rather than compressing incrementally.
+Everything after the 152-byte header is one zlib stream (RFC 1950), covering the entire event stream — `EventPayloads` through the final `MatchEnd`/`MatchResult`. It is not raw deflate (RFC 1951) or gzip (RFC 1952): decompress it with zlib's `uncompress`/`inflate` using the default window bits, or the equivalent in other languages (for example `zlib.decompress` in Python, `inflateSync` in Node.js). Compressed at the highest available level; this only costs CPU time once, at match end, not per frame, since the recorder buffers events in memory during the match rather than compressing incrementally.
 
 The header itself is **not** compressed — `magic`, `version`, `gameFamily`, `familyVersion`, `clientName`, `goodName`, and the timestamp fields are readable by any tool without decompressing anything, which matters for a file browser or library UI that wants to list many recordings' identity/timestamp without paying the cost of decompressing each one's (much larger) event stream.
 
-A reader decompresses exactly `compressedLength` bytes starting at file offset `136` (`0x88`) and should get back exactly `uncompressedLength` bytes of event-stream data to parse as described below. There is no partial-file/truncated-recording case to handle for the event stream itself: because the whole match is buffered before any of this is written, a `.rmgr` file on disk is either the complete, valid output of a match that reached `MatchEnd`, or the file doesn't exist at all.
+A reader decompresses exactly `compressedLength` bytes starting at file offset `152` (`0x98`) and should get back exactly `uncompressedLength` bytes of event-stream data to parse as described below. There is no partial-file/truncated-recording case to handle for the event stream itself: because the whole match is buffered before any of this is written, a `.rmgr` file on disk is either the complete, valid output of a match that reached `MatchEnd`, or the file doesn't exist at all.
 
 ## 4. Core events
 
@@ -696,11 +695,11 @@ Two independent mechanisms:
 - **Field additions to an existing event:** always append new fields to the *end* of that event's payload, never insert in the middle. An old parser — which learned the event's size from that file's own `EventPayloads` event, which will correctly declare the *old*, smaller size for an old file — simply never reads the new trailing bytes. A new parser reading an old file sees the old, smaller declared size and correctly knows not to read fields that were never written.
 - **New event types:** an old parser encountering a command code it doesn't recognize looks up its declared size in `EventPayloads` and skips exactly that many bytes, then continues from the next event.
 
-`FileHeader.version` (currently `6`) is reserved for a breaking change to the header or the overall framing itself (e.g. the header layout, or the buffered/compressed structure) — not for anything the two mechanisms above already cover, and not for tracking which game/ROM produced a file or how that recorder's understanding of it has evolved either — that's `familyVersion`, `goodName` and `clientName` (§3.2).
+`FileHeader.version` (currently `7`) is reserved for a breaking change to the header or the overall framing itself (e.g. the header layout, or the buffered/compressed structure) — not for anything the two mechanisms above already cover, and not for tracking which game/ROM produced a file or how that recorder's understanding of it has evolved either — that's `familyVersion`, `goodName` and `clientName` (§3.2).
 
-Within a game family, every change to the event definitions, whether a new event type or a new trailing field, bumps `familyVersion`. Fields added after a family's version `1` are marked in the layout tables with the version that added them. Readers must remain backward-compatible with older `familyVersion` values within container version `6` (for example, a `familyVersion` 4 reader must still accept `familyVersion` 3 and earlier files).
+Within a game family, every change to the event definitions, whether a new event type or a new trailing field, bumps `familyVersion`. Fields added after a family's version `1` are marked in the layout tables with the version that added them. Readers must remain backward-compatible with older `familyVersion` values within container versions `6` and `7` (for example, a `familyVersion` 4 reader must still accept `familyVersion` 3 and earlier files).
 
-`smash64` `familyVersion` history, all within container version `6`:
+`smash64` `familyVersion` history, spanning container versions `6` and `7`:
 
 - **Version 1:** initial `smash64` extension events (`MatchSettings` 75 bytes; see §5.1.3 for `teamColor`/`portTeam` caveats).
 - **Version 2:** appended `teamAttack` to `MatchSettings` (76 bytes) and fixed `teamColor`/`portTeam`.
@@ -708,11 +707,20 @@ Within a game family, every change to the event definitions, whether a new event
 - **Version 4:** added negative pre-match countdown frames (`-N`..`-1`, §4.2, §8.5; `RngSeed`'s first-recorded-frame rule moves to the first countdown frame, `InputFrame` for `frame <= 0` records raw `gSYControllerDevices`, and `MatchEnd.finalFrame` is `-1` on a pre-GO abort) and `PauseFrame` (`0x0D`, §5.7). When recording starts mid-match directly at `game_status == 1` (status `0` never seen, e.g. loading a savestate into an active match), v4 records that first observed ongoing frame as frame `0` (whereas v3 dropped it on the open transition), shifting frame indices by 1 on that path. Readers must continue accepting version 3 (and earlier) files, which have only `frame >= 0` and no `PauseFrame` events. **Forward-compatibility caveat:** while old readers skip `PauseFrame` (`0x0D`) automatically via `EventPayloads`, negative countdown frames reuse existing event codes (`InputFrame`, `StateFrame`, `RngSeed`, `ItemUpdate`, `StageHazardUpdate`) and change their `frame` domain — old readers that assume `frame >= 0` cannot simply skip them by size and will break or shift indices. Parsers and libraries should keep their primary list of frames restricted to ongoing frames (`frame >= 0`) and expose countdown frames separately, so frame counts and frame-indexed analysis stay the same for a match whether it was written as version 3 or version 4.
 - **Version 5:** appended `sceneFrameCounter` and `itemToggles` to `MatchSettings` (99 bytes, §5.1), added `RemixSettings` (`0x0F`, 268 bytes, §5.8) covering the 531 values of the five saved `Toggles.asm` lists, the 19 VS character-select debug menu per-port overrides, and 22 scalar Remix mode globals (always declared in `EventPayloads`; zero events written on non-Remix builds), and masked `StateFrame.hitstunCounter` to `0` outside hitstun on all builds (§5.2). Readers must continue accepting version 4 and earlier files (which have no `RemixSettings`, `sceneFrameCounter`, or `itemToggles`, and may carry unmasked `hitstunCounter` values outside hitstun).
 
-The core events follow the same two rules, but have no version number of their own: core events are not part of any game family, so `familyVersion` (which is `0` for a file with no `gameFamily`) doesn't track them (a family may still define how core events behave in its files, as `smash64` version 4 does for `InputFrame` and `MatchEnd`, and such changes bump that family's `familyVersion`), and adding one is not a breaking header or framing change, so `FileHeader.version` stays `6`. A reader tells which core events a file has from that file's `EventPayloads` event.
+Container version history:
 
-Core event history, all within container version `6`:
+- **Version 7:** appended `fileId` (16 bytes) to the file header, growing it from 136 to 152 bytes (§3.1). Every existing header field keeps its offset.
+- **Version 6:** the first stable version.
 
-- `SessionSettings` (§4.4) and `CheatCode` (§4.5) were added as new event types. Older version `6` files don't declare them; a reader treats their settings and cheats as unknown (not as defaults, and not as "no cheats").
+Readers must accept version `6` files, whose header is 136 bytes and has no `fileId`: the compressed block starts at offset `136`, and the file has no identifier. Choose the header size from `version`, not by assuming a constant.
+
+Tools that edit a file's metadata (for example player names) must keep its `fileId` unchanged, so the edited file is still recognised as the same file. A tool that creates a new recording rather than editing an existing one must generate a new `fileId`. When a tool rewrites a version `6` file as version `7`, it may generate a `fileId` at that point and keep it from then on.
+
+The core events follow the same two rules, but have no version number of their own: core events are not part of any game family, so `familyVersion` (which is `0` for a file with no `gameFamily`) doesn't track them (a family may still define how core events behave in its files, as `smash64` version 4 does for `InputFrame` and `MatchEnd`, and such changes bump that family's `familyVersion`), and adding one is not a breaking header or framing change, so `FileHeader.version` does not change. A reader tells which core events a file has from that file's `EventPayloads` event.
+
+Core event history, spanning container versions `6` and `7`:
+
+- `SessionSettings` (§4.4) and `CheatCode` (§4.5) were added as new event types. Older files don't declare them; a reader treats their settings and cheats as unknown (not as defaults, and not as "no cheats").
 - `SaveData` (§4.6) was added as a new event type, and `SessionSettings.saveLoadingDisabled` became `saveSource` (same byte; `0` and `1` keep their meaning). Older files don't declare `SaveData`; their save contents are unknown.
 - `playerNames` and the other string fields are specified as UTF-8 (§7), and writers must guarantee it; files from early writers may hold invalid UTF-8 or a name cut mid-character.
 

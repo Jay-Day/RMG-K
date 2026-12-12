@@ -60,11 +60,15 @@ void TestFileHeaderAndGoodNameBounds()
     info.goodName = "Super Smash Bros. (U) [!]";
     info.clientName = "RMG-K v0.9.16";
     info.recordedAtEpochMillis = 1796157856283ull;
+    for (std::size_t i = 0; i < info.fileId.size(); ++i)
+    {
+        info.fileId[i] = static_cast<std::uint8_t>(0xA0u + i);
+    }
 
     const auto hdr = SerializeHeader(info, 0x123456u, 0x00ABCDu);
-    CHECK(hdr.size() == 136u);
+    CHECK(hdr.size() == 152u);
     CHECK(std::memcmp(hdr.data(), "RMGR", 4) == 0);
-    CHECK(hdr[0x04] == 6u);
+    CHECK(hdr[0x04] == 7u);
     CHECK(ReadLe16(hdr.data() + 0x05) == 5u);
     CHECK(hdr[0x07] == 0u);
     CHECK(std::memcmp(hdr.data() + 0x08, "smash64\0\0\0\0\0\0\0\0\0", 16) == 0);
@@ -75,6 +79,7 @@ void TestFileHeaderAndGoodNameBounds()
     CHECK(ReadLe64(hdr.data() + 0x78) == 1796157856283ull);
     CHECK(ReadLe32(hdr.data() + 0x80) == 0x123456u);
     CHECK(ReadLe32(hdr.data() + 0x84) == 0x00ABCDu);
+    CHECK(std::memcmp(hdr.data() + 0x88, info.fileId.data(), 16) == 0);
 
     // Core-only recording: empty gameFamily forces familyVersion to 0 (§3.1/§3.2).
     HeaderInfo coreOnly;
@@ -101,6 +106,22 @@ void TestFileHeaderAndGoodNameBounds()
     CHECK(std::memcmp(midHdr.data() + 0x18, midChar.goodName.data(), 62) == 0);
     CHECK(midHdr[0x18 + 62] == 0u);
     CHECK(midHdr[0x18 + 63] == 0u);
+}
+
+void TestGenerateFileId()
+{
+    using namespace rmgk::replay;
+
+    const auto a = GenerateFileId();
+    const auto b = GenerateFileId();
+    bool nonZero = false;
+    for (const std::uint8_t byte : a) { nonZero = nonZero || byte != 0u; }
+    CHECK(nonZero);
+    CHECK((a[6] >> 4) == 4u);      // version 4
+    CHECK((a[8] & 0xC0u) == 0x80u); // RFC 4122 variant
+    CHECK((b[6] >> 4) == 4u);
+    CHECK((b[8] & 0xC0u) == 0x80u);
+    CHECK(a != b);
 }
 
 void TestUtf8Sanitization()
@@ -256,6 +277,7 @@ void TestEventBufferBadAllocRollback()
 int main()
 {
     TestFileHeaderAndGoodNameBounds();
+    TestGenerateFileId();
     TestUtf8Sanitization();
     TestByteWriterStickyOverflow();
     TestEventBufferBoundariesAndPatch();

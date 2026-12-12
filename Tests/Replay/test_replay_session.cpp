@@ -13,6 +13,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -183,6 +184,7 @@ struct RmgrContents
     std::string goodName;
     std::string clientName;
     std::uint64_t recordedAtEpochMillis = 0;
+    std::array<std::uint8_t, 16> fileId{};
     std::vector<std::uint8_t> events;
 
     // MatchEnd.endReason and the four MatchResult stock counts sit at the end of the stream:
@@ -256,6 +258,7 @@ RmgrContents ReadRmgr(const std::filesystem::path& path)
     out.goodName = FixedString(bytes, 24u, 64u);
     out.clientName = FixedString(bytes, 88u, 32u);
     out.recordedAtEpochMillis = ReadLe(bytes, 120u, 8u);
+    std::copy_n(bytes.begin() + 136, out.fileId.size(), out.fileId.begin());
     const std::size_t uncompressedLen = static_cast<std::size_t>(ReadLe(bytes, 128u, 4u));
     const std::size_t compressedLen = static_cast<std::size_t>(ReadLe(bytes, 132u, 4u));
     if (rmgk::replay::kHeaderSize + compressedLen != bytes.size()) { return out; }
@@ -466,10 +469,12 @@ void TestRollbackContractsAndEndToEndWrite()
     {
         const auto files = ReadAllRmgr(dir.path);
         CHECK(files.size() == 2u);
+        if (files.size() == 2u) { CHECK(files[0].fileId != files[1].fileId); }
         for (const RmgrContents& file : files)
         {
             CHECK(file.ok);
             if (!file.ok) { continue; }
+            CHECK((file.fileId[6] >> 4) == 4u && (file.fileId[8] & 0xC0u) == 0x80u);
             CHECK(file.gameFamily == "smash64");
             CHECK(file.goodName == "Super Smash Bros. (U) [!]");
             CHECK(file.clientName == "RMG-K test");

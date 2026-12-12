@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <random>
 
 namespace rmgk::replay
 {
@@ -62,6 +63,23 @@ void WriteFixedUtf8(std::uint8_t* dest, std::size_t destSize, std::string_view t
     }
 }
 
+std::array<std::uint8_t, kFileIdSize> GenerateFileId()
+{
+    std::array<std::uint8_t, kFileIdSize> id{};
+    std::random_device rd;
+    for (std::size_t i = 0; i < id.size(); i += 4)
+    {
+        const std::uint32_t r = rd();
+        for (std::size_t j = 0; j < 4; ++j)
+        {
+            id[i + j] = static_cast<std::uint8_t>(r >> (8 * j));
+        }
+    }
+    id[6] = static_cast<std::uint8_t>((id[6] & 0x0Fu) | 0x40u); // version 4
+    id[8] = static_cast<std::uint8_t>((id[8] & 0x3Fu) | 0x80u); // RFC 4122 variant
+    return id;
+}
+
 std::array<std::uint8_t, kHeaderSize> SerializeHeader(
     const HeaderInfo& info,
     std::uint32_t uncompressedLength,
@@ -79,6 +97,7 @@ std::array<std::uint8_t, kHeaderSize> SerializeHeader(
     w.WriteU64(info.recordedAtEpochMillis);
     w.WriteU32(uncompressedLength);
     w.WriteU32(compressedLength);
+    w.WriteBytes(info.fileId.data(), info.fileId.size());
     assert(w.Ok() && w.Written() == kHeaderSize);
     return out;
 }
