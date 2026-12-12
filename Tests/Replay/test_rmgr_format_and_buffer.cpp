@@ -122,6 +122,16 @@ void TestGenerateFileId()
     CHECK((b[6] >> 4) == 4u);
     CHECK((b[8] & 0xC0u) == 0x80u);
     CHECK(a != b);
+
+    // Fallback path (used when std::random_device throws).
+    const auto c = GenerateFileIdFallback();
+    const auto d = GenerateFileIdFallback();
+    CHECK((c[6] >> 4) == 4u && (c[8] & 0xC0u) == 0x80u);
+    CHECK((d[6] >> 4) == 4u && (d[8] & 0xC0u) == 0x80u);
+    CHECK(c != d);
+    bool cNonZero = false;
+    for (const std::uint8_t byte : c) { cNonZero = cNonZero || byte != 0u; }
+    CHECK(cNonZero);
 }
 
 void TestUtf8Sanitization()

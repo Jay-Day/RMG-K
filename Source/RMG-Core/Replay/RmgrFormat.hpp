@@ -36,7 +36,10 @@ struct HeaderInfo
 };
 
 // Returns a fresh random RFC 4122 version-4 UUID (16 bytes, canonical byte order).
-std::array<std::uint8_t, kFileIdSize> GenerateFileId();
+std::array<std::uint8_t, kFileIdSize> GenerateFileId() noexcept;
+
+// Fallback generator used when std::random_device fails; exposed for testing.
+std::array<std::uint8_t, kFileIdSize> GenerateFileIdFallback() noexcept;
 
 // Copies sanitized UTF-8 into a NUL-padded fixed-width field, truncating on character boundaries (§7).
 void WriteFixedUtf8(std::uint8_t* dest, std::size_t destSize, std::string_view text) noexcept;

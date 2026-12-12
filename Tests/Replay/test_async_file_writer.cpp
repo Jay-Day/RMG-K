@@ -202,6 +202,11 @@ void TestDeflateRoundTrip()
     job.header.goodName = "Super Smash Bros. (U) [!]";
     job.header.clientName = "RMG-K test";
     job.header.recordedAtEpochMillis = 1796157856283ull;
+    for (std::size_t i = 0; i < job.header.fileId.size(); ++i)
+    {
+        job.header.fileId[i] = static_cast<std::uint8_t>(0x10u + i);
+    }
+    const auto expectedFileId = job.header.fileId;
     job.events = w.Detach();
 
     {
@@ -216,6 +221,13 @@ void TestDeflateRoundTrip()
     std::vector<std::uint8_t> decompressed;
     CHECK(DecompressRmgrFile(dir.path / "sub" / "match.rmgr", decompressed));
     CHECK(decompressed == expectedStream);
+
+    const auto published = ReadFileBytes(dir.path / "sub" / "match.rmgr");
+    CHECK(published.size() >= 0x88u + 16u);
+    if (published.size() >= 0x88u + 16u)
+    {
+        CHECK(std::memcmp(published.data() + 0x88, expectedFileId.data(), 16) == 0);
+    }
 }
 
 void TestValidationLifecycleAndConcurrentShutdown()

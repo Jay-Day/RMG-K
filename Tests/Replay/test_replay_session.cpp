@@ -258,7 +258,7 @@ RmgrContents ReadRmgr(const std::filesystem::path& path)
     out.goodName = FixedString(bytes, 24u, 64u);
     out.clientName = FixedString(bytes, 88u, 32u);
     out.recordedAtEpochMillis = ReadLe(bytes, 120u, 8u);
-    std::copy_n(bytes.begin() + 136, out.fileId.size(), out.fileId.begin());
+    std::copy_n(bytes.begin() + (rmgk::replay::kHeaderSize - rmgk::replay::kFileIdSize), out.fileId.size(), out.fileId.begin());
     const std::size_t uncompressedLen = static_cast<std::size_t>(ReadLe(bytes, 128u, 4u));
     const std::size_t compressedLen = static_cast<std::size_t>(ReadLe(bytes, 132u, 4u));
     if (rmgk::replay::kHeaderSize + compressedLen != bytes.size()) { return out; }

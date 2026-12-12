@@ -1,6 +1,6 @@
 # RMG-K Replay File Format (`.rmgr`) — Specification
 
-**Status:** format version `7`. Versions before `6` were used only for prototyping and are not covered by this spec. Version `6` files are still valid and readable (§6).
+**Status:** format version `7`. Readers also accept version `6` (§6).
 
 ## 1. Overview
 
@@ -83,7 +83,7 @@ There is no footer, no trailing metadata block, and no UBJSON/JSON wrapper of an
 | Offset | Size | Type | Field | Notes |
 | --: | --: | --- | --- | --- |
 | 0x00 | 4 | `char[4]` | `magic` | Always the ASCII bytes `R`, `M`, `G`, `R` (no NUL). |
-| 0x04 | 1 | `u8` | `version` | Container format version. `7` for everything described here. |
+| 0x04 | 1 | `u8` | `version` | Container format version. `7` for files written to this spec; readers also accept `6` (§6). |
 | 0x05 | 2 | `u16` | `familyVersion` | Version of the `gameFamily` extension spec this file follows, e.g. `5` for the `smash64` events in §5. `0` when `gameFamily` is empty. See §3.2. |
 | 0x07 | 1 | `u8` | `reserved` | Always zero. Reserved for future header fields. |
 | 0x08 | 16 | `char[16]` | `gameFamily` | NUL-padded ASCII identifier for which game-family extension event set (§5) applies, e.g. `"smash64"`. **All-zero** (empty) for a core-only recording with no extension events, which is valid; RMG-K does not write these, since it records only recognized builds. Truncated if longer than 16 bytes (no defined family name is expected to need that much room). |
@@ -119,7 +119,7 @@ Everything after the 152-byte header is one zlib stream (RFC 1950), covering the
 
 The header itself is **not** compressed — `magic`, `version`, `gameFamily`, `familyVersion`, `clientName`, `goodName`, and the timestamp fields are readable by any tool without decompressing anything, which matters for a file browser or library UI that wants to list many recordings' identity/timestamp without paying the cost of decompressing each one's (much larger) event stream.
 
-A reader decompresses exactly `compressedLength` bytes starting at file offset `152` (`0x98`) and should get back exactly `uncompressedLength` bytes of event-stream data to parse as described below. There is no partial-file/truncated-recording case to handle for the event stream itself: because the whole match is buffered before any of this is written, a `.rmgr` file on disk is either the complete, valid output of a match that reached `MatchEnd`, or the file doesn't exist at all.
+A reader decompresses exactly `compressedLength` bytes starting at file offset `152` (`0x98`) for version `7`, or `136` (`0x88`) for version `6` (§6) and should get back exactly `uncompressedLength` bytes of event-stream data to parse as described below. There is no partial-file/truncated-recording case to handle for the event stream itself: because the whole match is buffered before any of this is written, a `.rmgr` file on disk is either the complete, valid output of a match that reached `MatchEnd`, or the file doesn't exist at all.
 
 ## 4. Core events
 
@@ -710,9 +710,11 @@ Within a game family, every change to the event definitions, whether a new event
 Container version history:
 
 - **Version 7:** appended `fileId` (16 bytes) to the file header, growing it from 136 to 152 bytes (§3.1). Every existing header field keeps its offset.
-- **Version 6:** the first stable version.
+- **Version 6:** original layout (136-byte header).
 
 Readers must accept version `6` files, whose header is 136 bytes and has no `fileId`: the compressed block starts at offset `136`, and the file has no identifier. Choose the header size from `version`, not by assuming a constant.
+
+The header only ever grows by appending fields at the end, so existing offsets never move. A reader must reject a container `version` it does not know rather than guess at its layout.
 
 Tools that edit a file's metadata (for example player names) must keep its `fileId` unchanged, so the edited file is still recognised as the same file. A tool that creates a new recording rather than editing an existing one must generate a new `fileId`. When a tool rewrites a version `6` file as version `7`, it may generate a `fileId` at that point and keep it from then on.
 
