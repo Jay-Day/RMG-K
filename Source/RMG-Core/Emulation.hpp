@@ -98,4 +98,17 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
+// Per-session choice for .rmgr match recording in a Kaillera or online
+// rollback room, set by its "Record match replays" toggle. Other sessions
+// follow the "Enable for offline matches" setting instead. Recording also
+// needs the experimental match recordings setting. Defaults to true; reset it
+// to true when the room closes.
+void CoreSetReplayRecordingForSession(bool enabled);
+
+#ifdef CORE_INTERNAL
+// Called from CoreStateCallback on M64CORE_STATE_LOADCOMPLETE so a deferred
+// spectate keyframe load marks the replay as state-sourced only after it succeeds.
+void CoreOnStateLoadComplete(bool succeeded);
+#endif
+
 #endif // CORE_EMULATION_HPP

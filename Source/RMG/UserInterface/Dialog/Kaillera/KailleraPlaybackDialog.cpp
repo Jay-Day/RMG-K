@@ -727,7 +727,7 @@ void KailleraPlaybackDialog::setupUI()
     noteTitle->setWordWrap(true);
     noteTitle->setProperty("role", "heading");
     noteLayout->addWidget(noteTitle);
-    auto* noteBody = new QLabel(tr("Netplay matches you play with Save replay on show up here."), m_emptyNote);
+    auto* noteBody = new QLabel(tr("Netplay matches you play with Record session on show up here."), m_emptyNote);
     noteBody->setFont(LobbyTheme::uiFont(12));
     noteBody->setAlignment(Qt::AlignCenter);
     noteBody->setWordWrap(true);

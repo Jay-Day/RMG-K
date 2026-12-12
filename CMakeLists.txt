@@ -13,6 +13,7 @@ option(USE_CCACHE       "Enables usage of ccache when ccache has been found" ON)
 option(NO_ASM           "Disables the usage of assembly in the mupen64plus-core" OFF)
 option(USE_ANGRYLION    "Enables building angrylion-rdp-plus which uses a non-GPL compliant license" OFF)
 option(INSTALL_CHEATS   "Installs bundled cheat files" ON)
+option(RMGK_BUILD_TESTS "Build standalone RMG-Core unit tests" OFF)
 set(KAILLERA_APP_VERSION_OVERRIDE "" CACHE STRING "Override Kaillera app version string advertised by RMG-K (dev/testing)")
 
 project(RMG)
@@ -260,3 +261,8 @@ if (INSTALL_DESKTOP_FILE)
         DESTINATION ${METAINFO_INSTALL_PATH}
     )
 endif(INSTALL_DESKTOP_FILE)
+
+if (RMGK_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(Tests)
+endif(RMGK_BUILD_TESTS)

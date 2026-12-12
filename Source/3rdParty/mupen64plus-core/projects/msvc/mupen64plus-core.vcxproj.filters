@@ -482,6 +482,9 @@
     <ClInclude Include="..\..\src\main\rom.h">
       <Filter>main</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\main\save_source.h">
+      <Filter>main</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\main\savestates.h">
       <Filter>main</Filter>
     </ClInclude>

@@ -701,8 +701,9 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     // These controls also apply to rollback despite their historical names.
     osdChatEnabledCheckBox->setText(tr("Show chat on-screen"));
     osdKailleraPortLabelsCheckBox->setText(tr("Show player labels"));
-    kailleraRecordByDefaultCheckBox->setText(tr("Record matches by default"));
-    kailleraRecordsFolderLabel->setText(tr("Replay folder"));
+    replaySettingsHeadingLabel->setText(tr("Session recordings (krec)"));
+    kailleraRecordByDefaultCheckBox->setText(tr("Record sessions by default"));
+    kailleraRecordsFolderLabel->setText(tr("Recordings folder"));
 
     // General application behavior is independent of the game display.
     auto* statusDuration = new QWidget(this);
@@ -752,8 +753,34 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     // The old Netplay tab (tab_7) isn't shown: its Enhancements go last, under a
     // section heading like the overlay's (so its own inner heading is hidden).
     netplayEnhancementsHeadingLabel->hide();
+    // .rmgr match recordings. The experimental feature is off by default; with it
+    // off, netplay rooms hide their "Record match replays" toggle and the offline
+    // choice below is disabled.
+    auto* matchRecordings = new QWidget(this);
+    auto* matchRecordingsLayout = new QVBoxLayout(matchRecordings);
+    this->rmgrFeatureCheckBox = new QCheckBox(tr("Enable match recordings feature (experimental)"), matchRecordings);
+    this->rmgrFeatureCheckBox->setToolTip(
+        tr("Records the inputs and game state of supported Smash 64 matches, frame by frame, to .rmgr files "
+           "for match analysis. Separate from session recordings (krec)."));
+    this->rmgrFeatureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    matchRecordingsLayout->addWidget(this->rmgrFeatureCheckBox);
+    this->rmgrOfflineMatchesCheckBox = new QCheckBox(tr("Enable for offline matches"), matchRecordings);
+    this->rmgrOfflineMatchesCheckBox->setToolTip(
+        tr("Records each supported Smash 64 match played offline to a .rmgr file in the Replays folder in the "
+           "user data folder (next to the program in portable mode). Netplay rooms have their own "
+           "\"Record match replays\" toggle."));
+    this->rmgrOfflineMatchesCheckBox->setChecked(
+        CoreSettingsGetBoolValue(SettingsID::Replay_RecordOfflineMatches));
+    this->rmgrOfflineMatchesCheckBox->setEnabled(this->rmgrFeatureCheckBox->isChecked());
+    connect(this->rmgrFeatureCheckBox, &QCheckBox::toggled, this->rmgrOfflineMatchesCheckBox, &QCheckBox::setEnabled);
+    // indented under the feature switch, lined up with its text (16px box, 8px gap)
+    auto* offlineRow = new QHBoxLayout;
+    offlineRow->addSpacing(24);
+    offlineRow->addWidget(this->rmgrOfflineMatchesCheckBox);
+    matchRecordingsLayout->addLayout(offlineRow);
     page(everyday, SettingsDialogTab::Rollback,
         combine({{QString(), rollbackPage}, {QString(), replaySettings},
+                 {tr("Match recordings (rmgr)"), matchRecordings},
                  {tr("In-game overlay"), netplayOverlay}, {tr("Enhancements"), netplayEnhancements}}), tr("Netplay"),
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
@@ -2112,6 +2139,13 @@ void SettingsDialog::loadDefaultRecordingSettings(void)
     }
     this->kailleraRecordByDefaultCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
+    if (this->rmgrFeatureCheckBox != nullptr)
+    {
+        this->rmgrFeatureCheckBox->setChecked(
+            CoreSettingsGetDefaultBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+        this->rmgrOfflineMatchesCheckBox->setChecked(
+            CoreSettingsGetDefaultBoolValue(SettingsID::Replay_RecordOfflineMatches));
+    }
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
     this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
@@ -2420,6 +2454,11 @@ void SettingsDialog::save64DDSettings(void)
     std::string recordsDirectory = recordsDirectoryRaw.toStdString();
 
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingEnabled, this->kailleraRecordByDefaultCheckBox->isChecked());
+    if (this->rmgrFeatureCheckBox != nullptr)
+    {
+        CoreSettingsSetValue(SettingsID::Replay_MatchRecordingEnabled, this->rmgrFeatureCheckBox->isChecked());
+        CoreSettingsSetValue(SettingsID::Replay_RecordOfflineMatches, this->rmgrOfflineMatchesCheckBox->isChecked());
+    }
     CoreSettingsSetValue(SettingsID::Kaillera_Port, this->kailleraPortSpinBox->value());
     CoreSettingsSetValue(SettingsID::Kaillera_RecordsDirectory, recordsDirectory);
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingCapEnabled, this->kailleraRecordingCapEnabledCheckBox->isChecked());
@@ -2853,7 +2892,7 @@ void SettingsDialog::updateReplayFolderUsage(void)
     }
     if (!this->kailleraRecordingCapEnabledCheckBox->isChecked())
     {
-        this->replayFolderUsage->setText(tr("Replays in this folder use %1.").arg(dataSize(this->replayFolderSize)));
+        this->replayFolderUsage->setText(tr("Recordings in this folder use %1.").arg(dataSize(this->replayFolderSize)));
         return;
     }
     // "About": a match with a starting save, or a PAL game at 50 frames a
