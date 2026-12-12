@@ -47,6 +47,7 @@ struct MatchInfo
     bool teamAttack = false;            // only applies when teamsEnabled is true
     std::uint8_t handicapMode = 0;      // 0 off, 1 on, 2 auto
     std::int32_t rngSeed = 0;           // live sSYUtilsRandomSeed at read time
+    std::uint8_t backupErrorFlags = 0;  // gSCManagerBackupData.error_flags (bit 1 = half stick range), 0 if unmapped
 };
 
 // Per-port SCPlayerData fields populated on CSS and live throughout the match (§5.1, §5.2).

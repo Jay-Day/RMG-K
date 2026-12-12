@@ -37,7 +37,7 @@ struct FinishedMatch
 using MetadataProvider = std::function<MatchOpenMetadataView()>;
 using MatchSink = std::function<void(FinishedMatch)>;
 
-// Smash 64 match lifecycle state machine driving .rmgr v6 / smash64 fv5 recording.
+// Smash 64 match lifecycle state machine driving .rmgr v6 / smash64 fv6 recording.
 // Pure over RdramView: zero m64p, filesystem, or thread calls.
 class Smash64Recorder
 {

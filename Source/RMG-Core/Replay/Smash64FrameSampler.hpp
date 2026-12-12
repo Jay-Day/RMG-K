@@ -98,8 +98,8 @@ struct FrameTrackState
 bool HasAllValidSeatedFighters(const RdramView& rdram, std::uint32_t matchInfoPtr) noexcept;
 
 // Samples one countdown (game_status 0) or ongoing (game_status 1) frame into writer with no
-// allocation besides amortized 256 KiB slab growth, using raw device inputs for countdown and
-// frame 0 (§4.2) and recording countdown event offsets into countdownRefs. Fails the match with
+// allocation besides amortized 256 KiB slab growth, using raw device inputs on every frame
+// (§4.2) and recording countdown event offsets into countdownRefs. Fails the match with
 // a warning if countdownRefs fills.
 bool RecordGameplayFrame(
     RmgrWriter& writer, const RdramView& rdram, RomVariant variant, const MatchInfo& matchInfo,

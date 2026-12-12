@@ -133,6 +133,8 @@ void TestMatchInfoAndPortMatchInfo()
     ram.WriteU32(kMi + 0x0Cu, 0x12345678u);  // itemToggles
     ram.WriteU8(kMi + 0x11u, 5u);            // gameStatus: ended (distinct from teams=1, handicap=2)
     ram.WriteU8(kMi + 0x1Cu, 7u);            // itemFrequency
+    ram.WriteU8(0x800A4AC2u, 0x02u);         // gSCManagerBackupData.error_flags (NA): half stick range
+    ram.WriteU8(0x800A2A82u, 0x05u);         // same field, JP layout
     ram.WriteU8(0x800A4AE2u, 1u);            // global matchResetFlag = true
     ram.WriteS32(0x8003B940u, 424242);
 
@@ -147,6 +149,7 @@ void TestMatchInfoAndPortMatchInfo()
         CHECK(mi->gameType == 3u && mi->timeLimitMinutes == 8u && mi->stockCountSetting == 4u);
         CHECK(mi->handicapMode == 2u && mi->damageRatio == 100u && mi->itemFrequency == 7u);
         CHECK(mi->itemToggles == 0x12345678u && mi->gameStatus == 5u && mi->rngSeed == 424242);
+        CHECK(mi->backupErrorFlags == 0x02u);
     }
 
     // Flip booleans independently (teams=0 while handicap=2, teamAttack=1, global resetFlag=0).
@@ -189,6 +192,7 @@ void TestMatchInfoAndPortMatchInfo()
     ram.WriteS32(0x8003BD50u, 777777);
     const auto jpMi = ReadMatchInfo(v, RomVariant::VanillaJp);
     CHECK(jpMi.has_value() && jpMi->matchInfoPtr == kMi && jpMi->matchWasReset && jpMi->rngSeed == 777777);
+    CHECK(jpMi.has_value() && jpMi->backupErrorFlags == 0x05u);
 
     // Negative cases: null/KSEG1 pointer, struct spilling past 4 MiB, bad port, Unknown variant.
     CHECK(!ReadMatchInfo(v, RomVariant::Unknown).has_value());

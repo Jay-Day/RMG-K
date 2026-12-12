@@ -152,6 +152,8 @@ void TestMatchSettingsOffsetsAndSentinels()
     using namespace rmgk::replay;
     using namespace rmgk::replay::smash64;
 
+    CHECK(kSmash64FamilyVersion == 6u && kMatchSettingsPayloadSize == 100u);
+
     RmgrWriter w;
     const std::size_t base = InitSmash64Writer(w);
 
@@ -167,6 +169,7 @@ void TestMatchSettingsOffsetsAndSentinels()
     in.matchInfo.teamAttack = true;
     in.matchInfo.rngSeed = -0x12345678;
     in.matchInfo.itemToggles = 0x89ABCDEFu;
+    in.matchInfo.backupErrorFlags = 0x02u;
 
     for (std::size_t p = 0; p < 4u; ++p)
     {
@@ -192,7 +195,7 @@ void TestMatchSettingsOffsetsAndSentinels()
 
     CHECK(WriteMatchSettings(w, in));
     const std::vector<std::uint8_t> bytes = w.CopyBytes();
-    CHECK(bytes.size() == base + 1u + 99u);
+    CHECK(bytes.size() == base + 1u + 100u);
     CHECK(bytes[base] == 0x08u);
 
     // Offsets verified directly against docs/RMGR_SPEC.md §5.1 table.
@@ -227,6 +230,7 @@ void TestMatchSettingsOffsetsAndSentinels()
     CHECK(ReadLeS32(p + 0x53) == 0x55667788);    // sceneSeedPrev
     CHECK(ReadLe32(p + 0x57) == 0x99AABBCCu);    // sceneFrameCounter
     CHECK(ReadLe64(p + 0x5B) == 0x0123456789ABCDEFULL); // itemToggles
+    CHECK(p[0x63] == 0x02u);                     // backupErrorFlags (familyVersion 6)
 
     // Unverified scene capture (draws == nullopt): keeps sceneSeed/Prev/Sfc, writes valid=0, draws=0.
     const std::size_t base2 = InitSmash64Writer(w);
@@ -426,8 +430,9 @@ void TestGoldenFv5ByteEquivalence()
     using namespace rmgk::replay::smash64;
 
     // Hand-transcribed exact wire bytes for the first MatchSettings, StateFrame, ItemUpdate,
-    // and RngSeed events from a real fv5 Smash Remix match.
-    constexpr std::array<std::uint8_t, 100> kGoldenMatchSettings = {
+    // and RngSeed events from a real fv5 Smash Remix match,
+    // with the fv6 backupErrorFlags byte (0) appended.
+    constexpr std::array<std::uint8_t, 101> kGoldenMatchSettings = {
         0x08, 0x06, 0x03, 0x03, 0x08, 0x64, 0x00, 0x00, 0x00, 0x00, 0x09, 0x1C, 0x1C,
         0x02, 0x02, 0x00, 0x00, 0x00, 0x01, 0x04, 0x04, 0x00, 0x01, 0x02, 0x03, 0x09,
         0x09, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00, 0xFE, 0x75, 0x7B, 0x13, 0x00, 0x00,
@@ -435,7 +440,7 @@ void TestGoldenFv5ByteEquivalence()
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFE,
         0x75, 0x7B, 0x13, 0x01, 0x00, 0x00, 0xFE, 0x75, 0x7B, 0x13, 0x3F, 0x06, 0x00,
-        0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00,
     };
     constexpr std::array<std::uint8_t, 72> kGoldenStateFrame = {
         0x04, 0x78, 0xFE, 0xFF, 0xFF, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0xAF, 0xC4,

@@ -92,6 +92,7 @@ bool WriteMatchSettings(RmgrWriter& writer, const MatchSettingsInput& input) noe
                 static_cast<std::uint64_t>(mi.itemToggles) |
                 (static_cast<std::uint64_t>(input.extendedItemToggles.value_or(0u)) << 32u);
             w.WriteU64(itemToggles);
+            w.WriteU8(mi.backupErrorFlags);
         });
 }
 

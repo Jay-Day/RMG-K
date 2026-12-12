@@ -6,7 +6,7 @@ namespace rmgk::replay::smash64
 {
 namespace
 {
-// Nine global addresses that shift between NA-layout and JP-layout builds; all
+// Ten global addresses that shift between NA-layout and JP-layout builds; all
 // struct-relative offsets below are identical across all five recognized builds.
 struct RegionAddrs
 {
@@ -19,15 +19,16 @@ struct RegionAddrs
     std::uint32_t whispyLr;
     std::uint32_t controllerDevices; // gSYControllerDevices[4] (stride 0x0A)
     std::uint32_t pausePlayer;       // sIFCommonBattlePausePlayer (u8, 0..3)
+    std::uint32_t backupErrorFlags;  // gSCManagerBackupData.error_flags (u8)
 };
 
 constexpr RegionAddrs kNaAddrs = {
     0x800A4AD0u, 0x800A4AE2u, 0x800A50E8u, 0x8003B940u, 0x800466F0u,
-    0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u,
+    0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u, 0x800A4AC2u,
 };
 constexpr RegionAddrs kJpAddrs = {
     0x800A2A90u, 0x800A2AA2u, 0x800A30A8u, 0x8003BD50u, 0x800466E0u,
-    0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u,
+    0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u, 0x800A2A82u,
 };
 
 const RegionAddrs* AddrsFor(RomVariant variant) noexcept
@@ -211,6 +212,8 @@ std::optional<MatchInfo> ReadMatchInfo(const RdramView& rdram, RomVariant varian
     info.teamAttack = (r.U8(*ptr + kMiTeamAttack) != 0u);
     info.handicapMode = r.U8(*ptr + kMiHandicapMode);
     info.rngSeed = r.S32(addrs->rngSeed);
+    // Best effort: a failed read leaves 0 rather than rejecting the match.
+    info.backupErrorFlags = rdram.ReadU8(addrs->backupErrorFlags).value_or(0u);
     return r.ok ? std::optional<MatchInfo>{info} : std::nullopt;
 }
 

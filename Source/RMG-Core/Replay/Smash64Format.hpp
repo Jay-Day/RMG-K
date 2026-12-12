@@ -14,14 +14,14 @@
 
 namespace rmgk::replay::smash64
 {
-// Game-family identity and wire sizes for smash64 familyVersion 5 (docs/RMGR_SPEC.md §5).
+// Game-family identity and wire sizes for smash64 familyVersion 6 (docs/RMGR_SPEC.md §5).
 inline constexpr std::string_view kSmash64GameFamily = "smash64";
-inline constexpr std::uint16_t kSmash64FamilyVersion = 5;
+inline constexpr std::uint16_t kSmash64FamilyVersion = 6;
 
 inline constexpr std::uint16_t kStateFramePayloadSize = 71;
 inline constexpr std::uint16_t kItemUpdatePayloadSize = 33;
 inline constexpr std::uint16_t kStageHazardUpdatePayloadSize = 5;
-inline constexpr std::uint16_t kMatchSettingsPayloadSize = 99;
+inline constexpr std::uint16_t kMatchSettingsPayloadSize = 100;
 inline constexpr std::uint16_t kMatchResultPayloadSize = 4;
 inline constexpr std::uint16_t kRngSeedPayloadSize = 8;
 inline constexpr std::uint16_t kPauseFramePayloadSize = 14;
@@ -35,7 +35,7 @@ inline constexpr std::uint16_t kSceneSeedMaxDraws = 0xFFFFu;
 inline constexpr std::uint8_t kHazardFlagWhispyBlowing = 0x01u;
 inline constexpr std::uint8_t kHazardFlagWhispyBlowingRight = 0x02u;
 
-// smash64 familyVersion 5 extension event codes (docs/RMGR_SPEC.md §5.0).
+// smash64 familyVersion 6 extension event codes (docs/RMGR_SPEC.md §5.0).
 enum class Smash64EventCode : std::uint8_t
 {
     StateFrame        = 0x04,
@@ -48,7 +48,7 @@ enum class Smash64EventCode : std::uint8_t
     RemixSettings     = 0x0F,
 };
 
-// Extension table passed to RmgrWriter::WriteEventPayloads for every smash64 fv5 file (§5.0).
+// Extension table passed to RmgrWriter::WriteEventPayloads for every smash64 fv6 file (§5.0).
 inline constexpr std::array<EventPayloadEntry, 8> kSmash64EventPayloads = {{
     {static_cast<std::uint8_t>(Smash64EventCode::StateFrame), kStateFramePayloadSize},
     {static_cast<std::uint8_t>(Smash64EventCode::ItemUpdate), kItemUpdatePayloadSize},
@@ -89,7 +89,7 @@ std::optional<std::uint16_t> StepsToReachSeed(std::int32_t from, std::int32_t to
 // Encodes live stage hazards into StageHazardUpdate flags (§5.4); bit 1 requires bit 0.
 std::uint8_t EncodeStageHazardFlags(StageHazards hazards) noexcept;
 
-// Writes MatchSettings (0x08, 99 B, §5.1); unseated ports leave handicap/cpuLevel at 0.
+// Writes MatchSettings (0x08, 100 B, §5.1); unseated ports leave handicap/cpuLevel at 0.
 bool WriteMatchSettings(RmgrWriter& writer, const MatchSettingsInput& input) noexcept;
 
 // Writes one RemixSettings (0x0F, 268 B/chunk, §5.8) kind group in 64-element chunks;

@@ -220,7 +220,10 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
     CHECK(RecordGameplayFrame(w, ram.View(), RomVariant::VanillaNa, mi, false, track, cdRefs, itemScratch));
     CHECK(track.countdownEnded && track.frameNumber == 1 && track.pauseIndex == 0u && cdRefs.Count() == 14u);
 
-    // Ongoing frame 1: processed FTStruct inputs used; same seed (omitted).
+    // Ongoing frame 1: raw device input is read again (fv6) and the FTStruct processed input
+    // (0x1111/0x2222) is NOT recorded; same seed (omitted).
+    WriteRawController(ram, 0, 0xAAA1u, 5, 6);
+    WriteRawController(ram, 1, 0xBBB1u, -7, -8);
     CHECK(RecordGameplayFrame(w, ram.View(), RomVariant::VanillaNa, mi, false, track, cdRefs, itemScratch));
     CHECK(track.frameNumber == 2 && cdRefs.Count() == 14u);
 
@@ -266,8 +269,8 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
         CHECK(seen[18].code == 0x0Cu);
 
         for (std::size_t i = 19u; i < 23u; ++i) { CHECK(seen[i].frame == 1); }
-        CHECK(seen[19].code == 0x03u && seen[19].buttons == 0x1111u);
-        CHECK(seen[21].code == 0x03u && seen[21].buttons == 0x2222u);
+        CHECK(seen[19].code == 0x03u && seen[19].buttons == 0xAAA1u);
+        CHECK(seen[21].code == 0x03u && seen[21].buttons == 0xBBB1u);
     }
 }
 

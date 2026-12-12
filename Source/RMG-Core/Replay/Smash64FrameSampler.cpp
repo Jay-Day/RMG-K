@@ -41,7 +41,6 @@ bool RecordGameplayFrame(
     }
 
     const std::int32_t frameNumber = isCountdown ? track.countdownCount : track.frameNumber;
-    const bool useRawDeviceInput = isCountdown || track.frameNumber == 0;
     auto writeFrameEvent = [&](auto&& writeFn) noexcept -> bool {
         if (isCountdown)
         {
@@ -80,20 +79,13 @@ bool RecordGameplayFrame(
         InputFrameData input;
         input.frame = frameNumber;
         input.port = static_cast<std::uint8_t>(port);
-        if (useRawDeviceInput)
-        {
-            const ControllerInput raw =
-                ReadControllerDevice(rdram, variant, port).value_or(ControllerInput{});
-            input.buttons = raw.buttons;
-            input.stickX = raw.stickX;
-            input.stickY = raw.stickY;
-        }
-        else
-        {
-            input.buttons = st->processedButtons;
-            input.stickX = st->stickX;
-            input.stickY = st->stickY;
-        }
+        // Raw gSYControllerDevices on every frame (familyVersion 6, docs/RMGR_SPEC.md §4.2), read at
+        // the same point as PauseFrame; the game's processed fighter input is derivable from it.
+        const ControllerInput raw =
+            ReadControllerDevice(rdram, variant, port).value_or(ControllerInput{});
+        input.buttons = raw.buttons;
+        input.stickX = raw.stickX;
+        input.stickY = raw.stickY;
         if (!writeFrameEvent([&]() noexcept { return writer.WriteInputFrame(input); }) ||
             !writeFrameEvent([&]() noexcept {
                 return WriteStateFrame(writer, frameNumber, static_cast<std::uint8_t>(port), *pm, *st);
