@@ -143,9 +143,15 @@ struct GameSettingsCatalog
     static constexpr int MaxSavedSets = 20;
     static constexpr int MaxSavedNameLength = 48;
 
+    // Its options' and presets' Label are as players see them: markedName.
     static GameSettingsCatalog forRom(const QString& romMd5);
     // The packs' translations follow the language the UI was started in.
     static const std::string& language();
+    // An option's or preset's name as players see it: one from a custom pack
+    // (its id starts with "custom-") says so. A host's saved set ("user-")
+    // isn't from a pack. For names from a room or a replay; forRom's are
+    // marked already.
+    static QString markedName(const QString& id, const QString& name);
 
     bool isEmpty() const { return Options.empty(); }
     const CoreGameOptionInfo* option(const QString& id) const;

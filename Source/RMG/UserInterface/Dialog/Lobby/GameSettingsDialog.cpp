@@ -154,6 +154,14 @@ GameSettingsCatalog GameSettingsCatalog::forRom(const QString& romMd5)
         return catalog;
     catalog.Groups = CoreGetGameOptionGroups(md5, language());
     catalog.Presets = CoreGetGameOptionPresets(md5, language());
+    // Named the way every list, line and message shows them.
+    const auto mark = [](const std::string& id, std::string& label) {
+        label = markedName(QString::fromStdString(id), QString::fromStdString(label)).toStdString();
+    };
+    for (CoreGameOptionInfo& info : catalog.Options)
+        mark(info.Id, info.Label);
+    for (CoreGameOptionPresetInfo& info : catalog.Presets)
+        mark(info.Id, info.Label);
     return catalog;
 }
 
@@ -161,6 +169,13 @@ const std::string& GameSettingsCatalog::language()
 {
     static const std::string language = Translation::ResolvedLanguage().toStdString();
     return language;
+}
+
+QString GameSettingsCatalog::markedName(const QString& id, const QString& name)
+{
+    if (!id.startsWith(QLatin1String("custom-")))
+        return name;
+    return tr("%1 (custom pack)", "a game option or preset from a game options pack a player made").arg(name);
 }
 
 const CoreGameOptionInfo* GameSettingsCatalog::option(const QString& id) const
@@ -2131,7 +2146,7 @@ void GameSettingsDialog::showRoomOptions(const QList<LobbyClient::LobbyGameOptio
         else
         {
             unknown << option;
-            otherLabels << option.label;
+            otherLabels << GameSettingsCatalog::markedName(option.id, option.label);
         }
     }
     lists = m_catalog.listsFor(known, lists);
@@ -2172,9 +2187,9 @@ void GameSettingsDialog::showRoomOptions(const QList<LobbyClient::LobbyGameOptio
         delete item;
     }
     int cell = 0;
-    for (const LobbyClient::LobbyGameOption& option : std::as_const(unknown))
+    for (int i = 0; i < unknown.size(); ++i)
     {
-        auto* box = new GameOptionBox(option.id, option.label, true, m_otherBox);
+        auto* box = new GameOptionBox(unknown.at(i).id, otherLabels.at(i), true, m_otherBox);
         box->setChecked(true);
         connect(box, &QCheckBox::toggled, box, [box]() {
             const QSignalBlocker blocker(box);

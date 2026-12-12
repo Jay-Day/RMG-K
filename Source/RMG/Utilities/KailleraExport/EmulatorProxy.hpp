@@ -1,5 +1,7 @@
 #pragma once
 
+#include <RMG-Core/GameOptions.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -286,9 +288,12 @@ public:
     // Starts the game from the save its match did, in memory only. Each
     // buffer is EEPROM, SRAM, FlashRAM in turn; empty starts that one blank.
     bool setSaveData(const std::vector<std::vector<uint8_t>>& kinds);
+    // The open ROM's MD5, as the core and the game options packs name it.
+    bool romMd5(std::string& md5);
     // Patches the open ROM the way the replay's game options did, before
-    // execute(): (offset, bytes) in .z64 byte order, all of them or none.
-    bool patchRom(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& patches);
+    // execute(): offsets in .z64 byte order, all of them or none, and only
+    // where the ROM has each patch's expect bytes.
+    bool patchRom(const std::vector<CoreGameOptionPatch>& patches);
     // Runs the open ROM on the per-game settings the replay's host had, in
     // place of the ROM database's, before execute().
     bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);

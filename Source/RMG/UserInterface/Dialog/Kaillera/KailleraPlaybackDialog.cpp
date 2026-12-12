@@ -27,6 +27,7 @@
 
 #include "n02_client.h"
 
+#include "UserInterface/Dialog/Lobby/GameSettingsDialog.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 #include "UserInterface/Widget/RomBrowser/RomBrowserItems.hpp"
@@ -86,6 +87,7 @@ namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 using UserInterface::Dialog::CartridgeTile;
 using UserInterface::Dialog::ElidedLabel;
 using UserInterface::Dialog::GameBadge;
+using UserInterface::Dialog::GameSettingsCatalog;
 using UserInterface::Dialog::IconButton;
 using UserInterface::Dialog::LobbyBand;
 using UserInterface::Dialog::LobbyButton;
@@ -1370,7 +1372,8 @@ void KailleraPlaybackDialog::populatePlaybackList()
                         CoreDeserializeNetplayGameOptions(std::string(scan, slen), gameOptions))
                     {
                         for (const CoreNetplayGameOption& option : gameOptions.Options)
-                            gameOptionLabels << QString::fromStdString(option.Label);
+                            gameOptionLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
+                                                                                QString::fromStdString(option.Label));
                     }
                     scan += slen;
                 }

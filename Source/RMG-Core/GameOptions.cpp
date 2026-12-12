@@ -5,6 +5,7 @@
 #include "Callback.hpp"
 #include "Archive.hpp"
 #include "Library.hpp"
+#include "RomSettings.hpp"
 #include "String.hpp"
 #include "Error.hpp"
 #include "File.hpp"
@@ -13,6 +14,7 @@
 #include "m64p/Api.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cstdio>
@@ -21,6 +23,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -33,8 +36,14 @@
 
 namespace
 {
-constexpr char kSectionMagic[8] = { 'R', 'M', 'G', 'K', 'G', 'O', 'P', '1' };
+// Ids, labels, params and hashes. Test versions of RMG-K carried the
+// patches themselves (RMGKGOP1): those are refused with a message.
+constexpr char kSectionMagic[8] = { 'R', 'M', 'G', 'K', 'G', 'O', 'P', '2' };
+constexpr char kTestSectionMagic[8] = { 'R', 'M', 'G', 'K', 'G', 'O', 'P', '1' };
 constexpr int kPackFormat = 1;
+// Every option and preset id of a pack in the user's config folder starts
+// with this, so a custom id never stands for an official one.
+constexpr std::string_view kCustomIdPrefix = "custom-";
 // The cartridge's address space (see device.c); no ROM is larger.
 constexpr uint64_t kMaxRomBytes = 0x0FC00000;
 // Packs are a few kilobytes; anything near this isn't one.
@@ -71,6 +80,11 @@ struct LoadedOption
     std::vector<std::string> Conflicts;
     bool BlankSave = false;
     bool Hidden = false;
+    // Never offered: kept so that matches and replays that have it resolve.
+    bool Retired = false;
+    // A retired option's successor, an option of the same pack: a remembered
+    // choice of this id turns that one on. Checked in link_options.
+    std::string ReplacedBy;
     std::shared_ptr<const LoadedStageList> StageList;
     // Checked once every option is parsed (link_options).
     std::vector<CoreGameOptionAlias> Aliases;
@@ -109,9 +123,17 @@ struct LoadedPack
     std::vector<LoadedGroup> Groups;
     std::vector<LoadedPreset> Presets;
     std::filesystem::path File;
+    // From the user's config folder: its option and preset ids (and their
+    // aliases) start with kCustomIdPrefix, and a shipped pack's never do.
+    bool Custom = false;
 };
 
-bool l_PacksLoaded = false;
+// The packs are read on the UI thread, and also where a session resolves its
+// options (the emulation thread for a replay). The mutex covers loading and
+// replacing them, and resolving on another thread; the UI thread's own reads
+// need no lock, since only it replaces the packs once they're loaded.
+std::mutex l_PacksMutex;
+std::atomic<bool> l_PacksLoaded{ false };
 std::vector<LoadedPack> l_Packs;
 
 CoreNetplayGameOptions l_StagedGameOptions;
@@ -540,6 +562,27 @@ static bool valid_option_id(std::string_view id)
         std::all_of(id.begin(), id.end(), [](char c) {
             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
         });
+}
+
+// An id that starts with "custom-" and goes on: a custom pack's.
+static bool custom_id(std::string_view id)
+{
+    return id.size() > kCustomIdPrefix.size() && id.substr(0, kCustomIdPrefix.size()) == kCustomIdPrefix;
+}
+
+// Whether an option, preset or alias id can be in the pack: a custom pack's
+// are custom ids, a shipped pack's aren't (nor start with "custom-" at all).
+// Else says why.
+static bool id_fits_pack(const LoadedPack& pack, std::string_view id, std::string& why)
+{
+    const bool prefixed = id.substr(0, kCustomIdPrefix.size()) == kCustomIdPrefix;
+    if (pack.Custom && !custom_id(id))
+        why = "a pack in the config folder needs ids that start with \"custom-\"";
+    else if (!pack.Custom && prefixed)
+        why = "ids that start with \"custom-\" are for packs in the config folder";
+    else
+        return true;
+    return false;
 }
 
 static bool valid_pack_id(std::string_view id)
@@ -1619,11 +1662,14 @@ static void link_options(const JsonValue& options, LoadedPack& pack)
                 why = "it names none of the option's preset lists (stageList)";
             else if (!option.StageList && !alias.StageListPreset.empty())
                 why = "the option takes no stage list";
+            // A custom option never stands for an official one, nor the reverse.
+            if (why.empty())
+                id_fits_pack(pack, alias.Id, why);
             std::vector<const LoadedOption*> set = { &option };
             for (const std::string& id : alias.With)
             {
                 const LoadedOption* other = loaded(id);
-                if (why.empty() && (other == nullptr || other == &option || other->StageList))
+                if (why.empty() && (other == nullptr || other == &option || other->StageList || other->Retired))
                     why = "with names \"" + id + "\", which isn't another usable option without a stage list";
                 else if (other != nullptr)
                     set.push_back(other);
@@ -1646,6 +1692,29 @@ static void link_options(const JsonValue& options, LoadedPack& pack)
             kept.push_back(std::move(alias));
         }
         option.Aliases = std::move(kept);
+    }
+
+    // A retired option's replacedBy: another option of the pack that isn't
+    // retired (so custom stays custom, official official). Neither may take a
+    // stage list (a remembered list wouldn't carry over). Anything else is
+    // logged and dropped.
+    for (LoadedOption& option : pack.Options)
+    {
+        if (option.ReplacedBy.empty())
+            continue;
+        const LoadedOption* next = loaded(option.ReplacedBy);
+        std::string why;
+        if (!option.Retired)
+            why = "the option isn't retired";
+        else if (next == nullptr || next == &option || next->Retired)
+            why = "it names no usable option that isn't retired";
+        else if (option.StageList || next->StageList)
+            why = "options with a stage list can't be replaced this way";
+        if (!why.empty())
+        {
+            log_pack(pack.File, "option \"" + option.Id + "\": ignored replacedBy \"" + option.ReplacedBy + "\": " + why);
+            option.ReplacedBy.clear();
+        }
     }
 }
 
@@ -1675,11 +1744,12 @@ static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPr
         error = "preset \"" + preset.Id + "\" turns no options on (the unchanged game needs no preset)";
         return false;
     }
+    // A retired option isn't usable here: presets only turn on offered ones.
     const auto optionOf = [&pack](const std::string& id) -> const LoadedOption* {
         for (const LoadedOption& option : pack.Options)
         {
             if (option.Id == id)
-                return &option;
+                return option.Retired ? nullptr : &option;
         }
         return nullptr;
     };
@@ -1791,8 +1861,9 @@ static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPr
             for (const JsonValue& id : extra->array)
             {
                 const bool known = id.type == JsonValue::Type::String &&
-                    std::any_of(pack.Options.begin(), pack.Options.end(),
-                        [&id](const LoadedOption& option) { return option.Id == id.text && !option.StageList; });
+                    std::any_of(pack.Options.begin(), pack.Options.end(), [&id](const LoadedOption& option) {
+                        return option.Id == id.text && !option.StageList && !option.Retired;
+                    });
                 if (!known || contains(taken, id.text))
                 {
                     error = "preset \"" + preset.Id + "\": withPlayers names \"" +
@@ -1867,6 +1938,13 @@ static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPr
                 if (alias.type != JsonValue::Type::String || !valid_option_id(alias.text) || alias.text == preset.Id)
                 {
                     log_pack(pack.File, "preset \"" + preset.Id + "\": ignored an alias that isn't another preset id");
+                    continue;
+                }
+                // A custom preset never stands for an official one, nor the
+                // reverse.
+                if (std::string why; !id_fits_pack(pack, alias.text, why))
+                {
+                    log_pack(pack.File, "preset \"" + preset.Id + "\": ignored alias \"" + alias.text + "\": " + why);
                     continue;
                 }
                 if (!contains(preset.Aliases, alias.text))
@@ -1978,6 +2056,11 @@ static bool parse_pack(const std::string& text, LoadedPack& pack, std::string& e
             log_pack(pack.File, "skipped an option: " + optionError);
             continue;
         }
+        if (!id_fits_pack(pack, option.Id, optionError))
+        {
+            log_pack(pack.File, "skipped option \"" + option.Id + "\": " + optionError);
+            continue;
+        }
         const bool duplicate = std::any_of(pack.Options.begin(), pack.Options.end(),
             [&option](const LoadedOption& other) { return other.Id == option.Id; });
         if (duplicate)
@@ -2010,6 +2093,20 @@ static bool parse_pack(const std::string& text, LoadedPack& pack, std::string& e
             else
                 log_pack(pack.File, "option \"" + option.Id + "\": hidden isn't true or false, ignored");
         }
+        if (const JsonValue* retired = entry.find("retired"); retired != nullptr)
+        {
+            if (retired->type == JsonValue::Type::Bool)
+                option.Retired = retired->boolean;
+            else
+                log_pack(pack.File, "option \"" + option.Id + "\": retired isn't true or false, ignored");
+        }
+        if (const JsonValue* replacedBy = entry.find("replacedBy"); replacedBy != nullptr)
+        {
+            if (replacedBy->type == JsonValue::Type::String && valid_option_id(replacedBy->text))
+                option.ReplacedBy = replacedBy->text;
+            else
+                log_pack(pack.File, "option \"" + option.Id + "\": replacedBy isn't an option id, ignored");
+        }
         option.Aliases = parse_option_aliases(entry, option.Id, pack.File);
         pack.Options.push_back(std::move(option));
     }
@@ -2037,6 +2134,11 @@ static bool parse_pack(const std::string& text, LoadedPack& pack, std::string& e
                     log_pack(pack.File, "skipped a preset: " + presetError);
                     continue;
                 }
+                if (!id_fits_pack(pack, preset.Id, presetError))
+                {
+                    log_pack(pack.File, "skipped preset \"" + preset.Id + "\": " + presetError);
+                    continue;
+                }
                 const auto same = std::find_if(pack.Presets.begin(), pack.Presets.end(), [&preset](const LoadedPreset& other) {
                     return other.Id == preset.Id || (other.Options == preset.Options && other.Lists == preset.Lists);
                 });
@@ -2054,7 +2156,8 @@ static bool parse_pack(const std::string& text, LoadedPack& pack, std::string& e
     return true;
 }
 
-static void load_packs_from(const std::filesystem::path& directory, std::vector<LoadedPack>& packs)
+// custom: the user's config folder (see LoadedPack::Custom).
+static void load_packs_from(const std::filesystem::path& directory, bool custom, std::vector<LoadedPack>& packs)
 {
     std::error_code errorCode;
     if (!std::filesystem::is_directory(directory, errorCode))
@@ -2096,6 +2199,7 @@ static void load_packs_from(const std::filesystem::path& directory, std::vector<
         LoadedPack pack;
         std::string error;
         pack.File = file;
+        pack.Custom = custom;
         if (!parse_pack(buffer.str(), pack, error))
         {
             log_pack(file, "skipped: " + error);
@@ -2104,9 +2208,17 @@ static void load_packs_from(const std::filesystem::path& directory, std::vector<
 
         auto existing = std::find_if(packs.begin(), packs.end(),
             [&pack](const LoadedPack& other) { return other.Id == pack.Id; });
+        if (existing != packs.end() && existing->Custom != pack.Custom)
+        {
+            // A custom pack can't stand in for a shipped one: matches and
+            // replays name the shipped pack's options by id.
+            log_pack(file, "skipped: a pack in the config folder can't replace the shipped pack \"" + pack.Id +
+                "\"; give it an id of its own");
+            continue;
+        }
         if (existing != packs.end())
         {
-            // the user's copy of a pack replaces the shipped one
+            // a later file in the same folder replaces the pack
             CoreAddCallbackMessage(CoreDebugMessageType::Info,
                 "Game options: " + file.filename().string() + " replaces pack \"" + pack.Id + "\"");
             *existing = std::move(pack);
@@ -2121,11 +2233,25 @@ static void load_packs_from(const std::filesystem::path& directory, std::vector<
     }
 }
 
+static std::vector<LoadedPack> load_packs(void)
+{
+    std::vector<LoadedPack> packs;
+    load_packs_from(CoreGetSharedDataDirectory() / "GameOptions", false, packs);
+    load_packs_from(CoreGetUserConfigDirectory() / "GameOptions", true, packs);
+    return packs;
+}
+
 static void ensure_packs_loaded(void)
 {
-    if (!l_PacksLoaded)
+    if (l_PacksLoaded.load(std::memory_order_acquire))
     {
-        CoreReloadGameOptionPacks();
+        return;
+    }
+    std::lock_guard<std::mutex> lock(l_PacksMutex);
+    if (!l_PacksLoaded.load(std::memory_order_relaxed))
+    {
+        l_Packs = load_packs();
+        l_PacksLoaded.store(true, std::memory_order_release);
     }
 }
 
@@ -2220,7 +2346,52 @@ static std::string hex_offset(uint32_t offset)
     return buffer;
 }
 
-// Everything a match may carry, whichever way it arrived.
+// A share code's characters: printable ASCII.
+static bool valid_param(std::string_view param)
+{
+    return param.size() <= CoreGameOptionMaxParamLength &&
+        std::all_of(param.begin(), param.end(), [](char c) { return c >= 0x20 && c < 0x7f; });
+}
+
+// An option's patches as a match plays them: the pack's, with a stage list
+// option's five ranges made from the list its code (param) holds; an option
+// without a list ignores param. Sets the normalized code as resolved.Param
+// and resolved.Hash from the patches.
+static CoreStageListProblem resolve_option(const LoadedOption& option, const std::string* param,
+                                           CoreNetplayGameOption& resolved)
+{
+    resolved = {};
+    resolved.Id = option.Id;
+    resolved.Label = option.Label;
+    resolved.Patches = option.Patches;
+    if (option.StageList)
+    {
+        // The list's five ranges get the list's bytes; the rest is the
+        // same for every list.
+        const LoadedStageList& list = *option.StageList;
+        CoreStageList entries;
+        const CoreStageListProblem problem = param == nullptr ? CoreStageListProblem::Empty
+            : CoreDecodeStageList(list.Info, *param, entries);
+        if (problem != CoreStageListProblem::None)
+        {
+            return problem;
+        }
+        for (const CoreGameOptionPatch& made : CoreStageListPatches(list.Info, list.Layout, entries))
+        {
+            for (CoreGameOptionPatch& patch : resolved.Patches)
+            {
+                if (patch.Offset == made.Offset && patch.Bytes.size() == made.Bytes.size())
+                    patch = made;
+            }
+        }
+        resolved.Param = CoreEncodeStageList(list.Info, entries);
+    }
+    resolved.Hash = CoreHashGameOptionPatches(resolved.Patches);
+    return CoreStageListProblem::None;
+}
+
+// Everything a match may carry, resolved or not: an option that came as an
+// id has no patches yet.
 static bool check_limits(const CoreNetplayGameOptions& options, std::string& error)
 {
     if (options.Options.size() > size_t(CoreGameOptionsMaxOptions))
@@ -2232,9 +2403,9 @@ static bool check_limits(const CoreNetplayGameOptions& options, std::string& err
     for (size_t i = 0; i < options.Options.size(); i++)
     {
         const CoreNetplayGameOption& option = options.Options[i];
-        if (!valid_option_id(option.Id) || !valid_label(option.Label))
+        if (!valid_option_id(option.Id) || !valid_label(option.Label) || !valid_param(option.Param))
         {
-            error = "a game option with an invalid id or label";
+            error = "a game option with an invalid id, label or param";
             return false;
         }
         for (size_t j = 0; j < i; j++)
@@ -2245,15 +2416,15 @@ static bool check_limits(const CoreNetplayGameOptions& options, std::string& err
                 return false;
             }
         }
-        if (option.Patches.empty() || option.Patches.size() > size_t(CoreGameOptionMaxPatches))
+        if (option.Patches.size() > size_t(CoreGameOptionMaxPatches))
         {
-            error = "game option \"" + option.Id + "\" with no or too many patches";
+            error = "game option \"" + option.Id + "\" with too many patches";
             return false;
         }
         for (const CoreGameOptionPatch& patch : option.Patches)
         {
             if (patch.Bytes.empty() || uint64_t(patch.Offset) + patch.Bytes.size() > kMaxRomBytes ||
-                (!patch.Expect.empty() && patch.Expect.size() != patch.Bytes.size()))
+                patch.Expect.size() != patch.Bytes.size())
             {
                 error = "game option \"" + option.Id + "\" with an invalid patch";
                 return false;
@@ -2293,11 +2464,10 @@ CORE_EXPORT size_t CoreNetplayGameOptions::TotalPatchBytes(void) const
 
 CORE_EXPORT void CoreReloadGameOptionPacks(void)
 {
-    std::vector<LoadedPack> packs;
-    load_packs_from(CoreGetSharedDataDirectory() / "GameOptions", packs);
-    load_packs_from(CoreGetUserConfigDirectory() / "GameOptions", packs);
+    std::vector<LoadedPack> packs = load_packs();
+    std::lock_guard<std::mutex> lock(l_PacksMutex);
     l_Packs = std::move(packs);
-    l_PacksLoaded = true;
+    l_PacksLoaded.store(true, std::memory_order_release);
 }
 
 CORE_EXPORT std::vector<CoreGameOptionInfo> CoreGetGameOptions(const std::string& romMd5, const std::string& language)
@@ -2305,12 +2475,18 @@ CORE_EXPORT std::vector<CoreGameOptionInfo> CoreGetGameOptions(const std::string
     std::vector<CoreGameOptionInfo> infos;
     ensure_packs_loaded();
 
+    // Retired options resolve for a match that has them, but aren't offered.
     const auto offered = offered_options(romMd5);
     const auto isOffered = [&offered](const std::string& id) {
-        return std::any_of(offered.begin(), offered.end(), [&id](const auto& entry) { return entry.second->Id == id; });
+        return std::any_of(offered.begin(), offered.end(),
+            [&id](const auto& entry) { return entry.second->Id == id && !entry.second->Retired; });
     };
     for (const auto& [pack, option] : offered)
     {
+        if (option->Retired)
+        {
+            continue;
+        }
         CoreGameOptionInfo info;
         info.Id = option->Id;
         info.EnglishLabel = option->Label;
@@ -2335,6 +2511,13 @@ CORE_EXPORT std::vector<CoreGameOptionInfo> CoreGetGameOptions(const std::string
         {
             if (!isOffered(alias.Id) && std::all_of(alias.With.begin(), alias.With.end(), ownOption))
                 info.Aliases.push_back(alias);
+        }
+        // A remembered choice of a retired option this one replaces is this
+        // one now.
+        for (const auto& [otherPack, other] : offered)
+        {
+            if (otherPack == pack && other->Retired && other->ReplacedBy == option->Id)
+                info.Aliases.push_back({ other->Id, std::string(), {} });
         }
 
         if (const auto* translation = find_translation(option->Text, language))
@@ -2485,32 +2668,16 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
             continue;
         }
         chosen.push_back(option);
-        CoreNetplayGameOption resolved{ option->Id, option->Label, option->Patches };
-        if (option->StageList)
+        const auto code = lists.find(option->Id);
+        CoreNetplayGameOption resolved;
+        const CoreStageListProblem problem = resolve_option(*option, code == lists.end() ? nullptr : &code->second, resolved);
+        if (problem != CoreStageListProblem::None)
         {
-            // The list's five ranges get the list's bytes; the rest is the
-            // same for every list.
-            const LoadedStageList& list = *option->StageList;
-            const auto code = lists.find(option->Id);
-            CoreStageList entries;
-            const CoreStageListProblem problem = code == lists.end() ? CoreStageListProblem::Empty
-                : CoreDecodeStageList(list.Info, code->second, entries);
-            if (problem != CoreStageListProblem::None)
-            {
-                options = {};
-                CoreSetError(problem == CoreStageListProblem::Empty
-                    ? "\"" + option->Label + "\" is on, but no stages were picked for it."
-                    : "\"" + option->Label + "\" has a stage list code this version can't use.");
-                return false;
-            }
-            for (const CoreGameOptionPatch& made : CoreStageListPatches(list.Info, list.Layout, entries))
-            {
-                for (CoreGameOptionPatch& patch : resolved.Patches)
-                {
-                    if (patch.Offset == made.Offset && patch.Bytes.size() == made.Bytes.size())
-                        patch = made;
-                }
-            }
+            options = {};
+            CoreSetError(problem == CoreStageListProblem::Empty
+                ? "\"" + option->Label + "\" is on, but no stages were picked for it."
+                : "\"" + option->Label + "\" has a stage list code this version can't use.");
+            return false;
         }
         options.Options.push_back(std::move(resolved));
     }
@@ -2557,6 +2724,112 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
             }
         }
     }
+    return true;
+}
+
+CORE_EXPORT uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches)
+{
+    std::vector<const CoreGameOptionPatch*> sorted;
+    for (const CoreGameOptionPatch& patch : patches)
+    {
+        sorted.push_back(&patch);
+    }
+    std::stable_sort(sorted.begin(), sorted.end(),
+        [](const CoreGameOptionPatch* a, const CoreGameOptionPatch* b) { return a->Offset < b->Offset; });
+
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto add = [&hash](uint8_t byte) {
+        hash ^= byte;
+        hash *= 0x100000001b3ull;
+    };
+    for (const CoreGameOptionPatch* patch : sorted)
+    {
+        const uint32_t length = static_cast<uint32_t>(patch->Bytes.size());
+        for (int i = 0; i < 4; i++)
+            add(static_cast<uint8_t>(patch->Offset >> (i * 8)));
+        for (int i = 0; i < 4; i++)
+            add(static_cast<uint8_t>(length >> (i * 8)));
+        for (const uint8_t byte : patch->Bytes)
+            add(byte);
+    }
+    return hash;
+}
+
+CORE_EXPORT bool CoreResolveNetplayGameOptions(const std::string& romMd5, CoreNetplayGameOptions& options, bool replay)
+{
+    const bool needed = std::any_of(options.Options.begin(), options.Options.end(),
+        [](const CoreNetplayGameOption& option) { return option.Patches.empty(); });
+    if (!needed)
+    {
+        return true;
+    }
+    ensure_packs_loaded();
+    std::lock_guard<std::mutex> lock(l_PacksMutex);
+
+    const std::string whose = replay ? "the replay's" : "the host's";
+    const auto offered = offered_options(romMd5);
+    CoreNetplayGameOptions resolved = options;
+    for (CoreNetplayGameOption& option : resolved.Options)
+    {
+        if (!option.Patches.empty())
+        {
+            continue; // resolved already
+        }
+        // A custom option comes from a pack players share themselves, not
+        // with RMG-K.
+        const bool custom = custom_id(option.Id);
+        const auto found = std::find_if(offered.begin(), offered.end(),
+            [&option](const auto& entry) { return entry.second->Id == option.Id; });
+        if (found == offered.end() && custom)
+        {
+            CoreSetError(std::string(replay ? "This replay" : "This match") + " uses the custom game option \"" +
+                option.Label + "\", which you don't have. " +
+                (replay ? "Put the custom pack it was played with" : "Get the host's custom pack and put it") +
+                " in the GameOptions folder of your config folder.");
+            return false;
+        }
+        if (found == offered.end())
+        {
+            CoreSetError(std::string(replay ? "This replay" : "This match") + " uses the game option \"" + option.Label +
+                "\", which this version of RMG-K doesn't have. Update RMG-K.");
+            return false;
+        }
+        const LoadedOption& loaded = *found->second;
+        // A param on an option that takes none, or none on one that takes
+        // one, means another pack made it.
+        CoreNetplayGameOption made;
+        const bool takesParam = loaded.StageList != nullptr;
+        const CoreStageListProblem problem = takesParam == option.Param.empty()
+            ? CoreStageListProblem::NotACode
+            : resolve_option(loaded, takesParam ? &option.Param : nullptr, made);
+        if (problem == CoreStageListProblem::BadVersion)
+        {
+            CoreSetError("\"" + option.Label + "\" has a stage list this version of RMG-K can't read. Update RMG-K.");
+            return false;
+        }
+        if ((problem != CoreStageListProblem::None || made.Hash != option.Hash) && custom)
+        {
+            CoreSetError("Your custom game option \"" + option.Label + "\" isn't the same as " + whose + ". " +
+                (replay ? "Use the custom pack the replay was played with." : "Use the same custom pack file as the host."));
+            return false;
+        }
+        if (problem != CoreStageListProblem::None || made.Hash != option.Hash)
+        {
+            CoreSetError("Your game options differ from " + whose + ": \"" + option.Label + "\" isn't the same. " +
+                (replay ? "Update RMG-K, or play it with the version it was made with."
+                        : "Make sure you and the host are on the same version of RMG-K."));
+            return false;
+        }
+        option.Patches = std::move(made.Patches);
+    }
+
+    std::string error;
+    if (!check_limits(resolved, error))
+    {
+        CoreSetError("These game options can't be used together: " + error);
+        return false;
+    }
+    options = std::move(resolved);
     return true;
 }
 
@@ -2645,6 +2918,9 @@ CORE_EXPORT bool CoreSerializeNetplayGameOptions(const CoreNetplayGameOptions& o
         return false;
     }
 
+    // RMGKGOP2: u32 count, then per option u16 + id, u16 + label, u16 +
+    // param, u64 hash (little-endian). No patches: every client makes them
+    // from its own pack.
     out.assign(kSectionMagic, sizeof(kSectionMagic));
     append_u32(out, static_cast<uint32_t>(options.Options.size()));
     for (const CoreNetplayGameOption& option : options.Options)
@@ -2653,90 +2929,74 @@ CORE_EXPORT bool CoreSerializeNetplayGameOptions(const CoreNetplayGameOptions& o
         out += option.Id;
         append_u16(out, static_cast<uint16_t>(option.Label.size()));
         out += option.Label;
-        append_u32(out, static_cast<uint32_t>(option.Patches.size()));
-        for (const CoreGameOptionPatch& patch : option.Patches)
-        {
-            append_u32(out, patch.Offset);
-            append_u32(out, static_cast<uint32_t>(patch.Bytes.size()));
-            out.append(reinterpret_cast<const char*>(patch.Bytes.data()), patch.Bytes.size());
-        }
+        append_u16(out, static_cast<uint16_t>(option.Param.size()));
+        out += option.Param;
+        append_u32(out, static_cast<uint32_t>(option.Hash & 0xffffffffu));
+        append_u32(out, static_cast<uint32_t>(option.Hash >> 32));
     }
     return true;
 }
 
-CORE_EXPORT bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options)
+CORE_EXPORT bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options, bool replay)
 {
     size_t offset = sizeof(kSectionMagic);
     uint32_t count = 0;
-    size_t totalBytes = 0;
 
     options = {};
-    if (in.size() < sizeof(kSectionMagic) ||
-        std::memcmp(in.data(), kSectionMagic, sizeof(kSectionMagic)) != 0 ||
-        !read_u32(in, offset, count) || count > uint32_t(CoreGameOptionsMaxOptions))
+    const auto refuse = [&options, replay](const std::string& why) {
+        options = {};
+        CoreSetError(replay ? "This replay's game options are damaged." : "CoreDeserializeNetplayGameOptions: " + why);
+        return false;
+    };
+    if (in.compare(0, sizeof(kTestSectionMagic), kTestSectionMagic, sizeof(kTestSectionMagic)) == 0)
     {
-        CoreSetError("CoreDeserializeNetplayGameOptions: invalid game options");
+        CoreSetError(replay ? "This replay was made with a test version of RMG-K whose game options this version can't read."
+                            : "The host is on a test version of RMG-K whose game options this version can't read.");
         return false;
     }
+    if (in.size() < sizeof(kSectionMagic) || std::memcmp(in.data(), kSectionMagic, sizeof(kSectionMagic)) != 0 ||
+        !read_u32(in, offset, count) || count > uint32_t(CoreGameOptionsMaxOptions))
+    {
+        return refuse("invalid game options");
+    }
+
+    // A u16 length and that many bytes, 1 (0 when empty is allowed) to max.
+    const auto read_text = [&in, &offset](std::string& text, size_t max, bool allowEmpty) {
+        uint16_t length = 0;
+        if (!read_u16(in, offset, length) || (length == 0 && !allowEmpty) || length > max ||
+            in.size() - offset < length)
+        {
+            return false;
+        }
+        text.assign(in, offset, length);
+        offset += length;
+        return true;
+    };
 
     for (uint32_t i = 0; i < count; i++)
     {
         CoreNetplayGameOption option;
-        uint16_t idLength = 0;
-        uint16_t labelLength = 0;
-        uint32_t patchCount = 0;
-        if (!read_u16(in, offset, idLength) || idLength == 0 || idLength > CoreGameOptionMaxIdLength ||
-            in.size() - offset < idLength)
+        uint32_t hashLow = 0;
+        uint32_t hashHigh = 0;
+        if (!read_text(option.Id, CoreGameOptionMaxIdLength, false) ||
+            !read_text(option.Label, CoreGameOptionMaxLabelLength, false) ||
+            !read_text(option.Param, CoreGameOptionMaxParamLength, true) || !read_u32(in, offset, hashLow) ||
+            !read_u32(in, offset, hashHigh))
         {
-            options = {};
-            CoreSetError("CoreDeserializeNetplayGameOptions: truncated game option");
-            return false;
+            return refuse("truncated game option");
         }
-        option.Id.assign(in, offset, idLength);
-        offset += idLength;
-        if (!read_u16(in, offset, labelLength) || labelLength == 0 || labelLength > CoreGameOptionMaxLabelLength ||
-            in.size() - offset < labelLength)
-        {
-            options = {};
-            CoreSetError("CoreDeserializeNetplayGameOptions: truncated game option");
-            return false;
-        }
-        option.Label.assign(in, offset, labelLength);
-        offset += labelLength;
-        if (!read_u32(in, offset, patchCount) || patchCount == 0 || patchCount > uint32_t(CoreGameOptionMaxPatches))
-        {
-            options = {};
-            CoreSetError("CoreDeserializeNetplayGameOptions: invalid patch count");
-            return false;
-        }
-
-        for (uint32_t j = 0; j < patchCount; j++)
-        {
-            CoreGameOptionPatch patch;
-            uint32_t length = 0;
-            if (!read_u32(in, offset, patch.Offset) || !read_u32(in, offset, length) || length == 0 ||
-                length > CoreGameOptionsMaxPatchBytes - totalBytes || in.size() - offset < length ||
-                uint64_t(patch.Offset) + length > kMaxRomBytes)
-            {
-                options = {};
-                CoreSetError("CoreDeserializeNetplayGameOptions: invalid patch");
-                return false;
-            }
-            patch.Bytes.assign(in.begin() + offset, in.begin() + offset + length);
-            offset += length;
-            totalBytes += length;
-            option.Patches.push_back(std::move(patch));
-        }
+        option.Hash = (uint64_t(hashHigh) << 32) | hashLow;
         options.Options.push_back(std::move(option));
     }
 
     std::string error;
-    if (offset != in.size() || !check_limits(options, error))
+    if (offset != in.size())
     {
-        options = {};
-        CoreSetError(offset != in.size() ? "CoreDeserializeNetplayGameOptions: trailing data"
-                                         : "CoreDeserializeNetplayGameOptions: " + error);
-        return false;
+        return refuse("trailing data");
+    }
+    if (!check_limits(options, error))
+    {
+        return refuse(error);
     }
     return true;
 }
@@ -2760,14 +3020,27 @@ bool CoreApplyNetplayGameOptions(bool enabled)
         return false;
     }
 
+    // Options staged as ids (a live replay's, say) get their patches from
+    // this client's pack for the open ROM now. The staged set stays as it
+    // is: the UI thread may be reading it.
+    CoreNetplayGameOptions options = l_StagedGameOptions;
+    CoreRomSettings romSettings;
+    const bool unresolved = std::any_of(options.Options.begin(), options.Options.end(),
+        [](const CoreNetplayGameOption& option) { return option.Patches.empty(); });
+    if (unresolved && (!CoreGetCurrentRomSettings(romSettings) ||
+                       !CoreResolveNetplayGameOptions(romSettings.MD5, options, false)))
+    {
+        return false;
+    }
+
     std::vector<m64p_rom_patch> patches;
     std::string names;
-    for (const CoreNetplayGameOption& option : l_StagedGameOptions.Options)
+    for (const CoreNetplayGameOption& option : options.Options)
     {
         for (const CoreGameOptionPatch& patch : option.Patches)
         {
             patches.push_back({ patch.Offset, static_cast<unsigned int>(patch.Bytes.size()), patch.Bytes.data(),
-                patch.Expect.empty() ? nullptr : patch.Expect.data() });
+                patch.Expect.data() });
         }
         names += (names.empty() ? "" : ", ") + option.Label;
     }
@@ -2787,6 +3060,6 @@ bool CoreApplyNetplayGameOptions(bool enabled)
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         "Game options on: " + names + " (" + std::to_string(patches.size()) + " patches, " +
-        std::to_string(l_StagedGameOptions.TotalPatchBytes()) + " bytes)");
+        std::to_string(options.TotalPatchBytes()) + " bytes)");
     return true;
 }
