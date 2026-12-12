@@ -2322,7 +2322,7 @@ PortCard::PortCard(int slot, QWidget* parent)
 
     m_kick = new IconButton(QStringLiteral("close-line"), 22, m_cap);
     m_kick->setObjectName("SeatKickButton");
-    m_kick->setToolTip(tr("Remove this player from the match"));
+    m_kick->setToolTip(tr("Remove player"));
     m_kick->setAccessibleName(tr("Remove player"));
     m_kick->setVisible(false);
     m_root->addWidget(m_cap);

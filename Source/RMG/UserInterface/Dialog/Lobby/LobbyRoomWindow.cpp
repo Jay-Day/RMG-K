@@ -103,7 +103,7 @@ void RoomWindow::setPoppedOut(bool poppedOut)
     updatePageMargins();
     m_minimize->setVisible(!poppedOut);
     m_popOut->setIconName(poppedOut ? QStringLiteral("arrow-go-back-line") : QStringLiteral("external-link-line"));
-    const QString tip = poppedOut ? tr("Put the room back in the lobby window") : tr("Pop the room out into a window of its own");
+    const QString tip = poppedOut ? tr("Put room back in the lobby window") : tr("Pop out room");
     m_popOut->setToolTip(tip);
     m_popOut->setAccessibleName(poppedOut ? tr("Put room back") : tr("Pop out room"));
 }

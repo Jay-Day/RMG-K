@@ -909,7 +909,6 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     buttonBox->button(QDialogButtonBox::Ok)->setDefault(true);
     buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
     buttonBox->button(QDialogButtonBox::RestoreDefaults)->setText(tr("Reset page"));
-    buttonBox->button(QDialogButtonBox::RestoreDefaults)->setToolTip(tr("Restore defaults for this page."));
 
     this->applySettingsStyle();
     setupSettingsFonts(sidebar);
@@ -2923,8 +2922,7 @@ void SettingsDialog::updateReplayFolderUsage(void)
 void SettingsDialog::setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
                                      const QStringList& families)
 {
-    const QString tip = tr("The overlay uses this font from the next game you start.\n"
-                           "Characters it lacks, such as Japanese names, still come from the default and system fonts.");
+    const QString tip = tr("Applies from the next game you start.");
     label->setToolTip(tip);
     chooseButton->setToolTip(tip);
     chooseButton->setAutoDefault(false);

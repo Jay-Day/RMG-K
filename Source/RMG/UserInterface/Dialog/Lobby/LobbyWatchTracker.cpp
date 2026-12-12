@@ -107,10 +107,10 @@ public:
         // Icons alone say nothing to a screen reader.
         m_sound->setAccessibleName(view.muted ? tr("Turn its sound on") : tr("Mute it"));
         m_close->setAccessibleName(view.mainWindow ? tr("Stop watching") : tr("Close its window"));
-        const QString where = view.mainWindow ? tr("In the main window.") : tr("In a window of its own.");
         QString tip = view.game.isEmpty() ? view.title : tr("%1 · %2").arg(view.title, view.game);
-        tip += QLatin1Char('\n') + where + QLatin1Char('\n') +
-               tr("Click to bring it to the front and chat with its viewers.");
+        if (view.mainWindow)
+            tip += QLatin1Char('\n') + tr("In the main window.");
+        tip += QLatin1Char('\n') + tr("Click to show it and its chat.");
         setToolTip(tip);
         // The painted tag isn't text a screen reader can see, so the name says it.
         setAccessibleName(tr("%1, %2").arg(view.title, stateText));

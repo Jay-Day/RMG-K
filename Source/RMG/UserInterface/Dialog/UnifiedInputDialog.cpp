@@ -1351,7 +1351,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     profileLayout->addWidget(page->profileComboBox, 1);
     auto* addProfile = new QPushButton(QIcon::fromTheme("add-line"), QString(), page->profileControls);
     addProfile->setObjectName(QStringLiteral("addProfile%1").arg(playerIndex));
-    addProfile->setToolTip(tr("Create a named profile from these settings."));
+    addProfile->setToolTip(tr("New profile from these settings"));
     addProfile->setAccessibleName(tr("New profile"));
     addProfile->setIconSize(QSize(20, 16));
     addProfile->setFixedSize(30, 30);
@@ -1570,13 +1570,12 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     auto* rangeLabel = new QLabel(tr("Range:"), page->usbStickGroupBox);
     const QString deadzoneTip = tr("How far from the center the stick must move before it counts,\n"
                                    "as a share of its full travel.");
-    const QString rangeTip = tr("How far the N64 stick reaches at full tilt, as a share of the N64's maximum,\n"
-                                "with the value it sends (out of %1) in parentheses. A real N64 controller reaches about %2% (%3).")
-                                 .arg(USB_STICK_RANGE_MAX).arg(GetUsbStickRangePercent(USB_STICK_REAL_N64_RANGE))
-                                 .arg(USB_STICK_REAL_N64_RANGE);
+    const QString rangeTip = tr("How far the stick reaches at full tilt.\n"
+                                "A real N64 controller reaches about %1% (%2).")
+                                 .arg(GetUsbStickRangePercent(USB_STICK_REAL_N64_RANGE)).arg(USB_STICK_REAL_N64_RANGE);
     for (QWidget* widget : std::initializer_list<QWidget*>{deadzoneLabel, page->usbDeadzoneSlider, page->usbDeadzoneValueLabel})
         widget->setToolTip(deadzoneTip);
-    for (QWidget* widget : std::initializer_list<QWidget*>{rangeLabel, page->usbRangeSlider})
+    for (QWidget* widget : std::initializer_list<QWidget*>{rangeLabel, page->usbRangeSlider, page->usbRangeValueLabel})
         widget->setToolTip(rangeTip);
     usbStickLayout->addWidget(deadzoneLabel, 0, 0);
     usbStickLayout->addWidget(page->usbDeadzoneSlider, 0, 1);
@@ -2176,8 +2175,6 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
             format = format.toHtmlEscaped();
         }
         rangeLabel->setText(format.arg(percent).arg(value));
-        rangeLabel->setToolTip(tr("%1% of the N64's maximum: %2 of %3.\nA real N64 controller reaches about %4.")
-            .arg(percent).arg(range).arg(USB_STICK_RANGE_MAX).arg(USB_STICK_REAL_N64_RANGE));
     }
 
     if (page->gamecubeDeadzoneValueLabel != nullptr &&
@@ -3299,7 +3296,7 @@ void UnifiedInputDialog::updateRaphnetDiagnostics(void)
     this->raphnetSummaryLabel->setText(tr("USB Port Speed: %1 • %2")
         .arg(speed, cached ? tr("Cached Mode") : tr("Default Mode")));
     this->raphnetTimingLabel->setText(health.samples == 0 ?
-        tr("Waiting for a controller response. Plug a controller into the adapter and select its port. A missing response is not a latency measurement.") :
+        tr("Plug a controller into the adapter and select its port.") :
         tr("Controller response: %1 samples · average %2 ms · peak %3 ms.")
             .arg(health.samples).arg(health.totalUs / (1000.0 * health.samples), 0, 'f', 2)
             .arg(health.maximumUs / 1000.0, 0, 'f', 2));

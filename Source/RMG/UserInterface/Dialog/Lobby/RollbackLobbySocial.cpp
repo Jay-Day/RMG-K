@@ -275,7 +275,6 @@ void RollbackLobbyDialog::connectSocialSignals()
     m_spectatorChatToggle = new ToggleSwitch(tr("Show chat"), m_spectatorStrip);
     m_spectatorChatToggle->setObjectName("SpectatorChatToggle");
     m_spectatorChatToggle->setFont(LobbyTheme::uiFont(11));
-    m_spectatorChatToggle->setToolTip(tr("Show what spectators write. Off, you still see how many are watching."));
     m_spectatorChatToggle->setChecked(!m_spectatorChatHidden);
     if (auto* stripLay = qobject_cast<QHBoxLayout*>(m_spectatorStrip->layout()))
     {
@@ -744,27 +743,24 @@ void RollbackLobbyDialog::showUserMenu()
     const char* const settingsContext = "UserInterface::Dialog::SettingsDialog";
     addSetting("HideLocationSwitch", QStringLiteral("map-pin-line"), tr("Hide my location"),
                QCoreApplication::translate(settingsContext,
-                   "Your row in the netplay lobby shows no country flag, and no country in its\n"
-                   "hover tooltip, for everyone on the server. Region-based ping estimates still\n"
-                   "work. Players you actually play with still exchange connection addresses —\n"
-                   "this hides the flag, not your traffic. Applies the next time you connect."),
+                   "Hides your country flag from everyone.\n"
+                   "Players in your game still exchange IP addresses — this hides the flag, not your traffic.\n"
+                   "Applies the next time you connect."),
                SettingsID::Rollback_HideLocation, true, false);
     addSetting("RememberInputDelaySwitch", QStringLiteral("time-line"), tr("Remember input delay"),
                QCoreApplication::translate(settingsContext,
-                   "Reuse your last frame delay choice when hosting or joining a rollback lobby room,\n"
-                   "including Quick Match. Choosing Auto remembers Auto instead of its calculated value.\n"
-                   "When disabled, each new room starts on Auto. Applies the next time you enter a room."),
+                   "Includes Quick Match. When off, each new room starts on Auto."),
                SettingsID::Rollback_RememberInputDelay, true, false);
     menu.addSeparator();
     addSetting("FullscreenOnStartSwitch", QStringLiteral("header-fullscreen"), tr("Fullscreen on start"),
                QString(), SettingsID::GUI_AutomaticFullscreen, true, false);
     // Both overlays follow the main on-screen display setting.
     const bool osd = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
-    addSetting("PortLabelsSwitch", QStringLiteral("price-tag-line"), tr("In game port labels"),
+    addSetting("PortLabelsSwitch", QStringLiteral("price-tag-line"), tr("In-game port labels"),
                QString(), SettingsID::GUI_OnScreenDisplayKailleraPortLabels, osd, true);
-    addSetting("ViewerCountSwitch", QStringLiteral("eye-line"), tr("In game spectator count"),
+    addSetting("ViewerCountSwitch", QStringLiteral("eye-line"), tr("In-game spectator count"),
                QCoreApplication::translate("SettingsDialog",
-                   "Show the live replay viewer count in the top-left corner while playing or watching a match."),
+                   "Displays in the top-left corner while playing or watching a match."),
                SettingsID::GUI_OnScreenDisplayLiveReplayStatus, osd, true);
 
     // How the whole app looks on this PC (Settings > Display has the same
@@ -1924,16 +1920,17 @@ void RollbackLobbyDialog::refreshSpectatorTab()
 
     const bool shared = m_client && m_client->spectatorChatSupported();
     const bool own = m_playerChatMatchId != 0 && m_chatStreamShown == m_playerChatMatchId;
-    QString tip = own ? tr("Everyone watching your match. They can see your replies.")
-        : shared ? tr("Everyone watching this match, and its players.")
-                 : tr("Everyone watching this match. The players can't see it.");
+    QStringList tip;
+    if (icon)
+        tip << tr("Spectators");
+    if (!own && !shared)
+        tip << tr("The players can't see it.");
     // With several streams open, which one this is; pick another in the
     // Watching strip.
     const int streams = (m_spectatingMatchId != 0 ? 1 : 0) + (m_viewerHost ? m_viewerHost->count() : 0);
     if (!own && streams > 1)
-        tip += QLatin1Char('\n') + tr("This is %1's chat. Click another stream under Watching to talk to its viewers.")
-                                       .arg(m_streamTitles.value(m_chatStreamShown));
-    m_chatTabs->setTabToolTip(index, tip);
+        tip << tr("This is %1's chat. Click another stream under Watching to switch.").arg(m_streamTitles.value(m_chatStreamShown));
+    m_chatTabs->setTabToolTip(index, tip.join(QLatin1Char('\n')));
     // The split chat's second pane names it the same way.
     if (m_chatSplitTab == kChatTabSpectators)
     {

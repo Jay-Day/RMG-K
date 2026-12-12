@@ -343,7 +343,7 @@ namespace
         const QString countryName = territory != QLocale::AnyTerritory
             ? QLocale::territoryToString(territory)
             : country;
-        return QString(QCoreApplication::translate("RollbackLobbyDialog", "Country: %1")).arg(countryName);
+        return countryName;
     }
 
     // Paints the players list: group headings, and for each player a state
@@ -1471,9 +1471,8 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_quickMatchBtn->setPixelLabel(true);
     m_quickMatchBtn->setIconName(QStringLiteral("flashlight-fill"));
     m_quickMatchBtn->setToolTip(
-        tr("Auto-match with another player searching for the selected game.\n"
-           "Uses Auto frame delay unless remembering your last choice is enabled.\n"
-           "Your frame delay can be changed during the warmup. Prediction defaults to 7 frames."));
+        tr("Pairs you with someone searching for the same game.\n"
+           "You can change your frame delay during the warmup."));
     m_createRoomBtn = new LobbyButton(tr("Create Room"), LobbyButton::Kind::Primary, idle);
     m_createRoomBtn->setObjectName("CreateRoomBtn");
     m_createRoomBtn->setButtonSize(LobbyButton::Size::Medium);
@@ -1688,7 +1687,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), kHeaderIconSide, m_roomWindow);
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
-    m_roomSettingsButton->setToolTip(tr("Room settings: rollback prediction, and who can join"));
+    m_roomSettingsButton->setToolTip(tr("Room settings"));
     m_roomSettingsButton->setAccessibleName(tr("Room settings"));
     m_roomWindow->titleRight()->addWidget(m_roomSettingsButton);
 
@@ -1927,11 +1926,9 @@ void RollbackLobbyDialog::buildInRoomView()
 
     lay->addWidget(net);
 
-    m_delayStepper->setProperty("originalTip", tr("Frames of input delay added before sending to peer.\n"
-        "Higher delay = fewer rollbacks but more input latency.\n"
+    m_delayStepper->setProperty("originalTip", tr("Higher delay means fewer rollbacks but more input latency.\n"
         "Recommended: 2 for ~80ms RTT, 3-4 for ~150ms RTT.\n"
-        "\n"
-        "Local setting — each player may choose a different value."));
+        "Each player sets their own."));
 
     // ── Room settings, behind the gear: prediction, and who can join ──
     m_roomSettingsPanel = new DropPanel(m_roomWindow);
@@ -1940,28 +1937,26 @@ void RollbackLobbyDialog::buildInRoomView()
     auto* panelLay = new QVBoxLayout(m_roomSettingsPanel);
     panelLay->setContentsMargins(14, 12, 14, 14);
     panelLay->setSpacing(6);
+    // For anyone but the host: who sets what's here.
+    auto* hostSetRow = new QHBoxLayout;
+    hostSetRow->setSpacing(5);
+    m_roomSettingsLock = new IconLabel(QStringLiteral("lock-line"), Role::Muted, 12, m_roomSettingsPanel);
+    m_roomSettingsLock->setVisible(false);
+    hostSetRow->addWidget(m_roomSettingsLock, 0, Qt::AlignTop);
+    m_roomSettingsHint = new QLabel(m_roomSettingsPanel);
+    m_roomSettingsHint->setFont(LobbyTheme::uiFont(11));
+    m_roomSettingsHint->setProperty("role", "muted");
+    m_roomSettingsHint->setWordWrap(true);
+    hostSetRow->addWidget(m_roomSettingsHint, 1);
+    panelLay->addLayout(hostSetRow);
     panelLay->addWidget(makeFieldLabel(tr("Rollback prediction"), m_roomSettingsPanel));
     m_predictionStepper = new FrameStepper(1, 9, m_roomSettingsPanel);
     m_predictionStepper->setObjectName("PredictionStepper");
     m_predictionStepper->setChipLabels(tr("Default"), tr("Custom"));
     m_predictionStepper->setValue(kDefaultPredictionWindow);
     panelLay->addWidget(m_predictionStepper);
-    auto* predictionFoot = new QHBoxLayout;
-    predictionFoot->setSpacing(5);
-    m_predictionLock = new IconLabel(QStringLiteral("lock-line"), Role::Muted, 12, m_roomSettingsPanel);
-    m_predictionLock->setVisible(false);
-    predictionFoot->addWidget(m_predictionLock, 0, Qt::AlignTop);
-    m_predictionHint = new QLabel(m_roomSettingsPanel);
-    m_predictionHint->setFont(LobbyTheme::uiFont(11));
-    m_predictionHint->setProperty("role", "muted");
-    m_predictionHint->setWordWrap(true);
-    predictionFoot->addWidget(m_predictionHint, 1);
-    panelLay->addLayout(predictionFoot);
     m_predictionStepper->setProperty("originalTip", tr("Maximum frames the rollback engine may predict ahead.\n"
-        "Higher prediction tolerates longer network stalls but can produce larger rollbacks.\n"
-        "Default: 7 frames.\n"
-        "\n"
-        "Room setting — only the host may change this value."));
+        "Higher prediction tolerates longer network stalls but can produce larger rollbacks."));
 
     // Seats: the host adds or takes some away while the room waits.
     m_roomSizeBox = new QWidget(m_roomSettingsPanel);
@@ -2019,17 +2014,12 @@ void RollbackLobbyDialog::buildInRoomView()
     m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
     m_joinPingCombo->setObjectName("JoinPingCombo");
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
-    m_joinPingCombo->setToolTip(tr("Players whose ping to the host is higher can't join."));
+    m_joinPingCombo->setAccessibleName(tr("Who can join"));
     limitsRow->addWidget(m_joinPingCombo, 1);
     m_wiredOnlyCheck = new ToggleSwitch(tr("Wired only"), m_joinLimitsBox);
     m_wiredOnlyCheck->setObjectName("WiredOnlySwitch");
     limitsRow->addWidget(m_wiredOnlyCheck);
     limitsLay->addLayout(limitsRow);
-    m_joinLimitsHint = new QLabel(m_joinLimitsBox);
-    m_joinLimitsHint->setFont(LobbyTheme::uiFont(11));
-    m_joinLimitsHint->setProperty("role", "muted");
-    m_joinLimitsHint->setWordWrap(true);
-    limitsLay->addWidget(m_joinLimitsHint);
     m_joinLimitsBox->setVisible(false);
     panelLay->addWidget(m_joinLimitsBox);
 
@@ -2308,9 +2298,6 @@ void RollbackLobbyDialog::renderSeatEmpty(SeatRow& s)
     if (s.row)
     {
         s.row->showOpen(QString());
-        s.row->setToolTip(m_currentRoomState == QLatin1String("in_game") && m_roomLateJoin
-            ? tr("Anyone who joins can be added")
-            : QString());
     }
 }
 
@@ -2324,7 +2311,6 @@ void RollbackLobbyDialog::renderSeatFilled(SeatRow& s, const QString& username, 
     s.username = username;
     s.frameDelay = frameDelay;
 
-    s.row->setToolTip(QString());
     s.row->showPlayer(username, isSelf, isHost,
                       m_client && m_client->isLocalPlayer(s.userId) ? tr("This PC") : QString());
     s.row->setConnection(connectionType);
@@ -2861,8 +2847,8 @@ void RollbackLobbyDialog::refreshChatSplitButtons()
         const bool on = m_chatSplitOn && m_chatSplitBeside == beside;
         m_chatSplitButtons[beside]->setIconColorOverride(on ? LobbyTheme::tokens().accentInk : QColor());
         m_chatSplitButtons[beside]->setToolTip(on ? tr("One chat pane")
-            : beside ? tr("Split chat: room chat on the right, the lobby and messages on the left")
-                     : tr("Split chat: room chat below, the lobby and messages above"));
+            : beside ? tr("Split chat, side by side")
+                     : tr("Split chat, stacked"));
     }
 }
 
@@ -3923,7 +3909,7 @@ void labelLeaveRoomButton(LobbyButton* button, bool host, bool inMatch)
         return;
     button->setText(host ? RollbackLobbyDialog::tr("Close Room") : RollbackLobbyDialog::tr("Leave Room"));
     button->setToolTip(host && inMatch
-        ? RollbackLobbyDialog::tr("End the match and close the room for everyone in it, then return to the lobby.")
+        ? RollbackLobbyDialog::tr("Ends the match for everyone.")
         : QString());
 }
 } // namespace
@@ -4995,20 +4981,21 @@ int RollbackLobbyDialog::roomFitHeight()
     return height > 0 ? outside + height : 0;
 }
 
-// The room's subtitle went: its game, seats and host are in the title's tooltip.
+// The room's subtitle went: its region, whether it's private and how many are
+// watching are in the title's tooltip.
 void RollbackLobbyDialog::refreshRoomTitleTip()
 {
     if (!m_roomTitle)
         return;
-    QString tip = m_roomSubText;
+    QStringList tip = m_roomSubText;
     if (m_client)
     {
         const auto room = m_client->rooms().constFind(m_currentRoomId);
         if (room != m_client->rooms().constEnd() && room->state == QLatin1String("in_game") && room->viewerCount > 0)
-            tip += QStringLiteral(" · ") + tr("%1 watching").arg(room->viewerCount);
+            tip << tr("%1 watching").arg(room->viewerCount);
     }
     // With no details, the title alone shows only while it's cut off (ElidedLabel).
-    m_roomTitle->setToolTip(tip.isEmpty() ? QString() : m_roomTitle->text() + QStringLiteral("\n") + tip);
+    m_roomTitle->setToolTip(tip.join(QStringLiteral(" · ")));
     if (m_roomBadge)
         m_roomBadge->setToolTip(m_currentRoomGame);
 }
@@ -5896,18 +5883,11 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             m_currentRoomHostName = p.value("username").toString();
     }
     {
-        QStringList parts;
+        m_roomSubText.clear();
         if (!romRegion.isEmpty())
-            parts << romRegion;
+            m_roomSubText << romRegion;
         if (roomState.value("private").toBool())
-            parts << tr("Private");
-        if (!iAmHost)
-        {
-            parts << (state == "in_game" ? tr("in game")
-                                         : tr("%1 of %2 seats").arg(players.size()).arg(maxPlayers));
-            parts << tr("host %1").arg(m_currentRoomHostName);
-        }
-        m_roomSubText = parts.join(QStringLiteral(" · "));
+            m_roomSubText << tr("Private");
         refreshRoomTitleTip();
         refreshPlayerSpectatorChat();
     }
@@ -6244,7 +6224,6 @@ void RollbackLobbyDialog::updateRecordingControls()
 
     const bool iAmHost = m_client && m_currentRoomId != 0 &&
         m_currentRoomHostId == m_client->selfUserId();
-    const bool liveReplayEnabled = m_broadcastCheck->isChecked();
     const bool editable = m_currentRoomState == "waiting" && !matchTransportInProgress();
 
     // Everyone in the room when a game starts can record it. A player who joins
@@ -6271,27 +6250,23 @@ void RollbackLobbyDialog::updateRecordingControls()
     else
     {
         m_recordCheck->setToolTip(
-            tr("Record this match to a .krec file on your PC.\n"
-                           "Independent of Live Replay — each player chooses whether to save a copy."));
+            tr("Saves a .krec file on your PC.\n"
+                           "Each player chooses for themselves."));
     }
 
     m_broadcastCheck->setEnabled(iAmHost && editable);
     if (!iAmHost)
     {
-        m_broadcastCheck->setToolTip(liveReplayEnabled
-            ? tr("The room host will stream this match as a live replay.")
-            : tr("The room host has live replay streaming turned off."));
+        m_broadcastCheck->setToolTip(tr("Set by the host."));
     }
     else if (!editable)
     {
         m_broadcastCheck->setToolTip(
-            tr("The live replay choice is locked while a match is running."));
+            tr("Can't be changed during a match."));
     }
     else
     {
-        m_broadcastCheck->setToolTip(
-            tr("Let others in the lobby watch this match live.\n"
-                           "A local replay is saved only if Save replay is on."));
+        m_broadcastCheck->setToolTip(QString());
     }
 
     if (!m_lateJoinCheck)
@@ -6299,9 +6274,7 @@ void RollbackLobbyDialog::updateRecordingControls()
     m_lateJoinCheck->setEnabled(iAmHost && editable);
     if (!iAmHost)
     {
-        m_lateJoinCheck->setToolTip(m_roomLateJoinEnabled
-            ? tr("The host turned on late join: players can join while a game is running.")
-            : tr("The host has late join turned off."));
+        m_lateJoinCheck->setToolTip(tr("Set by the host."));
     }
     else if (!editable)
     {
@@ -6338,10 +6311,6 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     m_suppressSettingsSignal = wasSuppressed;
     m_joinPingCombo->setEnabled(iAmHost);
     m_wiredOnlyCheck->setEnabled(iAmHost);
-    m_joinLimitsHint->setVisible(!iAmHost);
-    if (!iAmHost)
-        m_joinLimitsHint->setText(m_currentRoomHostName.isEmpty()
-            ? tr("Set by the host") : tr("Set by the host (%1)").arg(m_currentRoomHostName));
     if (m_roomSettingsButton)
     {
         // A tinted gear says something under it isn't the default.
@@ -6365,13 +6334,9 @@ void RollbackLobbyDialog::updateRoomSizeControls()
         // Fewer seats than players seated would leave someone without one.
         button->setEnabled(iAmHost && waiting && seats >= m_roomSeatedCount);
     }
-    if (!iAmHost)
-        m_roomSizeHint->setText(m_currentRoomHostName.isEmpty()
-            ? tr("Set by the host")
-            : tr("Set by the host (%1)").arg(m_currentRoomHostName));
-    else if (!waiting)
+    if (iAmHost && !waiting)
         m_roomSizeHint->setText(tr("Can't be changed during a match."));
-    else if (m_roomSeatedCount > 2)
+    else if (iAmHost && m_roomSeatedCount > 2)
         m_roomSizeHint->setText(tr("Not fewer than the %1 players seated.").arg(m_roomSeatedCount));
     else
         m_roomSizeHint->clear();
@@ -6413,11 +6378,11 @@ void RollbackLobbyDialog::updateSaveDataControls()
         ? tr("%1 needs a blank save, so there's no save data to sync. It comes back with other game settings.")
               .arg(gameOptionsTag(m_currentRoomMd5, m_roomGameOptions, m_roomGameOptionsPreset))
         : !iAmHost
-        ? (m_roomSaveDataEnabled ? tr("Matches in this room start from the host's save data.")
+        ? (m_roomSaveDataEnabled ? tr("Set by the host.")
                                  : tr("Matches in this room start from a blank save."))
         : !editable ? tr("Save data can't be changed during a match.")
-                    : tr("Start the match from a save you pick, for games that need one (unlocks, settings, progress).\n"
-                         "The game saves to memory only during the match: nobody's own save files are touched."));
+                    : tr("Start the match from a save you pick.\n"
+                         "Nobody's own save files are touched."));
 
     const bool haveMatchSave = m_matchSave.has_value() && (m_matchSaveActive || m_matchSaveChanged || m_keepCopyEnabled);
     const bool showRow = (inRoom && m_roomSaveDataEnabled) || haveMatchSave;
@@ -6511,7 +6476,7 @@ void RollbackLobbyDialog::updateSaveDataControls()
     m_saveDataChangeBtn->setToolTip(!editable
         ? tr("The starting save can be changed between matches.")
         : !locked
-        ? tr("Pick another save for the next match to start from, or where the last match left off.")
+        ? (m_saveDataChangeBtn->text().isEmpty() ? tr("Change...") : QString())
         : tr("Matches start from a blank save while %1 is on (%2).\nThe save you picked comes back when it's off.")
               .arg(settingsName, GameSettingsCatalog::forRom(m_currentRoomMd5).labels(blankFor).join(QStringLiteral(", "))));
     const bool canSaveAs = m_matchSave.has_value() && (m_matchSaveActive || m_matchSaveChanged);
@@ -6528,8 +6493,7 @@ void RollbackLobbyDialog::updateSaveDataControls()
     m_saveDataKeepCheck->setToolTip(!m_keepCopyFile.isEmpty()
         ? tr("Rewrite %1 each time the game saves.").arg(QDir::toNativeSeparators(m_keepCopyFile))
         : m_matchSave ? tr("Pick a file, then rewrite it each time the game saves.")
-                      : tr("Pick a file now: the match's save goes into it from the start, and it's rewritten each time "
-                           "the game saves."));
+                      : tr("Pick a file now. It's rewritten each time the game saves."));
 }
 
 bool RollbackLobbyDialog::pickStartingSave()
@@ -6983,8 +6947,9 @@ void RollbackLobbyDialog::updateGameOptionControls()
                                        "these settings as custom.").arg(hostSaved->Name);
     const QString who = !iAmHost ? tr("The host picks the game settings.")
                       : !editable ? tr("Game settings can't be changed during a match.")
-                                  : tr("Every player's game is changed for the match, and so is its replay.");
-    m_gameSettingsCombo->setToolTip(what + QLatin1Char('\n') + who);
+                      : !on.isEmpty() ? tr("Every player's game is changed for the match, and so is its replay.")
+                                      : QString();
+    m_gameSettingsCombo->setToolTip(who.isEmpty() ? what : what + QLatin1Char('\n') + who);
 
     const bool canEdit = editable && !catalog.isEmpty();
     m_gameSettingsButton->setText(canEdit ? tr("Customize...") : tr("View..."));
@@ -7411,7 +7376,7 @@ void RollbackLobbyDialog::refreshStartButton()
                               ? tr("Need at least 2 players to start. To start alone, turn on Allow joins after start.")
                               : tr("Need at least 2 players to start."))
         : !pingsReady    ? tr("Measuring every player-to-player path…")
-        : alone          ? tr("Start playing now. You can add anyone who joins the room to the game.")
+        : alone          ? tr("You can add anyone who joins the room.")
                          : QString());
 
     // Once this client is in the match, Drop is the call to action and leaving
@@ -7471,8 +7436,7 @@ void RollbackLobbyDialog::refreshStartButton()
                     tr("The host can add you to the game. It starts on its own when they do."));
         else if (iAmHost && playing && waitingUser != 0 && m_roomLateJoin)
             showWhy(QStringLiteral("user-add-line"), t.warn, t.warnTint,
-                    tr("%1 is waiting to join").arg(lobbyUserName(waitingUser)),
-                    tr("Add them and everyone pauses for a moment while they load in."));
+                    tr("%1 is waiting to join").arg(lobbyUserName(waitingUser)), QString());
         else if (iAmHost && playing && otherBuildUser != 0 && m_roomLateJoin)
             showWhy(QStringLiteral("error-warning-line"), t.warn, t.warnTint,
                     tr("%1 can't join this game").arg(lobbyUserName(otherBuildUser)),
@@ -7485,7 +7449,7 @@ void RollbackLobbyDialog::refreshStartButton()
     }
     else if (m_currentRoomState == "starting")
     {
-        showWhy(QString(), t.warn, t.warnTint, tr("Starting…"), tr("Getting everyone connected."));
+        showWhy(QString(), t.warn, t.warnTint, tr("Starting…"), QString());
     }
     else if (iAmHost && waiting)
     {
@@ -7510,8 +7474,7 @@ void RollbackLobbyDialog::refreshStartButton()
         }
         else if (!enoughPlayers)
         {
-            showWhy(QStringLiteral("time-line"), t.muted, t.tint, tr("Waiting for players"),
-                    tr("Start unlocks when someone joins."));
+            showWhy(QStringLiteral("time-line"), t.muted, t.tint, tr("Waiting for players"), QString());
         }
         else if (!pingsReady)
         {
@@ -7525,8 +7488,7 @@ void RollbackLobbyDialog::refreshStartButton()
                 }
             }
             showWhy(QString(), t.warn, t.warnTint,
-                    slowest.isEmpty() ? tr("Measuring connections") : tr("Waiting for %1's connection").arg(slowest),
-                    tr("Start unlocks when every player-to-player path has a ping."));
+                    slowest.isEmpty() ? tr("Measuring connections") : tr("Waiting for %1's connection").arg(slowest), QString());
         }
         else
             clearWhy();
@@ -7574,7 +7536,7 @@ RollbackLobbyDialog::MatchStatus RollbackLobbyDialog::matchStatus() const
     {
         status.title = tr("Match live").toUpper();
         status.sub = m_emulationActive ? tr("Your game is running in the game window.")
-                                       : tr("Your game is starting in the game window.");
+                                       : tr("Starting…");
     }
     else
     {
@@ -8214,7 +8176,6 @@ void RollbackLobbyDialog::updateRollbackSettingControls()
         return;
 
     static const QString tipDisabledMidMatch = tr("Can't change settings during a match.");
-    static const QString tipHostControlled = tr("Only the room host can change the prediction window.");
 
     // The running session switches to a new delay or prediction without
     // desyncing, so both stay editable while this client plays the match.
@@ -8235,15 +8196,15 @@ void RollbackLobbyDialog::updateRollbackSettingControls()
     m_predictionStepper->setToolTip(!predictionOpen
         ? tipDisabledMidMatch
         : (iAmHost ? m_predictionStepper->property("originalTip").toString()
-                   : tipHostControlled));
+                   : QString()));
     refreshSettingHints();
 }
 
-// Says where each value came from: the delay's in its tooltip, prediction's in
-// the line under it in the room settings panel.
+// Says where the delay came from in its tooltip, and who sets the room settings
+// at the top of their panel.
 void RollbackLobbyDialog::refreshSettingHints()
 {
-    if (!m_delayStepper || !m_predictionHint || !m_client)
+    if (!m_delayStepper || !m_roomSettingsHint || !m_client)
         return;
     refreshDelaySuggestions();
 
@@ -8252,8 +8213,8 @@ void RollbackLobbyDialog::refreshSettingHints()
     QString delayHint;
     if (!m_delayAuto)
     {
-        delayHint = liveMatch ? tr("You changed this mid-match. Auto re-reads your ping if you pick it.")
-                              : tr("Your pick. Only affects you.");
+        if (liveMatch)
+            delayHint = tr("You changed this mid-match. Auto re-reads your ping if you pick it.");
     }
     else if (m_playingAlone)
     {
@@ -8263,33 +8224,24 @@ void RollbackLobbyDialog::refreshSettingHints()
     }
     else
     {
-        int worst = -1;
-        QString worstName;
-        for (const auto& s : m_seats)
-        {
-            if (s.userId == 0 || s.peerId == selfId)
-                continue;
-            const int ping = m_client->measuredPingMs(s.peerId);
-            if (ping > worst)
-            {
-                worst = ping;
-                worstName = s.username;
-            }
-        }
-        delayHint = worst >= 0
-            ? tr("From your worst ping, %1 ms to %2. Only affects you.").arg(worst).arg(worstName)
-            : tr("Auto reads your ping once someone joins. Only affects you.");
+        const bool measured = std::any_of(std::begin(m_seats), std::end(m_seats), [&](const auto& s) {
+            return s.userId != 0 && s.peerId != selfId && m_client->measuredPingMs(s.peerId) >= 0;
+        });
+        if (!measured)
+            delayHint = tr("Auto reads your ping once someone joins.");
     }
     // Where the delay came from goes under the explanation, in its tooltip.
-    const QString delayTip = m_delayStepper->property("baseTip").toString() + QStringLiteral("\n\n") + delayHint;
+    QString delayTip = m_delayStepper->property("baseTip").toString();
+    if (!delayHint.isEmpty())
+        delayTip += QStringLiteral("\n\n") + delayHint;
     m_delayStepper->setToolTip(delayTip);
     m_delayAutoCheck->setToolTip(delayTip);
 
     const bool iAmHost = m_currentRoomId != 0 && m_currentRoomHostId == selfId;
-    m_predictionLock->setVisible(!iAmHost);
-    m_predictionHint->setVisible(!iAmHost);
+    m_roomSettingsLock->setVisible(!iAmHost);
+    m_roomSettingsHint->setVisible(!iAmHost);
     if (!iAmHost)
-        m_predictionHint->setText(m_currentRoomHostName.isEmpty()
+        m_roomSettingsHint->setText(m_currentRoomHostName.isEmpty()
             ? tr("Set by the host")
             : tr("Set by the host (%1)").arg(m_currentRoomHostName));
     updateJoinLimitControls();
@@ -9047,8 +8999,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     auto* title = new QLabel(tr("Add local player"), m_rosterEditor);
     title->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
     editorLay->addWidget(title);
-    auto* about = new QLabel(tr("Play with someone else on this PC. They join every room with you, on their own controller."),
-                             m_rosterEditor);
+    auto* about = new QLabel(tr("They join every room with you, on their own controller."), m_rosterEditor);
     about->setFont(LobbyTheme::uiFont(11));
     about->setProperty("role", "muted");
     about->setWordWrap(true);
@@ -9066,7 +9017,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     m_rosterController->setObjectName("LocalPlayerController");
     m_rosterController->setFont(LobbyTheme::uiFont(11));
     m_rosterController->setMinimumHeight(m_rosterName->sizeHint().height());
-    m_rosterController->setToolTip(tr("The controller they play on. Set controllers up in Input settings."));
+    m_rosterController->setAccessibleName(tr("Controller"));
     fields->addWidget(m_rosterName, 1);
     fields->addWidget(m_rosterController);
     editorLay->addLayout(fields);
@@ -9308,8 +9259,7 @@ void RollbackLobbyDialog::refreshLocalRoster()
     m_rosterAdd->setVisible(available && m_client->seatsOnThisPc() < kMaxPlayersOnPc);
     m_rosterAdd->setEnabled(!locked);
     // The icon has no words beside it, so the tip names it first.
-    m_rosterAdd->setToolTip(tr("Add local player") + QLatin1Char('\n') + (locked ? lockedWhy
-        : tr("Play with someone else on this PC. They join every room with you, on their own controller.")));
+    m_rosterAdd->setToolTip(locked ? tr("Add local player") + QLatin1Char('\n') + lockedWhy : tr("Add local player"));
     if (m_rosterAdd->isHidden())
         m_rosterEditor->hide();
 
@@ -11092,7 +11042,7 @@ void RollbackLobbyDialog::refreshAdmitButtons()
         {
             admit->setToolTip(busy && !joiningThis
                 ? tr("Another player is joining right now.")
-                : tr("Add this player to the running game. Everyone pauses for a moment while they load in."));
+                : tr("Everyone pauses for a moment while they load in."));
         }
     }
     refreshStartButton();

@@ -601,7 +601,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
         {
             const CoreStageList entries = stageListFor(info, list.Code);
             items.append({ stageListNameText(list.Name, info.stageCount(entries)), QStringLiteral("saved:") + list.Id,
-                           tr("Your saved list: %1").arg(stageListCountText(info, entries)), true, false, list.Name });
+                           stageListCountText(info, entries), true, false, list.Name });
         }
     }
     // A list made with Edit... that's none of the above, only while
@@ -941,7 +941,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
         const bool fits = set.Options.size() <= limit;
         const QString tip = !set.Problem.isEmpty() ? tr("Can't be used: %1").arg(set.Problem)
                           : !fits ? tooMany
-                                  : tr("Your saved settings: %1").arg(labels(visible(set.Options), set.Lists).join(QStringLiteral(", ")));
+                                  : labels(visible(set.Options), set.Lists).join(QStringLiteral(", "));
         items.append({ set.Name, QStringLiteral("saved:") + set.Id, tip, set.Problem.isEmpty() && fits });
     }
     // A set made with Customize... that's none of the above, only while it's
@@ -2051,11 +2051,7 @@ void GameSettingsDialog::refresh()
     {
         const QString why = saveBlocker();
         m_saveAsButton->setEnabled(why.isEmpty());
-        m_saveAsButton->setToolTip(!why.isEmpty() ? why
-                                   : m_editable ? tr("Save these settings under a name of your own, to pick them "
-                                                     "from the Game settings list next time.")
-                                                : tr("Save these settings under a name of your own, to pick them "
-                                                     "from the Game settings list when you host."));
+        m_saveAsButton->setToolTip(why);
         if (!m_saveBar->isHidden())
             checkSaveName();
     }

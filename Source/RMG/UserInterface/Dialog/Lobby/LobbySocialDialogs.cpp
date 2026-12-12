@@ -647,7 +647,7 @@ ModerationDialog::ModerationDialog(const QString& moderatorName, QWidget* parent
     auto* title = new QLabel(tr("Moderation").toUpper(), band);
     title->setFont(LobbyTheme::pixelFont(15, 0.5));
     words->addWidget(title);
-    auto* detail = new QLabel(tr("Active bans and mutes. Signed in as %1.").arg(moderatorName), band);
+    auto* detail = new QLabel(tr("Signed in as %1.").arg(moderatorName), band);
     detail->setFont(LobbyTheme::uiFont(11));
     detail->setProperty("role", "muted");
     words->addWidget(detail);
@@ -849,7 +849,7 @@ IgnoredPlayersDialog::IgnoredPlayersDialog(const QList<IgnoredPlayer>& players, 
     root->setSpacing(0);
     auto* mark = new IconLabel(QStringLiteral("forbid-line"), Role::Muted, 22, this);
     root->addWidget(makeHeader(mark, tr("Ignored players"),
-                               tr("You don't see what's checked: their challenges, or their messages and chat lines."),
+                               tr("What's checked is hidden: challenges and room invites, messages and chat lines."),
                                this));
     root->addWidget(rule(this));
 
@@ -887,13 +887,11 @@ void IgnoredPlayersDialog::addRow(const IgnoredPlayer& player)
     challenges->setObjectName("IgnoreChallengesCheck");
     challenges->setFont(LobbyTheme::uiFont(12));
     challenges->setChecked(player.challenges);
-    challenges->setToolTip(tr("Their challenges and room invites don't reach you."));
     lay->addWidget(challenges);
     auto* messages = new QCheckBox(tr("Messages"), row);
     messages->setObjectName("IgnoreMessagesCheck");
     messages->setFont(LobbyTheme::uiFont(12));
     messages->setChecked(player.messages);
-    messages->setToolTip(tr("You don't see their private messages or their lines in the chat."));
     lay->addWidget(messages);
     const QString name = player.name;
     const auto changed = [this, name, challenges, messages]() {

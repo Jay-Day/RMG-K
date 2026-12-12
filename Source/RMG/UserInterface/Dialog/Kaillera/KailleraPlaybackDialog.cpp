@@ -662,7 +662,7 @@ void KailleraPlaybackDialog::setupUI()
     listHead->addWidget(m_countLabel);
     listHead->addStretch(1);
     auto* refreshButton = new IconButton(QStringLiteral(":/icons/white/svg/refresh-line.svg"), 26, listHeader);
-    refreshButton->setAccessibleName(tr("Refresh"));
+    refreshButton->setToolTip(tr("Refresh"));
     refreshButton->setAccessibleName(tr("Refresh"));
     m_btnPBRefresh = refreshButton;
     listHead->addWidget(refreshButton);
@@ -776,7 +776,6 @@ void KailleraPlaybackDialog::setupUI()
 
     // The selected or playing recording's timeline: click or drag to jump
     m_timeline = new PlaybackTimeline(playerCard);
-    m_timeline->setToolTip(tr("Click or drag to jump"));
     connect(m_timeline, &PlaybackTimeline::seekRequested, this, &KailleraPlaybackDialog::seekTo);
     connect(m_timeline, &PlaybackTimeline::dragPreview, this, [this](int record) {
         m_frameLabel->setText(tr("Jump to %1").arg(PlaybackTimeText(record)));
@@ -803,10 +802,9 @@ void KailleraPlaybackDialog::setupUI()
     m_btnOpenFolder = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
                                          QStringLiteral(":/icons/white/svg/folder-open-line.svg"), this);
 
-    m_btnBack->setToolTip(tr("Jump back 10 seconds"));
-    m_btnForward->setToolTip(tr("Jump forward 10 seconds"));
-    m_btnStepForward->setToolTip(tr("Pause, then advance one frame"));
-    m_btnAddBookmark->setToolTip(tr("Mark this moment on the timeline, to jump back to it later"));
+    m_btnBack->setAccessibleName(tr("Jump back 10 seconds"));
+    m_btnForward->setAccessibleName(tr("Jump forward 10 seconds"));
+    m_btnStepForward->setToolTip(tr("Advance one frame"));
 
     m_speedLabel = makePlaybackCaption(tr("Speed"), kPlaybackFaceHeight + 3, 3, playerCard);
     m_speedCombo = new QComboBox(playerCard);
@@ -919,7 +917,7 @@ void KailleraPlaybackDialog::updateNowShowing()
         m_titleLabel->setText(tr("No replay selected"));
         m_titleLabel->setRole(LobbyTheme::Role::Muted);
         m_subtitleLabel->setText(m_playbackTable != nullptr && m_playbackTable->rowCount() > 0
-                                     ? tr("Pick one from the list, or double-click it to watch it now.")
+                                     ? tr("Double-click one to watch it.")
                                      : QString());
         m_subtitleLabel->setRole(LobbyTheme::Role::Faint);
         return;
@@ -1545,7 +1543,6 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
 
     // the lobby's switches, as Create Room's Allow spectators
     auto* includeChatCheckBox = new ToggleSwitch(tr("Show chat"), &dialog);
-    includeChatCheckBox->setToolTip(tr("Show the recording's chat messages the way they appeared on screen"));
     includeChatCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Kaillera_ExportShowChat));
     body->addWidget(includeChatCheckBox);
 

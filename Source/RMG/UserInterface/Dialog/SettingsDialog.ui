@@ -89,7 +89,7 @@
                <item>
                 <widget class="QLabel" name="languageRestartNoteLabel">
                  <property name="text">
-                  <string>Language changes take effect after restarting the application.</string>
+                  <string>Takes effect after a restart.</string>
                  </property>
                  <property name="wordWrap">
                   <bool>true</bool>
@@ -431,9 +431,8 @@
                <item>
                 <widget class="QCheckBox" name="osdAlignToPictureCheckBox">
                  <property name="toolTip">
-                  <string>When the game picture doesn't fill the window, keep messages, chat, player labels
-and the viewer count on the picture instead of at the window's edges. Works with
-GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</string>
+                  <string>Keeps messages and labels on the picture, not at the window's edges.
+GLideN64 and paraLLEl-RDP only.</string>
                  </property>
                  <property name="text">
                   <string>Align the overlay with the game picture</string>
@@ -847,7 +846,7 @@ GLideN64 and paraLLEl-RDP; other graphics plugins keep the window's edges.</stri
                <item>
                 <widget class="QCheckBox" name="osdLiveReplayStatusCheckBox">
                  <property name="toolTip">
-                  <string>Show the live replay viewer count in the top-left corner while playing or watching a match.</string>
+                  <string>Displays in the top-left corner while playing or watching a match.</string>
                  </property>
                  <property name="text">
                   <string>Show live replay viewer count</string>

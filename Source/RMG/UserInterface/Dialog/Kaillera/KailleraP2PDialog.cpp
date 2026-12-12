@@ -1016,7 +1016,8 @@ void KailleraP2PDialog::setupUI()
     m_btnKickPeer->setObjectName("KailleraPlayerKickButton");
     m_btnKickPeer->setProperty("kind", "danger");
     m_btnKickPeer->setCursor(Qt::PointingHandCursor);
-    m_btnKickPeer->setToolTip("Kick opponent from the lobby");
+    m_btnKickPeer->setToolTip("Kick opponent");
+    m_btnKickPeer->setAccessibleName("Kick opponent");
     QSizePolicy kickButtonPolicy = m_btnKickPeer->sizePolicy();
     kickButtonPolicy.setRetainSizeWhenHidden(true);
     m_btnKickPeer->setSizePolicy(kickButtonPolicy);
@@ -1144,11 +1145,7 @@ void KailleraP2PDialog::setupUI()
     });
     fdlyLayout->addWidget(m_customFrameDelayCombo);
     fdlyLayout->addWidget(makeP2PInfoIcon(m_frameDelayRow,
-        "Input delay: frames your inputs are buffered before they take effect.\n\n"
-        "Higher delay smooths online play — the netcode has more slack, so fewer\n"
-        "corrections/rollbacks — at the cost of slightly less responsive controls.\n"
-        "Lower delay feels snappier but reacts worse to a jittery connection.\n\n"
-        "Leave it automatic to track your ping, or pick a fixed amount."));
+        "How many frames your inputs are held before they take effect."));
     fdlyLayout->addStretch();
     hostLayout->addWidget(m_frameDelayRow);
 
@@ -1183,11 +1180,8 @@ void KailleraP2PDialog::setupUI()
     });
     predictionLayout->addWidget(m_predictionWindowCombo);
     predictionLayout->addWidget(makeP2PInfoIcon(m_hostGroup,
-        "Prediction window: how many frames the netcode guesses the remote player's\n"
-        "input before it has to stall and wait for real input to arrive.\n\n"
-        "Higher tolerates more network jitter without freezing, but a wrong guess\n"
-        "means a larger rollback (a bigger on-screen correction). Default adapts to\n"
-        "the connection."));
+        "How many frames it may guess ahead.\n"
+        "Higher rides out more jitter, but corrections are bigger."));
     predictionLayout->addStretch();
     hostLayout->addLayout(predictionLayout);
 

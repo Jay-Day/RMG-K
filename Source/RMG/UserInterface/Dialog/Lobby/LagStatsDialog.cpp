@@ -350,7 +350,7 @@ void LagStatsDialog::refresh()
     {
         m_headline->setText(tr("No rollback match to check yet."));
         m_headline->setStyleSheet(QString());
-        m_details->setText(tr("Lag stats appear once a rollback match is running. You can also type /lagstat in the room chat or the in-game chat."));
+        m_details->setText(tr("You can also type /lagstat in the room chat or the in-game chat."));
         clearGrid(m_players);
         clearGrid(m_links);
         m_playersBox->setVisible(false);

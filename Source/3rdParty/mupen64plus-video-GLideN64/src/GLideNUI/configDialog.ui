@@ -1860,7 +1860,7 @@
             <item>
              <widget class="QCheckBox" name="fbTransitionsCheckBox">
               <property name="toolTip">
-               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Without frame buffer emulation, the transition from the end of a match to the results screen in Super Smash Bros. (U) and Smash Remix shows black instead of the last picture of the match.&lt;/p&gt;&lt;p&gt;With this checked, frame buffer emulation turns on by itself shortly after GAME SET and off again when the results screen starts, so the matches keep the lower display delay of having it off. This has no effect while frame buffer emulation is checked.&lt;/p&gt;&lt;p&gt;[Recommended: &lt;span style=&quot; font-style:italic;&quot;&gt;Checked&lt;/span&gt;]&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Without this, the screen goes black between GAME SET and the results. It's only on for those seconds, so matches keep the lower display delay.&lt;/p&gt;&lt;p&gt;[Recommended: &lt;span style=&quot; font-style:italic;&quot;&gt;Checked&lt;/span&gt;]&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
               </property>
               <property name="text">
                <string>When unchecked, still emulate it for the Smash 64 results screen</string>

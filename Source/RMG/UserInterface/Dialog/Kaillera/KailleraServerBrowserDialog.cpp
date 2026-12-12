@@ -637,7 +637,6 @@ void KailleraServerBrowserDialog::setupUI()
     leaveServerButton->setIcon(themedLineIcon("door-open-line"));
     leaveServerButton->setIconSize(QSize(14, 14));
     configureServerHeaderActionMetrics(leaveServerButton);
-    leaveServerButton->setToolTip("Disconnect from the server and return to the server list");
     leaveServerButton->setAutoDefault(false);
     leaveServerButton->setDefault(false);
     connect(leaveServerButton, &QPushButton::clicked, this, [this]() { reject(); });

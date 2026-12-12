@@ -1848,8 +1848,7 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     body->setSpacing(10);
     if (m_icons.isEmpty())
     {
-        auto* noIcons = small(tr("The stage icons come from your copy of the game, which couldn't be read here, "
-                                 "so the stages show by name only."), "faint", this);
+        auto* noIcons = small(tr("Stage icons couldn't be read from your ROM."), "faint", this);
         noIcons->setObjectName("StageListNoIcons");
         body->addWidget(noIcons);
     }
@@ -1947,7 +1946,7 @@ void StageListDialog::buildTopBar(QVBoxLayout* body)
         m_startCombo->setFixedWidth(240);
         m_startCombo->setPlaceholderText(tr("Start from a list..."));
         m_startCombo->setAccessibleName(tr("Start from a list"));
-        m_startCombo->setToolTip(tr("The game's preset lists and your saved lists. Picking one replaces the list (you can undo it)."));
+        m_startCombo->setToolTip(tr("Picking one replaces the list. You can undo it."));
         bar->addWidget(m_startCombo);
         connect(m_startCombo, QOverload<int>::of(&QComboBox::activated), this, &StageListDialog::startFrom);
     }
@@ -2256,8 +2255,7 @@ QWidget* StageListDialog::buildListPanel()
     emptyLay->setContentsMargins(10, 20, 10, 20);
     emptyLay->setSpacing(6);
     emptyLay->addWidget(new IconLabel(QStringLiteral("add-line"), LobbyTheme::Role::Faint, 22, m_empty), 0, Qt::AlignHCenter);
-    auto* emptyText = small(m_editable ? tr("No stages yet. Click a stage on the left to put it on the list, or start "
-                                            "from a ready-made list above.")
+    auto* emptyText = small(m_editable ? tr("Click or drag stages from the left to add them.")
                                        : tr("The host hasn't picked any stages."), "muted", m_empty);
     emptyText->setAlignment(Qt::AlignCenter);
     emptyLay->addWidget(emptyText);
@@ -3105,9 +3103,7 @@ void StageListDialog::refreshSavedActions()
     }
     const QString why = saveBlocker();
     m_saveAsButton->setEnabled(why.isEmpty());
-    m_saveAsButton->setToolTip(!why.isEmpty() ? why
-                               : m_editable ? tr("Save this list under a name of your own, to pick it from the stage lists next time.")
-                                            : tr("Save the host's list under a name of your own, to pick it when you host."));
+    m_saveAsButton->setToolTip(why);
 }
 
 void StageListDialog::openSaveBar()

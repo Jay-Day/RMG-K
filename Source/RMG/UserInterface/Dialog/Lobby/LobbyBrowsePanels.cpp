@@ -495,7 +495,7 @@ protected:
             button->setIconName(QString());
             button->setEnabled(false);
             button->setDashed(true);
-            button->setToolTip(noReplay ? tr("Live replay is off in this room, so the match can't be watched.")
+            button->setToolTip(noReplay ? tr("This room doesn't allow spectators.")
                                         : QString());
         }
         else if (m_view.watching)
@@ -515,7 +515,7 @@ protected:
         {
             // A window of its own opens from a room too, and beside another watch.
             button->setText(tr("Watch"));
-            button->setToolTip(tr("Watch in a window of its own. Right-click the match to watch it in the main window instead."));
+            button->setToolTip(tr("Right-click the match to watch in the main window."));
         }
         else if (m_view.inRoom)
         {
@@ -1944,7 +1944,7 @@ public:
         else if (view.measuring && !blocked && !full)
         {
             m_join->setText(tr("Measuring…"));
-            m_join->setToolTip(tr("Measuring your ping to the host before joining. You can cancel it in the bar above."));
+            m_join->setToolTip(QString());
         }
         else if (!view.hasRom)
         {
@@ -1959,7 +1959,7 @@ public:
         else if (view.refusal == RoomRowView::Refusal::WiredOnly)
         {
             m_join->setText(tr("Wired only"));
-            m_join->setToolTip(tr("This room doesn't take players on Wi-Fi, and you're on Wi-Fi."));
+            m_join->setToolTip(tr("You're on Wi-Fi."));
         }
         else if (view.refusal == RoomRowView::Refusal::PingTooHigh)
         {
@@ -1972,17 +1972,14 @@ public:
         else if (tooFewSeats)
         {
             m_join->setText(tr("Needs %1 seats").arg(view.seatsNeeded));
-            m_join->setToolTip(freeSeats == 1
-                ? tr("You have %1 players on this PC, and this room has 1 free seat.").arg(view.seatsNeeded)
-                : tr("You have %1 players on this PC, and this room has %2 free seats.").arg(view.seatsNeeded).arg(freeSeats));
+            m_join->setToolTip(tr("You have %1 players on this PC.").arg(view.seatsNeeded));
         }
         else
         {
             m_join->setText(tr("Join"));
             m_join->setToolTip(!view.inGame ? QString()
                 : view.otherBuild
-                ? tr("Match in progress on a different RMG-K version from yours, so the host can't add you to it. "
-                     "Join to play in the next match.")
+                ? tr("You're on a different RMG-K version, so the host can't add you to this match.")
                 : tr("Match in progress. Join, and the host can add you to the game."));
         }
         m_hoverJoin->setText(m_join->text());

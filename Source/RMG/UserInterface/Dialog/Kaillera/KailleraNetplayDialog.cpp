@@ -1719,7 +1719,7 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_btnP2PWaitingGamesReload->setFixedSize(24, 24);
     m_btnP2PWaitingGamesReload->setAccessibleName("Reload waiting games");
     connect(m_btnP2PWaitingGamesReload, &QPushButton::clicked, this,
-            [this]() { fetchP2PWaitingGames(true); });
+            [this]() { fetchP2PWaitingGames(); });
     waitingHeaderLayout->addWidget(m_btnP2PWaitingGamesReload);
     waitingPanelLayout->addLayout(waitingHeaderLayout);
 
@@ -1762,9 +1762,9 @@ QWidget* KailleraNetplayDialog::createP2PTab()
     m_p2pWaitingGamesRefreshTimer = new QTimer(this);
     m_p2pWaitingGamesRefreshTimer->setInterval(kP2PWaitingGamesRefreshMs);
     connect(m_p2pWaitingGamesRefreshTimer, &QTimer::timeout, this,
-            [this]() { fetchP2PWaitingGames(false); });
+            [this]() { fetchP2PWaitingGames(); });
     m_p2pWaitingGamesRefreshTimer->start();
-    QTimer::singleShot(0, this, [this]() { fetchP2PWaitingGames(false); });
+    QTimer::singleShot(0, this, [this]() { fetchP2PWaitingGames(); });
 
     refreshP2PStaticCodeDisplay();
 
@@ -4498,7 +4498,7 @@ void KailleraNetplayDialog::onP2PPasteAndGo()
     onP2PJoin();
 }
 
-void KailleraNetplayDialog::fetchP2PWaitingGames(bool manualRefresh)
+void KailleraNetplayDialog::fetchP2PWaitingGames()
 {
     if (m_p2pWaitingGamesFetchInFlight || m_netManager == nullptr)
     {
@@ -4509,7 +4509,7 @@ void KailleraNetplayDialog::fetchP2PWaitingGames(bool manualRefresh)
     if (m_btnP2PWaitingGamesReload != nullptr)
     {
         m_btnP2PWaitingGamesReload->setEnabled(false);
-        m_btnP2PWaitingGamesReload->setToolTip(manualRefresh ? "Reloading waiting games..." : "Loading waiting games...");
+        m_btnP2PWaitingGamesReload->setToolTip(QString());
     }
 
     QNetworkRequest request{QUrl(kP2PWaitingGamesUrl)};

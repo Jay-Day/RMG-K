@@ -1339,7 +1339,7 @@
           "remix": { "label": "Remix's other version", "translations": { "ja": { "label": "Remixの別バージョン" } } }
         },
         "presets": [
-          { "id": "dream-land", "label": "Dream Land only", "description": "Dream Land alone, hazards on.", "translations": { "ja": { "label": "プププランドのみ", "description": "プププランドだけ（仕掛けあり）。" } },
+          { "id": "dream-land", "label": "Dream Land only", "description": "Hazards on.", "translations": { "ja": { "label": "プププランドのみ", "description": "仕掛けあり。" } },
             "random": false, "pages": [[[0, 1]]],
             "stages": [["0x06", 0]] },
           { "id": "competitive", "label": "Competitive stages", "description": "Dream Land, Goomba Road, Pokemon Stadium 2 and Pokemon Stadium, hazards on.", "translations": { "ja": { "label": "大会向けステージ", "description": "プププランド、Goomba Road、ポケモンスタジアム2、ポケモンスタジアム（仕掛けあり）。" } },
@@ -1699,11 +1699,11 @@
       "id": "skip-to-css",
       "label": "Boot to character select",
       "group": "convenience",
-      "description": "Launch the game straight into a VS battle!",
+      "description": "Launch the game straight into VS mode!",
       "translations": {
         "ja": {
           "label": "キャラ選択から開始",
-          "description": "ゲームを起動すると、すぐにVS対戦を始められます！"
+          "description": "ゲームを起動すると、すぐにVSモードに入れます！"
         }
       },
       "patches": [

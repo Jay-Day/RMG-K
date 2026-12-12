@@ -259,8 +259,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_maxPingCombo->setObjectName("MaxPingCombo");
     m_maxPingCombo->setMinimumHeight(36); // the Connection segments' height
     fillPingLimitCombo(m_maxPingCombo);
-    m_maxPingCombo->setToolTip(tr("Players whose ping to you is higher can't join. "
-                                  "Their own measurement is used, or an estimate from where they are."));
+    m_maxPingCombo->setToolTip(tr("Uses their measured ping to you, or an estimate from where they are."));
     pingBox->addWidget(m_maxPingCombo);
     limits->addLayout(pingBox, 1);
 
@@ -320,8 +319,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         m_gameSettingsButton->setObjectName("CreateGameSettingsButton");
         m_gameSettingsButton->setIconName(QStringLiteral("edit-line"));
         m_gameSettingsButton->setButtonSize(LobbyButton::Size::Medium);
-        m_gameSettingsButton->setToolTip(tr("Turn the game's options on and off one by one, starting from the "
-                                            "settings picked in the list."));
         settingsRow->addWidget(m_gameSettingsButton);
         settingsBox->addLayout(settingsRow);
         body->addLayout(settingsBox);
@@ -471,8 +468,7 @@ void CreateRoomDialog::validateInput()
     showFieldError(m_nameEdit, m_nameError,
                    m_nameChecked && name.isEmpty() ? tr("Room name is required.") : QString());
     showFieldError(m_passwordEdit, m_passwordError,
-                   m_passwordChecked && passwordRequired && pwd.isEmpty() ? tr("Password cannot be empty when enabled.")
-                                                                          : QString());
+                   m_passwordChecked && passwordRequired && pwd.isEmpty() ? tr("Password is required.") : QString());
     setStatus(hasRom ? QString() : tr("Add a ROM to your library before creating a room."), true);
     m_createButton->setEnabled(hasRom);
 }
@@ -610,10 +606,10 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
-    m_gameSettingsCombo->setToolTip(
-        catalog.choiceTip(current, items.at(index)) + QLatin1Char('\n') +
-        tr("Every player's game is changed for the match, and so is its replay. "
-           "Customize... turns options on one by one, and saves them under a name."));
+    QString tip = catalog.choiceTip(current, items.at(index));
+    if (current.Type != GameSettingsChoice::Kind::Default)
+        tip += QLatin1Char('\n') + tr("Every player's game is changed for the match, and so is its replay.");
+    m_gameSettingsCombo->setToolTip(tip);
 }
 
 GameSettingsChoice CreateRoomDialog::unsavedChoice() const

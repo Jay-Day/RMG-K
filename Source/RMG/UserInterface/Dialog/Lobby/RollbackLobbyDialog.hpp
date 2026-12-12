@@ -1027,8 +1027,8 @@ private:
     ToggleSwitch* m_delayAutoCheck    = nullptr;
     QLabel*       m_delaySuggestion   = nullptr;
     FrameStepper* m_predictionStepper = nullptr;
-    QLabel*       m_predictionHint    = nullptr;
-    IconLabel*    m_predictionLock    = nullptr;
+    QLabel*       m_roomSettingsHint  = nullptr;
+    IconLabel*    m_roomSettingsLock  = nullptr;
     bool       m_suppressSettingsSignal = false;  // guard against ROOM_STATE → setChecked echo
 
     // Per-player local toggle: when checked, this client writes a .krec of the
@@ -1047,7 +1047,6 @@ private:
     QWidget*      m_joinLimitsBox   = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
     ToggleSwitch* m_wiredOnlyCheck  = nullptr;
-    QLabel*       m_joinLimitsHint  = nullptr;
     bool          m_roomHasJoinLimits = false;
     int           m_roomMaxPing = 0;
     bool          m_roomWiredOnly = false;
@@ -1126,7 +1125,7 @@ private:
     // match or leaving the room. Live means it can still be posted to.
     quint64    m_playerChatMatchId = 0;
     bool       m_playerChatLive = false;
-    QString    m_roomSubText; // room details for the title tooltip, before the viewer count
+    QStringList m_roomSubText; // room details for the title tooltip, before the viewer count
     // The match to watch next, once the live replay on screen has closed.
     struct PendingSpectate
     {
