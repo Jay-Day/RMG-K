@@ -2661,6 +2661,8 @@ void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
     {
         { this->increaseVolumeKeyButton, SettingsID::KeyBinding_IncreaseVolume },
         { this->decreaseVolumeKeyButton, SettingsID::KeyBinding_DecreaseVolume },
+        { this->increaseVolumeFineKeyButton, SettingsID::KeyBinding_IncreaseVolumeFine },
+        { this->decreaseVolumeFineKeyButton, SettingsID::KeyBinding_DecreaseVolumeFine },
         { this->muteVolumeKeyButton, SettingsID::KeyBinding_ToggleMuteVolume },
     };
 
@@ -3314,6 +3316,8 @@ void SettingsDialog::on_KeybindButton_KeybindingChanged(KeybindButton* button)
         this->saveState9KeyButton,
         this->increaseVolumeKeyButton,
         this->decreaseVolumeKeyButton,
+        this->increaseVolumeFineKeyButton,
+        this->decreaseVolumeFineKeyButton,
         this->muteVolumeKeyButton,
         this->exitKeyButton,
         this->graphicsSettingsKeyButton,

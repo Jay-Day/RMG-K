@@ -388,6 +388,14 @@
             <translation>音量を下げる</translation>
         </message>
         <message>
+            <source>Increase Volume by 1%</source>
+            <translation>音量を1%上げる</translation>
+        </message>
+        <message>
+            <source>Decrease Volume by 1%</source>
+            <translation>音量を1%下げる</translation>
+        </message>
+        <message>
             <source>Toggle Mute Volume</source>
             <translation>ミュートを切り替え</translation>
         </message>

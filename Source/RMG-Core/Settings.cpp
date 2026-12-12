@@ -769,6 +769,12 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::KeyBinding_DecreaseVolume:
         setting = {SETTING_SECTION_KEYBIND, "DecreaseVolume", std::string("PgDown")};
         break;
+    case SettingsID::KeyBinding_IncreaseVolumeFine:
+        setting = {SETTING_SECTION_KEYBIND, "IncreaseVolumeFine", std::string("Ctrl+PgUp")};
+        break;
+    case SettingsID::KeyBinding_DecreaseVolumeFine:
+        setting = {SETTING_SECTION_KEYBIND, "DecreaseVolumeFine", std::string("Ctrl+PgDown")};
+        break;
     case SettingsID::KeyBinding_ToggleMuteVolume:
         setting = {SETTING_SECTION_KEYBIND, "ToggleMuteVolume", std::string("Pause")};
         break;
@@ -2108,6 +2114,33 @@ static bool settings_version_at_or_before(const std::string& version, int major,
     return parsedPatch <= patch;
 }
 
+// whether a hotkey that's new in these settings would
+// take the keys the user has given another one
+static bool new_hotkey_is_taken(SettingsID settingId, const l_Setting& setting)
+{
+    if ((settingId != SettingsID::KeyBinding_IncreaseVolumeFine &&
+         settingId != SettingsID::KeyBinding_DecreaseVolumeFine) ||
+        !config_section_exists(setting.Section) ||
+        config_key_exists(setting.Section, setting.Key))
+    {
+        return false;
+    }
+
+    for (int i = static_cast<int>(SettingsID::KeyBinding_StartROM);
+         i <= static_cast<int>(SettingsID::KeyBinding_ToggleMuteVolume); i++)
+    {
+        const l_Setting other = get_setting(static_cast<SettingsID>(i));
+        if (other.Key != setting.Key &&
+            config_key_exists(other.Section, other.Key) &&
+            CoreSettingsGetStringValue(static_cast<SettingsID>(i)) == std::get<std::string>(setting.DefaultValue))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 //
 // Exported Functions
 //
@@ -2293,6 +2326,10 @@ CORE_EXPORT bool CoreSettingsSetupDefaults(void)
             case 4:
             {
                 std::string value = std::get<std::string>(setting.DefaultValue);
+                if (new_hotkey_is_taken((SettingsID)i, setting))
+                {
+                    value.clear();
+                }
                 if (setting.ForceUseSetAlways ||
                     (setting.ForceUseSetOnce && !hasForceUsedSetOnce))
                 {

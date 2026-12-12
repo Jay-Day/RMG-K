@@ -224,11 +224,13 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
         return M64ERR_NOT_INIT;
     }
 
-    UserInterface::MainDialog dialog((QWidget*)parent);
+    UserInterface::MainDialog dialog((QWidget*)parent, l_Muted);
     dialog.exec();
 
-    // apply volume settings
+    // apply volume settings. The mute hotkey's state isn't saved, so it stays
+    // unless the dialog changed it
     load_volume_settings();
+    l_Muted = dialog.IsMuted();
     apply_volume_settings();
     CoreApplySmashVolumeSettings();
 
@@ -246,6 +248,14 @@ extern "C" EXPORT void CALL RmgkSetSampleSource(ptr_GetSamples getSamples)
 extern "C" EXPORT void CALL RmgkSetMusicReverb(int on)
 {
     music_reverb_set(on != 0);
+}
+
+// the volume, muted or not: VolumeGetLevel is 0 when muted. An audio plugin
+// with this is the one the volume setting is for
+extern "C" EXPORT int CALL RmgkGetVolume(int* muted)
+{
+    *muted = l_Muted;
+    return l_Volume;
 }
 
 /* ----------- Audio Functions ------------- */

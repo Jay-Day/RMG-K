@@ -883,6 +883,21 @@ CORE_EXPORT bool CoreHasSmashVolumes(void)
         get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource") != nullptr;
 }
 
+CORE_EXPORT bool CorePluginsGetVolume(int& volume, bool& muted)
+{
+    typedef int (CALL *GetVolume)(int* muted);
+    const auto getVolume = get_plugin_symbol<GetVolume>(CorePluginType::Audio, "RmgkGetVolume");
+    if (getVolume == nullptr)
+    {
+        return false;
+    }
+
+    int mutedValue = 0;
+    volume = getVolume(&mutedValue);
+    muted  = mutedValue != 0;
+    return true;
+}
+
 CORE_EXPORT bool CoreCanSetSmashVolumes(void)
 {
     return CoreHasSmashVolumes() &&

@@ -249,6 +249,8 @@ enum class SettingsID
     KeyBinding_Settings,
     KeyBinding_IncreaseVolume,
     KeyBinding_DecreaseVolume,
+    KeyBinding_IncreaseVolumeFine,
+    KeyBinding_DecreaseVolumeFine,
     KeyBinding_ToggleMuteVolume,
 
     // RomBrowser Settings

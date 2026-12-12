@@ -141,6 +141,10 @@ bool CoreHasSmashVolumes(void);
 // Whether they can with the running ROM, or any ROM if none is running.
 bool CoreCanSetSmashVolumes(void);
 
+// The audio plugin's volume and whether it's muted, if it's the one the
+// Audio_Volume setting is for. Returns false for any other plugin.
+bool CorePluginsGetVolume(int& volume, bool& muted);
+
 #ifdef CORE_INTERNAL
 // A rollback state was saved to or loaded from this buffer.
 void CoreSmashVolumesStateSaved(const void* buffer, int frame);

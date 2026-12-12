@@ -2383,6 +2383,39 @@ void MainWindow::rememberInputPluginPreference(void)
     CoreSettingsSave();
 }
 
+void MainWindow::changeVolume(int step)
+{
+    int volume = 0;
+    bool muted = false;
+
+    // another audio plugin has a volume of its own
+    if (!CoreChangeVolume(step) ||
+        !CorePluginsGetVolume(volume, muted) ||
+        volume == CoreSettingsGetIntValue(SettingsID::Audio_Volume))
+    {
+        return;
+    }
+
+    // a held key changes it many times a second,
+    // so the file is only written after the last one
+    CoreSettingsSetValue(SettingsID::Audio_Volume, volume);
+    if (this->ui_SaveVolumeTimerId != 0)
+    {
+        this->killTimer(this->ui_SaveVolumeTimerId);
+    }
+    this->ui_SaveVolumeTimerId = this->startTimer(500);
+}
+
+void MainWindow::saveChangedVolume(void)
+{
+    if (this->ui_SaveVolumeTimerId != 0)
+    {
+        this->killTimer(this->ui_SaveVolumeTimerId);
+        this->ui_SaveVolumeTimerId = 0;
+        CoreSettingsSave();
+    }
+}
+
 void MainWindow::updateUI(bool inEmulation, bool isPaused)
 {
     if (!this->ui_NoSwitchToRomBrowser)
@@ -2895,6 +2928,12 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_DecreaseVolume));
     this->action_Audio_DecreaseVolume->setShortcut(QKeySequence(keyBinding));
     this->action_Audio_DecreaseVolume->setEnabled(inEmulation);
+    keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_IncreaseVolumeFine));
+    this->action_Audio_IncreaseVolumeFine->setShortcut(QKeySequence(keyBinding));
+    this->action_Audio_IncreaseVolumeFine->setEnabled(inEmulation);
+    keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_DecreaseVolumeFine));
+    this->action_Audio_DecreaseVolumeFine->setShortcut(QKeySequence(keyBinding));
+    this->action_Audio_DecreaseVolumeFine->setEnabled(inEmulation);
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_ToggleMuteVolume));
     this->action_Audio_ToggleVolumeMute->setShortcut(QKeySequence(keyBinding));
     this->action_Audio_ToggleVolumeMute->setEnabled(inEmulation);
@@ -3042,15 +3081,21 @@ void MainWindow::initializeActions(void)
     // Audio actions
     this->action_Audio_IncreaseVolume   = new QAction(this);
     this->action_Audio_DecreaseVolume   = new QAction(this);
+    this->action_Audio_IncreaseVolumeFine = new QAction(this);
+    this->action_Audio_DecreaseVolumeFine = new QAction(this);
     this->action_Audio_ToggleVolumeMute = new QAction(this);
     this->action_Audio_IncreaseVolume->setEnabled(false);
     this->action_Audio_DecreaseVolume->setEnabled(false);
+    this->action_Audio_IncreaseVolumeFine->setEnabled(false);
+    this->action_Audio_DecreaseVolumeFine->setEnabled(false);
     this->action_Audio_ToggleVolumeMute->setEnabled(false);
 
     // because these are hotkey exclusive actions,
     // we only have to add them once
     this->addAction(this->action_Audio_IncreaseVolume);
     this->addAction(this->action_Audio_DecreaseVolume);
+    this->addAction(this->action_Audio_IncreaseVolumeFine);
+    this->addAction(this->action_Audio_DecreaseVolumeFine);
     this->addAction(this->action_Audio_ToggleVolumeMute);
 }
 
@@ -3270,6 +3315,8 @@ void MainWindow::connectActionSignals(void)
 
     connect(this->action_Audio_IncreaseVolume, &QAction::triggered, this, &MainWindow::on_Action_Audio_IncreaseVolume);
     connect(this->action_Audio_DecreaseVolume, &QAction::triggered, this, &MainWindow::on_Action_Audio_DecreaseVolume);
+    connect(this->action_Audio_IncreaseVolumeFine, &QAction::triggered, this, &MainWindow::on_Action_Audio_IncreaseVolumeFine);
+    connect(this->action_Audio_DecreaseVolumeFine, &QAction::triggered, this, &MainWindow::on_Action_Audio_DecreaseVolumeFine);
     connect(this->action_Audio_ToggleVolumeMute, &QAction::triggered, this, &MainWindow::on_Action_Audio_ToggleVolumeMute);
 }
 
@@ -3453,6 +3500,10 @@ void MainWindow::timerEvent(QTimerEvent *event)
         this->updateSaveStateSlotActions(CoreIsEmulationRunning(), false);
         this->killTimer(timerId);
         this->ui_UpdateSaveStateSlotTimerId = 0;
+    }
+    else if (timerId == this->ui_SaveVolumeTimerId)
+    {
+        this->saveChangedVolume();
     }
     else if (timerId == this->ui_CheckVideoSizeTimerId)
     {
@@ -6145,12 +6196,22 @@ void MainWindow::on_Action_Help_Update(void)
 
 void MainWindow::on_Action_Audio_IncreaseVolume(void)
 {
-    CoreIncreaseVolume();
+    this->changeVolume(10);
 }
 
 void MainWindow::on_Action_Audio_DecreaseVolume(void)
 {
-    CoreDecreaseVolume();
+    this->changeVolume(-10);
+}
+
+void MainWindow::on_Action_Audio_IncreaseVolumeFine(void)
+{
+    this->changeVolume(1);
+}
+
+void MainWindow::on_Action_Audio_DecreaseVolumeFine(void)
+{
+    this->changeVolume(-1);
 }
 
 void MainWindow::on_Action_Audio_ToggleVolumeMute(void)
@@ -6188,6 +6249,9 @@ void MainWindow::on_Emulation_Started(void)
 
 void MainWindow::on_Emulation_Finished(bool ret, QString error)
 {
+    // before another game can start: its start-up uses the settings too
+    this->saveChangedVolume();
+
     this->updateControllerConnectionNotice();
     this->ui_FocusPausedEmulation = false;
 
@@ -6924,11 +6988,14 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
         } break;
         case CoreStateCallbackType::AudioVolume:
         {
-            OnScreenDisplaySetMessage(tr("Volume: %1%").arg(value).toStdString());
+            // value is 0 while muted
+            const int volume = CoreGetVolume();
+            OnScreenDisplaySetMessage(tr("Volume: %1%").arg(volume != -1 ? volume : value).toStdString());
         } break;
         case CoreStateCallbackType::AudioMute:
         {
-            if (value == 0)
+            // value is 1 for a volume of 0 too
+            if (!CoreIsVolumeMuted())
             {
                 OnScreenDisplaySetMessage(tr("Volume unmuted").toStdString());
             }

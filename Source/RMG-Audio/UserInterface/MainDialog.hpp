@@ -23,13 +23,18 @@ class MainDialog : public QDialog, private Ui::MainDialog
 {
 Q_OBJECT
 public:
-    MainDialog(QWidget *parent);
+    MainDialog(QWidget *parent, bool muted);
     ~MainDialog(void);
+
+    // whether the sound is muted after the dialog
+    bool IsMuted(void) const;
 
 protected:
     void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
 
 private:
+    bool muted = false;
+
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
     void updateVolumeIcon(void);

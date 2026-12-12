@@ -18,7 +18,7 @@
 
 using namespace UserInterface;
 
-MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
+MainDialog::MainDialog(QWidget* parent, bool muted) : QDialog(parent), muted(muted)
 {
     this->setupUi(this);
     this->setWindowIcon(QIcon(":Resource/RMG.png"));
@@ -30,7 +30,7 @@ MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
     this->setIconsForEmulationInfoText();
 
     this->volumeSlider->setValue(CoreSettingsGetIntValue(SettingsID::Audio_Volume));
-    this->muteCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Audio_Muted));
+    this->muteCheckBox->setChecked(this->muted);
     this->on_volumeSlider_valueChanged(this->volumeSlider->value());
 
     this->defaultFrequencySpinBox->setValue(CoreSettingsGetIntValue(SettingsID::Audio_DefaultFrequency));
@@ -53,6 +53,11 @@ MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
 
 MainDialog::~MainDialog()
 {
+}
+
+bool MainDialog::IsMuted(void) const
+{
+    return this->muted;
 }
 
 void MainDialog::setIconsForEmulationInfoText(void)
@@ -156,7 +161,12 @@ void MainDialog::on_buttonBox_clicked(QAbstractButton* button)
     if (pushButton == okButton)
     {
         CoreSettingsSetValue(SettingsID::Audio_Volume, this->volumeSlider->value());
-        CoreSettingsSetValue(SettingsID::Audio_Muted, this->muteCheckBox->isChecked());
+        // what the mute hotkey did isn't saved, only a change made here
+        if (this->muteCheckBox->isChecked() != this->muted)
+        {
+            this->muted = this->muteCheckBox->isChecked();
+            CoreSettingsSetValue(SettingsID::Audio_Muted, this->muted);
+        }
         if (this->smashVolumes->isEnabled())
         {
             CoreSettingsSetValue(SettingsID::Audio_SmashMusicVolume, this->musicSlider->value());
