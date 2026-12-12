@@ -382,14 +382,40 @@ uint8_t scale5(uint32_t value)
     return uint8_t(value * 255 / 31);
 }
 
+// A picture in the game's 16-bit RGBA: 5 bits each of red, green and blue,
+// then an alpha bit.
+struct GamePicture
+{
+    int Width = 0;
+    int Height = 0;
+    std::vector<uint16_t> Texels;
+};
+
+CoreStageIcon to_icon(const GamePicture& picture)
+{
+    CoreStageIcon icon;
+    icon.Width = picture.Width;
+    icon.Height = picture.Height;
+    icon.Rgba.reserve(picture.Texels.size() * 4);
+    for (const uint16_t v : picture.Texels)
+    {
+        icon.Rgba.push_back(scale5((v >> 11) & 31));
+        icon.Rgba.push_back(scale5((v >> 6) & 31));
+        icon.Rgba.push_back(scale5((v >> 1) & 31));
+        icon.Rgba.push_back((v & 1) ? 255 : 0);
+    }
+    return icon;
+}
+
 // A libultra Sprite (0x44 bytes) with 16-bit RGBA bitmaps, which every stage
-// icon is: width +0x04, height +0x06, attr +0x14, bitmap count +0x28, format
-// and texel size +0x30/+0x31, Bitmap* +0x34. A Bitmap (0x10 bytes): width,
-// image width, buffer pointer at +8, rows at +0xC. The bitmaps stack top to
-// bottom. SP_TEXSHUF in attr: odd rows are stored with their 32-bit words
-// swapped in each 64-bit pair, as TMEM wants them, so texel x of an odd row
-// sits at x ^ 2.
-bool decode_sprite(GameFiles& files, uint32_t fileId, uint32_t at, CoreStageIcon& icon)
+// icon and background is: width +0x04, height +0x06, attr +0x14, bitmap count
+// +0x28, bitmap height +0x2C, format and texel size +0x30/+0x31, Bitmap*
+// +0x34. A Bitmap (0x10 bytes): width, image width, buffer pointer at +8, rows
+// at +0xC. The bitmaps stack top to bottom, the sprite's bitmap height apart:
+// a background's have a row more than that, which the next one covers.
+// SP_TEXSHUF in attr: odd rows are stored with their 32-bit words swapped in
+// each 64-bit pair, as TMEM wants them, so texel x of an odd row sits at x ^ 2.
+bool read_sprite(GameFiles& files, uint32_t fileId, uint32_t at, GamePicture& picture)
 {
     const GameFile* f = files.file(fileId);
     if (!f || uint64_t(at) + 0x44 > f->Data.size())
@@ -397,6 +423,7 @@ bool decode_sprite(GameFiles& files, uint32_t fileId, uint32_t at, CoreStageIcon
     const std::vector<uint8_t>& d = f->Data;
     const uint16_t attr = be16(d, at + 0x14);
     const uint16_t bitmaps = be16(d, at + 0x28);
+    const int bitmapHeight = int16_t(be16(d, at + 0x2C));
     const uint8_t format = d[at + 0x30];
     const uint8_t texel = d[at + 0x31];
     if (format != 0 || texel != 2 || bitmaps == 0 || bitmaps > 64)
@@ -405,7 +432,7 @@ bool decode_sprite(GameFiles& files, uint32_t fileId, uint32_t at, CoreStageIcon
     if (!files.deref(fileId, at + 0x34, bitmapFile, bitmapAt))
         return false;
 
-    icon = {};
+    picture = {};
     for (uint32_t i = 0; i < bitmaps; i++)
     {
         const GameFile* bf = files.file(bitmapFile);
@@ -414,15 +441,16 @@ bool decode_sprite(GameFiles& files, uint32_t fileId, uint32_t at, CoreStageIcon
             return false;
         const int width = int16_t(be16(bf->Data, entry));
         const int imageWidth = int16_t(be16(bf->Data, entry + 2));
-        const int rows = int16_t(be16(bf->Data, entry + 12));
+        const int storedRows = int16_t(be16(bf->Data, entry + 12));
+        const int rows = bitmapHeight > 0 ? std::min(storedRows, bitmapHeight) : storedRows;
         uint32_t bufferFile = 0, bufferAt = 0;
-        if (width <= 0 || width > 1024 || imageWidth < width || rows <= 0 || rows > 1024 ||
-            (icon.Width != 0 && icon.Width != width) || !files.deref(bitmapFile, entry + 8, bufferFile, bufferAt))
+        if (width <= 0 || width > 1024 || imageWidth < width || rows <= 0 || picture.Height + rows > 1024 ||
+            (picture.Width != 0 && picture.Width != width) || !files.deref(bitmapFile, entry + 8, bufferFile, bufferAt))
             return false;
         const GameFile* buffer = files.file(bufferFile);
         if (!buffer || uint64_t(bufferAt) + uint64_t(rows) * imageWidth * 2 > buffer->Data.size())
             return false;
-        icon.Width = width;
+        picture.Width = width;
         for (int y = 0; y < rows; y++)
         {
             for (int x = 0; x < width; x++)
@@ -430,16 +458,46 @@ bool decode_sprite(GameFiles& files, uint32_t fileId, uint32_t at, CoreStageIcon
                 const int stored = ((attr & 0x200) && (y & 1)) ? (x ^ 2) : x;
                 if (stored >= imageWidth)
                     return false;
-                const uint16_t v = be16(buffer->Data, bufferAt + (uint32_t(y) * imageWidth + stored) * 2);
-                icon.Rgba.push_back(scale5((v >> 11) & 31));
-                icon.Rgba.push_back(scale5((v >> 6) & 31));
-                icon.Rgba.push_back(scale5((v >> 1) & 31));
-                icon.Rgba.push_back((v & 1) ? 255 : 0);
+                picture.Texels.push_back(be16(buffer->Data, bufferAt + (uint32_t(y) * imageWidth + stored) * 2));
             }
         }
-        icon.Height += rows;
+        picture.Height += rows;
     }
-    return icon.Width > 0 && icon.Height > 0;
+    return picture.Width > 0 && picture.Height > 0;
+}
+
+// Shrinks a picture to a 40x30 stage icon: each texel is the average of the
+// texels it covers, per 5-bit channel and rounded to the nearest, opaque.
+// Whole numbers only, so every build makes the same icon.
+bool shrink_to_icon(const GamePicture& picture, GamePicture& icon)
+{
+    constexpr int iconWidth = 40, iconHeight = 30;
+    if (picture.Width < iconWidth || picture.Height < iconHeight)
+        return false;
+    icon = { iconWidth, iconHeight, {} };
+    for (int y = 0; y < iconHeight; y++)
+    {
+        const int top = y * picture.Height / iconHeight, bottom = (y + 1) * picture.Height / iconHeight;
+        for (int x = 0; x < iconWidth; x++)
+        {
+            const int left = x * picture.Width / iconWidth, right = (x + 1) * picture.Width / iconWidth;
+            uint32_t red = 0, green = 0, blue = 0;
+            for (int sy = top; sy < bottom; sy++)
+            {
+                for (int sx = left; sx < right; sx++)
+                {
+                    const uint16_t v = picture.Texels[size_t(sy) * picture.Width + sx];
+                    red += (v >> 11) & 31;
+                    green += (v >> 6) & 31;
+                    blue += (v >> 1) & 31;
+                }
+            }
+            const uint32_t count = uint32_t((bottom - top) * (right - left));
+            const auto average = [count](uint32_t sum) { return (sum + count / 2) / count; };
+            icon.Texels.push_back(uint16_t((average(red) << 11) | (average(green) << 6) | (average(blue) << 1) | 1));
+        }
+    }
+    return true;
 }
 } // namespace
 
@@ -1354,6 +1412,16 @@ bool CoreDecodeStageListIcons(const std::vector<char>& rom, const CoreStageListI
     ids.push_back(info.RandomStage);
     for (const int id : ids)
     {
+        GamePicture icon;
+        if (const auto own = layout.Backgrounds.find(id); own != layout.Backgrounds.end())
+        {
+            GamePicture background;
+            if (read_sprite(files, own->second, layout.BackgroundSprite, background) && shrink_to_icon(background, icon))
+            {
+                icons[id] = to_icon(icon);
+                continue;
+            }
+        }
         const uint64_t at = id == info.RandomStage ? layout.RandomSprite : uint64_t(layout.Sprites) + uint64_t(id) * 4;
         if (at + 4 > rom.size())
             continue;
@@ -1369,9 +1437,8 @@ bool CoreDecodeStageListIcons(const std::vector<char>& rom, const CoreStageListI
                 continue;
             offset += base;
         }
-        CoreStageIcon icon;
-        if (decode_sprite(files, fileId, offset, icon))
-            icons[id] = std::move(icon);
+        if (read_sprite(files, fileId, offset, icon))
+            icons[id] = to_icon(icon);
     }
     if (icons.empty())
     {

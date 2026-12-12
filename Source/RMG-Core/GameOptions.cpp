@@ -986,6 +986,28 @@ static bool parse_stage_id(const JsonValue* value, int& out)
     return true;
 }
 
+// { "sprite": ..., "files": { stage id: file id } } of a stage list's icons.
+static bool parse_stage_list_backgrounds(const JsonValue& json, CoreStageListLayout& layout)
+{
+    const JsonValue* sprite = json.find("sprite");
+    const JsonValue* files = json.find("files");
+    if (sprite == nullptr || !parse_offset(*sprite, layout.BackgroundSprite) || files == nullptr ||
+        files->type != JsonValue::Type::Object)
+        return false;
+    for (const auto& [key, value] : files->object)
+    {
+        JsonValue id;
+        id.type = JsonValue::Type::String;
+        id.text = key;
+        int stage = 0;
+        uint32_t file = 0;
+        if (!parse_stage_id(&id, stage) || !parse_offset(value, file))
+            return false;
+        layout.Backgrounds[stage] = file;
+    }
+    return true;
+}
+
 // { "offset": ..., "expect": ... } of a stage list's range.
 static bool parse_stage_list_range(const JsonValue& json, const char* key, uint32_t& offset,
                                    std::vector<uint8_t>& expect, std::string& error)
@@ -1140,11 +1162,13 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
         const JsonValue* sprites = icons->find("sprites");
         const JsonValue* randomSprite = icons->find("randomSprite");
         const JsonValue* fileBases = icons->find("fileBases");
+        const JsonValue* backgrounds = icons->find("backgrounds");
         if (fileTable == nullptr || !parse_offset(*fileTable, layout.FileTable) || !parse_int(icons->find("files"), 1, 0xFFFF, files) ||
             iconFile == nullptr || !parse_offset(*iconFile, layout.IconFile) || sprites == nullptr ||
             !parse_offset(*sprites, layout.Sprites) || randomSprite == nullptr ||
             !parse_offset(*randomSprite, layout.RandomSprite) || fileBases == nullptr ||
-            !parse_offset(*fileBases, layout.FileBases))
+            !parse_offset(*fileBases, layout.FileBases) ||
+            (backgrounds != nullptr && !parse_stage_list_backgrounds(*backgrounds, layout)))
         {
             log_pack(file, where + "icons isn't complete, ignored (the list shows names only)");
             layout.FileCount = 0;

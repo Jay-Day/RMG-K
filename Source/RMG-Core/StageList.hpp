@@ -307,9 +307,11 @@ struct CoreStageIcon
 
 // Reads the stage select's icons from the ROM file at rom (any format the
 // emulator opens), by stage id, Random's under RandomStage. Nothing is
-// shipped: they come from the player's own copy. False, with CoreGetError()
-// saying why, when the file can't be read or isn't the ROM the pack is for.
-// Icons it can't decode are left out.
+// shipped: they come from the player's own copy. A stage the pack gives a
+// background for gets an icon made from it, or the game's own icon when the
+// background can't be read. False, with CoreGetError() saying why, when the
+// file can't be read or isn't the ROM the pack is for. Icons it can't decode
+// are left out.
 bool CoreReadStageListIcons(const std::filesystem::path& rom, const std::string& romMd5,
                             const std::string& optionId, std::map<int, CoreStageIcon>& icons);
 
@@ -344,6 +346,10 @@ struct CoreStageListLayout
     uint32_t Sprites = 0;
     uint32_t RandomSprite = 0;
     uint32_t FileBases = 0;
+    // Stages whose icon is made from their own background: the background's
+    // file by stage id, and where its sprite is in each of those files.
+    uint32_t BackgroundSprite = 0;
+    std::map<int, uint32_t> Backgrounds;
 };
 
 constexpr size_t CoreStageListGridBlockSize = 60;
