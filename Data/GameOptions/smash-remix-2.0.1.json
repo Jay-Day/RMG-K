@@ -2020,11 +2020,11 @@
       "label": "Audio enhancements",
       "group": "settings",
       "extraRam": "0x11000",
-      "description": "Plays up to 32 sounds at once, so fewer cut out. Also fixes notes that ignore music fades and pauses.",
+      "description": "Plays up to 32 sounds at once, so fewer cut out. Also fixes bugs in the audio engine.",
       "translations": {
         "ja": {
           "label": "サウンドの改善",
-          "description": "最大32音を同時に鳴らせるので、途切れる音が減ります。BGMのフェードやポーズによる音量の変化に従わない音も直します。"
+          "description": "最大32音を同時に鳴らせるので、途切れる音が減ります。オーディオエンジンの不具合も修正します。"
         }
       },
       "patches": [
