@@ -3869,10 +3869,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1（%2番目）</translation>
         </message>
         <message>
-            <source>Drag to move</source>
-            <translation>ドラッグで移動</translation>
-        </message>
-        <message>
             <source>%1 on %2</source>
             <translation>%2の%1</translation>
         </message>
@@ -4217,8 +4213,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コードが途中までか、余分な文字があります。%1-から最後までコード全体をコピーしてください。</translation>
         </message>
         <message>
-            <source>That isn't a stage list code: codes are letters and digits in groups, like %1-220C-6YA8-2T5V-W0.</source>
-            <translation>ステージリストのコードではありません。コードは英数字のまとまりです（例：%1-220C-6YA8-2T5V-W0）。</translation>
+            <source>That isn't a stage list code: codes are letters and digits in groups, like %1-40C3-3FMG-PTR3-0.</source>
+            <translation>ステージリストのコードではありません。コードは英数字のまとまりです（例：%1-40C3-3FMG-PTR3-0）。</translation>
         </message>
         <message>
             <source>That code doesn't check out: a character may be mistyped, or it's a code for another game or version.</source>
@@ -4333,10 +4329,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>リストのステージから1つ選びます</translation>
         </message>
         <message>
-            <source>Random, on the last icon of every page</source>
-            <translation>ランダム（各ページの最後のアイコン）</translation>
-        </message>
-        <message>
             <source>Drag the icons to move them. A stage dropped on a Random icon takes its place.</source>
             <translation>アイコンはドラッグで移動できます。ランダムのアイコンに重ねたステージは、その場所に入ります。</translation>
         </message>
@@ -4359,6 +4351,50 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>A Random icon after the last stage is left off: the icons the list doesn't fill are Random anyway.</source>
             <translation>最後のステージより後のランダムアイコンは外しました。リストで埋まらないアイコンはもともとランダムです。</translation>
+        </message>
+        <message>
+            <source>Stage List Editor</source>
+            <translation>ステージリストの編集</translation>
+        </message>
+        <message>
+            <source>Applied stage list code.</source>
+            <translation>ステージリストのコードを適用しました。</translation>
+        </message>
+        <message>
+            <source>Dream Land layouts</source>
+            <translation>プププランド地形のステージ</translation>
+        </message>
+        <message>
+            <source>Omega layouts</source>
+            <translation>終点化ステージ</translation>
+        </message>
+        <message>
+            <source>Layout %1 × %2</source>
+            <translation>配置 %1 × %2</translation>
+        </message>
+        <message>
+            <source>New page</source>
+            <translation>新しいページ</translation>
+        </message>
+        <message>
+            <source>Center</source>
+            <translation>中央揃え</translation>
+        </message>
+        <message>
+            <source>Random on every page</source>
+            <translation>すべてのページにランダムを入れる</translation>
+        </message>
+        <message>
+            <source>There's no room for Random: every page's bottom row needs a free cell after its last stage, and the pages are full.</source>
+            <translation>ランダムを入れる空きがありません。各ページの一番下の段には最後のステージの後ろに空きマスが必要ですが、ページがいっぱいです。</translation>
+        </message>
+        <message>
+            <source>A list holds at most %1 stages.</source>
+            <translation>リストに入るのは最大%1ステージです。</translation>
+        </message>
+        <message>
+            <source>The pages are full: a list has at most %1 pages of %2 rows.</source>
+            <translation>ページがいっぱいです。リストは最大%1ページ、1ページは%2段までです。</translation>
         </message>
 </context>
 <context>
