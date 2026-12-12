@@ -1074,6 +1074,11 @@ UnifiedInputDialog::~UnifiedInputDialog(void)
     }
 }
 
+void UnifiedInputDialog::ShowPlayer(int player)
+{
+    this->tabWidget->setCurrentIndex(player);
+}
+
 UnifiedInputDialog::InputPluginType UnifiedInputDialog::GetSelectedPlugin(void) const
 {
     return this->selectedPlugin;

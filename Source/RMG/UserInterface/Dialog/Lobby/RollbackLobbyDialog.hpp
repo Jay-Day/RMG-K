@@ -39,6 +39,7 @@ class QFrame;
 class QLabel;
 class QLayout;
 class QTimer;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTextEdit;
@@ -114,6 +115,8 @@ public:
     void setRomLibrary(const QMap<QString, CoreRomSettings>& roms);
     // MainWindow's Settings action: the account menu's follows it.
     void setSettingsAction(const QAction* action) { m_settingsAction = action; }
+    // Its Input Settings action: the gear under Add local player follows it.
+    void setInputSettingsAction(const QAction* action) { m_inputSettingsAction = action; }
 
     // MainWindow calls these from its existing emulation-thread signal slots
     // so the lobby server stays in sync with the actual game lifecycle.
@@ -172,6 +175,10 @@ signals:
 
     // MainWindow opens its Settings, over the lobby.
     void settingsRequested();
+
+    // The same for its Input Settings, on a player's tab (0 for Player 1's).
+    // They have closed when this returns.
+    void inputSettingsRequested(int player);
 
     // Back to Game in the room: MainWindow brings the running game's window
     // to the front.
@@ -841,7 +848,10 @@ private:
     void buildLocalRoster();
     void refreshLocalRoster();
     void openRosterEditor();
+    void showRosterEditor();
     void closeRosterEditor();
+    // Input settings, on the controller picked in the editor.
+    void openRosterControllerSettings();
     void submitRosterEditor();
     void placeRosterPopover(bool opening = false);
     void onLocalPlayerFailed(const QString& name, const QString& reason);
@@ -855,6 +865,7 @@ private:
     QWidget*     m_rosterEditor   = nullptr;
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
+    QToolButton* m_rosterControllerSettings = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet
@@ -1225,6 +1236,7 @@ private:
 
     QString  m_username;
     const QAction* m_settingsAction = nullptr;
+    const QAction* m_inputSettingsAction = nullptr;
     QString  m_lastRoomName;
     QString  m_serverUrl;
     quint64  m_currentRoomId = 0;

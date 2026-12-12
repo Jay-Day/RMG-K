@@ -423,6 +423,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_Settings_Audio(void);
     void on_Action_Settings_Rsp(void);
     void on_Action_Settings_Input(void);
+    // over: the window they open over (null: this one). player: the tab they
+    // open on, 0 for Player 1's.
+    void showInputSettings(QWidget* over, int player);
     void on_Action_Settings_Settings(void);
     void showSettings(QWidget* over);
     void on_Action_Settings_Plugins(void);

@@ -79,6 +79,9 @@ class UnifiedInputDialog : public QDialog
         ReadGameCubeControllerState readGameCubeState = nullptr);
     ~UnifiedInputDialog(void) override;
 
+    // Turns to a player's tab, 0 for Player 1's.
+    void ShowPlayer(int player);
+
     InputPluginType GetSelectedPlugin(void) const;
     bool ShouldRememberInputChoice(void) const { return this->result() == QDialog::Accepted && this->manualInputChoice; }
 

@@ -9019,8 +9019,12 @@ void RollbackLobbyDialog::buildLocalRoster()
     m_rosterController->setFont(LobbyTheme::uiFont(11));
     m_rosterController->setMinimumHeight(m_rosterName->sizeHint().height());
     m_rosterController->setAccessibleName(tr("Controller"));
+    m_rosterControllerSettings = new IconButton(QStringLiteral("settings-3-line"), 26, m_rosterEditor);
+    m_rosterControllerSettings->setObjectName("LocalPlayerControllerSettings");
+    m_rosterControllerSettings->setAccessibleName(tr("Controller settings"));
     fields->addWidget(m_rosterName, 1);
     fields->addWidget(m_rosterController);
+    fields->addWidget(m_rosterControllerSettings);
     editorLay->addLayout(fields);
 
     m_rosterError = new QLabel(m_rosterEditor);
@@ -9042,12 +9046,15 @@ void RollbackLobbyDialog::buildLocalRoster()
     buttons->addWidget(cancel);
     buttons->addWidget(confirm);
     editorLay->addLayout(buttons);
-    m_rosterEditor->setFixedWidth(300);
+    m_rosterEditor->setFixedWidth(332);
     m_rosterEditor->hide();
 
     m_rosterName->installEventFilter(this);
     connect(confirm, &QPushButton::clicked, this, &RollbackLobbyDialog::submitRosterEditor);
     connect(cancel, &QPushButton::clicked, this, &RollbackLobbyDialog::closeRosterEditor);
+    // Queued: they open once the click is over.
+    connect(m_rosterControllerSettings, &QToolButton::clicked, this,
+            &RollbackLobbyDialog::openRosterControllerSettings, Qt::QueuedConnection);
 
     refreshLocalRoster();
 }
@@ -9115,11 +9122,39 @@ void RollbackLobbyDialog::openRosterEditor()
     // log already; a key press on it hasn't.
     if (m_challengeTray && m_challengeTray->isLogOpen())
         closeChallengeLog();
+    showRosterEditor();
+    m_rosterName->selectAll();
+}
+
+void RollbackLobbyDialog::showRosterEditor()
+{
+    const bool canOpen = m_inputSettingsAction && m_inputSettingsAction->isEnabled();
+    m_rosterControllerSettings->setEnabled(canOpen);
+    m_rosterControllerSettings->setToolTip(canOpen ? tr("Controller settings") : tr("Settings can't be opened right now."));
     placeRosterPopover(true);
     m_rosterEditor->show();
     m_rosterEditor->activateWindow();
     m_rosterName->setFocus(Qt::PopupFocusReason);
-    m_rosterName->selectAll();
+}
+
+void RollbackLobbyDialog::openRosterControllerSettings()
+{
+    const int controller = m_rosterController->currentData().toInt();
+    // A popup would stay over them and take their clicks.
+    m_rosterEditor->hide();
+    emit inputSettingsRequested(controller);
+
+    // Controllers may be on or off now. The editor comes back as it was,
+    // unless nobody can be added any more or its player has arrived.
+    refreshLocalRoster();
+    const auto& players = m_client->localPlayers();
+    const QString name = m_rosterName->text().trimmed();
+    if (!isVisible() || m_rosterAdd->isHidden() || !m_rosterAdd->isEnabled() ||
+        std::any_of(players.cbegin(), players.cend(), [&name](const LobbyClient::LocalPlayer& player) { return player.name == name; }))
+        return;
+    activateWindow();
+    fillControllerCombo(m_rosterController, controller, 0);
+    showRosterEditor();
 }
 
 void RollbackLobbyDialog::closeRosterEditor()

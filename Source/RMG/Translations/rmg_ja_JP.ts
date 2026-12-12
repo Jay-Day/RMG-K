@@ -4803,6 +4803,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コントローラー</translation>
         </message>
         <message>
+            <source>Controller settings</source>
+            <translation>コントローラー設定</translation>
+        </message>
+        <message>
             <source>Add</source>
             <translation>追加</translation>
         </message>

@@ -4371,16 +4371,41 @@ void MainWindow::checkRaphnetConnection(void)
     box->show();
 }
 
+// Puts a dialog without a parent over another window. Not as its child, which
+// would take its style sheet.
+static void place_dialog_over(QDialog& dialog, QWidget* over)
+{
+    dialog.winId();
+    dialog.windowHandle()->setTransientParent(over->windowHandle());
+    const QRect screen = over->screen()->availableGeometry();
+    const QPoint at = over->frameGeometry().center() - QPoint(dialog.width() / 2, dialog.height() / 2);
+    dialog.move(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - dialog.width())),
+                qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - dialog.height())));
+}
+
 void MainWindow::on_Action_Settings_Input(void)
+{
+    this->showInputSettings(nullptr, 0);
+}
+
+void MainWindow::showInputSettings(QWidget* over, int player)
 {
     if (this->emulationThread->isRunning() || CoreIsEmulationRunning())
     {
         if (!CorePluginsCanConfigureInputLive()) return;
+        struct LiveSettings
+        {
+            MainWindow* window;
+            QWidget* over;
+            int player;
+        } settings{ this, over, player };
         if (!CorePluginsConfigureInputLive([](void* context, ReadGameCubeControllerState readGameCubeState)
         {
-            auto* window = static_cast<MainWindow*>(context);
+            const auto& settings = *static_cast<LiveSettings*>(context);
             const auto plugin = readGameCubeState ? InputPluginType::Gamecube : InputPluginType::USB;
-            Dialog::UnifiedInputDialog dialog(window, plugin, true, readGameCubeState);
+            Dialog::UnifiedInputDialog dialog(settings.over != nullptr ? nullptr : settings.window, plugin, true, readGameCubeState);
+            if (settings.over != nullptr) place_dialog_over(dialog, settings.over);
+            dialog.ShowPlayer(settings.player);
             dialog.exec();
             if (dialog.ShouldRememberInputChoice())
             {
@@ -4388,7 +4413,7 @@ void MainWindow::on_Action_Settings_Input(void)
                 CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
                 CoreSettingsSave();
             }
-        }, this))
+        }, &settings))
         {
             this->showErrorMessage(tr("Input Settings"), QString::fromStdString(CoreGetError()));
         }
@@ -4403,7 +4428,9 @@ void MainWindow::on_Action_Settings_Input(void)
         CorePluginsOpenConfig(CorePluginType::Input, this);
         return;
     }
-    Dialog::UnifiedInputDialog dialog(this, currentPlugin);
+    Dialog::UnifiedInputDialog dialog(over != nullptr ? nullptr : this, currentPlugin);
+    if (over != nullptr) place_dialog_over(dialog, over);
+    dialog.ShowPlayer(player);
 
     const int result = dialog.exec();
     if (result == QDialog::Accepted)
@@ -4784,13 +4811,7 @@ void MainWindow::showSettings(QWidget* over)
     dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
     if (over != nullptr)
     {
-        // Not its child, which would take its style sheet.
-        dialog.winId();
-        dialog.windowHandle()->setTransientParent(over->windowHandle());
-        const QRect screen = over->screen()->availableGeometry();
-        const QPoint at = over->frameGeometry().center() - QPoint(dialog.width() / 2, dialog.height() / 2);
-        dialog.move(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - dialog.width())),
-                    qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - dialog.height())));
+        place_dialog_over(dialog, over);
     }
     const int result = dialog.exec();
 
@@ -5176,6 +5197,9 @@ void MainWindow::ensureRollbackLobbyDialog()
                 if (this->action_Settings_Settings->isEnabled())
                     this->showSettings(this->rollbackLobbyDialog);
             });
+    this->rollbackLobbyDialog->setInputSettingsAction(this->action_Settings_Input);
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::inputSettingsRequested,
+            this, [this](int player) { this->showInputSettings(this->rollbackLobbyDialog, player); });
     // "Back to Game" in the room. Only the minimized flag is cleared, so a
     // maximized or fullscreen game comes back the way it was left; showNormal()
     // would drop fullscreen. Activating the window is what clicking on it does,
