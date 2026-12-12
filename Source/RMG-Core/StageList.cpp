@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <set>
@@ -16,15 +17,40 @@ namespace
 {
 // Crockford's base32: no I, L, O or U, so a code can't be misread or spell much.
 constexpr char kCodeAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-// Version 2 is version 1's layout with Random icons as entries (the Random
-// id, mode 0); a list without them keeps version 1, which older clients read.
-constexpr int kCodeVersion = 1;
-constexpr int kCodeVersionRandomIcons = 2;
-constexpr int kVersionBits = 4;
-constexpr int kCountBits = 7;
-constexpr int kEntryBits = 10;
+// The code, most significant bit first: the version, the Random switch, the
+// page count less one; per page its row count less one and per row the
+// index of its (start column, length) in kRowShapes; then per stage, in
+// match order, its id and a bit for each switch it has (hazards, then
+// movement; 1 is off). Then the checksum, and zero bits to a whole
+// character. The rows say how many stages there are.
+constexpr uint32_t kCodeVersion = 0;
+constexpr int kVersionBits = 2;
+constexpr int kRandomBits = 1;
+constexpr int kPageCountBits = 3;
+constexpr int kRowCountBits = 2;
+constexpr int kRowBits = 5;
+constexpr int kStageBits = 8;
 constexpr int kCrcBits = 16;
 constexpr int kGroupLength = 4;
+// Every row a grid of up to 6 columns can have: by start column, then length.
+constexpr int kShapeColumns = 6;
+constexpr int kRowShapes = kShapeColumns * (kShapeColumns + 1) / 2;
+
+int row_shape(const CoreStageListRow& row)
+{
+    int index = 0;
+    for (int start = 0; start < row.Start; start++)
+        index += kShapeColumns - start;
+    return index + row.Length - 1;
+}
+
+CoreStageListRow row_of_shape(int index)
+{
+    int start = 0;
+    while (index >= kShapeColumns - start)
+        index -= kShapeColumns - start++;
+    return { uint8_t(start), uint8_t(index + 1) };
+}
 
 // The stage icon file is a quarter of a megabyte; nothing in the file table
 // of a ROM the pack fits is near this.
@@ -441,28 +467,314 @@ CORE_EXPORT const CoreStageListPreset* CoreStageListInfo::preset(const std::stri
     return nullptr;
 }
 
-CORE_EXPORT int CoreStageListInfo::pagesFor(int n) const
+namespace
 {
-    return PageStages > 0 && n > 0 ? (n + PageStages - 1) / PageStages : 0;
+// Moves the grid left (or right) so that its leftmost row starts in column 0.
+void shift_to_column0(CoreStageList& list)
+{
+    int first = -1;
+    for (const CoreStageListPage& page : list.Pages)
+    {
+        for (const CoreStageListRow& row : page)
+            first = first < 0 ? row.Start : std::min(first, int(row.Start));
+    }
+    if (first <= 0)
+        return;
+    for (CoreStageListPage& page : list.Pages)
+    {
+        for (CoreStageListRow& row : page)
+            row.Start = uint8_t(row.Start - first);
+    }
 }
 
-CORE_EXPORT CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info,
-                                                        std::vector<CoreStageListEntry>& entries)
+// Whether every row of every page shares a column with the row above it
+// (Random's cell counts as its row's).
+bool rows_touch(const CoreStageList& list)
 {
-    while (!entries.empty() && info.isRandom(entries.back()))
-        entries.pop_back();
-    if (entries.empty())
+    for (size_t p = 0; p < list.Pages.size(); p++)
+    {
+        for (size_t r = 1; r < list.Pages[p].size(); r++)
+        {
+            const CoreStageListRow& above = list.Pages[p][r - 1];
+            const CoreStageListRow& row = list.Pages[p][r];
+            if (row.Start >= above.Start + CoreStageListInfo::rowCells(list, p, r - 1) ||
+                above.Start >= row.Start + CoreStageListInfo::rowCells(list, p, r))
+                return false;
+        }
+    }
+    return true;
+}
+
+// Moves each row that doesn't share a column with the row above it over by
+// the least amount that makes it, top to bottom. A row moved stays within
+// the columns the row above it uses, so the grid gets no wider than it was.
+void touch_rows(CoreStageList& list)
+{
+    for (size_t p = 0; p < list.Pages.size(); p++)
+    {
+        for (size_t r = 1; r < list.Pages[p].size(); r++)
+        {
+            const CoreStageListRow& above = list.Pages[p][r - 1];
+            CoreStageListRow& row = list.Pages[p][r];
+            const int aboveEnd = above.Start + CoreStageListInfo::rowCells(list, p, r - 1);
+            const int cells = CoreStageListInfo::rowCells(list, p, r);
+            if (row.Start + cells <= above.Start)
+                row.Start = uint8_t(above.Start - cells + 1);
+            else if (row.Start >= aboveEnd)
+                row.Start = uint8_t(aboveEnd - 1);
+        }
+    }
+}
+
+// Makes room for Random's cell on every page (CoreStageListSetRandom).
+bool fit_random(const CoreStageListInfo& info, CoreStageList& list)
+{
+    if (info.Columns < 2)
+        return false;
+    for (size_t p = 0; p < list.Pages.size(); p++)
+    {
+        CoreStageListRow& bottom = list.Pages[p].back();
+        while (bottom.Start > 0 && bottom.Start + bottom.Length + 1 > info.Columns)
+            bottom.Start--;
+        if (bottom.Start + bottom.Length + 1 <= info.Columns)
+            continue;
+        // Its last stage starts a row of its own: the stages keep their order.
+        bottom.Length--;
+        if (int(list.Pages[p].size()) < info.Rows)
+            list.Pages[p].push_back({ 0, 1 });
+        else
+            list.Pages.insert(list.Pages.begin() + std::ptrdiff_t(p) + 1, CoreStageListPage{ { 0, 1 } });
+    }
+    return int(list.Pages.size()) <= info.MaxPages;
+}
+
+// A list as cells, to move a stage around in: per page, per row, its start
+// column and the stages' indexes into the list.
+struct ModelRow
+{
+    int Start = 0;
+    std::vector<int> Items;
+};
+using Model = std::vector<std::vector<ModelRow>>;
+
+Model model_of(const CoreStageList& list)
+{
+    Model model;
+    int next = 0;
+    for (const CoreStageListPage& page : list.Pages)
+    {
+        model.emplace_back();
+        for (const CoreStageListRow& row : page)
+        {
+            ModelRow r{ row.Start, {} };
+            for (int k = 0; k < row.Length; k++)
+                r.Items.push_back(next++);
+            model.back().push_back(std::move(r));
+        }
+    }
+    return model;
+}
+
+// The list back from a model: its stages in the model's order. Rows can
+// start left of column 0 here; the list is moved over.
+CoreStageList list_of(const Model& model, const CoreStageList& from)
+{
+    CoreStageList list;
+    list.Random = from.Random;
+    int first = 0;
+    for (const auto& page : model)
+    {
+        for (const ModelRow& row : page)
+            first = std::min(first, row.Start);
+    }
+    for (const auto& page : model)
+    {
+        if (page.empty())
+            continue;
+        list.Pages.emplace_back();
+        for (const ModelRow& row : page)
+        {
+            for (int index : row.Items)
+                list.Stages.push_back(from.Stages[size_t(index)]);
+            list.Pages.back().push_back({ uint8_t(row.Start - first), uint8_t(row.Items.size()) });
+        }
+    }
+    return list;
+}
+
+// Whether a page of a model has every row sharing a column with the one
+// above it, Random's cell counted on the bottom row.
+bool model_rows_touch(const std::vector<ModelRow>& rows, bool random)
+{
+    const auto cells = [&rows, random](size_t r) {
+        return int(rows[r].Items.size()) + (random && r + 1 == rows.size() ? 1 : 0);
+    };
+    for (size_t r = 1; r < rows.size(); r++)
+    {
+        if (rows[r].Start >= rows[r - 1].Start + cells(r - 1) || rows[r - 1].Start >= rows[r].Start + cells(r))
+            return false;
+    }
+    return true;
+}
+
+// How a row closes up when an item leaves it: Ends keeps the rest where it is
+// when the item was at either end, and closes the items after it up when it
+// was in the middle; FromLeft closes the items before it up instead; Keep
+// keeps the row's cells (an item went in elsewhere on the row).
+enum class Close
+{
+    Ends,
+    FromLeft,
+    Keep,
+};
+
+// Takes the item that is value out of the model, its row closing up as close
+// says. An empty row and an empty page go.
+void take_out(Model& model, int value, Close close = Close::Ends)
+{
+    for (auto& page : model)
+    {
+        for (auto row = page.begin(); row != page.end(); ++row)
+        {
+            const auto at = std::find(row->Items.begin(), row->Items.end(), value);
+            if (at == row->Items.end())
+                continue;
+            if (close == Close::FromLeft || (close == Close::Ends && at == row->Items.begin()))
+                row->Start++;
+            row->Items.erase(at);
+            if (row->Items.empty())
+                page.erase(row);
+            model.erase(std::remove_if(model.begin(), model.end(), [](const auto& p) { return p.empty(); }), model.end());
+            return;
+        }
+    }
+}
+
+// The model's item that a stage being moved leaves in its old cell, so the
+// cells keep their places while it goes in at the new one.
+constexpr int kMark = -1;
+
+bool has_mark(const ModelRow& row)
+{
+    return std::find(row.Items.begin(), row.Items.end(), kMark) != row.Items.end();
+}
+
+// Puts item (an index into from's stages, the last one for a new stage) in at
+// a cell of model, which may have kMark where it was, as CoreStageListMove
+// describes; the list it makes, or false where it can't go.
+bool drop_in(const CoreStageListInfo& info, const CoreStageList& from, Model model, int item, int page, int row,
+             int column, bool between, CoreStageList& out)
+{
+    if (page < 0 || page > int(model.size()) || row < 0)
+        return false;
+    if (page == int(model.size()))
+    {
+        // A new page after the last; not for a stage that's alone on its own
+        // page, which would only move that page.
+        if (int(model.size()) >= info.MaxPages || row != 0)
+            return false;
+        for (const auto& p : model)
+        {
+            if (p.size() == 1 && p[0].Items.size() == 1 && p[0].Items[0] == kMark)
+                return false;
+        }
+        model.emplace_back();
+    }
+    std::vector<ModelRow>& rows = model[size_t(page)];
+    Close close = Close::Ends;
+    // The row it goes in may move left to stay within the grid.
+    bool fit = false;
+    if (row < int(rows.size()))
+    {
+        ModelRow& r = rows[size_t(row)];
+        const int end = r.Start + int(r.Items.size());
+        const bool own = has_mark(r);
+        if (r.Items.size() == 1 && r.Items[0] == kMark)
+        {
+            // Its own row, which only it is on: the row goes where it's
+            // dropped (between its own edges, nowhere).
+            r = { between ? r.Start : column, { item } };
+        }
+        else if (column >= r.Start && (column < end || (between && column == end)))
+        {
+            // In front of the stage in column (or after the last): on its own
+            // row only the order changes; another row grows to the right.
+            r.Items.insert(r.Items.begin() + (column - r.Start), item);
+            close = own ? Close::Keep : Close::Ends;
+            fit = !own;
+        }
+        else if (!between && column == r.Start - 1)
+        {
+            r.Items.insert(r.Items.begin(), item);
+            r.Start--;
+        }
+        else if (!between && column == end)
+        {
+            // On its own row, the stages left of its old cell close up, so
+            // that it lands in the cell it's dropped on.
+            r.Items.push_back(item);
+            close = own ? Close::FromLeft : Close::Ends;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    else if (!between && row == int(rows.size()) && int(rows.size()) < info.Rows)
+    {
+        rows.push_back({ column, { item } });
+    }
+    else
+    {
+        return false;
+    }
+    take_out(model, kMark, close);
+    for (auto& p : model)
+    {
+        for (size_t r = 0; fit && r < p.size(); r++)
+        {
+            if (std::find(p[r].Items.begin(), p[r].Items.end(), item) == p[r].Items.end())
+                continue;
+            // Random's cell is on the page's bottom row only.
+            const int cells = int(p[r].Items.size()) + (from.Random && r + 1 == p.size() ? 1 : 0);
+            p[r].Start -= std::max(0, p[r].Start + cells - info.Columns);
+            fit = false;
+        }
+    }
+    // The row it's dropped on has to share a column with the rows next to it
+    // as they are then; the others are moved over to touch again.
+    for (const auto& p : model)
+    {
+        for (size_t r = 0; r < p.size(); r++)
+        {
+            if (std::find(p[r].Items.begin(), p[r].Items.end(), item) == p[r].Items.end())
+                continue;
+            const size_t end = std::min(r + 2, p.size());
+            const std::vector<ModelRow> around(p.begin() + std::ptrdiff_t(r == 0 ? 0 : r - 1),
+                                               p.begin() + std::ptrdiff_t(end));
+            // Random's cell is on the page's bottom row only.
+            if (!model_rows_touch(around, from.Random && end == p.size()))
+                return false;
+        }
+    }
+    CoreStageList next = list_of(model, from);
+    touch_rows(next);
+    if (CoreNormalizeStageList(info, next) != CoreStageListProblem::None)
+        return false;
+    out = std::move(next);
+    return true;
+}
+} // namespace
+
+CORE_EXPORT CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info, CoreStageList& list)
+{
+    if (list.Stages.empty())
         return CoreStageListProblem::Empty;
-    if (int(entries.size()) > info.MaxEntries || info.stageCount(entries) > info.MaxStages)
+    if (int(list.Stages.size()) > info.MaxStages)
         return CoreStageListProblem::TooMany;
     std::set<int> seen;
-    for (CoreStageListEntry& entry : entries)
+    for (CoreStageListEntry& entry : list.Stages)
     {
-        if (info.isRandom(entry))
-        {
-            entry.Mode = 0;
-            continue;
-        }
         const CoreStageListStage* s = info.stage(entry.Stage);
         if (!s)
             return CoreStageListProblem::UnknownStage;
@@ -470,42 +782,303 @@ CORE_EXPORT CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo&
             return CoreStageListProblem::Repeated;
         entry.Mode &= uint8_t((s->Hazards ? CoreStageModeHazardsOff : 0) | (s->Movement ? CoreStageModeMovementOff : 0));
     }
+
+    if (list.Pages.empty() || int(list.Pages.size()) > info.MaxPages)
+        return CoreStageListProblem::BadLayout;
+    size_t stages = 0;
+    for (const CoreStageListPage& page : list.Pages)
+    {
+        if (page.empty() || int(page.size()) > info.Rows)
+            return CoreStageListProblem::BadLayout;
+        for (const CoreStageListRow& row : page)
+        {
+            if (row.Length == 0)
+                return CoreStageListProblem::BadLayout;
+            stages += row.Length;
+        }
+    }
+    if (stages != list.Stages.size() || !rows_touch(list))
+        return CoreStageListProblem::BadLayout;
+    shift_to_column0(list);
+    for (size_t p = 0; p < list.Pages.size(); p++)
+    {
+        for (size_t r = 0; r < list.Pages[p].size(); r++)
+        {
+            if (list.Pages[p][r].Start + CoreStageListInfo::rowCells(list, p, r) > info.Columns)
+                return CoreStageListProblem::BadLayout;
+        }
+    }
     return CoreStageListProblem::None;
 }
 
-// Bits, most significant first: 4 bits version, 7 bits count, then 8 bits
-// stage id and 2 bits mode per entry, a 16-bit checksum, and zero bits up to
-// a whole base32 character. Written in groups of 4 after the prefix.
-CORE_EXPORT std::string CoreEncodeStageList(const CoreStageListInfo& info, std::vector<CoreStageListEntry> entries)
+CORE_EXPORT void CoreStageListGridSize(const CoreStageListInfo& info, const CoreStageList& list, int& columns, int& rows)
 {
-    if (CoreNormalizeStageList(info, entries) != CoreStageListProblem::None || entries.size() >= (1u << kCountBits))
-        return std::string();
-    const bool randomIcons = info.stageCount(entries) != int(entries.size());
-    Bits bits;
-    append_bits(bits, randomIcons ? kCodeVersionRandomIcons : kCodeVersion, kVersionBits);
-    append_bits(bits, uint32_t(entries.size()), kCountBits);
-    for (const CoreStageListEntry& entry : entries)
+    (void)info;
+    columns = 0;
+    rows = 0;
+    for (size_t p = 0; p < list.Pages.size(); p++)
     {
-        append_bits(bits, entry.Stage, 8);
-        append_bits(bits, entry.Mode, 2);
+        rows = std::max(rows, int(list.Pages[p].size()));
+        for (size_t r = 0; r < list.Pages[p].size(); r++)
+            columns = std::max(columns, list.Pages[p][r].Start + CoreStageListInfo::rowCells(list, p, r));
+    }
+}
+
+CORE_EXPORT void CoreStageListPageShift(const CoreStageListInfo& info, const CoreStageList& list, size_t page,
+                                        int& halfColumns, int& halfRows)
+{
+    halfColumns = 0;
+    halfRows = 0;
+    if (page >= list.Pages.size() || list.Pages[page].empty())
+        return;
+    int columns = 0, rows = 0;
+    CoreStageListGridSize(info, list, columns, rows);
+    int left = columns, right = 0;
+    for (size_t r = 0; r < list.Pages[page].size(); r++)
+    {
+        left = std::min(left, int(list.Pages[page][r].Start));
+        right = std::max(right, list.Pages[page][r].Start + CoreStageListInfo::rowCells(list, page, r));
+    }
+    // Half a cell for each free column right of the page more than left of
+    // it, and for each free row under it (its rows start at the top).
+    halfColumns = (columns - right) - left;
+    halfRows = rows - int(list.Pages[page].size());
+}
+
+CORE_EXPORT bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry)
+{
+    if (int(list.Stages.size()) >= info.MaxStages)
+        return false;
+    CoreStageList next = list;
+    if (next.Pages.empty())
+    {
+        next.Stages.push_back(entry);
+        next.Pages.push_back({ { 0, 1 } });
+        list = std::move(next);
+        return true;
+    }
+    // The first row with room for one more: a row grown at either end still
+    // shares a column with the rows next to it.
+    size_t index = 0;
+    for (size_t p = 0; p < next.Pages.size(); p++)
+    {
+        for (size_t r = 0; r < next.Pages[p].size(); r++)
+        {
+            CoreStageListRow& row = next.Pages[p][r];
+            const int cells = CoreStageListInfo::rowCells(next, p, r) + 1;
+            if (row.Start + cells <= info.Columns)
+            {
+                next.Stages.insert(next.Stages.begin() + std::ptrdiff_t(index + row.Length), entry);
+                row.Length++;
+                list = std::move(next);
+                return true;
+            }
+            if (row.Start > 0 && row.Start - 1 + cells <= info.Columns)
+            {
+                next.Stages.insert(next.Stages.begin() + std::ptrdiff_t(index), entry);
+                row.Start--;
+                row.Length++;
+                list = std::move(next);
+                return true;
+            }
+            index += row.Length;
+        }
+    }
+    next.Stages.push_back(entry);
+    CoreStageListPage& page = next.Pages.back();
+    if (int(page.size()) < info.Rows)
+        page.push_back({ 0, 1 });
+    else if (int(next.Pages.size()) < info.MaxPages)
+        next.Pages.push_back({ { 0, 1 } });
+    else
+        return false;
+    touch_rows(next);
+    list = std::move(next);
+    return true;
+}
+
+CORE_EXPORT void CoreStageListRemove(const CoreStageListInfo& info, CoreStageList& list, size_t index)
+{
+    if (index >= list.Stages.size())
+        return;
+    Model model = model_of(list);
+    take_out(model, int(index));
+    CoreStageList next = list_of(model, list);
+    if (next.Stages.empty())
+        next.Random = true;
+    else if (next.Random)
+        fit_random(info, next);
+    touch_rows(next);
+    shift_to_column0(next);
+    list = std::move(next);
+}
+
+CORE_EXPORT bool CoreStageListMove(const CoreStageListInfo& info, CoreStageList& list, size_t index, int page, int row,
+                                   int column, bool between)
+{
+    if (index >= list.Stages.size())
+        return false;
+    Model model = model_of(list);
+    for (auto& p : model)
+    {
+        for (ModelRow& r : p)
+            std::replace(r.Items.begin(), r.Items.end(), int(index), kMark);
+    }
+    CoreStageList next;
+    if (!drop_in(info, list, std::move(model), int(index), page, row, column, between, next))
+        return false;
+    list = std::move(next);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListInsert(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry,
+                                     int page, int row, int column, bool between)
+{
+    if (int(list.Stages.size()) >= info.MaxStages)
+        return false;
+    for (const CoreStageListEntry& e : list.Stages)
+    {
+        if (e.Stage == entry.Stage)
+            return false;
+    }
+    CoreStageList from = list;
+    from.Stages.push_back(entry);
+    CoreStageList next;
+    if (list.Pages.empty())
+    {
+        // The first stage: the row is wherever it's dropped.
+        if (page != 0 || row != 0 || between)
+            return false;
+        next = from;
+        next.Pages.push_back({ { uint8_t(std::max(column, 0)), 1 } });
+        if (CoreNormalizeStageList(info, next) != CoreStageListProblem::None)
+            return false;
+    }
+    else if (!drop_in(info, from, model_of(list), int(list.Stages.size()), page, row, column, between, next))
+    {
+        return false;
+    }
+    list = std::move(next);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListSwap(CoreStageList& list, size_t first, size_t second)
+{
+    if (first >= list.Stages.size() || second >= list.Stages.size() || first == second)
+        return false;
+    std::swap(list.Stages[first], list.Stages[second]);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListReplace(const CoreStageListInfo& info, CoreStageList& list, size_t index,
+                                      const CoreStageListEntry& entry)
+{
+    if (index >= list.Stages.size())
+        return false;
+    for (const CoreStageListEntry& e : list.Stages)
+    {
+        if (e.Stage == entry.Stage)
+            return false;
+    }
+    CoreStageList next = list;
+    next.Stages[index] = entry;
+    if (CoreNormalizeStageList(info, next) != CoreStageListProblem::None)
+        return false;
+    list = std::move(next);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListSetRandom(const CoreStageListInfo& info, CoreStageList& list, bool on)
+{
+    CoreStageList next = list;
+    next.Random = on;
+    if (on && !next.Pages.empty() && !fit_random(info, next))
+        return false;
+    touch_rows(next);
+    shift_to_column0(next);
+    list = std::move(next);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListCenter(const CoreStageListInfo& info, CoreStageList& list)
+{
+    // The widest row's width: rows that don't line up make the grid wider
+    // than that, and centred, they don't.
+    int columns = 0;
+    for (size_t p = 0; p < list.Pages.size(); p++)
+    {
+        for (size_t r = 0; r < list.Pages[p].size(); r++)
+            columns = std::max(columns, CoreStageListInfo::rowCells(list, p, r));
+    }
+    CoreStageList next = list;
+    for (size_t p = 0; p < next.Pages.size(); p++)
+    {
+        for (size_t r = 0; r < next.Pages[p].size(); r++)
+            next.Pages[p][r].Start = uint8_t((columns - CoreStageListInfo::rowCells(next, p, r)) / 2);
+    }
+    // Every row then holds the column left of the middle (or the middle),
+    // so the rows still share a column.
+    if (next == list || CoreNormalizeStageList(info, next) != CoreStageListProblem::None)
+        return false;
+    list = std::move(next);
+    return true;
+}
+
+// The bits a stage's mode takes in a code: one per switch it has.
+static void append_mode(Bits& bits, const CoreStageListStage& stage, uint8_t mode)
+{
+    if (stage.Hazards)
+        append_bits(bits, (mode & CoreStageModeHazardsOff) ? 1 : 0, 1);
+    if (stage.Movement)
+        append_bits(bits, (mode & CoreStageModeMovementOff) ? 1 : 0, 1);
+}
+
+CORE_EXPORT std::string CoreEncodeStageList(const CoreStageListInfo& info, CoreStageList list)
+{
+    if (CoreNormalizeStageList(info, list) != CoreStageListProblem::None ||
+        list.Pages.size() > (1u << kPageCountBits) || info.Columns > kShapeColumns)
+        return std::string();
+    Bits bits;
+    append_bits(bits, kCodeVersion, kVersionBits);
+    append_bits(bits, list.Random ? 1 : 0, kRandomBits);
+    append_bits(bits, uint32_t(list.Pages.size() - 1), kPageCountBits);
+    for (const CoreStageListPage& page : list.Pages)
+    {
+        if (page.size() > (1u << kRowCountBits))
+            return std::string();
+        append_bits(bits, uint32_t(page.size() - 1), kRowCountBits);
+        for (const CoreStageListRow& row : page)
+            append_bits(bits, uint32_t(row_shape(row)), kRowBits);
+    }
+    for (const CoreStageListEntry& entry : list.Stages)
+    {
+        append_bits(bits, entry.Stage, kStageBits);
+        append_mode(bits, *info.stage(entry.Stage), entry.Mode);
     }
     append_bits(bits, code_crc(info.CodeSalt, bits), kCrcBits);
     while (bits.size() % 5 != 0)
         bits.push_back('0');
 
-    std::string chars;
+    std::string code;
     for (size_t i = 0; i < bits.size(); i += 5)
-        chars.push_back(kCodeAlphabet[read_bits(bits, i, 5)]);
-    std::string code = info.CodePrefix;
-    for (size_t i = 0; i < chars.size(); i += kGroupLength)
-        code += "-" + chars.substr(i, kGroupLength);
+        code.push_back(kCodeAlphabet[read_bits(bits, i, 5)]);
     return code;
 }
 
-CORE_EXPORT CoreStageListProblem CoreDecodeStageList(const CoreStageListInfo& info, const std::string& code,
-                                                     std::vector<CoreStageListEntry>& entries)
+CORE_EXPORT std::string CoreFormatStageListCode(const CoreStageListInfo& info, const std::string& code)
 {
-    entries.clear();
+    if (code.empty())
+        return std::string();
+    std::string text = info.CodePrefix;
+    for (size_t i = 0; i < code.size(); i += kGroupLength)
+        text += "-" + code.substr(i, kGroupLength);
+    return text;
+}
+
+CORE_EXPORT CoreStageListProblem CoreDecodeStageList(const CoreStageListInfo& info, const std::string& code,
+                                                     CoreStageList& list)
+{
+    list = {};
     std::string text;
     for (unsigned char c : code)
     {
@@ -530,64 +1103,236 @@ CORE_EXPORT CoreStageListProblem CoreDecodeStageList(const CoreStageListInfo& in
             return CoreStageListProblem::NotACode;
         append_bits(bits, uint32_t(at - kCodeAlphabet), 5);
     }
-    if (bits.size() < size_t(kVersionBits + kCountBits + kEntryBits + kCrcBits))
+    if (bits.size() < size_t(kVersionBits + kRandomBits + kPageCountBits + kRowCountBits + kRowBits + kStageBits + kCrcBits))
         return CoreStageListProblem::BadLength;
-    const uint32_t version = read_bits(bits, 0, kVersionBits);
-    if (version != uint32_t(kCodeVersion) && version != uint32_t(kCodeVersionRandomIcons))
+    if (read_bits(bits, 0, kVersionBits) != kCodeVersion)
         return CoreStageListProblem::BadVersion;
-    const int n = int(read_bits(bits, kVersionBits, kCountBits));
-    const size_t end = size_t(kVersionBits + kCountBits) + size_t(n) * kEntryBits;
-    if (n < 1 || n > info.MaxEntries || bits.size() < end + kCrcBits)
+
+    // What can't be a list (a row count past Rows, a row past the grid, a
+    // stage the pack doesn't have) means a mistyped code: its checksum is in
+    // a place this can't tell.
+    size_t end = kVersionBits;
+    const auto take = [&bits, &end](int count, uint32_t& value) {
+        if (bits.size() < end + size_t(count) + kCrcBits)
+            return false;
+        value = read_bits(bits, end, count);
+        end += size_t(count);
+        return true;
+    };
+    CoreStageList read;
+    uint32_t value = 0;
+    if (!take(kRandomBits, value))
         return CoreStageListProblem::BadLength;
-    // Exactly the padding a code of n stages has, all zero.
+    read.Random = value != 0;
+    if (!take(kPageCountBits, value))
+        return CoreStageListProblem::BadLength;
+    if (int(value) + 1 > info.MaxPages)
+        return CoreStageListProblem::BadChecksum;
+    read.Pages.resize(size_t(value) + 1);
+    size_t stages = 0;
+    for (CoreStageListPage& page : read.Pages)
+    {
+        if (!take(kRowCountBits, value))
+            return CoreStageListProblem::BadLength;
+        if (int(value) + 1 > info.Rows)
+            return CoreStageListProblem::BadChecksum;
+        page.resize(size_t(value) + 1);
+        for (CoreStageListRow& row : page)
+        {
+            if (!take(kRowBits, value))
+                return CoreStageListProblem::BadLength;
+            if (int(value) >= kRowShapes)
+                return CoreStageListProblem::BadChecksum;
+            row = row_of_shape(int(value));
+            stages += row.Length;
+        }
+    }
+    if (int(stages) > info.MaxStages)
+        return CoreStageListProblem::BadChecksum;
+    for (size_t i = 0; i < stages; i++)
+    {
+        if (!take(kStageBits, value))
+            return CoreStageListProblem::BadLength;
+        const CoreStageListStage* stage = info.stage(int(value));
+        if (stage == nullptr)
+            return CoreStageListProblem::BadChecksum;
+        CoreStageListEntry entry{ uint8_t(value), 0 };
+        if (stage->Hazards)
+        {
+            if (!take(1, value))
+                return CoreStageListProblem::BadLength;
+            entry.Mode |= value ? CoreStageModeHazardsOff : 0;
+        }
+        if (stage->Movement)
+        {
+            if (!take(1, value))
+                return CoreStageListProblem::BadLength;
+            entry.Mode |= value ? CoreStageModeMovementOff : 0;
+        }
+        read.Stages.push_back(entry);
+    }
+
+    // Exactly the padding a code of this many bits has, all zero.
     const size_t padded = (end + kCrcBits + 4) / 5 * 5;
     if (bits.size() != padded || bits.find('1', end + kCrcBits) != Bits::npos)
         return CoreStageListProblem::BadLength;
     if (read_bits(bits, end, kCrcBits) != code_crc(info.CodeSalt, bits.substr(0, end)))
         return CoreStageListProblem::BadChecksum;
 
-    for (int i = 0; i < n; i++)
-    {
-        const size_t at = size_t(kVersionBits + kCountBits) + size_t(i) * kEntryBits;
-        entries.push_back({ uint8_t(read_bits(bits, at, 8)), uint8_t(read_bits(bits, at + 8, 2)) });
-    }
-    const CoreStageListProblem problem = CoreNormalizeStageList(info, entries);
+    // A list's code is its only one: a grid not moved left isn't a code.
+    list = std::move(read);
+    const std::vector<CoreStageListPage> pages = list.Pages;
+    CoreStageListProblem problem = CoreNormalizeStageList(info, list);
+    if (problem == CoreStageListProblem::None && list.Pages != pages)
+        problem = CoreStageListProblem::BadChecksum;
     if (problem != CoreStageListProblem::None)
-        entries.clear();
+        list = {};
     return problem;
 }
 
+// Remix's stage select draws its 6x3 grid of 40x30 icons in a 250x94 area
+// at (30, 20). An icon is W x 3W/4 (W a multiple of 4) with a gap of W/20
+// (rounded): the widest W, up to 80 with one row, 48 with two (the original
+// game's icons) and 40 with three, whose grid fits that area.
+constexpr int GridAreaX = 30, GridAreaY = 20, GridAreaW = 250, GridAreaH = 94;
+
+static void grid_icons(int columns, int rows, int& w, int& gap)
+{
+    const int caps[] = { 80, 48, 40 };
+    columns = std::clamp(columns, 1, 6);
+    rows = std::clamp(rows, 1, 3);
+    w = caps[rows - 1];
+    gap = 0;
+    for (; w > 4; w -= 4)
+    {
+        gap = int(std::lround(w / 20.0));
+        const int gw = columns * w + (columns - 1) * gap;
+        const int gh = rows * (w * 3 / 4) + (rows - 1) * gap;
+        if (gw <= GridAreaW && gh <= GridAreaH)
+            break;
+    }
+}
+
+static void put_float(std::vector<uint8_t>& bytes, double v)
+{
+    const float f = float(v);
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof u);
+    for (int shift = 24; shift >= 0; shift -= 8)
+        bytes.push_back(uint8_t(u >> shift));
+}
+
+std::vector<uint8_t> CoreStageListGridBlock(int columns, int rows)
+{
+    // The grid is centred in the area, each margin rounded down to an even
+    // pixel, so 5x2 lands on the original game's icons and 6x3 on Remix's.
+    constexpr int iconW = 40;
+    columns = std::clamp(columns, 1, 6);
+    rows = std::clamp(rows, 1, 3);
+    int w = 0, gap = 0;
+    grid_icons(columns, rows, w, gap);
+    const int gw = columns * w + (columns - 1) * gap;
+    const int gh = rows * (w * 3 / 4) + (rows - 1) * gap;
+    const int x0 = GridAreaX + (GridAreaW - gw) / 4 * 2;
+    const int y0 = GridAreaY + (GridAreaH - gh) / 4 * 2;
+
+    std::vector<uint8_t> block;
+    const auto put32 = [&block](uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8)
+            block.push_back(uint8_t(v >> shift));
+    };
+    const auto putFloat = [&block](double v) { put_float(block, v); };
+    block.push_back(uint8_t(columns));
+    block.push_back(uint8_t(rows));
+    block.push_back(uint8_t(columns * rows));
+    block.push_back(0);
+    // Image flags: 0x220 (fast copy, as Remix) at scale 1, 0x200 when scaled.
+    put32(w == iconW ? 0x02200000u : 0x02000000u);
+    putFloat(double(w) / iconW);
+    // The cursor, a 62x50 frame: its scale and offset are linear in W
+    // through Remix's (W 40: 0.84375, -6) and the original game's (W 48: 1, -7).
+    putFloat((w + 3.2) / 51.2);
+    putFloat(-(w / 8 + 1));
+    putFloat(-(w / 8 + 1));
+    for (int c = 0; c < 6; c++)
+        putFloat(x0 + c * (w + gap));
+    for (int r = 0; r < 3; r++)
+        putFloat(y0 + r * (w * 3 / 4 + gap));
+    return block;
+}
+
+std::vector<uint8_t> CoreStageListShiftTable(const CoreStageListInfo& info, const CoreStageList& list, size_t pages)
+{
+    // Half a cell is half the icon pitch (icon and gap), rounded down to a
+    // whole pixel like the grid's own positions.
+    int columns = 0, rows = 0, w = 0, gap = 0;
+    CoreStageListGridSize(info, list, columns, rows);
+    grid_icons(columns, rows, w, gap);
+    std::vector<int> x(pages, 0), y(pages, 0);
+    for (size_t p = 0; p < pages && p < list.Pages.size(); p++)
+    {
+        int halfColumns = 0, halfRows = 0;
+        CoreStageListPageShift(info, list, p, halfColumns, halfRows);
+        x[p] = int(std::floor(halfColumns * (w + gap) / 2.0));
+        y[p] = int(std::floor(halfRows * (w * 3 / 4 + gap) / 2.0));
+    }
+    std::vector<uint8_t> table;
+    for (const int v : x)
+        put_float(table, v);
+    for (const int v : y)
+        put_float(table, v);
+    return table;
+}
+
 std::vector<CoreGameOptionPatch> CoreStageListPatches(const CoreStageListInfo& info, const CoreStageListLayout& layout,
-                                                      const std::vector<CoreStageListEntry>& entries)
+                                                      const CoreStageList& list)
 {
     std::vector<CoreGameOptionPatch> patches;
+    int columns = 0, rows = 0;
+    CoreStageListGridSize(info, list, columns, rows);
 
-    // The stage select's icons, page by page: the list's entries in order on
-    // each page's first PageStages icons (a Random icon of the list is the
-    // Random id), Random on the rest and once the list runs out.
-    CoreGameOptionPatch table{ layout.TableOffset, {}, layout.TableExpect };
+    // The stage select's cells, page by page: a page's first columns x rows
+    // cells row by row, each row's stages from its start column and Random
+    // after the bottom row's when the list has it; blank everywhere else.
+    CoreGameOptionPatch table{ layout.TableOffset, std::vector<uint8_t>(layout.TableExpect.size(), info.BlankCell),
+                               layout.TableExpect };
     size_t next = 0;
-    for (size_t slot = 0; slot < layout.TableExpect.size(); slot++)
+    const auto put = [&table](size_t at, uint8_t id) {
+        if (at < table.Bytes.size())
+            table.Bytes[at] = id;
+    };
+    for (size_t p = 0; p < list.Pages.size(); p++)
     {
-        const bool stageSlot = int(slot % size_t(info.PageIcons)) < info.PageStages;
-        table.Bytes.push_back(stageSlot && next < entries.size() ? entries[next++].Stage : info.RandomStage);
+        for (size_t r = 0; r < list.Pages[p].size(); r++)
+        {
+            const CoreStageListRow& row = list.Pages[p][r];
+            const size_t first = p * size_t(info.PageCells) + r * size_t(columns) + row.Start;
+            for (size_t k = 0; k < row.Length && next < list.Stages.size(); k++)
+                put(first + k, list.Stages[next++].Stage);
+            if (list.Random && r + 1 == list.Pages[p].size())
+                put(first + row.Length, info.RandomStage);
+        }
     }
     patches.push_back(std::move(table));
 
     CoreGameOptionPatch pages{ layout.PagesOffset, std::vector<uint8_t>(layout.PagesExpect.size(), 0), layout.PagesExpect };
-    uint32_t count = uint32_t(info.pagesFor(int(entries.size())));
+    uint32_t count = uint32_t(list.Pages.size());
     for (size_t i = pages.Bytes.size(); i-- > 0; count >>= 8)
         pages.Bytes[i] = uint8_t(count & 0xFF);
     patches.push_back(std::move(pages));
 
     // Every stage keeps the game's own byte unless the list has it.
     CoreGameOptionPatch modes{ layout.ModesOffset, layout.ModesExpect, layout.ModesExpect };
-    for (const CoreStageListEntry& entry : entries)
+    for (const CoreStageListEntry& entry : list.Stages)
     {
-        if (!info.isRandom(entry) && entry.Stage < modes.Bytes.size())
+        if (entry.Stage < modes.Bytes.size())
             modes.Bytes[entry.Stage] = entry.Mode;
     }
     patches.push_back(std::move(modes));
+
+    patches.push_back({ layout.GridOffset, CoreStageListGridBlock(columns, rows), layout.GridExpect });
+    patches.push_back({ layout.ShiftsOffset, CoreStageListShiftTable(info, list, layout.ShiftsExpect.size() / 8),
+                        layout.ShiftsExpect });
     return patches;
 }
 

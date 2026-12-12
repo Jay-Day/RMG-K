@@ -431,7 +431,7 @@ bool GameSettingsCatalog::stageList(const QString& id, CoreStageListInfo& info) 
 int GameSettingsCatalog::stageCount(const QString& id, const QString& code) const
 {
     CoreStageListInfo info;
-    return stageList(id, info) ? info.stageCount(stageListEntries(info, code)) : 0;
+    return stageList(id, info) ? info.stageCount(stageListFor(info, code)) : 0;
 }
 
 GameOptionLists GameSettingsCatalog::listsFor(const QStringList& ids, const GameOptionLists& lists) const
@@ -492,7 +492,7 @@ QString GameSettingsCatalog::stageListPresetCode(const QString& id, const QStrin
 {
     CoreStageListInfo info;
     const CoreStageListPreset* preset = stageList(id, info) ? info.preset(presetId.toStdString()) : nullptr;
-    return preset ? QString::fromStdString(CoreEncodeStageList(info, preset->Stages)) : QString();
+    return preset ? QString::fromStdString(CoreEncodeStageList(info, preset->List)) : QString();
 }
 
 StageListChoice GameSettingsCatalog::stageListChoiceFor(const QString& id, const QString& code,
@@ -500,15 +500,14 @@ StageListChoice GameSettingsCatalog::stageListChoiceFor(const QString& id, const
 {
     StageListChoice choice;
     CoreStageListInfo info;
-    const std::vector<CoreStageListEntry> entries = stageList(id, info) ? stageListEntries(info, code)
-                                                                        : std::vector<CoreStageListEntry>();
+    const CoreStageList entries = stageList(id, info) ? stageListFor(info, code) : CoreStageList();
     if (entries.empty())
         return choice;
     // Codes are canonical: the same list always has the same code.
     choice.Code = QString::fromStdString(CoreEncodeStageList(info, entries));
     for (const CoreStageListPreset& preset : info.Presets)
     {
-        if (preset.Stages == entries)
+        if (preset.List == entries)
         {
             choice.Type = StageListChoice::Kind::Preset;
             choice.Id = QString::fromStdString(preset.Id);
@@ -518,7 +517,7 @@ StageListChoice GameSettingsCatalog::stageListChoiceFor(const QString& id, const
     const SavedStageList* match = nullptr;
     for (const SavedStageList& list : saved)
     {
-        if ((!match || list.Id == savedHint) && stageListEntries(info, list.Code) == entries)
+        if ((!match || list.Id == savedHint) && stageListFor(info, list.Code) == entries)
             match = &list;
     }
     choice.Type = match ? StageListChoice::Kind::Saved : StageListChoice::Kind::Custom;
@@ -589,9 +588,9 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
                    tr("The game's own stage select.") });
     for (const CoreStageListPreset& preset : info.Presets)
     {
-        const QString tip = preset.Description.empty() ? stageListCountText(info, preset.Stages)
+        const QString tip = preset.Description.empty() ? stageListCountText(info, preset.List)
                                                        : QString::fromStdString(preset.Description);
-        items.append({ stageListNameText(QString::fromStdString(preset.Label), info.stageCount(preset.Stages)),
+        items.append({ stageListNameText(QString::fromStdString(preset.Label), info.stageCount(preset.List)),
                        QStringLiteral("preset:") + QString::fromStdString(preset.Id), tip });
     }
     // The host's own, set apart from the pack's.
@@ -600,7 +599,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
         items.append({ QString(), QString(), QString(), false, true });
         for (const SavedStageList& list : saved)
         {
-            const std::vector<CoreStageListEntry> entries = stageListEntries(info, list.Code);
+            const CoreStageList entries = stageListFor(info, list.Code);
             items.append({ stageListNameText(list.Name, info.stageCount(entries)), QStringLiteral("saved:") + list.Id,
                            tr("Your saved list: %1").arg(stageListCountText(info, entries)), true, false, list.Name });
         }
@@ -609,7 +608,7 @@ QList<GameSettingsListItem> GameSettingsCatalog::stageListItems(const QString& i
     // it's the one picked.
     if (current.Type == StageListChoice::Kind::Custom)
     {
-        const std::vector<CoreStageListEntry> entries = stageListEntries(info, current.Code);
+        const CoreStageList entries = stageListFor(info, current.Code);
         items.append({ QString(), QString(), QString(), false, true });
         items.append({ tr("Custom (%1)", "a stage list that isn't a preset or saved, with how many stages it has")
                            .arg(stageCountText(info.stageCount(entries))),
@@ -1770,8 +1769,7 @@ void GameSettingsDialog::refreshStageRows()
         QString code = on || (underMode && m_editable) ? m_lists.value(stage.Id) : QString();
         if (underMode && m_editable && code.isEmpty())
             code = m_catalog.stageListPresetCode(stage.Id, "competitive"); // what Custom would use
-        const std::vector<CoreStageListEntry> entries = known ? stageListEntries(info, code)
-                                                              : std::vector<CoreStageListEntry>();
+        const CoreStageList entries = known ? stageListFor(info, code) : CoreStageList();
         // The list: every choice for the host, the room's for anyone else.
         const QList<SavedStageList> saved = known ? m_catalog.savedStageLists(stage.Id) : QList<SavedStageList>();
         const StageListChoice choice = m_catalog.stageListChoiceFor(stage.Id, code, saved);

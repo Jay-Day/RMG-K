@@ -5667,22 +5667,22 @@ namespace
     }
 
     // A room option's stage list as this client's pack reads it, or none.
-    std::vector<CoreStageListEntry> roomStageList(const QString& romMd5, const LobbyClient::LobbyGameOption& option,
-                                                  CoreStageListInfo& info)
+    CoreStageList roomStageList(const QString& romMd5, const LobbyClient::LobbyGameOption& option,
+                                CoreStageListInfo& info)
     {
         if (option.param.isEmpty() || !CoreGetStageList(romMd5.toStdString(), option.id.toStdString(),
                                                         GameSettingsCatalog::language(), info))
             return {};
-        return stageListEntries(info, option.param);
+        return stageListFor(info, option.param);
     }
 
     // "12 stages on 1 page: Dream Land, Battlefield, ... and 8 more", or empty.
     QString stageListLine(const QString& romMd5, const LobbyClient::LobbyGameOption& option)
     {
         CoreStageListInfo info;
-        const std::vector<CoreStageListEntry> all = roomStageList(romMd5, option, info);
-        // Its stages by name; its Random icons count for its pages only.
-        const std::vector<CoreStageListEntry> entries = stageListStages(info, all);
+        const CoreStageList all = roomStageList(romMd5, option, info);
+        // Its stages by name.
+        const std::vector<CoreStageListEntry>& entries = all.Stages;
         if (entries.empty())
             return QString();
         QStringList names;
@@ -5703,7 +5703,7 @@ namespace
     QString roomStageListName(const QString& romMd5, const LobbyClient::LobbyGameOption& option)
     {
         CoreStageListInfo info;
-        const std::vector<CoreStageListEntry> entries = roomStageList(romMd5, option, info);
+        const CoreStageList entries = roomStageList(romMd5, option, info);
         if (!option.paramPresetId.isEmpty())
         {
             const CoreStageListPreset* own = SavedGameSettings::isPresetId(option.paramPresetId)
@@ -5712,7 +5712,7 @@ namespace
         }
         for (const CoreStageListPreset& preset : info.Presets)
         {
-            if (!entries.empty() && preset.Stages == entries)
+            if (!entries.empty() && preset.List == entries)
                 return QString::fromStdString(preset.Label);
         }
         return QString();

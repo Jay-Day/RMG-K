@@ -22,10 +22,7 @@
 constexpr uint8_t CoreStageModeHazardsOff = 1;
 constexpr uint8_t CoreStageModeMovementOff = 2;
 
-// A stage on a list, in match order, or a Random icon the list puts between
-// its stages (Stage is the info's RandomStage, Mode 0): the stage select
-// fills its icons with a list's entries in order, so a Random icon moves the
-// stages after it one icon on (to start them on the next row, say).
+// A stage on a list.
 struct CoreStageListEntry
 {
     uint8_t Stage = 0;
@@ -37,6 +34,55 @@ struct CoreStageListEntry
         return Stage == other.Stage && Mode == other.Mode;
     }
     bool operator!=(const CoreStageListEntry& other) const
+    {
+        return !(*this == other);
+    }
+};
+
+// A row of a stage select page: Length stages side by side from column
+// Start, with no gap between them.
+struct CoreStageListRow
+{
+    uint8_t Start = 0;
+    uint8_t Length = 0;
+
+    bool operator==(const CoreStageListRow& other) const
+    {
+        return Start == other.Start && Length == other.Length;
+    }
+    bool operator!=(const CoreStageListRow& other) const
+    {
+        return !(*this == other);
+    }
+};
+
+// A page's rows, top to bottom.
+using CoreStageListPage = std::vector<CoreStageListRow>;
+
+// A stage list: its stages and how the stage select lays them out. The
+// grid is the same size on every page: as wide as the columns the rows use
+// (Random's cell included) and as tall as the page with the most rows.
+struct CoreStageList
+{
+    // In match order: page by page, each page's rows top to bottom, each row
+    // left to right.
+    std::vector<CoreStageListEntry> Stages;
+    // 1 to the info's MaxPages pages of 1 to Rows rows; the rows' lengths add
+    // up to the stages. Normalized, some row starts in column 0.
+    std::vector<CoreStageListPage> Pages;
+    // Random on every page, in the cell right after the last stage of the
+    // page's bottom row.
+    bool Random = true;
+
+    bool empty() const
+    {
+        return Stages.empty();
+    }
+    bool operator==(const CoreStageList& other) const
+    {
+        return Stages == other.Stages && Pages == other.Pages && Random == other.Random;
+    }
+    bool operator!=(const CoreStageList& other) const
     {
         return !(*this == other);
     }
@@ -83,7 +129,7 @@ struct CoreStageListPreset
     std::string Description;
     std::string EnglishLabel;
     // Normalized, and no two presets have the same list.
-    std::vector<CoreStageListEntry> Stages;
+    CoreStageList List;
 };
 
 struct CoreStageListInfo
@@ -92,21 +138,18 @@ struct CoreStageListInfo
     std::string OptionId;
     // At most this many stages, each once.
     int MaxStages = 0;
-    // At most this many entries, stages and Random icons together: the
-    // icons the pages have for them.
-    int MaxEntries = 0;
-    // The stage select shows a list's first PageStages entries per page, then
-    // Random up to PageIcons icons, on at most MaxPages pages.
-    int PageStages = 0;
-    int PageIcons = 0;
+    // A grid is at most Columns x Rows; a page takes PageCells cells of the
+    // table, of which it uses its grid's first columns x rows, row by row.
+    int Columns = 0;
+    int Rows = 0;
+    int PageCells = 0;
     int MaxPages = 0;
-    // A page's icons are in rows of this many.
-    int PageColumns = 0;
     // The Random icon's id, which CoreReadStageListIcons gives its icon under,
-    // and a list's Random icons have.
+    // and the id of a cell without a stage.
     uint8_t RandomStage = 0;
-    // Share codes start with CodePrefix + "-"; their checksum is salted with
-    // CodeSalt, so a code for another game or version doesn't read.
+    uint8_t BlankCell = 0;
+    // Shown, share codes start with CodePrefix + "-"; their checksum is
+    // salted with CodeSalt, so a code for another game or version doesn't read.
     std::string CodePrefix;
     std::string CodeSalt;
     // In display order. Stages lists base stages first, each followed by its
@@ -118,20 +161,18 @@ struct CoreStageListInfo
 
     const CoreStageListStage* stage(int id) const;
     const CoreStageListPreset* preset(const std::string& id) const;
-    // How many stage select pages a list of n entries takes.
-    int pagesFor(int n) const;
 
-    bool isRandom(const CoreStageListEntry& entry) const
+    // How many stages a list has.
+    int stageCount(const CoreStageList& list) const
     {
-        return entry.Stage == RandomStage;
+        return int(list.Stages.size());
     }
-    // How many stages a list has, its Random icons left out.
-    int stageCount(const std::vector<CoreStageListEntry>& entries) const
+    // The cells a row takes: its stages, and Random's after the bottom row
+    // of a page when the list has Random.
+    static int rowCells(const CoreStageList& list, size_t page, size_t row)
     {
-        int n = 0;
-        for (const CoreStageListEntry& entry : entries)
-            n += isRandom(entry) ? 0 : 1;
-        return n;
+        const CoreStageListRow& r = list.Pages[page][row];
+        return r.Length + (list.Random && row + 1 == list.Pages[page].size() ? 1 : 0);
     }
 };
 
@@ -142,6 +183,8 @@ enum class CoreStageListProblem
     TooMany,
     UnknownStage,
     Repeated,
+    // Rows that don't fit the stage select's pages, or don't hold the stages.
+    BadLayout,
     // Codes only:
     NotACode,
     BadLength,
@@ -155,23 +198,104 @@ bool CoreGetStageList(const std::string& romMd5, const std::string& optionId,
                       const std::string& language, CoreStageListInfo& info);
 
 // Checks a list against the rules (1 to MaxStages stages the info has, each
-// once, and at most MaxEntries entries with its Random icons) and reduces
-// each mode to what its stage has. Random icons after the last stage are
-// taken off: the icons a list doesn't fill are Random anyway.
-CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info,
-                                            std::vector<CoreStageListEntry>& entries);
+// once; 1 to MaxPages pages of 1 to Rows rows of at least one stage, holding
+// the stages; every row, with Random's cell, within Columns and sharing a
+// column with the row above it on its page), reduces each
+// mode to what its stage has, and moves the whole grid left so that a row
+// starts in column 0.
+CoreStageListProblem CoreNormalizeStageList(const CoreStageListInfo& info, CoreStageList& list);
 
-// The share code for a list ("STG-20GC-HPK0"), normalized first: the same
-// list always gives the same code. Empty for a list that breaks the rules.
-// A list without Random icons has a version 1 code, which clients from
-// before Random icons read too; one with them a version 2 code, which those
-// clients refuse as made by a newer version.
-std::string CoreEncodeStageList(const CoreStageListInfo& info, std::vector<CoreStageListEntry> entries);
+// The grid a normalized list has: columns and rows (0 x 0 for an empty one).
+void CoreStageListGridSize(const CoreStageListInfo& info, const CoreStageList& list, int& columns, int& rows);
+
+// How far the stage select moves a page of a normalized list so that its
+// stages (Random's cell included) sit centred in the grid, in half cells,
+// right and down: the free columns right of the page less those left of it,
+// and the free rows under it. 0 and 0 for a page that fills the grid (or
+// past the list).
+void CoreStageListPageShift(const CoreStageListInfo& info, const CoreStageList& list, size_t page, int& halfColumns,
+                            int& halfRows);
+
+// Adds a stage in the first row, page by page and top to bottom, that has
+// room for one more: at its right end, or when that's past Columns (with
+// Random's cell after a page's bottom row), at its left end. With no such
+// row, it goes on a new row under the last page's bottom row (column 0), else
+// on a new page. False, and the list unchanged, when it holds MaxStages
+// stages or the pages are full.
+// Here and below, a row left not sharing a column with the row above it is
+// moved over by the least amount that makes it, top to bottom.
+bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry);
+
+// Takes the stage at index off. The rest of its row stays where it is when
+// the stage was at either end of it, and closes up (keeping its start) when
+// it was in the middle; a row left empty goes, and so does a page left
+// empty; Random's cell is made to fit again (CoreStageListSetRandom). A list
+// left empty has Random on again, as a new one.
+void CoreStageListRemove(const CoreStageListInfo& info, CoreStageList& list, size_t index);
+
+// Moves the stage at index to column of the given row of the given page (as
+// the list is laid out now; column -1 is left of column 0).
+// A column with a stage of the row puts it in front of that stage, and with
+// between, the column right of the row's last stage puts it after that one:
+// on the stage's own row only the order changes and the row keeps its
+// cells; another row grows to the right, moving left by as much as it would
+// pass Columns (Random's cell included).
+// Otherwise it goes in that cell: the cell left of a row's first stage or
+// right of its last, the row growing by a cell on that side (a row of only
+// this stage moves to column instead); a cell of the row under a page's
+// bottom row (while the page has fewer than Rows), a new row; and a cell of
+// row 0 of the page after the last (while there are fewer than MaxPages, and
+// not for a stage alone on its page), a new page.
+// Then the stage's old row closes up as with CoreStageListRemove, except
+// that put in the cell right of its own row, the stages left of its old cell
+// close up instead, so that it lands in the cell it's dropped on.
+// False, and the list unchanged, when it would leave a gap in a row, the row
+// it goes in not sharing a column with the rows next to it once the stage
+// has left its old row, or the grid wouldn't fit (Random's cell included).
+bool CoreStageListMove(const CoreStageListInfo& info, CoreStageList& list, size_t index, int page, int row, int column,
+                       bool between = false);
+
+// Adds a stage that isn't on the list, as CoreStageListMove would move one
+// there. False, and the list unchanged, where a move couldn't go or the list
+// holds MaxStages stages.
+bool CoreStageListInsert(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry, int page,
+                         int row, int column, bool between = false);
+
+// Swaps the stages at two indexes, each with its own mode; the grid stays.
+// False, and the list unchanged, for an index past the list or both the same.
+bool CoreStageListSwap(CoreStageList& list, size_t first, size_t second);
+
+// Puts a stage that isn't on the list in the place of the one at index. False,
+// and the list unchanged, for an index past the list or a stage already on it.
+bool CoreStageListReplace(const CoreStageListInfo& info, CoreStageList& list, size_t index,
+                          const CoreStageListEntry& entry);
+
+// Turns Random on or off. On, a page's bottom row without room for its cell
+// moves one column left, or when it starts in column 0 its last stage goes
+// down to a new row (column 0), or with no room for a row, to a new page
+// after it. False, and the list unchanged, when that needs more pages than
+// MaxPages.
+bool CoreStageListSetRandom(const CoreStageListInfo& info, CoreStageList& list, bool on);
+
+// Centres every row of every page within the widest row's width (the
+// grid's, unless rows that don't line up make it wider): a row's free cells
+// (Random's cell counted on a page's bottom row) split evenly between its
+// sides, an odd one on the right. False, and the list unchanged, when
+// every row is centred already.
+bool CoreStageListCenter(const CoreStageListInfo& info, CoreStageList& list);
+
+// The share code for a list, normalized first, as a room carries it: bare
+// base32 ("40C33FMGPTR30"). The same list always gives the same code. Empty for a
+// list that breaks the rules.
+std::string CoreEncodeStageList(const CoreStageListInfo& info, CoreStageList list);
+
+// A code as it's shown: the prefix and groups of 4 ("STG-40C3-3FMG-PTR3-0").
+std::string CoreFormatStageListCode(const CoreStageListInfo& info, const std::string& code);
 
 // The list a share code holds, normalized. Case, spaces and hyphens don't
 // matter, O reads as 0 and I or L as 1, and the prefix may be left out.
 CoreStageListProblem CoreDecodeStageList(const CoreStageListInfo& info, const std::string& code,
-                                         std::vector<CoreStageListEntry>& entries);
+                                         CoreStageList& list);
 
 // An icon in 8-bit RGBA, rows top to bottom.
 struct CoreStageIcon
@@ -193,7 +317,7 @@ bool CoreReadStageListIcons(const std::filesystem::path& rom, const std::string&
 // Where an option's list goes in the ROM, and where its icons are.
 struct CoreStageListLayout
 {
-    // The stage select's table: PageIcons x MaxPages stage ids.
+    // The stage select's table: PageCells x MaxPages cells.
     uint32_t TableOffset = 0;
     std::vector<uint8_t> TableExpect;
     // The page count, big-endian, as wide as its expect.
@@ -202,6 +326,13 @@ struct CoreStageListLayout
     // A hazard mode byte per stage id.
     uint32_t ModesOffset = 0;
     std::vector<uint8_t> ModesExpect;
+    // The grid block (CoreStageListGridBlockSize bytes).
+    uint32_t GridOffset = 0;
+    std::vector<uint8_t> GridExpect;
+    // The page shift table: an x shift per page, then a y shift per page
+    // (floats, MaxPages each).
+    uint32_t ShiftsOffset = 0;
+    std::vector<uint8_t> ShiftsExpect;
 
     // The game's file table (12-byte entries), the stage icon file, the
     // table of its sprites by stage id and Random's sprite (ROM offsets of
@@ -215,9 +346,19 @@ struct CoreStageListLayout
     uint32_t FileBases = 0;
 };
 
-// The three list patches for a normalized list, with their expect bytes.
+constexpr size_t CoreStageListGridBlockSize = 60;
+
+// The grid block for a grid of columns x rows (see the pack's README).
+std::vector<uint8_t> CoreStageListGridBlock(int columns, int rows);
+
+// The page shift table for a normalized list, for a table of pages pages:
+// each page's CoreStageListPageShift in pixels of its grid (half the icon
+// pitch per half cell, rounded down), x for every page and then y.
+std::vector<uint8_t> CoreStageListShiftTable(const CoreStageListInfo& info, const CoreStageList& list, size_t pages);
+
+// The four list patches for a normalized list, with their expect bytes.
 std::vector<CoreGameOptionPatch> CoreStageListPatches(const CoreStageListInfo& info, const CoreStageListLayout& layout,
-                                                      const std::vector<CoreStageListEntry>& entries);
+                                                      const CoreStageList& list);
 
 // The icons out of a ROM image in .z64 order.
 bool CoreDecodeStageListIcons(const std::vector<char>& rom, const CoreStageListInfo& info,

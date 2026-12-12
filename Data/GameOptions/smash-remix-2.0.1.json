@@ -1320,9 +1320,11 @@
         "codePrefix": "STG",
         "codeSalt": "smash-remix-2.0.1",
         "maxStages": 85,
-        "table": { "offset": "0x02C568E0", "expect": "06376E2A2DA44C6F2C722BAB332EBB6031DE6330458D3DC4738E8539102FC09C587C84DE6B6967744192730671728F943FA9B5B650DE4634363E559D404783864B5C7E7D445FDE88353C495A61090A0BA3A6B048294AB8BADE00", "pageIcons": 18, "pageStages": 17, "pageColumns": 6, "random": "0xDE", "note": "L1 Stages.stage_table_tournament (5 pages x 18 icons): the list, 17 stages per page, Random (0xDE) on the last icon of each page and on unused icons" },
-        "pages": { "offset": "0x02C56704", "expect": "00000003", "note": "L2 Stages.stage_table_pages[TOURNAMENT]: ceil(n / 17) pages, big-endian" },
+        "table": { "offset": "0x02C568E0", "expect": "06376E2A2DA44C6F2C722BAB332EBB6031DE6330458D3DC4738E8539102FC09C587C84DE6B6967744192730671728F943FA9B5B650DE4634363E559D404783864B5C7E7D445FDE88353C495A61090A0BA3A6B048294AB8BADE00", "pageCells": 18, "columns": 6, "rows": 3, "random": "0xDE", "blank": "0xFF", "note": "L1 Stages.stage_table_tournament (5 pages x 18 cells): page by page, the list's rows on the page's first columns x rows cells, Random (0xDE) after the last stage of each page's bottom row when the list has it, 0xFF (blank) everywhere else" },
+        "pages": { "offset": "0x02C56704", "expect": "00000003", "note": "L2 Stages.stage_table_pages[TOURNAMENT]: the list's page count, big-endian" },
         "modes": { "offset": "0x02C5B1C0", "expect": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000100010001000000000001000101000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000101000000000000000000000000000000000000000000000000", "note": "L3 Stages.tournament_hazard_mode_table (a byte per stage id 0x00-0xD7): each listed stage's hazard mode, bit 0 hazards off, bit 1 movement off" },
+        "grid": { "offset": "0x02C54864", "expect": "27BDFFF0AFA80004AFA90008AFAA000C3C08804535087000910800003C0980453529700191290000340A0006010A001900001012004910218FA80004", "note": "L4 the grid block (60 bytes, where Remix's get_index_ was): columns, rows, cells, icon flags, icon scale, cursor scale and offsets, icon x per column and y per row, from the list's grid size" },
+        "shifts": { "offset": "0x02C54FE4", "expect": "3C040000348400203C06000034C600060C110C2C0000000010400022000000000C11524C00000000", "note": "L5 the page shift table (40 bytes, in Stages.right_check_'s L hazard toggle code, which never runs): each page's x then y shift in pixels as floats, so the page sits centred in the grid" },
         "icons": { "fileTable": "0x001AC870", "files": 5455, "file": "0x0A04", "sprites": "0x02C56C9C", "randomSprite": "0x02C56FFC", "fileBases": "0x3CD08", "note": "Stages.icon_offset_table / icon_offset_random: (file index << 24) | Sprite offset in the stage icon file 0x0A04 of the file table at ROM 0x001AC870 (0x154F files)" },
         "groups": [
           { "id": "page1", "label": "Vanilla and Smash stages", "translations": { "ja": { "label": "オリジナルとスマブラのステージ" } } },
@@ -1338,11 +1340,14 @@
         },
         "presets": [
           { "id": "dream-land", "label": "Dream Land only", "description": "Dream Land alone, hazards on.", "translations": { "ja": { "label": "プププランドのみ", "description": "プププランドだけ（仕掛けあり）。" } },
+            "random": false, "pages": [[[0, 1]]],
             "stages": [["0x06", 0]] },
           { "id": "competitive", "label": "Competitive stages", "description": "Dream Land, Goomba Road, Pokemon Stadium 2 and Pokemon Stadium, hazards on.", "translations": { "ja": { "label": "大会向けステージ", "description": "プププランド、Goomba Road、ポケモンスタジアム2、ポケモンスタジアム（仕掛けあり）。" } },
+            "random": true, "pages": [[[0, 4]]],
             "stages": [["0x06", 0], ["0x6F", 0], ["0xA4", 0], ["0x2D", 0]] },
-          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land, the Dream Land layout versions (DL) of other stages and Fray's Stage - Night, hazards and movement off. Not Cool Cool Mountain DL: its ice platforms play differently.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランド、各ステージのプププランド地形版（DL）、Fray's Stage - Night。仕掛けと動きはオフ。Cool Cool Mountain DLは氷の足場で戦い方が変わるため入っていません。" } },
-            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x92", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x8F", 0], ["0x94", 0], ["0x3F", 0], ["0xA9", 1], ["0xB5", 0], ["0xB6", 0], ["0x50", 0], ["0xC8", 0], ["0x6E", 0]] }
+          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land, the Dream Land layout versions (DL) of other stages, Fray's Stage and Fray's Stage - Night, hazards and movement off. Not Cool Cool Mountain DL: its ice platforms play differently.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランド、各ステージのプププランド地形版（DL）、Fray's Stage、Fray's Stage - Night。仕掛けと動きはオフ。Cool Cool Mountain DLは氷の足場で戦い方が変わるため入っていません。" } },
+            "random": true, "pages": [[[0, 6], [0, 5]], [[0, 5], [0, 4]]],
+            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x8F", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x92", 0], ["0x94", 0], ["0xA9", 1], ["0xB6", 0], ["0xB5", 0], ["0x3F", 0], ["0xC8", 0], ["0x50", 0], ["0x37", 0], ["0x6E", 0]] }
         ],
         "stages": [
           {"id": "0x00", "name": "Peach's Castle", "group": "page1", "hazards": true, "movement": true},
@@ -1493,88 +1498,154 @@
       },
       "patches": [
         {
+          "offset": "0x0014E5C8",
+          "expect": "8C9800743C05804534A5700190B90000340E002A01D900190000701225CF0018448F2000468021A0E70600583C05804534A5700090B90000340E002001D900190000701225CF000E448F2000468021A0E706005C03E0000800000000448950008C8A00743C0142744680542044819000E55000588C8B0074E572005C03E0000800000000",
+          "bytes": "8C9800743C198045932E7001000E708001D97021C5C4487C932F7000000F788001F97821C5E8489403E028250C1155CAC72A4874460A2100E7040058C72A4878460A4200E708005C8F2E4870AF0E001800A00008AF0E001C0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "note": "G11 overlay mnMapsSetCursorPosition (RAM 0x80132A58): place and scale the cursor from the grid block, moved by the page shift"
+        },
+        {
+          "offset": "0x0014F890",
+          "expect": "3C0F800A91EF4937",
+          "bytes": "0C11522800000000",
+          "note": "G9 overlay mnMapsInitVars (RAM 0x80133D20): jal grid_validate_, so the cursor starts on a stage"
+        },
+        {
+          "offset": "0x0014FAD0",
+          "expect": "0811550C",
+          "bytes": "081154B9",
+          "note": "G4 overlay up (RAM 0x80133F60): j grid_up_"
+        },
+        {
+          "offset": "0x0014FBA4",
+          "expect": "081154EF",
+          "bytes": "081154B7",
+          "note": "G4 overlay down (RAM 0x80134034): j grid_down_"
+        },
+        {
+          "offset": "0x0014FC74",
+          "expect": "081154D2",
+          "bytes": "081154B5",
+          "note": "G4 overlay left (RAM 0x80134104): j grid_left_"
+        },
+        {
+          "offset": "0x02C00FE8",
+          "expect": "000220218FA5000854A000018CA500000C0333F727BDFFD027BD00308FB600208FB700248FA4002C0096001B24840001AFA4002C0000401000004812944A001401575021944B001601775821010A001900004012012B001900004812448800004680002044891000468010A0C7A4000C46040100E4440058C7A4001046041100E444005C8FA50030A44500248FA50014AC4500288FA50018AC4500608FA4001C8FA5002C10850006000000008FA5000824A50004AFA500081000FFD18FA20028",
+          "bytes": "004020258FA5000827BDFFD00C0333F78CA5000027BD00303C0C80458FA4002C918D4864008D001B24840001AFA4002C000040100000481200084080010C4021C504487C00094880012C4821C52848940C1155CA8D88486CE4440058E448005CAC480018AC48001C8FA800083108FFFF00084082010C402191084F1C95894868390800FF2D0800010008408001284825A44900242409FFFFAC490028AC49006091894866108900068FA5000824A50004AFA500081000FFD28FA2002800000000",
+          "note": "G10 Render.draw_texture_grid_'s loop rewritten: icon positions (moved by the page shift), scale and flags from the grid block; blank cells hidden"
+        },
+        {
           "offset": "0x02C547C4",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.update_stage_icons_: lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_stage_icons_: lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
-          "offset": "0x02C548E4",
-          "expect": "8D4A0004",
-          "bytes": "340A0001",
-          "note": "F2 Stages.check_valid_page_: lw of Toggles.entry_sss_layout -> ori r10, r0, 1 (always the tournament layout)"
+          "offset": "0x02C54800",
+          "expect": "340A00DE518A0004",
+          "bytes": "2D8A00DE51400004",
+          "note": "G3 Stages.update_stage_icons_: Random and blank cells get Random's icon"
         },
         {
-          "offset": "0x02C54984",
-          "expect": "8D290004",
-          "bytes": "34090001",
-          "note": "F2 Stages.get_stage_id_: lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "offset": "0x02C548A0",
+          "expect": "8FA900088FAA000C27BD001003E000080000000027BDFFE8AFA10004AFA80008AFA9000CAFAA00103C088045350870048D0100003C098045352967003C0A8046354A6ED08D4A0004000A5080012A48218D2A0000002A082A1420000700000000AD0000003C088045350868783C09804535296710AD0900008FA100048FA800088FA9000C8FAA001003E0000827BD0018",
+          "bytes": "03E0C0253C0880458D0970048D0A6704012A502B15400003350A6710AD007004AD0A68780C1154EE000000009109486591057000910B700100A9082B1020000600A020250C1154F7000000000062082A102000040160C8252525FFFF0C11550C340C00010C11551800000000A1057000A11970018D0970043C0F800A0300000891EF4937000000000000000000000000",
+          "note": "G5 grid_validate_ (in Remix's check_valid_page_): a cursor outside the grid or on a blank cell moves to the closest stage"
         },
         {
-          "offset": "0x02C549BC",
-          "expect": "3C0B8045",
-          "bytes": "10000014",
-          "note": "F3 Stages.get_stage_id_: b 0x80454A10 (was lui t3, 0x8045): skip the per-page hazard exceptions; the hazard mode comes from Stages.tournament_hazard_mode_table for every stage"
+          "offset": "0x02C54948",
+          "expect": "0C11522D000000000C115219000000003C098045352970048D290000340A0012012A001800004812004910213C088045350866F83C09804635296ED08D29000400094880010940218D08000001024021910200003C08804535087002A1020000340800DE1102002F000000001120001E000000003C0B8045356B70048D6B00003408000614480004000000002D69000251200011340800013408007314480004000000002D6900025520000B340800003408007214480004000000002D6900025120000534080002",
+          "bytes": "3C0880458D0970048D0A6704012A502B15400004350A671000004825AD007004AD0A68780009510000094840012A4821910A7000910B4864014B0019910B7001012B482100005012012A482101284821912268E02C4900DF1520000200000000340200DEA1027002340800DE1102002D0000000010000014000000003C0180458C2167042C210002102005AC3404000408115870341700013C0180458C2167042C2100021020060834040004081158AE000000000000000000000000000000000000000000000000",
+          "note": "G2 Stages.get_stage_id_: page check inline, the grid's column count, blank reads as Random, no per-page hazard exceptions; G12 page_row_/page_buttons_"
         },
         {
           "offset": "0x02C54BCC",
           "expect": "8D6B0004",
           "bytes": "340B0001",
-          "note": "F2 Stages.update_text_ (hazard text): lw of Toggles.entry_sss_layout -> ori r11, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (hazard text): lw of Toggles.entry_sss_layout -> ori t3, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54CF0",
           "expect": "8D080004",
           "bytes": "34080001",
-          "note": "F2 Stages.update_text_ (layout text): lw of Toggles.entry_sss_layout -> ori r8, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (layout text): lw of Toggles.entry_sss_layout -> ori t0, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54D50",
           "expect": "8D6B0004",
           "bytes": "340B0001",
-          "note": "F2 Stages.update_text_ (cursor color): lw of Toggles.entry_sss_layout -> ori r11, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (cursor color): lw of Toggles.entry_sss_layout -> ori t3, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54EC0",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.right_check_ (page count): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (page count): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
+        },
+        {
+          "offset": "0x02C54F00",
+          "expect": "3C040000",
+          "bytes": "08115521",
+          "note": "G13 Stages.right_check_ (R check): j page_switch_, so R/Z do nothing with one page"
         },
         {
           "offset": "0x02C54FD8",
           "expect": "8D080004",
           "bytes": "34080001",
-          "note": "F2 Stages.right_check_ (L hazard toggle): lw of Toggles.entry_sss_layout -> ori r8, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (L hazard toggle): lw of Toggles.entry_sss_layout -> ori t0, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C550DC",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.right_check_ (C-down variant): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (C-down variant): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
+        },
+        {
+          "offset": "0x02C55250",
+          "expect": "8D090000",
+          "bytes": "0C115228",
+          "note": "G8 Stages.right_check_ (after R/Z): jal grid_validate_"
+        },
+        {
+          "offset": "0x02C552CC",
+          "expect": "27BDFFE0AFA80004AFA90008AFA1000CAFBF0010AFA40014AFA200183C05801334A54BD834080001ACA800003C0880453508700191090000292100051420000400000000A1000000100000030000000021290001A10900008FA800048FA900088FA1000C8FBF00108FA400148FA2001827BD00200804D0840000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C05801334A54BD834080001ACA800003C0880453508700191090000152000050000000034090005A109000010000003000000002129FFFFA10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804D0430000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C03801334080001AC684BD88C634BD83C0880453508700091090000292100021420000400000000A1000000100000030000000021290001A10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804D00F0000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C03801334080006AC684BD88C634BD83C0880453508700091090000152000050000000034090002A109000010000003000000002129FFFFA10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804CFDA000000003C098045352970108D24000054800034AD2000003C040000348440003C06000034C600020C110C2C000000001440002C000000003C040000348400243C06000034C600060C110C2C0000000014400024000000003C0980453529700C8D2400002C880008510000010000202524840001AD2400001500FF42000000003C05801334A54BD834080001ACA800000C00626534040006000248253C08804535087001A10900000C00626534040003000248253C08804535087000A109000034090205850800001128FFF100000000340400A40C104C270000000010000004000000003C0980453529700CAD2000000811547500000000",
+          "bytes": "100000063418000010000004341800011000000234180002341800030C1154EE00000000910A7000910B70012F01000210200020014028250C1154F70140202517000004257900010079082A10000004004048252579FFFF0322082A0060482510200002000000000120C825A1057000A119700100AA0826032B482600290825340300013B090003152000020018C08034030006142000020308C021251800108F1953A43C05801334A54BD803200008ACA30000910948653B01000314200002340C0001252CFFFF0C11550C000000001000FFE600000000801342108013410C8013403C80133F68801342F43C088045910D48648D0E7004000E7900000E704001CF702101C8382103E0000824E768E0008D00190000701201C770210000102501C2782191EF000039EF00FF15E0000625A3FFFF24420001144DFFF90000000003E000080000000001C3782191EF000039EF00FF51E0FFFC2463FFFF03E000080000000003E0302500AC282100A9082B142000020000000000A928230C1154F700A020250062082A1420FFF70160C82500C0F8250322082A102000020079082A0040C82510200002000000000060C82503E00008000000008FA100242C2100021420FEC700000000081153C20000000000000000000000003C0980458D24701054800037AD207010340440000C110C2C3406000214400032340400240C110C2C340600061440002E3C0980458D24700C2C88000800085023008A2024248400011500FF4DAD24700C0C1154EE0000000091094866000050250000202500EA5821916B00002D6B00DE254A00011549FFFB008B20211080001A000000000C006265000000000C1154EE240AFFFF254A000100EA5821916B00002D6B00DE1160FFFB000000001440FFF92442FFFF014D001B0000581200006010A10B7000A10C70013C05801334A54BD834080001ACA800000C104C27340400A408115475000000003C09804508115475AD20700C",
+          "note": "G4 stick movement on the grid (grid_right_/left_/down_/up_), G13 page_switch_, G7 Stages.random_stage_roulette rewritten (the page's stages only)"
         },
         {
           "offset": "0x02C556B8",
           "expect": "27BDFFF0AFA80004AFA90008AFAA000C3402000010800002340800018C8800043C098045352958188D2300000106402511000015000000003C08804635086ED08D080004110000098C8800243C0A8046354AA6582508FFFF00084080014850218D480000110000080000000024630001AD2300003C0880453508575701034021A1050000340200018FA800048FA900048FAA000827BD001003E0000800000000",
-          "bytes": "27BDFFF0AFA80004AFA90008AFAA000C3C0980458D23581814C0000B340200003C088045350868E0250A005A910200001045000525080001150AFFFC00000000100000063402000024630001AD23581801234021A1055757340200018FA800048FA900088FAA000C03E0000827BD0010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-          "note": "F4 Stages.add_stage_to_random_list_ rewritten: add the stage when it is in Stages.stage_table_tournament (not by its random toggle / Tournament default)"
+          "bytes": "27BDFFF0AFA80004AFA90008AFAA000C3C0980458D23581814C0000B340200003C088045350868E0250A005A910200001045000525080001150AFFFC00000000100000063402000024630001AD23581801234021A1055757340200018FA800048FA900088FAA000C03E0000827BD00103C0E80458DCF7004000F788001EE7821C5E64FE446062100C5E64FF803E0000846064200000000000000000000000000",
+          "note": "F4 Stages.add_stage_to_random_list_ rewritten: add the stage when it is in Stages.stage_table_tournament (not by its random toggle / Tournament default); page_shift_ after it"
+        },
+        {
+          "offset": "0x02C5607C",
+          "expect": "34040004",
+          "bytes": "08115271",
+          "note": "G12 Stages.setup_ (page arrows, Page and number): j page_row_, skipped with one page"
+        },
+        {
+          "offset": "0x02C56208",
+          "expect": "34040004",
+          "bytes": "08115278",
+          "note": "G12 Stages.setup_ (R and Z images): j page_buttons_, skipped with one page"
         },
         {
           "offset": "0x02C562D4",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.setup_ (hazard line labels): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.setup_ (hazard line labels): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C565D0",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.setup_ (L button images): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.setup_ (L button images): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C5EADC",
           "expect": "8C210004",
           "bytes": "34010001",
-          "note": "F2 Stages.swap_stage_ (Random hazard mode): lw of Toggles.entry_sss_layout -> ori r1, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.swap_stage_ (Random hazard mode): lw of Toggles.entry_sss_layout -> ori at, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C5EB04",
@@ -1586,7 +1657,7 @@
           "offset": "0x02C66ED4",
           "expect": "00000000",
           "bytes": "00000001",
-          "note": "F1 Toggles.entry_sss_layout value: NORMAL -> TOURNAMENT (boot default; the Stages code below reads it as TOURNAMENT anyway)"
+          "note": "F1 Toggles.entry_sss_layout value: NORMAL -> TOURNAMENT (boot default; the Stages code reads it as TOURNAMENT anyway)"
         }
       ]
     },
