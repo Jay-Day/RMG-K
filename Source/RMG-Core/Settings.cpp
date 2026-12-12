@@ -868,8 +868,9 @@ static l_Setting get_setting(SettingsID settingId)
         // a match or its states (CoreApplySmashVolumeSettings).
         setting = {SETTING_SECTION_AUDIO, "SmashMusicVolume", 100};
         break;
-    case SettingsID::Audio_SmashReverbVolume:
-        setting = {SETTING_SECTION_AUDIO, "SmashReverbVolume", 100};
+    case SettingsID::Audio_SmashReverb:
+        // CoreSmashReverb, also for this PC only
+        setting = {SETTING_SECTION_AUDIO, "SmashReverb", 0};
         break;
 
     case SettingsID::RSP_Version:

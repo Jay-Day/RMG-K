@@ -8791,4 +8791,43 @@ USB %2</translation>
             <translation>スロット%1からステートを読み込み</translation>
         </message>
     </context>
+    <context>
+        <name>MainDialog</name>
+        <message>
+            <source>Smash 64 Music</source>
+            <translation>スマブラ64の音楽</translation>
+        </message>
+        <message>
+            <source>Volume</source>
+            <translation>音量</translation>
+        </message>
+        <message>
+            <source>Reverb</source>
+            <translation>リバーブ</translation>
+        </message>
+        <message>
+            <source>Original</source>
+            <translation>オリジナル</translation>
+        </message>
+        <message>
+            <source>Studio</source>
+            <translation>スタジオ</translation>
+        </message>
+        <message>
+            <source>The game's own reverb, unmodified.</source>
+            <translation>ゲーム本来のリバーブを、そのまま使います。</translation>
+        </message>
+        <message>
+            <source>Smoother, modern reverb tuned by the Smash Remix team.</source>
+            <translation>Smash Remixチームが調整した、なめらかで現代的なリバーブです。</translation>
+        </message>
+        <message>
+            <source>Needs the HLE RSP plugin.</source>
+            <translation>HLE RSPプラグインが必要です。</translation>
+        </message>
+        <message>
+            <source>Only for Super Smash Bros. and Smash Remix.</source>
+            <translation>スマブラ64とSmash Remixでのみ使えます。</translation>
+        </message>
+    </context>
 </TS>

@@ -18,18 +18,6 @@
 
 using namespace UserInterface;
 
-static bool can_set_smash_volumes(void)
-{
-    if (!CoreIsEmulationRunning() && !CoreIsEmulationPaused())
-    {
-        return CoreHasSmashVolumes();
-    }
-
-    // also false when the running ROM isn't a Smash 64 one; this only sets
-    // the volumes it already has
-    return CoreApplySmashVolumeSettings();
-}
-
 MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
 {
     this->setupUi(this);
@@ -50,12 +38,12 @@ MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
     this->swapChannelsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Audio_SwapChannels));
 
     this->musicSlider->setValue(CoreSettingsGetIntValue(SettingsID::Audio_SmashMusicVolume));
-    this->reverbSlider->setValue(CoreSettingsGetIntValue(SettingsID::Audio_SmashReverbVolume));
-    this->updateSmashVolumeLabels();
-    this->smashVolumes->setEnabled(can_set_smash_volumes());
-    // only now, so that opening the dialog changes no volume
-    connect(this->musicSlider, &QSlider::valueChanged, this, &MainDialog::smashVolumeChanged);
-    connect(this->reverbSlider, &QSlider::valueChanged, this, &MainDialog::smashVolumeChanged);
+    this->setSmashReverb(CoreSettingsGetIntValue(SettingsID::Audio_SmashReverb));
+    this->smashVolumes->setEnabled(CoreCanSetSmashVolumes());
+    this->updateSmashLabels();
+    // only now, so that opening the dialog changes nothing
+    connect(this->musicSlider, &QSlider::valueChanged, this, &MainDialog::smashMusicChanged);
+    connect(this->studioReverbButton, &QPushButton::toggled, this, &MainDialog::smashMusicChanged);
 
     if (!CoreIsEmulationRunning() && !CoreIsEmulationPaused())
     {
@@ -104,10 +92,30 @@ void MainDialog::updateVolumeIcon(void)
     this->volumeIconLabel->setVisible(!icon.isNull());
 }
 
-void MainDialog::updateSmashVolumeLabels(void)
+CoreSmashReverb MainDialog::getSmashReverb(void) const
 {
+    return this->studioReverbButton->isChecked() ? CoreSmashReverb::Studio : CoreSmashReverb::Original;
+}
+
+void MainDialog::setSmashReverb(int reverb)
+{
+    const bool studio = reverb == static_cast<int>(CoreSmashReverb::Studio);
+    (studio ? this->studioReverbButton : this->originalReverbButton)->setChecked(true);
+}
+
+void MainDialog::updateSmashLabels(void)
+{
+    QLabel* info = (this->getSmashReverb() == CoreSmashReverb::Studio) ? this->studioReverbLabel : this->originalReverbLabel;
+    if (!CoreHasSmashVolumes())
+    {
+        info = this->needsPluginLabel;
+    }
+    else if (!this->smashVolumes->isEnabled())
+    {
+        info = this->otherGameLabel;
+    }
+    this->reverbInfo->setCurrentWidget(info);
     this->musicLabel->setText(QString::number(this->musicSlider->value()) + "%");
-    this->reverbLabel->setText(QString::number(this->reverbSlider->value()) + "%");
 }
 
 void MainDialog::changeEvent(QEvent* event)
@@ -132,11 +140,11 @@ void MainDialog::on_muteCheckBox_toggled(bool)
     this->updateVolumeIcon();
 }
 
-void MainDialog::smashVolumeChanged(void)
+void MainDialog::smashMusicChanged(void)
 {
-    this->updateSmashVolumeLabels();
+    this->updateSmashLabels();
     // heard right away; only OK saves it
-    CoreSetSmashVolumes(this->musicSlider->value(), this->reverbSlider->value());
+    CoreSetSmashVolumes(this->musicSlider->value(), this->getSmashReverb());
 }
 
 void MainDialog::on_buttonBox_clicked(QAbstractButton* button)
@@ -152,7 +160,7 @@ void MainDialog::on_buttonBox_clicked(QAbstractButton* button)
         if (this->smashVolumes->isEnabled())
         {
             CoreSettingsSetValue(SettingsID::Audio_SmashMusicVolume, this->musicSlider->value());
-            CoreSettingsSetValue(SettingsID::Audio_SmashReverbVolume, this->reverbSlider->value());
+            CoreSettingsSetValue(SettingsID::Audio_SmashReverb, static_cast<int>(this->getSmashReverb()));
         }
 
         CoreSettingsSetValue(SettingsID::Audio_DefaultFrequency, this->defaultFrequencySpinBox->value());
@@ -169,7 +177,7 @@ void MainDialog::on_buttonBox_clicked(QAbstractButton* button)
             if (this->smashVolumes->isEnabled())
             {
                 this->musicSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::Audio_SmashMusicVolume));
-                this->reverbSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::Audio_SmashReverbVolume));
+                this->setSmashReverb(CoreSettingsGetDefaultIntValue(SettingsID::Audio_SmashReverb));
             }
         }
         else

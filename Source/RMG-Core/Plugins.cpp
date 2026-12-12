@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <mutex>
 
 //
 // Local Variables
@@ -835,11 +836,12 @@ CORE_EXPORT bool CoreApplyCameraSmoothSetting(bool romOpened)
 }
 
 //
-// Smash 64 music and reverb volumes
+// Smash 64 music volume and reverb
 //
 
-using SetGameVolumes    = void (CALL *)(unsigned int, int, int);
-using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int);
+using SetGameVolumes    = void (CALL *)(unsigned int, int, int, int);
+using SetMusicReverb    = void (CALL *)(int);
+using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int, const void**, int*);
 using SetSampleSource   = void (CALL *)(GetGameSamples);
 using DropGameSamples   = void (CALL *)(void);
 using GameSamplesState  = void (CALL *)(const void*, int);
@@ -881,14 +883,33 @@ CORE_EXPORT bool CoreHasSmashVolumes(void)
         get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource") != nullptr;
 }
 
-CORE_EXPORT bool CoreSetSmashVolumes(int music, int reverb)
+CORE_EXPORT bool CoreCanSetSmashVolumes(void)
 {
+    return CoreHasSmashVolumes() &&
+        (l_SmashSequencePlayers != 0 || (!CoreIsEmulationRunning() && !CoreIsEmulationPaused()));
+}
+
+CORE_EXPORT bool CoreSetSmashVolumes(int music, CoreSmashReverb reverb)
+{
+    // one at a time, so that both plugins get the same
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+
     if (!CoreHasSmashVolumes())
     {
         return false;
     }
-    // 0 turns it off for a ROM that isn't one of these
-    get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes")(l_SmashSequencePlayers, music, reverb);
+    // the reverb first: the music's share of the sound is for it
+    const auto setMusicReverb = get_plugin_symbol<SetMusicReverb>(CorePluginType::Audio, "RmgkSetMusicReverb");
+    const bool studio = reverb == CoreSmashReverb::Studio && setMusicReverb != nullptr;
+    if (setMusicReverb != nullptr)
+    {
+        setMusicReverb(studio ? 1 : 0);
+    }
+    // players: 0 turns it off for a ROM that isn't one of these. 100: the game's
+    // own reverb stays as it is
+    get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes")(l_SmashSequencePlayers,
+        music, 100, studio ? 1 : 0);
     return l_SmashSequencePlayers != 0;
 }
 
@@ -909,7 +930,7 @@ CORE_EXPORT bool CoreApplySmashVolumeSettings(bool romOpened)
         l_SmashVolumesStateLoaded = on ? get_plugin_symbol<GameSamplesState>(CorePluginType::Rsp, "RmgkGameSamplesStateLoaded") : nullptr;
     }
     return CoreSetSmashVolumes(CoreSettingsGetIntValue(SettingsID::Audio_SmashMusicVolume),
-        CoreSettingsGetIntValue(SettingsID::Audio_SmashReverbVolume));
+        static_cast<CoreSmashReverb>(CoreSettingsGetIntValue(SettingsID::Audio_SmashReverb)));
 }
 
 void CoreSmashVolumesStateSaved(const void* buffer, int frame)

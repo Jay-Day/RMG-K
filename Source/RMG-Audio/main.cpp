@@ -29,6 +29,7 @@
 
 #include "main.hpp"
 
+#include "music_reverb.hpp"
 #include "sdl_backend.hpp"
 
 #define M64P_PLUGIN_PROTOTYPES 1
@@ -62,9 +63,11 @@ static int l_Volume = 80;
 // Muted or not
 static bool l_Muted = 0;
 
-// what to play in place of RDRAM, nullptr for RDRAM itself
-typedef const void* (CALL *ptr_GetSamples)(unsigned int address, unsigned int length);
+// what to play in place of RDRAM, nullptr for RDRAM itself, with the music send
+// that goes with it, and whether the game's sound is mono
+typedef const void* (CALL *ptr_GetSamples)(unsigned int address, unsigned int length, const void** send, int* mono);
 static ptr_GetSamples l_GetSamples = nullptr;
+static int l_Mono = 0;
 
 /* Helper functions */
 static void apply_volume_settings(void)
@@ -198,6 +201,12 @@ extern "C" EXPORT void CALL RmgkSetSampleSource(ptr_GetSamples getSamples)
     l_GetSamples = getSamples;
 }
 
+// music_reverb_set
+extern "C" EXPORT void CALL RmgkSetMusicReverb(int on)
+{
+    music_reverb_set(on != 0);
+}
+
 /* ----------- Audio Functions ------------- */
 static unsigned int vi_clock_from_system_type(int system_type)
 {
@@ -225,6 +234,7 @@ EXPORT void CALL AiDacrateChanged(int SystemType)
     unsigned int frequency = dacrate2freq(vi_clock_from_system_type(SystemType), *l_AudioInfo.AI_DACRATE_REG);
 
     sdl_set_frequency(l_sdl_backend, frequency);
+    music_reverb_set_frequency(frequency);
     apply_volume_settings();
 }
 
@@ -235,9 +245,17 @@ EXPORT void CALL AiLenChanged(void)
 
     const unsigned int address = *l_AudioInfo.AI_DRAM_ADDR_REG & 0xffffff;
     const unsigned int length = *l_AudioInfo.AI_LEN_REG;
-    const void* samples = (l_GetSamples != nullptr) ? l_GetSamples(address, length) : nullptr;
+    const void* samples = l_AudioInfo.RDRAM + address;
 
-    sdl_push_samples(l_sdl_backend, (samples != nullptr) ? samples : l_AudioInfo.RDRAM + address, length);
+    if (l_GetSamples != nullptr)
+    {
+        // once for every push: the music reverb goes on by each one's length
+        const void* send = nullptr;
+        const void* mix = l_GetSamples(address, length, &send, &l_Mono);
+        samples = music_reverb_process((mix != nullptr) ? mix : samples, send, length, l_Mono != 0);
+    }
+
+    sdl_push_samples(l_sdl_backend, samples, length);
 }
 
 EXPORT int CALL InitiateAudio(AUDIO_INFO Audio_Info)
@@ -256,6 +274,8 @@ EXPORT int CALL RomOpen(void)
 
     l_sdl_backend = init_sdl_backend();
     apply_volume_settings();
+    music_reverb_reset();
+    l_Mono = 0;
 
     return 1;
 }

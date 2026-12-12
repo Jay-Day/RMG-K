@@ -13,6 +13,8 @@
 #include <QDialog>
 #include <QAbstractButton>
 
+#include <RMG-Core/Plugins.hpp>
+
 #include "ui_MainDialog.h"
 
 namespace UserInterface
@@ -31,12 +33,14 @@ private:
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
     void updateVolumeIcon(void);
-    void updateSmashVolumeLabels(void);
+    CoreSmashReverb getSmashReverb(void) const;
+    void setSmashReverb(int reverb);
+    void updateSmashLabels(void);
 
 private slots:
     void on_volumeSlider_valueChanged(int value);
     void on_muteCheckBox_toggled(bool checked);
-    void smashVolumeChanged(void);
+    void smashMusicChanged(void);
 
     void on_buttonBox_clicked(QAbstractButton *);
 };

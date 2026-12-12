@@ -37,6 +37,12 @@
  * used after the game clears or moves its audio heap, or another state is
  * loaded.
  *
+ * With a music reverb of the audio plugin's own, the music voices' wet signal
+ * goes to a bus apart, the music send, instead of the wet buses. It is kept
+ * with the output it belongs to, for the audio plugin to run through that
+ * reverb as it plays them: each output is played once, whatever a rollback
+ * runs again.
+ *
  * A rollback takes the game's reverb back in time, so each rollback state gets
  * a copy of this mix's state, kept here. */
 
@@ -47,6 +53,7 @@
 #include "m64p_types.h"
 
 #include "alist.h"
+#include "arithmetics.h"
 #include "hle_internal.h"
 #include "memory.h"
 #include "naudio_mix.h"
@@ -57,7 +64,10 @@ enum {
     DMEM_DRY_LEFT  = 0x9d0,
     DMEM_DRY_RIGHT = 0xb40,
     DMEM_WET_LEFT  = 0xcb0,
-    DMEM_WET_RIGHT = 0xe20
+    DMEM_WET_RIGHT = 0xe20,
+    /* the music send, in a part of the second DMEM the commands don't reach */
+    DMEM_SEND_LEFT  = 0x000,
+    DMEM_SEND_RIGHT = 0x170
 };
 
 enum {
@@ -71,6 +81,7 @@ enum {
     LOOKUP_MAX    = 0x4000,
     VOLUMES_SIZE  = 0x100,      /* power of 2 */
     SNAPSHOTS     = 16,
+    EXTERNAL      = 1 << 16,
     FULL_VOLUMES  = 100 << 8 | 100
 };
 
@@ -81,6 +92,7 @@ struct output_t
     uint32_t size;              /* 0: unused */
     uint8_t  mix[OUTPUT_SIZE];
     uint8_t  game[OUTPUT_SIZE];
+    uint32_t send[OUTPUT_SIZE / 4];
 };
 
 /* what a rollback takes back, with the outputs and the used part of the delay window */
@@ -90,6 +102,7 @@ struct state_t
     uint32_t task;              /* tasks run */
     int32_t  music;             /* gains reached so far */
     int32_t  reverb;
+    int32_t  send;              /* how much of the music's wet signal goes to its send */
     uint32_t delay_base;        /* RDRAM address of the window, its used part */
     uint32_t delay_begin;
     uint32_t delay_end;
@@ -110,7 +123,7 @@ enum phase_t { PHASE_VOICES, PHASE_BUSES, PHASE_OUTPUT };
 
 /* set by the app, from any thread */
 static atomic_uint l_players;               /* gSYAudioCSPlayers, 0: not this ROM */
-static atomic_uint l_volumes = FULL_VOLUMES; /* music << 8 | reverb */
+static atomic_uint l_volumes = FULL_VOLUMES; /* external << 16 | music << 8 | reverb */
 static atomic_bool l_drop;
 
 static struct state_t l_state;
@@ -123,7 +136,7 @@ static unsigned l_next_snapshot;
 
 /* the volumes each of the last tasks ran with, so a task a rollback runs again
  * gets the same ones */
-static uint16_t l_task_volumes[VOLUMES_SIZE];
+static uint32_t l_task_volumes[VOLUMES_SIZE];
 static uint32_t l_last_task;
 
 static unsigned char* l_dram;
@@ -137,6 +150,7 @@ static enum phase_t l_phase;
 static bool l_music_voice;
 static int32_t l_music_target;
 static int32_t l_reverb_target;
+static int32_t l_send_target;
 
 static void clear_delay(void)
 {
@@ -259,6 +273,7 @@ static void mix_voice(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     uint32_t address = w2 & 0xffffff;
     const int16_t vol[2] = { hle->alist_naudio.vol[0], (int16_t)w1 };
+    uint16_t wet_left = DMEM_WET_LEFT, wet_right = DMEM_WET_RIGHT;
     uint32_t envelope[20];
 
     if (address + sizeof(envelope) > RAM_END) {
@@ -267,18 +282,44 @@ static void mix_voice(struct hle_t* hle, uint32_t w1, uint32_t w2)
     }
 
     memcpy(l_mix.alist_buffer + DMEM_MAIN, hle->alist_buffer + DMEM_MAIN, SUBFRAME);
-    if (l_music_voice)
+    if (l_music_voice) {
         scale((int16_t*)(l_mix.alist_buffer + DMEM_MAIN), l_state.music, l_music_target);
+        if (l_state.send != 0 || l_send_target != 0) {
+            wet_left = DMEM_SEND_LEFT;
+            wet_right = DMEM_SEND_RIGHT;
+        }
+    }
 
     /* the game's handler is the one that moves the envelope on */
     memcpy(envelope, hle->dram + address, sizeof(envelope));
     l_mix.dram = (unsigned char*)envelope;
     alist_envmix_lin(&l_mix, (w1 >> 16) & A_INIT,
-                     DMEM_DRY_LEFT, DMEM_DRY_RIGHT, DMEM_WET_LEFT, DMEM_WET_RIGHT,
+                     DMEM_DRY_LEFT, DMEM_DRY_RIGHT, wet_left, wet_right,
                      DMEM_MAIN, SUBFRAME,
                      hle->alist_naudio.dry, hle->alist_naudio.wet,
                      vol, hle->alist_naudio.target, hle->alist_naudio.rate, 0);
     l_music_voice = false;
+}
+
+/* The music's wet signal is all in its send. While that is being turned on or
+ * off, what isn't to be there goes to the wet buses. */
+static void split_send(void)
+{
+    if (l_state.send == l_send_target)
+        return;
+
+    for (int k = 0; k < SUBFRAME / 2; ++k) {
+        int32_t part = l_state.send + (l_send_target - l_state.send) * (k + 1) / (SUBFRAME / 2);
+
+        for (int channel = 0; channel < 2; ++channel) {
+            int16_t* send = (int16_t*)(l_mix.alist_buffer + DMEM_SEND_LEFT + channel * SUBFRAME) + (k ^ S);
+            int16_t* wet = (int16_t*)(l_mix.alist_buffer + DMEM_WET_LEFT + channel * SUBFRAME) + (k ^ S);
+            int16_t sent = (int16_t)(((int64_t)*send * part + 0x8000) >> 16);
+
+            *wet = clamp_s16(*wet + *send - sent);
+            *send = sent;
+        }
+    }
 }
 
 static void mix_buses(uint32_t w1, uint32_t w2)
@@ -351,7 +392,7 @@ static void save_output(struct hle_t* hle, uint16_t dmem, uint32_t address, uint
     uint8_t* mix = l_mix.alist_buffer + dmem;
     struct output_t* output;
 
-    if (count > OUTPUT_SIZE) {
+    if (dmem != DMEM_MAIN || count > OUTPUT_SIZE) {
         give_up();
         return;
     }
@@ -374,10 +415,16 @@ static void save_output(struct hle_t* hle, uint16_t dmem, uint32_t address, uint
     output->size = count;
     memcpy(output->mix, mix, count);
     memcpy(output->game, game, count);
+    for (int k = 0; k < SUBFRAME / 2; ++k) {
+        output->send[k] = (uint32_t)((const uint16_t*)(l_mix.alist_buffer + DMEM_SEND_LEFT))[k ^ S] << 16 |
+            ((const uint16_t*)(l_mix.alist_buffer + DMEM_SEND_RIGHT))[k ^ S];
+    }
+    memset(l_mix.alist_buffer + DMEM_SEND_LEFT, 0, 2 * SUBFRAME);
     l_state.next_output = (l_state.next_output + 1) % OUTPUTS;
 
     l_state.music = l_music_target;
     l_state.reverb = l_reverb_target;
+    l_state.send = l_send_target;
     if (l_stopping) {
         clear_delay();
         l_state.on = l_mixing = false;
@@ -420,7 +467,7 @@ static void fold(uint32_t* mono, const uint8_t* stereo, uint32_t size)
 bool naudio_mix_begin(struct hle_t* hle)
 {
     uint32_t players = atomic_load_explicit(&l_players, memory_order_relaxed);
-    uint16_t volumes = atomic_load_explicit(&l_volumes, memory_order_relaxed);
+    uint32_t volumes = atomic_load_explicit(&l_volumes, memory_order_relaxed);
 
     if (players == 0)
         return false;
@@ -437,6 +484,7 @@ bool naudio_mix_begin(struct hle_t* hle)
     if (!l_state.on && volumes != FULL_VOLUMES) {
         l_state.on = true;
         l_state.music = l_state.reverb = GAIN_ONE;
+        l_state.send = 0;
     }
     l_mixing = l_state.on;
     if (!l_mixing)
@@ -444,11 +492,13 @@ bool naudio_mix_begin(struct hle_t* hle)
 
     l_dram = hle->dram;
     l_stopping = (volumes == FULL_VOLUMES);
-    l_music_target = (volumes >> 8) * GAIN_ONE / 100;
+    l_music_target = (volumes >> 8 & 0xff) * GAIN_ONE / 100;
     l_reverb_target = (volumes & 0xff) * GAIN_ONE / 100;
+    l_send_target = (volumes & EXTERNAL) ? GAIN_ONE : 0;
     l_phase = PHASE_VOICES;
     l_music_voice = false;
     memcpy(l_mix.alist_buffer, hle->alist_buffer, sizeof(l_mix.alist_buffer));
+    memset(l_mix.alist_buffer + DMEM_SEND_LEFT, 0, 2 * SUBFRAME);
     find_music(hle, players);
     return true;
 }
@@ -491,6 +541,8 @@ void naudio_mix_command(struct hle_t* hle, uint32_t w1, uint32_t w2)
         break;
 
     case MIXER:
+        if (l_phase == PHASE_VOICES)
+            split_send();
         l_phase = PHASE_BUSES;
         mix_buses(w1, w2);
         break;
@@ -529,21 +581,26 @@ void naudio_mix_rom_closed(void)
 /* DLL-exported functions */
 
 /* players: address of the game's gSYAudioCSPlayers, 0 if it has none. music,
- * reverb: 0 to 100. From any thread, from the next audio task on. */
-EXPORT void CALL RmgkSetGameVolumes(unsigned int players, int music, int reverb)
+ * reverb: 0 to 100. external: the audio plugin has a reverb of its own for the
+ * music. From any thread, from the next audio task on. */
+EXPORT void CALL RmgkSetGameVolumes(unsigned int players, int music, int reverb, int external)
 {
     music = (music < 0) ? 0 : (music > 100) ? 100 : music;
     reverb = (reverb < 0) ? 0 : (reverb > 100) ? 100 : reverb;
     atomic_store(&l_players, players & 0x7ffffc);
-    atomic_store(&l_volumes, music << 8 | reverb);
+    atomic_store(&l_volumes, (external ? EXTERNAL : 0) | music << 8 | reverb);
 }
 
-/* What to play in place of RDRAM, good until the next call. NULL: RDRAM. */
-EXPORT const void* CALL RmgkGetGameSamples(unsigned int address, unsigned int length)
+/* What to play in place of RDRAM, good until the next call. NULL: RDRAM. send:
+ * the music send that goes with it, NULL for silence. mono: 1 if the game's
+ * sound is set to Mono, 0 if not, as it was if that can't be told. */
+EXPORT const void* CALL RmgkGetGameSamples(unsigned int address, unsigned int length, const void** send, int* mono)
 {
     static uint32_t samples[LOOKUP_MAX / 4];
+    static uint32_t sends[LOOKUP_MAX / 4];
     bool mixed = false;
 
+    *send = NULL;
     handle_drop();
     address &= 0xffffff;
     if (l_state.outputs == 0 || (address & 3) != 0 || length > LOOKUP_MAX || address + length > RAM_END)
@@ -553,7 +610,7 @@ EXPORT const void* CALL RmgkGetGameSamples(unsigned int address, unsigned int le
         const struct output_t* output = &l_outputs[i];
         uint32_t begin = (address > output->address) ? address : output->address;
         uint32_t end = output->address + output->size;
-        uint32_t mono[OUTPUT_SIZE / 4];
+        uint32_t folded[OUTPUT_SIZE / 4];
         const uint8_t* mix;
         const uint8_t* game;
 
@@ -565,20 +622,31 @@ EXPORT const void* CALL RmgkGetGameSamples(unsigned int address, unsigned int le
 
         mix = output->mix + (begin - output->address);
         game = output->game + (begin - output->address);
-        if (memcmp(game, l_dram + begin, end - begin) != 0) {
+        fold(folded, game, end - begin);
+        if (memcmp(game, l_dram + begin, end - begin) == 0) {
+            if (memcmp(folded, game, end - begin) != 0)
+                *mono = 0;
+        }
+        else {
             /* Sound set to Mono: the game averages what the RSP made */
-            fold(mono, game, end - begin);
-            if (memcmp(mono, l_dram + begin, end - begin) != 0)
+            if (memcmp(folded, l_dram + begin, end - begin) != 0)
                 continue;
-            fold(mono, mix, end - begin);
-            mix = (const uint8_t*)mono;
+            *mono = 1;
+            fold(folded, mix, end - begin);
+            mix = (const uint8_t*)folded;
         }
 
-        if (!mixed)
+        if (!mixed) {
             memcpy(samples, l_dram + address, length);
+            memset(sends, 0, length);
+        }
         mixed = true;
         memcpy((uint8_t*)samples + (begin - address), mix, end - begin);
+        memcpy((uint8_t*)sends + (begin - address),
+               (const uint8_t*)output->send + (begin - output->address), end - begin);
     }
+    if (mixed)
+        *send = sends;
     return mixed ? samples : NULL;
 }
 

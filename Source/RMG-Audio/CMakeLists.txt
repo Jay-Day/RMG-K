@@ -21,6 +21,7 @@ set(RMG_AUDIO_SOURCES
     Resamplers/src.cpp
     Resamplers/speex.cpp
     Resamplers/resamplers.cpp
+    music_reverb.cpp
     sdl_backend.cpp
     main.cpp
 )
@@ -31,6 +32,7 @@ set_target_properties(RMG-Audio PROPERTIES PREFIX "")
 
 target_link_libraries(RMG-Audio
     RMG-Core
+    dragonfly-reverb
     SDL3::SDL3
     ${SPEEX_LIBRARIES}
     ${SAMPLERATE_LIBRARIES}
