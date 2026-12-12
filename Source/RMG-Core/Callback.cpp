@@ -77,8 +77,9 @@ void CoreStateCallback(void*, m64p_core_param param, int value)
     {
         CoreScreenshotWritten();
     }
-    else if (param == M64CORE_STATE_LOADCOMPLETE)
+    else if (param == M64CORE_STATE_LOADCOMPLETE && value != 0)
     {
+        // 0: it failed, and the game goes on as it was
         CoreSmashVolumesReset();
     }
 
