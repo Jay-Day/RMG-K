@@ -1655,26 +1655,10 @@ class StageListDialog::Preview : public QWidget
         {
             auto* help = static_cast<QHelpEvent*>(event);
             if (const int step = arrowAt(help->pos(), dragged()))
-            {
                 QToolTip::showText(help->globalPos(), step < 0 ? StageListDialog::tr("Previous page")
                                                               : StageListDialog::tr("Next page"), this);
-                return true;
-            }
-            const Cell cell = cellAt(help->pos());
-            const Content content = cell.Row >= 0 ? contentAt(cell.Row, cell.Column) : Content::Blank;
-            if (content == Content::Blank)
-            {
+            else
                 QToolTip::hideText();
-                return true;
-            }
-            const CoreStageListInfo& info = m_dialog->m_info;
-            const int index = content == Content::Stage ? stageIndex(cell.Row, cell.Column) : -1;
-            const CoreStageListStage* s = index >= 0 ? info.stage(m_dialog->m_list.Stages[size_t(index)].Stage) : nullptr;
-            QString text = s ? QStringLiteral("%1. %2").arg(index + 1).arg(QString::fromStdString(s->Name))
-                             : StageListDialog::tr("Random, after the last stage of every page");
-            if (index >= 0 && m_dialog->m_editable)
-                text += QLatin1Char('\n') + StageListDialog::tr("Drag to move, or onto another stage to swap");
-            QToolTip::showText(help->globalPos(), text, this);
             return true;
         }
         return QWidget::event(event);
@@ -1845,9 +1829,7 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     auto* headerLay = new QHBoxLayout(header);
     headerLay->setContentsMargins(18, 12, 18, 12);
     headerLay->setSpacing(12);
-    auto* stageIcon = new QLabel(header);
-    stageIcon->setPixmap(LobbyTheme::icon(QStringLiteral("stage-triplat"), LobbyTheme::tokens().accent, 48, devicePixelRatioF()));
-    headerLay->addWidget(stageIcon);
+    headerLay->addWidget(new IconLabel(QStringLiteral("stage-triplat"), LobbyTheme::Role::Accent, 48, header));
     auto* titles = new QVBoxLayout;
     titles->setSpacing(1);
     auto* title = new QLabel(windowTitle().toUpper(), header);
@@ -2223,8 +2205,6 @@ QWidget* StageListDialog::buildListPanel()
     auto* randomSwitch = new ToggleSwitch(tr("Random"), previewBox);
     randomSwitch->setObjectName("StageListRandom");
     randomSwitch->setAccessibleName(tr("Random on every page"));
-    randomSwitch->setToolTip(tr("Random on every page, right after the last stage of its bottom row. It takes a cell of "
-                                "the grid, and A on it picks one of the list's stages."));
     randomSwitch->setFixedWidth(randomSwitch->sizeHint().width());
     if (m_editable)
     {
@@ -2251,7 +2231,6 @@ QWidget* StageListDialog::buildListPanel()
         // Every row in the middle of the grid, under it.
         m_center = button(tr("Center"), LobbyButton::Kind::Ghost, LobbyButton::Size::Compact, "StageListCenter",
                           previewBox);
-        m_center->setToolTip(tr("Centers every row of every page in the grid"));
         connect(m_center, &QPushButton::clicked, this, &StageListDialog::center);
         previewLay->addWidget(m_center, 0, Qt::AlignHCenter);
     }
@@ -2984,6 +2963,7 @@ QString StageListDialog::problemText(CoreStageListProblem problem) const
         return tr("That isn't a stage list code: codes are letters and digits in groups, like %1-40C3-3FMG-PTR3-0.")
             .arg(QString::fromStdString(m_info.CodePrefix));
     case CoreStageListProblem::BadChecksum:
+    case CoreStageListProblem::BadLayout:
         return tr("That code doesn't check out: a character may be mistyped, or it's a code for another game or version.");
     case CoreStageListProblem::BadVersion:
         return tr("That code was made by a newer version of RMG-K.");
@@ -2993,8 +2973,6 @@ QString StageListDialog::problemText(CoreStageListProblem problem) const
         return tr("That code names a stage this game doesn't have.");
     case CoreStageListProblem::Repeated:
         return tr("That code has a stage on it twice.");
-    case CoreStageListProblem::BadLayout:
-        return tr("That code's rows don't fit this game's stage select.");
     }
     return QString();
 }
