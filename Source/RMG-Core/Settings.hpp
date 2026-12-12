@@ -585,9 +585,8 @@ enum class SettingsID
     Kaillera_ExportShowChat,
     GCAInput_TriggerModePromptShown,
     Input_AxisRange,
-
-    // Game Stats / Replay Settings
-    GameStats_ReplayEnabled,
+    Replay_MatchRecordingEnabled,
+    Replay_RecordOfflineMatches,
 
     Invalid
 };

@@ -49,13 +49,14 @@ inline void OnRollbackConfirmedFast(int confirmedFrame) noexcept
     OnRollbackConfirmedSlow(confirmedFrame);
 }
 
-// Decides whether a starting emulation session may record. Recording needs both the user
-// setting and the per-session switch, and never happens while this client is only watching
-// a recording (spectating a live match or playing back a .krec).
+// Decides whether a starting emulation session may record. Recording needs the experimental
+// feature setting and the session's own choice (the room's toggle, or outside a netplay room
+// the offline setting), and never happens while this client is only watching a recording
+// (spectating a live match or playing back a .krec).
 constexpr bool ShouldRecordSession(
-    bool settingEnabled, bool sessionEnabled, bool watchingRecording) noexcept
+    bool featureEnabled, bool sessionEnabled, bool watchingRecording) noexcept
 {
-    return settingEnabled && sessionEnabled && !watchingRecording;
+    return featureEnabled && sessionEnabled && !watchingRecording;
 }
 
 // Session lifecycle hooks called from Emulation.cpp, Callback.cpp, and rmgk_gekko.cpp.

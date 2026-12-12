@@ -1232,9 +1232,9 @@ void KailleraP2PDialog::setupUI()
     });
     hostLayout->addWidget(m_recordCheck);
 
-    m_rmgrRecordCheck = new QCheckBox("Record replay (.rmgr)", m_hostGroup);
+    m_rmgrRecordCheck = new QCheckBox("Record match replays", m_hostGroup);
     m_rmgrRecordCheck->setChecked(true);
-    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
     connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
         CoreSetReplayRecordingForSession(checked);
     });

@@ -1202,9 +1202,9 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     m_recordCheck = new QCheckBox("Record game", rightWidget);
     rightVBox->addWidget(m_recordCheck);
 
-    m_rmgrRecordCheck = new QCheckBox("Record replay (.rmgr)", rightWidget);
+    m_rmgrRecordCheck = new QCheckBox("Record match replays", rightWidget);
     m_rmgrRecordCheck->setChecked(true);
-    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
     connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
         CoreSetReplayRecordingForSession(checked);
     });
@@ -1382,8 +1382,8 @@ void KailleraServerBrowserDialog::showBottomGameRoom()
     {
         const QSignalBlocker blocker(m_rmgrRecordCheck);
         m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
         m_rmgrRecordCheck->setEnabled(true);
-        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
     }
     CoreSetReplayRecordingForSession(true);
     m_bottomStack->setCurrentIndex(1);

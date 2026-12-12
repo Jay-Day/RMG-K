@@ -98,9 +98,11 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
-// Per-session choice for .rmgr replay recording, set by a netplay room's
-// "Record replay" checkbox. Recording also needs the experimental setting
-// that enables it. Defaults to true; reset it to true when the room closes.
+// Per-session choice for .rmgr match recording in a Kaillera or online
+// rollback room, set by its "Record match replays" toggle. Other sessions
+// follow the "Enable for offline matches" setting instead. Recording also
+// needs the experimental match recordings setting. Defaults to true; reset it
+// to true when the room closes.
 void CoreSetReplayRecordingForSession(bool enabled);
 
 #ifdef CORE_INTERNAL

@@ -1909,7 +1909,7 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
 
     // Per-player local saving, independent of the host's Live Replay choice.
     // Editable before the match and initialized from the cap-aware default.
-    m_recordCheck = new ToggleSwitch(tr("Save replay"), net);
+    m_recordCheck = new ToggleSwitch(tr("Record session"), net);
     m_recordCheck->setObjectName("RecordSwitch");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
@@ -1921,10 +1921,10 @@ QWidget* RollbackLobbyDialog::buildInRoomView()
     });
     switches->addWidget(m_recordCheck, 0, 0);
 
-    m_rmgrRecordCheck = new ToggleSwitch(tr("Record replay (.rmgr)"), net);
+    m_rmgrRecordCheck = new ToggleSwitch(tr("Record match replays"), net);
     m_rmgrRecordCheck->setObjectName("RmgrRecordSwitch");
     m_rmgrRecordCheck->setChecked(true);
-    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
     connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
         CoreSetReplayRecordingForSession(checked);
     });
@@ -4951,7 +4951,7 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     {
         const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
         m_rmgrRecordCheck->setChecked(true);
-        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
     }
     m_canReorderSeats = false;
     endSeatDrag(QPoint(), false);
@@ -5223,7 +5223,7 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     {
         const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
         m_rmgrRecordCheck->setChecked(true);
-        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled));
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
     }
     CoreSetReplayRecordingForSession(true);
 
@@ -6186,7 +6186,7 @@ void RollbackLobbyDialog::updateRecordingControls()
     {
         m_broadcastCheck->setToolTip(
             tr("Let others in the lobby watch this match live.\n"
-                           "A local replay is saved only if Save replay is on."));
+                           "A local recording is saved only if Record session is on."));
     }
 
     if (!m_lateJoinCheck)

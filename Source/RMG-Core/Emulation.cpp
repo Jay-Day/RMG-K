@@ -1573,10 +1573,13 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 #else
         const bool viewingRecording = false;
 #endif
+        // Netplay rooms have their own toggle; everything else follows the
+        // offline setting.
+        const bool replayWanted = syncedNetplay
+            ? s_ReplayRecordingForSession.load()
+            : CoreSettingsGetBoolValue(SettingsID::Replay_RecordOfflineMatches);
         bool recordReplay = rmgk::replay::ShouldRecordSession(
-            CoreSettingsGetBoolValue(SettingsID::GameStats_ReplayEnabled),
-            s_ReplayRecordingForSession.load(),
-            viewingRecording);
+            CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled), replayWanted, viewingRecording);
         std::filesystem::path replayDirectory;
         if (recordReplay)
         {
