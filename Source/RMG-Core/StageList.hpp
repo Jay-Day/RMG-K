@@ -216,15 +216,18 @@ void CoreStageListGridSize(const CoreStageListInfo& info, const CoreStageList& l
 void CoreStageListPageShift(const CoreStageListInfo& info, const CoreStageList& list, size_t page, int& halfColumns,
                             int& halfRows);
 
-// Adds a stage in the first row, page by page and top to bottom, that has
+// Adds a stage on the given page, in its first row, top to bottom, that has
 // room for one more: at its right end, or when that's past Columns (with
 // Random's cell after a page's bottom row), at its left end. With no such
-// row, it goes on a new row under the last page's bottom row (column 0), else
-// on a new page. False, and the list unchanged, when it holds MaxStages
-// stages or the pages are full.
+// row, it goes on a new row under the page's bottom row (column 0). When the
+// page is full, it goes on the first page after it with room, the same way,
+// else on a new page after the last, and with MaxPages pages, on the first
+// page before it with room. False, and the list unchanged, when it holds
+// MaxStages stages or the pages are full.
 // Here and below, a row left not sharing a column with the row above it is
 // moved over by the least amount that makes it, top to bottom.
-bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry);
+bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry,
+                         size_t page);
 
 // Takes the stage at index off. The rest of its row stays where it is when
 // the stage was at either end of it, and closes up (keeping its start) when

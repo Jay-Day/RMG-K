@@ -903,56 +903,67 @@ CORE_EXPORT void CoreStageListPageShift(const CoreStageListInfo& info, const Cor
     halfRows = rows - int(list.Pages[page].size());
 }
 
-CORE_EXPORT bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry)
+// Adds a stage on a page: in its first row with room for one more, else on a
+// new row under its bottom row. False, and the list unchanged, when it's full.
+static bool append_on_page(const CoreStageListInfo& info, CoreStageList& list, size_t page,
+                           const CoreStageListEntry& entry)
+{
+    size_t index = 0;
+    for (size_t p = 0; p < page; p++)
+    {
+        for (const CoreStageListRow& row : list.Pages[p])
+            index += row.Length;
+    }
+    // A row grown at either end still shares a column with the rows next to it.
+    for (size_t r = 0; r < list.Pages[page].size(); r++)
+    {
+        CoreStageListRow& row = list.Pages[page][r];
+        const int cells = CoreStageListInfo::rowCells(list, page, r) + 1;
+        if (row.Start + cells <= info.Columns)
+        {
+            list.Stages.insert(list.Stages.begin() + std::ptrdiff_t(index + row.Length), entry);
+            row.Length++;
+            return true;
+        }
+        if (row.Start > 0 && row.Start - 1 + cells <= info.Columns)
+        {
+            list.Stages.insert(list.Stages.begin() + std::ptrdiff_t(index), entry);
+            row.Start--;
+            row.Length++;
+            return true;
+        }
+        index += row.Length;
+    }
+    if (int(list.Pages[page].size()) >= info.Rows)
+        return false;
+    list.Stages.insert(list.Stages.begin() + std::ptrdiff_t(index), entry);
+    list.Pages[page].push_back({ 0, 1 });
+    touch_rows(list);
+    return true;
+}
+
+CORE_EXPORT bool CoreStageListAppend(const CoreStageListInfo& info, CoreStageList& list, const CoreStageListEntry& entry,
+                                     size_t page)
 {
     if (int(list.Stages.size()) >= info.MaxStages)
         return false;
-    CoreStageList next = list;
-    if (next.Pages.empty())
+    for (size_t p = page; p < list.Pages.size(); p++)
     {
-        next.Stages.push_back(entry);
-        next.Pages.push_back({ { 0, 1 } });
-        list = std::move(next);
+        if (append_on_page(info, list, p, entry))
+            return true;
+    }
+    if (int(list.Pages.size()) < info.MaxPages)
+    {
+        list.Stages.push_back(entry);
+        list.Pages.push_back({ { 0, 1 } });
         return true;
     }
-    // The first row with room for one more: a row grown at either end still
-    // shares a column with the rows next to it.
-    size_t index = 0;
-    for (size_t p = 0; p < next.Pages.size(); p++)
+    for (size_t p = 0; p < std::min(page, list.Pages.size()); p++)
     {
-        for (size_t r = 0; r < next.Pages[p].size(); r++)
-        {
-            CoreStageListRow& row = next.Pages[p][r];
-            const int cells = CoreStageListInfo::rowCells(next, p, r) + 1;
-            if (row.Start + cells <= info.Columns)
-            {
-                next.Stages.insert(next.Stages.begin() + std::ptrdiff_t(index + row.Length), entry);
-                row.Length++;
-                list = std::move(next);
-                return true;
-            }
-            if (row.Start > 0 && row.Start - 1 + cells <= info.Columns)
-            {
-                next.Stages.insert(next.Stages.begin() + std::ptrdiff_t(index), entry);
-                row.Start--;
-                row.Length++;
-                list = std::move(next);
-                return true;
-            }
-            index += row.Length;
-        }
+        if (append_on_page(info, list, p, entry))
+            return true;
     }
-    next.Stages.push_back(entry);
-    CoreStageListPage& page = next.Pages.back();
-    if (int(page.size()) < info.Rows)
-        page.push_back({ 0, 1 });
-    else if (int(next.Pages.size()) < info.MaxPages)
-        next.Pages.push_back({ { 0, 1 } });
-    else
-        return false;
-    touch_rows(next);
-    list = std::move(next);
-    return true;
+    return false;
 }
 
 CORE_EXPORT void CoreStageListRemove(const CoreStageListInfo& info, CoreStageList& list, size_t index)

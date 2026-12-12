@@ -136,7 +136,8 @@ class StageListDialog : public QDialog
 
     bool inList(int stage) const;
     int indexOf(int stage) const;
-    // Adds a stage (CoreStageListAppend), or takes it out when it's on the list.
+    // Adds a stage on the page shown, or where there's room when it's full
+    // (CoreStageListAppend), or takes it out when it's on the list.
     void toggleStage(int stage);
     void setMode(int index, uint8_t mode);
     // Moves a stage along the list: the rows keep their places and lengths.

@@ -2347,13 +2347,15 @@ void StageListDialog::toggleStage(int stage)
         changed();
         return;
     }
-    // A new stage plays as it normally does, in the next free cell.
-    if (!CoreStageListAppend(m_info, m_list, { uint8_t(stage), 0 }))
+    const int current = m_current >= 0 && m_current < int(m_list.Stages.size()) ? m_list.Stages[size_t(m_current)].Stage : -1;
+    // A new stage plays as it normally does, in the next free cell from the page shown on.
+    if (!CoreStageListAppend(m_info, m_list, { uint8_t(stage), 0 }, size_t(m_page)))
     {
         showNote(fullText(), false, true);
         refreshCards();
         return;
     }
+    m_current = indexOf(current);
     m_canUndo = false;
     m_noteBar->setVisible(false);
     changed();
