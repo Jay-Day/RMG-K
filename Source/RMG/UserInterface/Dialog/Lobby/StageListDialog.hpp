@@ -166,8 +166,9 @@ class StageListDialog : public QDialog
     // While the stage at index, or stage from a card that isn't on the list,
     // is dragged (both -1: none); trash shows the bin over the cards.
     void setDragged(int index, int stage, bool trash);
-    // Replaces the whole list, with an undo for what it was.
-    void replaceList(const CoreStageList& list, const QString& note);
+    // Replaces the whole list, with an undo for what it was. openedId: the
+    // saved list it is now, or is still an edit of (empty: none).
+    void replaceList(const CoreStageList& list, const QString& note, const QString& openedId);
     void setAll(uint8_t clear, uint8_t set);
     void undo();
     void changed();
@@ -195,6 +196,13 @@ class StageListDialog : public QDialog
     // or saved already); empty when it can.
     QString saveBlocker() const;
     void saveAs();
+    // Save: over the saved list that's open, when the list differs from it.
+    void save();
+    void replaceSaved(int index, const QString& name);
+    // Stores the saved lists and shows them as they are now.
+    void storeSaved(const QString& note);
+    // That list's index in m_saved, or -1 when there's nothing to save over.
+    int changedSaved() const;
     void refreshSavedActions();
     const SavedStageList* savedMatching() const;
     const CoreStageListPreset* presetMatching() const;
@@ -209,6 +217,9 @@ class StageListDialog : public QDialog
     CoreStageList m_undo;
     bool m_canUndo = false;
     QList<SavedStageList> m_saved;
+    // The saved list this one came from, or was last saved as, and the undo's.
+    QString m_openedId;
+    QString m_undoOpenedId;
     QString m_filter;
     int m_filterKind = 0;
     int m_page = 0;
@@ -264,6 +275,7 @@ class StageListDialog : public QDialog
     LobbyButton* m_saveConfirm = nullptr;
     QLabel* m_saveMessage = nullptr;
     LobbyButton* m_saveAsButton = nullptr;
+    LobbyButton* m_saveButton = nullptr;
     // Read-only: the room's name for the list.
     QString m_roomListName;
     bool m_roomSavedByHost = false;

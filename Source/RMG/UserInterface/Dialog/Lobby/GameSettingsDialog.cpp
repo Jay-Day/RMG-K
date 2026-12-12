@@ -2052,6 +2052,13 @@ void GameSettingsDialog::refresh()
         const QString why = saveBlocker();
         m_saveAsButton->setEnabled(why.isEmpty());
         m_saveAsButton->setToolTip(why);
+        // Enter and Space shouldn't go on to Cancel once it's gone.
+        const bool changed = changedSaved() >= 0;
+        if (!changed && m_saveButton->hasFocus())
+            m_mainButton->setFocus();
+        m_saveButton->setVisible(changed);
+        m_saveButton->setEnabled(why.isEmpty());
+        m_saveButton->setToolTip(why);
         if (!m_saveBar->isHidden())
             checkSaveName();
     }
@@ -2210,12 +2217,15 @@ void GameSettingsDialog::apply()
 // Saved sets
 //
 
-void GameSettingsDialog::enableSavedSets(const QString& romMd5)
+void GameSettingsDialog::enableSavedSets(const QString& romMd5, const QString& openedId)
 {
     if (romMd5.isEmpty() || m_saveAsButton)
         return;
     m_romMd5 = romMd5;
     m_saved = m_catalog.savedSets(romMd5);
+    const GameSettingsChoice opened = m_catalog.choiceFor(m_on, m_lists, m_saved, openedId);
+    if (opened.Type == GameSettingsChoice::Kind::Saved)
+        m_openedId = opened.Id;
 
     // Save as: a name field in place of the help, not a dialog of its own.
     m_saveBar = new QWidget(m_strip);
@@ -2257,6 +2267,13 @@ void GameSettingsDialog::enableSavedSets(const QString& romMd5)
     m_saveAsButton->setButtonSize(LobbyButton::Size::Large);
     m_footer->insertWidget(0, m_saveAsButton);
     connect(m_saveAsButton, &QPushButton::clicked, this, &GameSettingsDialog::openSaveBar);
+
+    m_saveButton = new LobbyButton(tr("Save"), LobbyButton::Kind::Secondary, this);
+    m_saveButton->setObjectName("GameSettingsSave");
+    m_saveButton->setIconName(QStringLiteral(":/icons/white/svg/save-3-line.svg"));
+    m_saveButton->setButtonSize(LobbyButton::Size::Large);
+    m_footer->insertWidget(1, m_saveButton);
+    connect(m_saveButton, &QPushButton::clicked, this, &GameSettingsDialog::save);
 
     refresh();
 }
@@ -2376,24 +2393,49 @@ void GameSettingsDialog::saveAs()
     }
     if (existing < 0 && m_saved.size() >= GameSettingsCatalog::MaxSavedSets)
         return;
-    // A stage list goes with the set.
-    const GameOptionLists lists = m_catalog.listsFor(m_on, m_lists);
     if (existing >= 0)
     {
-        // Same id, so a room or a remembered choice using it follows.
-        m_saved[existing].Name = name;
-        m_saved[existing].Options = m_on;
-        m_saved[existing].Lists = lists;
+        replaceSaved(existing, name);
+        return;
     }
-    else
-    {
-        // A new id of this client's own, also for a copy of the host's saved set.
-        m_saved.append({ GameSettingsCatalog::newSavedId(m_saved), name, m_on, QString(), lists });
-    }
+    // A new id of this client's own, also for a copy of the host's saved set.
+    // A stage list goes with the set.
+    m_openedId = GameSettingsCatalog::newSavedId(m_saved);
+    m_saved.append({ m_openedId, name, m_on, QString(), m_catalog.listsFor(m_on, m_lists) });
     closeSaveBar();
-    storeSaved(existing >= 0 ? tr("Replaced \"%1\" with these settings.").arg(name)
-               : m_editable  ? tr("Saved as \"%1\". It's in the Game settings list now.").arg(name)
-                             : tr("Saved as \"%1\". It's in your Game settings list when you host.").arg(name));
+    storeSaved(m_editable ? tr("Saved as \"%1\". It's in the Game settings list now.").arg(name)
+                          : tr("Saved as \"%1\". It's in your Game settings list when you host.").arg(name));
+}
+
+void GameSettingsDialog::save()
+{
+    const int index = changedSaved();
+    if (index >= 0 && saveBlocker().isEmpty())
+        replaceSaved(index, m_saved.at(index).Name);
+}
+
+void GameSettingsDialog::replaceSaved(int index, const QString& name)
+{
+    // Same id, so a room or a remembered choice using it follows.
+    m_saved[index].Name = name;
+    m_saved[index].Options = m_on;
+    m_saved[index].Lists = m_catalog.listsFor(m_on, m_lists);
+    m_openedId = m_saved.at(index).Id;
+    closeSaveBar();
+    storeSaved(tr("Replaced \"%1\" with these settings.").arg(name));
+}
+
+int GameSettingsDialog::changedSaved() const
+{
+    if (!m_editable || m_openedId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_saved.size(); ++i)
+    {
+        const SavedGameSettings& set = m_saved.at(i);
+        if (set.Id == m_openedId)
+            return sameSet(set.Options, m_on) && set.Lists == m_catalog.listsFor(m_on, m_lists) ? -1 : i;
+    }
+    return -1;
 }
 
 void GameSettingsDialog::storeSaved(const QString& note)

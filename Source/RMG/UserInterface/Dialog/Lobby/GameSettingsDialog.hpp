@@ -336,10 +336,11 @@ class GameSettingsDialog : public QDialog
     // Checks the set on Apply; on failure the reason shows and the dialog
     // stays open.
     void setApplyCheck(std::function<bool(const QStringList& ids, const GameOptionLists& lists, QString& error)> check);
-    // Editable: lets the host save the switches under a name. Read-only: only Save as, which
-    // copies the room's set into this client's own saved sets, named like
-    // the host's saved set when it is one.
-    void enableSavedSets(const QString& romMd5);
+    // Editable: lets the host save the switches under a name, and over the
+    // saved set it was opened on (openedId, when several are the same).
+    // Read-only: only Save as, which copies the room's set into this client's
+    // own saved sets, named like the host's saved set when it is one.
+    void enableSavedSets(const QString& romMd5, const QString& openedId = QString());
 
     // The options picked, in pack order, and their stage lists.
     QStringList chosen() const;
@@ -417,6 +418,11 @@ class GameSettingsDialog : public QDialog
     // when they can.
     QString saveBlocker() const;
     void saveAs();
+    // Save: over the saved set that's open, when the switches differ from it.
+    void save();
+    void replaceSaved(int index, const QString& name);
+    // That set's index in m_saved, or -1 when there's nothing to save over.
+    int changedSaved() const;
     void storeSaved(const QString& note);
     // The button Enter presses: the open edit's, else Apply.
     void setEnterButton(LobbyButton* button);
@@ -468,7 +474,10 @@ class GameSettingsDialog : public QDialog
 
     QString m_romMd5;
     QList<SavedGameSettings> m_saved;
+    // The saved set the switches came from, or were last saved as.
+    QString m_openedId;
     LobbyButton* m_saveAsButton = nullptr;
+    LobbyButton* m_saveButton = nullptr;
     QWidget* m_saveBar = nullptr;
     QLineEdit* m_saveName = nullptr;
     LobbyButton* m_saveConfirm = nullptr;

@@ -1810,6 +1810,8 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     m_icons = stageListIcons(romMd5, QString::fromStdString(m_info.OptionId), romPath);
     m_list = stageListFor(m_info, code);
     m_saved = savedLists(romMd5, m_info);
+    if (const SavedStageList* opened = presetMatching() ? nullptr : savedMatching())
+        m_openedId = opened->Id;
     if (editable)
     {
         setMinimumSize(900, 600);
@@ -1904,6 +1906,10 @@ StageListDialog::StageListDialog(const QString& gameName, CoreStageListInfo info
     m_saveAsButton->setIconName(QStringLiteral("add-line"));
     footer->addWidget(m_saveAsButton);
     connect(m_saveAsButton, &QPushButton::clicked, this, &StageListDialog::openSaveBar);
+    m_saveButton = button(tr("Save"), LobbyButton::Kind::Secondary, LobbyButton::Size::Large, "StageListSave", this);
+    m_saveButton->setIconName(QStringLiteral(":/icons/white/svg/save-3-line.svg"));
+    footer->addWidget(m_saveButton);
+    connect(m_saveButton, &QPushButton::clicked, this, &StageListDialog::save);
     footer->addStretch(1);
     if (editable)
     {
@@ -2286,7 +2292,7 @@ QWidget* StageListDialog::buildListPanel()
         }
         bulk->addStretch(1);
         m_clear = add(tr("Clear"), "StageListClear");
-        connect(m_clear, &QPushButton::clicked, this, [this]() { replaceList({}, tr("Cleared the list.")); });
+        connect(m_clear, &QPushButton::clicked, this, [this]() { replaceList({}, tr("Cleared the list."), m_openedId); });
         listLayout->addLayout(bulk);
     }
     return panel;
@@ -2545,10 +2551,12 @@ void StageListDialog::setDragged(int index, int stage, bool trash)
     m_preview->update();
 }
 
-void StageListDialog::replaceList(const CoreStageList& list, const QString& note)
+void StageListDialog::replaceList(const CoreStageList& list, const QString& note, const QString& openedId)
 {
     m_undo = m_list;
+    m_undoOpenedId = m_openedId;
     m_list = list;
+    m_openedId = openedId;
     m_current = -1;
     changed();
     m_listScroll->verticalScrollBar()->setValue(0);
@@ -2578,6 +2586,7 @@ void StageListDialog::undo()
     if (!m_canUndo)
         return;
     std::swap(m_list, m_undo);
+    m_openedId = m_undoOpenedId;
     m_canUndo = false;
     m_current = -1;
     m_noteBar->setVisible(false);
@@ -2915,14 +2924,14 @@ void StageListDialog::startFrom(int index)
     if (data.startsWith(QLatin1String("preset:")))
     {
         if (const CoreStageListPreset* preset = m_info.preset(data.mid(7).toStdString()))
-            replaceList(preset->List, tr("Started from \"%1\".").arg(QString::fromStdString(preset->Label)));
+            replaceList(preset->List, tr("Started from \"%1\".").arg(QString::fromStdString(preset->Label)), QString());
     }
     else if (data.startsWith(QLatin1String("saved:")))
     {
         for (const SavedStageList& list : std::as_const(m_saved))
         {
             if (list.Id == data.mid(6))
-                replaceList(stageListFor(m_info, list.Code), tr("Loaded \"%1\".").arg(list.Name));
+                replaceList(stageListFor(m_info, list.Code), tr("Loaded \"%1\".").arg(list.Name), list.Id);
         }
     }
 }
@@ -2987,7 +2996,7 @@ void StageListDialog::usePastedCode()
         m_codeError->setVisible(true);
         return;
     }
-    replaceList(entries, tr("Applied stage list code."));
+    replaceList(entries, tr("Applied stage list code."), QString());
 }
 
 QList<SavedStageList> StageListDialog::savedLists(const QString& romMd5, const CoreStageListInfo& info)
@@ -3104,6 +3113,13 @@ void StageListDialog::refreshSavedActions()
     const QString why = saveBlocker();
     m_saveAsButton->setEnabled(why.isEmpty());
     m_saveAsButton->setToolTip(why);
+    // Enter and Space shouldn't go on to Cancel once it's gone.
+    const bool changed = changedSaved() >= 0;
+    if (!changed && m_saveButton->hasFocus())
+        m_mainButton->setFocus();
+    m_saveButton->setVisible(changed);
+    m_saveButton->setEnabled(why.isEmpty());
+    m_saveButton->setToolTip(why);
 }
 
 void StageListDialog::openSaveBar()
@@ -3203,7 +3219,6 @@ void StageListDialog::saveAs()
         return;
     QString error;
     const QString name = GameSettingsCatalog::cleanSavedName(m_saveName->text(), &error);
-    QString note;
     int existing = -1;
     for (int i = 0; i < m_saved.size(); i++)
     {
@@ -3212,22 +3227,50 @@ void StageListDialog::saveAs()
     }
     if (existing >= 0)
     {
-        // Same id, so a room using it follows.
-        m_saved[existing].Name = name;
-        m_saved[existing].Code = code();
-        note = tr("Replaced \"%1\" with this list.").arg(name);
+        replaceSaved(existing, name);
+        return;
     }
-    else
+    // A new id of this client's own, also for a copy of the host's list.
+    QString id;
+    do
+        id = QStringLiteral("%1").arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+    while (std::any_of(m_saved.begin(), m_saved.end(), [&id](const SavedStageList& l) { return l.Id == id; }));
+    m_saved.append({ id, name, code() });
+    m_openedId = id;
+    storeSaved(m_editable ? tr("Saved as \"%1\". You can pick it from the Stage list now.").arg(name)
+                          : tr("Saved as \"%1\". It's in your stage lists when you host.").arg(name));
+}
+
+void StageListDialog::save()
+{
+    const int index = changedSaved();
+    if (index >= 0 && saveBlocker().isEmpty())
+        replaceSaved(index, m_saved.at(index).Name);
+}
+
+void StageListDialog::replaceSaved(int index, const QString& name)
+{
+    // Same id, so a room using it follows.
+    m_saved[index].Name = name;
+    m_saved[index].Code = code();
+    m_openedId = m_saved.at(index).Id;
+    storeSaved(tr("Replaced \"%1\" with this list.").arg(name));
+}
+
+int StageListDialog::changedSaved() const
+{
+    if (!m_editable || m_openedId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_saved.size(); i++)
     {
-        // A new id of this client's own, also for a copy of the host's list.
-        QString id;
-        do
-            id = QStringLiteral("%1").arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
-        while (std::any_of(m_saved.begin(), m_saved.end(), [&id](const SavedStageList& l) { return l.Id == id; }));
-        m_saved.append({ id, name, code() });
-        note = m_editable ? tr("Saved as \"%1\". You can pick it from the Stage list now.").arg(name)
-                          : tr("Saved as \"%1\". It's in your stage lists when you host.").arg(name);
+        if (m_saved.at(i).Id == m_openedId)
+            return stageListFor(m_info, m_saved.at(i).Code) == m_list ? -1 : i;
     }
+    return -1;
+}
+
+void StageListDialog::storeSaved(const QString& note)
+{
     storeSavedLists(m_romMd5, m_saved);
     m_saved = savedLists(m_romMd5, m_info);
     closeSaveBar();

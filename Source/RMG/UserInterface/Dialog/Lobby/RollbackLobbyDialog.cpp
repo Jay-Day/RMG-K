@@ -7056,7 +7056,8 @@ void RollbackLobbyDialog::openGameSettings()
             roomPresetIsHostsSavedSet());
     // The host saves and manages their sets; anyone else can save the room's
     // set into their own, to host with it later.
-    dialog->enableSavedSets(m_currentRoomMd5);
+    dialog->enableSavedSets(m_currentRoomMd5, SavedGameSettings::isPresetId(m_roomGameOptionsPreset.id)
+        ? m_roomGameOptionsPreset.id.mid(5) : QString());
     connect(dialog, &GameSettingsDialog::savedSetsChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
     dialog->setApplyCheck([this](const QStringList& ids, const QMap<QString, QString>& lists, QString& error) {
         // The room may have moved on while the view was open.

@@ -662,7 +662,7 @@ void CreateRoomDialog::openCustomGameSettings()
                                           CoreGameOptionsMaxOptions, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setRomPath(m_romPath);
-    dialog->enableSavedSets(m_romMd5);
+    dialog->enableSavedSets(m_romMd5, start.Type == GameSettingsChoice::Kind::Saved ? start.Id : QString());
     if (m_gameOptionsCheck)
         dialog->setApplyCheck(m_gameOptionsCheck);
     m_customGameSettingsOpen = true;
