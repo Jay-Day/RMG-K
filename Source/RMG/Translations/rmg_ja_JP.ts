@@ -1154,6 +1154,10 @@
             <translation>前回のステートをまだ保存しています。</translation>
         </message>
         <message>
+            <source>Save states can't be used with this match's game options.</source>
+            <translation>この対戦のゲームオプションでは、セーブステートは使えません。</translation>
+        </message>
+        <message>
             <source>Save state available again in %1 s.</source>
             <translation>ステートの保存は %1 秒後に再びできます。</translation>
         </message>

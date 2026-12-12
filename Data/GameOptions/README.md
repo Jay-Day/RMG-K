@@ -309,15 +309,17 @@ Source: [`src/smash-remix-2.0.1-j-gameplay.asm`](src/smash-remix-2.0.1-j-gamepla
 - Each toggle's value word is patched, and `Boot.load_`'s `jal Toggles.load_` (RAM 0x8046F384, the save path only) goes through a small routine that loads the save and then sets the eight values again, once per boot, so a starting save's other settings still load (music, player tags and so on). The routine sits in a never-called Remix debug routine (`CharacterSelectDebugMenu.DpadControl.force_settings_for_training_`, RAM 0x80527204).
 - The Japanese variants are Remix's own d-pad variants: `CharacterSelect.variant_offset` (RAM 0x8051FDF4, one byte per port) starts on 3 (left) instead of 0. Random picks don't read it, so `get_random_char_id_` goes through a small routine that does (Random Select on ALL VARIANTS keeps its own roll); it fills the rest of the same debug routine, up to RAM 0x8052727F.
 
-### `voices-32` (32 audio voices)
+### `audio-enhancements` (Audio enhancements)
 
-The game plays up to 32 sounds at once instead of 16, so music and sound effects cut out less when a lot is going on. It sounds the same otherwise, and nothing else changes.
+The game plays up to 32 sounds at once instead of 16, so music and sound effects cut out less when a lot is going on. Notes that are dying away also follow the music's volume, so they fade out and go quiet with a pause like the others. It sounds the same otherwise, and nothing else changes.
 
-Source: [`src/smash-remix-2.0.1-voices-32.asm`](src/smash-remix-2.0.1-voices-32.asm).
+Source: [`src/smash-remix-2.0.1-audio-enhancements.asm`](src/smash-remix-2.0.1-audio-enhancements.asm).
 
 - The synthesizer's settings (`dSYAudioPublicSettings`, RAM 0x8003CB46) ask for 32 voices, with the parameter updates and music events to go with them.
 - The audio heap has room for 16 more voices (it ends with 10,304 of its 352,256 bytes free), but not for their sample buffers, 64 KB in all, and Remix uses all 8 MB. Those buffers are extra RAM (`extraRam` 0x11000): `syAudioDmaNew`'s allocation (RAM 0x8001EB40) goes through a small routine that gives the first 16 voices theirs from the heap and the others theirs from 0x80800000. The routine sits in one nothing calls (RAM 0x8002106C).
 - Each sample load in a frame takes one of 50 DMA messages, with no check that there's one left. They're at 0x80810000 now, with room for 170 (`syAudioDma`, RAM 0x8001EA4C).
+- When the music's volume changes, the game only gives each note's current ramp a new target. A note that dies away has 0 as its target, the same at any volume, so a change didn't reach it: held ones stayed loud in a pause, and ones that started in it stayed quiet after it. Now the level each note has is also scaled by (new / old volume) squared, as the synthesizer squares volumes: the music player's two lines for a volume change (RAM 0x8002C12C and 0x8002C168) pass the old and the new volume along with the new target, and the synthesizer's line that starts the ramp (RAM 0x8002A6C4) scales the level first. The code (50 words) sits in a debug routine nothing calls (RAM 0x80021958).
+- Two things it leaves as they are: a song's own volume changes still don't reach a note that's dying away, and one that was faded to nothing stays silent if the volume comes back.
 - All of it is in the range the N64 checksums as it boots, so the option patches the ROM header's CRCs too (0x10-0x17).
 
 ### `stage-list` (Stage list)
@@ -356,7 +358,7 @@ Source: [`src/smash-remix-2.0.1-stage-list.asm`](src/smash-remix-2.0.1-stage-lis
 - There's no separate teams preset: a match that starts with 4 players (players on the same PC count) starts on Team Battle, and players can still switch to free-for-all in the game's menu (`teams-default`). With 2 or 3, it starts on free-for-all. The preset adds the option at match start. Turning that switch on makes the set custom, starting on Team Battle with any number of players.
 - Remix Tournament uses the Competitive stages custom list. Saved sets that used the old `tournament-layout` option load that list too.
 - They replaced four presets (1v1 Vanilla, 1v1 Remix, Teams Vanilla, Teams Remix). A host whose last room was on one of those gets the tournament preset with the same roster.
-- `voices-32` is in neither preset.
+- `audio-enhancements` is in neither preset.
 
 ## How the emulator reads packs
 

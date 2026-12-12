@@ -2016,22 +2016,22 @@
       ]
     },
     {
-      "id": "voices-32",
-      "label": "32 audio voices",
+      "id": "audio-enhancements",
+      "label": "Audio enhancements",
       "group": "settings",
       "extraRam": "0x11000",
-      "description": "Music and sound effects cut out less when a lot is going on.",
+      "description": "Plays up to 32 sounds at once, so fewer cut out. Also fixes notes that ignore music fades and pauses.",
       "translations": {
         "ja": {
-          "label": "同時発音数32",
-          "description": "音がたくさん鳴る場面でも、BGMや効果音が途切れにくくなります。"
+          "label": "サウンドの改善",
+          "description": "最大32音を同時に鳴らせるので、途切れる音が減ります。BGMのフェードやポーズによる音量の変化に従わない音も直します。"
         }
       },
       "patches": [
         {
           "offset": "0x00000010",
           "expect": "34EE47491833C64C",
-          "bytes": "27F73FC517A200DE",
+          "bytes": "628CEDD342CB476B",
           "note": "The ROM header's CRCs (CIC-6103) with the patches below, which are all in the range the N64 checks at boot (0x1000-0x101000)"
         },
         {
@@ -2051,6 +2051,30 @@
           "expect": "27BDFFE8AFBF00143C04800424844D48000028250C00C08400003025240E00013C0180043C048004AC2ECB1C24844D48000028250C00C084",
           "bytes": "3C0880048D08D3148D0800408D0800142508FFF0050000060008408001114021000842803C02808003E00008004810210800797D00000000",
           "note": "New code (0x8002106C-0x800210A3, a routine nothing calls): voices 0-15 get their buffers from the audio heap as before, voices 16-31 from 0x80800000 up, 4 KB each"
+        },
+        {
+          "offset": "0x00022558",
+          "expect": "27BDFFD0AFB40028AFB1001CAFB0001800C080250080882500A0A025AFBF002CAFB3002418E00025AFB200203C0E80048DCE66782402000701C4782301E2001A14400002000000000007000D2401FFFF144100043C01800015E10002000000000006000D0000C01200F8082A502000148FBF002C00E200198FB30040000090120232882118E0000D2631FFF902202025028028253206000F0C008430000038251260000200108103120000042652FFF92A4100071020FFF52631FFF98FBF002C8FB000188FB1001C",
+          "bytes": "87CE003A8FD1006C03E00008A7CE004627BDFFE08C880008AFBF00141100000CAFA800188D0900800C00BFD8AFA9001C8FA800188FA9001C8D0A00801149000487CB004687CC003AA54B000CAD4C00148FBF001403E0000827BD00200002440319000017AE8000708C6900144488300044892000868A005C868B005E468031A04680212046062103448A3000448B4000468031A0460421024680422046043182460442024600318C4600420C3042FFFF440A3000440B4000A68A005CA68B005E03E0000800000000",
+          "note": "New code (0x80021958-0x80021A1F, a debug routine nothing calls): keep_volume, set_volume and scale_level, which scale the notes' levels when the music's volume changes"
+        },
+        {
+          "offset": "0x0002B2C4",
+          "expect": "AE800070",
+          "bytes": "0C00866D",
+          "note": "n_alEnvmixerPull (0x8002A6C4): a voice's new target goes through scale_level (was: sw r0, 0x70(s4), kept)"
+        },
+        {
+          "offset": "0x0002CD2C",
+          "expect": "8FD1006C",
+          "bytes": "0C008656",
+          "note": "__n_CSPVoiceHandler (0x8002C12C), the music's volume change: keep_volume keeps the old volume (was: lw s1, 0x6C(fp), kept)"
+        },
+        {
+          "offset": "0x0002CD68",
+          "expect": "0C00BFD8",
+          "bytes": "0C00865A",
+          "note": "__n_CSPVoiceHandler (0x8002C168): each note's new target goes through set_volume (was: jal n_alSynSetVol, which it calls)"
         },
         {
           "offset": "0x0003D746",
