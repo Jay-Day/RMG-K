@@ -236,9 +236,6 @@ void TestFighterStateAndHitstunMasking()
     ram.WriteU8(kPs + 0x148u, 1u);     // jumpsUsed (u8!)
     ram.WriteU32(kPs + 0x14Cu, 1u);    // airborne
     ram.WriteU32(kPs + 0x18Cu, 0u);    // statusFlags (is_hitstun = 0)
-    ram.WriteU16(kPs + 0x1BCu, 0x8000u);
-    ram.WriteU8(kPs + 0x1C2u, static_cast<std::uint8_t>(-40));
-    ram.WriteU8(kPs + 0x1C3u, 75u);
     ram.WriteU8(kPs + 0x5AFu, 2u);     // specialHitStatus
     ram.WriteU8(kPs + 0x5BBu, 1u);     // hurtboxState
     ram.WriteF32(kPs + 0x7E8u, 140.0f); // knockbackResist
@@ -271,7 +268,6 @@ void TestFighterStateAndHitstunMasking()
         CHECK(s1->positionX == 3418.5f && s1->positionY == -1022.25f);
         CHECK(s1->scaleX == 1.5f && s1->scaleY == 1.25f);
         CHECK(s1->jumpsRemaining == 5 && s1->groundedState == 1u);
-        CHECK(s1->processedButtons == 0x8000u && s1->stickX == -40 && s1->stickY == 75);
         CHECK(s1->hurtboxState == 1u && s1->specialHitStatus == 2u && s1->knockbackResist == 140.0f);
         CHECK(s1->characterSpecific == 7);
         CHECK(s1->hitstunCounter == 0u);

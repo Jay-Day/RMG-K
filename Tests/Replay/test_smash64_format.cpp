@@ -424,7 +424,7 @@ void TestPerFrameAndResultEvents()
     CHECK(!WritePauseFrame(w, 0, 0u, 4u, ControllerInput{}, 0u) && w.Failed());
 }
 
-void TestGoldenFv5ByteEquivalence()
+void TestGoldenFv6ByteEquivalence()
 {
     using namespace rmgk::replay;
     using namespace rmgk::replay::smash64;
@@ -543,7 +543,7 @@ int main()
     TestMatchSettingsOffsetsAndSentinels();
     TestRemixSettingsChunkBoundaries();
     TestPerFrameAndResultEvents();
-    TestGoldenFv5ByteEquivalence();
+    TestGoldenFv6ByteEquivalence();
 
     if (g_Failures != 0)
     {

@@ -78,9 +78,6 @@ struct PortPlayerState
     float positionY = 0.0f;
     std::int32_t jumpsRemaining = 0;    // FTAttributes::jumps_max - FTStruct::jumps_used
     std::uint8_t groundedState = 0;     // 0 grounded, 1 airborne
-    std::uint16_t processedButtons = 0; // FTStruct->input.pl (works for humans and CPUs)
-    std::int8_t stickX = 0;
-    std::int8_t stickY = 0;
     std::uint8_t hurtboxState = 0;
     std::uint16_t hitstunCounter = 0;   // masked to 0 outside hitstun (§5.2)
     std::uint32_t damagePercent = 0;

@@ -57,6 +57,11 @@ class FakeRdram
         return rmgk::replay::RdramView(this->words_.data(), this->words_.size() * 4u);
     }
 
+    rmgk::replay::RdramView ViewTruncated(std::size_t byteSize) const noexcept
+    {
+        return rmgk::replay::RdramView(this->words_.data(), byteSize);
+    }
+
     std::uint32_t& WordAt(std::uint32_t addr) { return this->words_[(addr & 0x007FFFFFu) / 4u]; }
     void WriteU32(std::uint32_t addr, std::uint32_t v) { this->WordAt(addr) = v; }
     void WriteS32(std::uint32_t addr, std::int32_t v) { this->WriteU32(addr, static_cast<std::uint32_t>(v)); }
@@ -160,9 +165,9 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
     mi.stageId = 0x06u; // Dream Land
 
     for (int p = 0; p < 4; ++p) { SetupFighter(ram, kMi, p, 0u, 0u, 2u, 0u, 0u, 0, 0); }
-    // Ports 0 & 1 seated; port 2 unseated BUT with a live FTStruct (must NOT be recorded!).
+    // Ports 0 (human) & 1 (CPU) seated; port 2 unseated BUT with a live FTStruct (must NOT be recorded!).
     SetupFighter(ram, kMi, 0, 0x80210000u, 0x80220000u, 0u, 0u, 0x1111u, 11, -11);
-    SetupFighter(ram, kMi, 1, 0x80211000u, 0x80222000u, 0u, 9u, 0x2222u, 22, -22);
+    SetupFighter(ram, kMi, 1, 0x80211000u, 0x80222000u, 1u, 9u, 0x2222u, 22, -22); // CPU slot (seated)
     SetupFighter(ram, kMi, 2, 0x80212000u, 0x80224000u, 2u, 3u, 0x3333u, 33, -33);
     WriteRawController(ram, 0, 0xAAA0u, -50, 60);
     WriteRawController(ram, 1, 0xBBB0u, 70, -80);
@@ -237,7 +242,7 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
     std::array<std::uint16_t, 256> sizes{};
     sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 33; sizes[0x07] = 5; sizes[0x0C] = 8;
 
-    struct SeenEvent { std::uint8_t code; std::int32_t frame; std::uint16_t buttons; std::uint8_t port; };
+    struct SeenEvent { std::uint8_t code; std::int32_t frame; std::uint16_t buttons; std::int8_t sx; std::int8_t sy; std::uint8_t port; };
     std::vector<SeenEvent> seen;
     for (std::size_t off = eventsStart; off < bytes.size(); )
     {
@@ -246,8 +251,10 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
         CHECK(sz != 0u && off + 1u + sz <= bytes.size());
         const std::int32_t fr = ReadLeS32(bytes.data() + off + 1u);
         const std::uint16_t btns = (code == 0x03u) ? ReadLe16(bytes.data() + off + 1u + 5u) : 0u;
+        const std::int8_t sx = (code == 0x03u) ? static_cast<std::int8_t>(bytes[off + 1u + 7u]) : std::int8_t{0};
+        const std::int8_t sy = (code == 0x03u) ? static_cast<std::int8_t>(bytes[off + 1u + 8u]) : std::int8_t{0};
         const std::uint8_t port = (code == 0x03u || code == 0x04u) ? bytes[off + 1u + 4u] : 0xFFu;
-        seen.push_back({code, fr, btns, port});
+        seen.push_back({code, fr, btns, sx, sy, port});
         off += 1u + sz;
     }
 
@@ -258,7 +265,9 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
     {
         for (std::size_t i = 0; i < 8u; ++i) { CHECK(seen[i].frame == -2); }
         CHECK(seen[0].code == 0x03u && seen[0].buttons == 0xAAA0u);
+        CHECK(seen[0].sx == -50 && seen[0].sy == 60);   // raw, not FTStruct 11/-11
         CHECK(seen[2].code == 0x03u && seen[2].buttons == 0xBBB0u);
+        CHECK(seen[2].sx == 70 && seen[2].sy == -80);   // raw, not FTStruct 22/-22
         CHECK(seen[4].code == 0x0Cu && seen[5].code == 0x06u && seen[6].code == 0x06u && seen[7].code == 0x07u);
 
         for (std::size_t i = 8u; i < 14u; ++i) { CHECK(seen[i].frame == -1); }
@@ -266,12 +275,68 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
 
         for (std::size_t i = 14u; i < 19u; ++i) { CHECK(seen[i].frame == 0); }
         CHECK(seen[14].code == 0x03u && seen[14].buttons == 0xAAA0u);
+        CHECK(seen[14].sx == -50 && seen[14].sy == 60);
         CHECK(seen[18].code == 0x0Cu);
 
         for (std::size_t i = 19u; i < 23u; ++i) { CHECK(seen[i].frame == 1); }
         CHECK(seen[19].code == 0x03u && seen[19].buttons == 0xAAA1u);
-        CHECK(seen[21].code == 0x03u && seen[21].buttons == 0xBBB1u);
+        CHECK(seen[19].sx == 5 && seen[19].sy == 6);    // raw, not FTStruct 11/-11
+        // Port 1 is a CPU slot: its device state is recorded on an ongoing frame too.
+        CHECK(seen[21].code == 0x03u && seen[21].port == 1u && seen[21].buttons == 0xBBB1u);
+        CHECK(seen[21].sx == -7 && seen[21].sy == -8);  // raw, not FTStruct 22/-22
     }
+}
+
+void TestFailedControllerReadWritesZeros()
+{
+    using namespace rmgk::replay;
+    using namespace rmgk::replay::smash64;
+
+    // Everything the sampler reads for this fixture lives below the controller block, which is
+    // cut off mid-port-3 by the truncated view, so only port 3's device read fails.
+    FakeRdram ram;
+    constexpr std::uint32_t kMi = 0x80010000u;
+    MatchInfo mi{};
+    mi.matchInfoPtr = kMi;
+    for (int p = 0; p < 4; ++p) { SetupFighter(ram, kMi, p, 0u, 0u, 2u, 0u, 0u, 0, 0); }
+    SetupFighter(ram, kMi, 0, 0x80018000u, 0x80019000u, 0u, 0u, 0x1111u, 11, -11);
+    SetupFighter(ram, kMi, 3, 0x80018100u, 0x80019100u, 1u, 3u, 0x4444u, 44, -44);
+    WriteRawController(ram, 0, 0x1234u, -33, 44);
+    WriteRawController(ram, 3, 0x5678u, 99, -99); // present in RAM but unreadable via the view
+
+    RmgrWriter w;
+    CHECK(w.WriteEventPayloads(kSmash64EventPayloads));
+    const std::size_t eventsStart = w.Size();
+    FrameTrackState track{};
+    CountdownRefList refs(16u);
+    std::array<ItemObject, kMaxItemObjects> items{};
+    // Port 3 controller: base 0x45228 + 30 = 0x45246, stickY at +9 = 0x4524F; cut the view there.
+    const RdramView view = ram.ViewTruncated(0x4524Fu);
+    CHECK(RecordGameplayFrame(w, view, RomVariant::VanillaNa, mi, false, track, refs, items));
+
+    const std::vector<std::uint8_t> bytes = w.CopyBytes();
+    std::array<std::uint16_t, 256> sizes{};
+    sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 33; sizes[0x07] = 5; sizes[0x0C] = 8;
+    int inputs = 0;
+    for (std::size_t off = eventsStart; off < bytes.size(); )
+    {
+        const std::uint8_t code = bytes[off];
+        CHECK(sizes[code] != 0u);
+        if (sizes[code] == 0u) { break; }
+        if (code == 0x03u)
+        {
+            ++inputs;
+            const std::uint8_t port = bytes[off + 1u + 4u];
+            const std::uint16_t btns = ReadLe16(bytes.data() + off + 1u + 5u);
+            const auto sx = static_cast<std::int8_t>(bytes[off + 1u + 7u]);
+            const auto sy = static_cast<std::int8_t>(bytes[off + 1u + 8u]);
+            if (port == 0u) { CHECK(btns == 0x1234u && sx == -33 && sy == 44); }
+            else if (port == 3u) { CHECK(btns == 0u && sx == 0 && sy == 0); }
+            else { CHECK(false); }
+        }
+        off += 1u + sizes[code];
+    }
+    CHECK(inputs == 2);
 }
 
 void TestErrorPathsDefaultCapOverflowAndPauseFrame()
@@ -420,6 +485,7 @@ int main()
     TestRmgrWriterSizeAndPatch();
     TestHasAllValidSeatedFighters();
     TestGameplaySamplingRenumberingAndZeroAlloc();
+    TestFailedControllerReadWritesZeros();
     TestErrorPathsDefaultCapOverflowAndPauseFrame();
 
     if (g_Failures != 0)
