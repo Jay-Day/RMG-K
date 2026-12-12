@@ -38,9 +38,14 @@
  * it runs: its input. The subframe is mixed from it when the task saves its
  * output.
  *
- * The window starts out empty and is emptied whenever a subframe doesn't go on
- * where the last one ended, or the game's own delay line isn't as that one left
- * it: after the game clears or moves its audio heap, or another state is loaded.
+ * The mix is only there while it is needed, and has to come and go unheard. The
+ * window starts out as a copy of the game's delay line, which until then is the
+ * same, so what still echoes goes on. Once the volumes are the game's again, the
+ * mix stays until what it did to the window has faded away.
+ *
+ * The window is emptied whenever a subframe doesn't go on where the last one
+ * ended, or the game's own delay line isn't as that one left it: after the game
+ * clears or moves its audio heap, or another state is loaded.
  *
  * An output is kept with the bytes the game saved, and only stands in for RDRAM
  * while it still has those bytes.
@@ -48,7 +53,8 @@
  * With a music reverb of the audio plugin's own, the music's part of the wet
  * buses, the music send, isn't left there. It is kept with the output it
  * belongs to, for the audio plugin to run through that reverb as it plays them:
- * each output is played once, whatever a rollback runs again.
+ * each output is played once, whatever a rollback runs again. The music goes
+ * over gradually: that reverb has to build up while the game's fades away.
  *
  * A rollback takes the game's reverb back in time, so each rollback state gets
  * a copy of this mix's state, kept here. Outputs aren't copied: they are
@@ -107,6 +113,8 @@ enum {
     MUTE_PUSHES   = 8,          /* more than there are from a task to the end of its sound */
     LOOKUP_MAX    = 0x4000,
     VOLUMES_SIZE  = 0x100,      /* power of 2 */
+    SETTLE_TASKS  = 180,        /* 3 s, longer than the game's reverb is heard */
+    SEND_STEP     = GAIN_ONE / 192, /* of a subframe: 1.1 s in all */
     SNAPSHOTS     = 16,
     EXTERNAL      = 1 << 16,
     FULL_VOLUMES  = 100 << 8 | 100
@@ -119,7 +127,7 @@ struct gains_t
 {
     int32_t music;
     int32_t reverb;
-    int32_t send;               /* how much of the music's wet signal goes to its send */
+    int32_t send;               /* how far the music's wet signal has gone over to its send */
 };
 
 /* the game's delay line, as a subframe leaves it */
@@ -180,6 +188,8 @@ struct state_t
     uint32_t delay_base;        /* RDRAM address of the window, its used part */
     uint32_t delay_begin;
     uint32_t delay_end;
+    uint32_t saved_begin;       /* the part saved to since it was copied from */
+    uint32_t saved_end;         /* RDRAM, 0: it is trimmed to that */
     struct delay_t delay;
 };
 
@@ -251,6 +261,7 @@ static bool l_compare_voice;
 static uint32_t l_delay_rest;               /* not yet saved in the delay line */
 static int16_t l_buses[BUSES][SAMPLES];     /* before the voice */
 static int16_t l_send[2][SAMPLES];
+static struct gains_t l_gains;              /* at the end of the one being mixed */
 
 /* a sound's voice as its ENVMIXER began, to run it again on buses of its own */
 static struct hle_t l_voice;
@@ -293,6 +304,7 @@ static void clear_window(void)
 {
     memset(l_delay + l_state.delay_begin, 0, l_state.delay_end - l_state.delay_begin);
     l_state.delay_base = l_state.delay_begin = l_state.delay_end = 0;
+    l_state.saved_begin = l_state.saved_end = 0;
 }
 
 static void clear_delay(void)
@@ -535,6 +547,21 @@ static void get_transfer(uint32_t w1, uint32_t w2, uint16_t* dmem, uint32_t* add
     *address = (w2 & 0xffffff) & ~7;
 }
 
+/* The mix begins with the game's delay line. Where that begins and ends isn't
+ * known yet (trim_window), so this takes all the window has room for. */
+static void fill_window(struct hle_t* hle, uint32_t address)
+{
+    clear_window();
+    l_state.delay_base = (address > DELAY_SIZE / 2) ? address - DELAY_SIZE / 2 : 0;
+    l_state.delay_end = RAM_END - l_state.delay_base;
+    if (l_state.delay_end > DELAY_SIZE)
+        l_state.delay_end = DELAY_SIZE;
+    l_state.saved_begin = l_state.saved_end = address - l_state.delay_base;
+    memcpy(l_delay, hle->dram + l_state.delay_base, l_state.delay_end);
+    l_state.delay.last = 0;
+    l_state.hash = hash(l_state.hash, l_delay, l_state.delay_end);
+}
+
 /* The reverb's input is the first thing a subframe saves, at its own place in
  * the delay line. Where that ends, the rest of it is at the beginning. */
 static void keep_delay(struct hle_t* hle, uint32_t address, uint16_t count)
@@ -547,6 +574,10 @@ static void keep_delay(struct hle_t* hle, uint32_t address, uint16_t count)
         l_input->has_delay = true;
         l_input->delay_kept = (address == last->next &&
                                memcmp(hle->dram + last->last, last->data, last->size) == 0);
+        if (l_state.starting && !l_same) {
+            fill_window(hle, address);
+            l_input->delay_kept = true;
+        }
         l_delay_rest = (count < SUBFRAME) ? SUBFRAME - count : 0;
         delay->next = address + count;
         delay->size = 0;
@@ -627,30 +658,51 @@ static inline int32_t scale(int32_t sample, int32_t gain)
     return (sample * gain + GAIN_ONE / 2) >> 15;
 }
 
+static int32_t square(int32_t gain)
+{
+    return gain * gain / GAIN_ONE;
+}
+
 /* The buses with every voice on them, as the game had them, go to the second
- * DMEM with the volumes applied. */
+ * DMEM with the volumes applied. While the music's wet signal goes over to its
+ * send, the two shares add up to more than all of it: two different reverbs at
+ * half level each would be quieter than either. */
 static void mix_voices(const struct input_t* input)
 {
     static const int16_t SILENCE[BUSES][SAMPLES];
     const int16_t (*all_sounds)[SAMPLES] = input->has_sounds ? input->sounds : SILENCE;
-    int32_t music[SAMPLES], gains[SAMPLES];
+    const int32_t from = l_state.gains.send, to = l_gains.send;
+    int32_t music[SAMPLES], sent[SAMPLES], taken[SAMPLES];
 
     memcpy(get_bus(0), input->buses, sizeof(input->buses));
 
-    ramp(music, l_state.gains.music, l_target.music);
+    ramp(music, l_state.gains.music, l_gains.music);
+    if (from != to) {
+        ramp(sent, GAIN_ONE - square(GAIN_ONE - from), GAIN_ONE - square(GAIN_ONE - to));
+        ramp(taken, square(from), square(to));
+    }
     for (int i = 0; i < BUSES; ++i) {
         const int16_t* sounds = all_sounds[i];
         int16_t* bus = get_bus(i);
 
-        if (i >= WET_LEFT && (l_state.gains.send != 0 || l_target.send != 0)) {
+        if (i >= WET_LEFT && from == GAIN_ONE && to == GAIN_ONE) {
             int16_t* send = l_send[i - WET_LEFT];
 
-            ramp(gains, l_state.gains.send, l_target.send);
             for (int k = 0; k < SAMPLES; ++k) {
                 int32_t signal = scale(bus[k] - sounds[k], music[k]);
 
-                send[k] = clamp_s16(scale(signal, gains[k]));
+                send[k] = clamp_s16(signal);
                 bus[k] = clamp_s16(sounds[k] + signal - send[k]);
+            }
+        }
+        else if (i >= WET_LEFT && from != to) {
+            int16_t* send = l_send[i - WET_LEFT];
+
+            for (int k = 0; k < SAMPLES; ++k) {
+                int32_t signal = scale(bus[k] - sounds[k], music[k]);
+
+                send[k] = clamp_s16(scale(signal, sent[k]));
+                bus[k] = clamp_s16(sounds[k] + signal - clamp_s16(scale(signal, taken[k])));
             }
         }
         else {
@@ -710,11 +762,11 @@ static void mix_buses(uint32_t w1, uint32_t w2)
     /* the wet return */
     if ((dmemi == DMEM_WET_LEFT || dmemi == DMEM_WET_RIGHT) &&
         (dmemo == DMEM_DRY_LEFT || dmemo == DMEM_DRY_RIGHT) &&
-        (l_state.gains.reverb != GAIN_ONE || l_target.reverb != GAIN_ONE)) {
+        (l_state.gains.reverb != GAIN_ONE || l_gains.reverb != GAIN_ONE)) {
         int16_t* samples = (int16_t*)(l_mix.alist_buffer + dmemi);
         int32_t reverb[SAMPLES];
 
-        ramp(reverb, l_state.gains.reverb, l_target.reverb);
+        ramp(reverb, l_state.gains.reverb, l_gains.reverb);
         for (int k = 0; k < SAMPLES; ++k)
             samples[k] = scale(samples[k], reverb[k]);
     }
@@ -748,6 +800,25 @@ static void save_delay(uint16_t dmem, uint32_t address, uint16_t count)
         l_state.delay_begin = offset;
     if (offset + count > l_state.delay_end)
         l_state.delay_end = offset + count;
+    if (l_state.saved_end != 0) {
+        if (offset < l_state.saved_begin)
+            l_state.saved_begin = offset;
+        if (offset + count > l_state.saved_end)
+            l_state.saved_end = offset + count;
+    }
+}
+
+/* Once the game's delay line has begun again from its beginning, all of it was
+ * saved to: the rest of the window isn't part of it. */
+static void trim_window(const struct delay_t* delay)
+{
+    if (l_state.saved_end == 0 || (delay->last >= l_state.delay.last && delay->next >= delay->last))
+        return;
+    memset(l_delay + l_state.delay_begin, 0, l_state.saved_begin - l_state.delay_begin);
+    memset(l_delay + l_state.saved_end, 0, l_state.delay_end - l_state.saved_end);
+    l_state.delay_begin = l_state.saved_begin;
+    l_state.delay_end = l_state.saved_end;
+    l_state.saved_begin = l_state.saved_end = 0;
 }
 
 /* output */
@@ -779,14 +850,19 @@ static void save_output(const struct input_t* input, uint32_t address)
     for (int k = 0; k < SAMPLES; ++k)
         samples->send[k] = (uint32_t)(uint16_t)l_send[0][k ^ S] << 16 | (uint16_t)l_send[1][k ^ S];
 
-    if (l_state.starting || l_stopping)
-        fade((int16_t*)samples->mix, (const int16_t*)samples->game, count / 4, l_stopping);
+    if (l_state.starting || input->stopping)
+        fade((int16_t*)samples->mix, (const int16_t*)samples->game, count / 4, input->stopping);
     l_state.starting = false;
-    l_state.gains = l_target;
-    if (l_stopping) {
+    l_state.gains = l_gains;
+    if (input->stopping) {
         clear_delay();
-        l_state.on = false;
+        l_state.on = l_mixing = false;
     }
+}
+
+static int32_t approach(int32_t from, int32_t to, int32_t step)
+{
+    return (to > from + step) ? from + step : (to < from - step) ? from - step : to;
 }
 
 /* Mixes a subframe from its input. */
@@ -794,8 +870,8 @@ static void mix_input(const struct input_t* input)
 {
     bool saved = false;
 
-    l_target = input->target;
-    l_stopping = input->stopping;
+    l_gains = input->target;
+    l_gains.send = approach(l_state.gains.send, input->target.send, SEND_STEP);
     mix_voices(input);
 
     for (unsigned i = 0; i < input->commands; ++i) {
@@ -833,6 +909,7 @@ static void mix_input(const struct input_t* input)
             break;
 
         case INTERLEAVE:
+            trim_window(&input->delay);
             l_state.delay = input->delay;
             alist_interleave(&l_mix, DMEM_MAIN, DMEM_DRY_LEFT, DMEM_DRY_RIGHT, SUBFRAME);
             break;
@@ -916,6 +993,16 @@ static void end_subframe(struct hle_t* hle, uint32_t w1, uint32_t w2)
     begin_subframe();
 }
 
+/* whether the volumes have been the game's for so long that the mix is the same */
+static bool is_settled(uint32_t task)
+{
+    for (uint32_t i = 0; i < SETTLE_TASKS; ++i) {
+        if (l_task_volumes[(task - i) % VOLUMES_SIZE] != FULL_VOLUMES)
+            return false;
+    }
+    return true;
+}
+
 static void fold(uint32_t* mono, const uint8_t* stereo, uint32_t size)
 {
     memcpy(mono, stereo, size);
@@ -954,7 +1041,7 @@ bool naudio_mix_begin(struct hle_t* hle)
         volumes = l_task_volumes[task % VOLUMES_SIZE];
 
     on = l_same ? l_where.on : l_state.on;
-    l_stopping = on && volumes == FULL_VOLUMES;
+    l_stopping = on && is_settled(task);
     if ((!on && volumes != FULL_VOLUMES) || l_stopping)
         mix_kept();
     if (!l_state.on && !l_same && volumes != FULL_VOLUMES) {
