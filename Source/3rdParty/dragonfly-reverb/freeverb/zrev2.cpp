@@ -19,6 +19,7 @@
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  */
 
+#include <algorithm>
 #include "freeverb/zrev2.hpp"
 #include "freeverb/fv3_type_float.h"
 #include "freeverb/fv3_ns_start.h"
@@ -52,6 +53,105 @@ void FV3_(zrev2)::mute()
   spin1_lfo.mute(); spin1_lpf.mute(); spincombl.mute(); spincombr.mute();
 }
 
+// RMG-K: the delay lines and filters four at a time, with the same result as one
+// by one. For that all lines of a kind have the same modulation size.
+namespace
+{
+typedef fv3_float_t float4 __attribute__((vector_size(4*sizeof(fv3_float_t))));
+typedef int int4 __attribute__((vector_size(4*sizeof(int))));
+
+// where a line is read: so many whole samples later, and a part of one
+struct modulation4
+{
+  int whole;
+  fv3_float_t part;
+  inline modulation4(fv3_float_t modulation, fv3_float_t size)
+  {
+    modulation = (modulation + 1.) * size;
+    whole = (int)modulation; // >= 0
+    part = 1. - (modulation - (fv3_float_t)whole); // >= 0
+  }
+};
+
+// allpassm or delaym
+struct lines4
+{
+  fv3_float_t *buffer[4];
+  int4 size, read, write;
+  float4 z, feedback;
+
+  inline void load(int i, fv3_float_t *_buffer, long _size, long _read, long _write, fv3_float_t _z, fv3_float_t _feedback)
+  {
+    buffer[i] = _buffer; size[i] = _size; read[i] = _read; write[i] = _write; z[i] = _z; feedback[i] = _feedback;
+  }
+  inline void save(int i, long &_read, long &_write, fv3_float_t &_z) const
+  {
+    _read = read[i]; _write = write[i]; _z = z[i];
+  }
+
+  inline void read4(int4 whole, float4 part)
+  {
+    int4 a = read - whole; a += size & (a < 0);
+    int4 b = a - 1; b += size & (b < 0);
+    const float4 za = { buffer[0][a[0]], buffer[1][a[1]], buffer[2][a[2]], buffer[3][a[3]] };
+    const float4 zb = { buffer[0][b[0]], buffer[1][b[1]], buffer[2][b[2]], buffer[3][b[3]] };
+    z = zb + part * (za - z);
+    read += 1; read &= read < size;
+  }
+  inline void write4(fv3_float_t v0, fv3_float_t v1, fv3_float_t v2, fv3_float_t v3)
+  {
+    buffer[0][write[0]] = v0; buffer[1][write[1]] = v1; buffer[2][write[2]] = v2; buffer[3][write[3]] = v3;
+    write += 1; write &= write < size;
+  }
+
+  inline float4 allpass(float4 input, int4 whole, float4 part)
+  {
+    read4(whole, part);
+    const float4 v = input + z * feedback;
+    write4(v[0], v[1], v[2], v[3]);
+    return z - v * feedback;
+  }
+  inline void delay(float4 input, int4 whole, float4 part)
+  {
+    read4(whole, part);
+    const float4 v = feedback * input;
+    write4(v[0], v[1], v[2], v[3]);
+  }
+};
+
+// biquad
+struct filter4
+{
+  float4 b0, b1, b2, a1, a2, i1, i2, o1, o2;
+
+  inline void load(int i, fv3_float_t _b0, fv3_float_t _b1, fv3_float_t _b2, fv3_float_t _a1, fv3_float_t _a2,
+		   fv3_float_t _i1, fv3_float_t _i2, fv3_float_t _o1, fv3_float_t _o2)
+  {
+    b0[i] = _b0; b1[i] = _b1; b2[i] = _b2; a1[i] = _a1; a2[i] = _a2; i1[i] = _i1; i2[i] = _i2; o1[i] = _o1; o2[i] = _o2;
+  }
+  inline void save(int i, fv3_float_t &_i1, fv3_float_t &_i2, fv3_float_t &_o1, fv3_float_t &_o2) const
+  {
+    _i1 = i1[i]; _i2 = i2[i]; _o1 = o1[i]; _o2 = o2[i];
+  }
+
+  inline float4 process(float4 input)
+  {
+    float4 output = input * b0;
+    output += b1 * i1 + b2 * i2;
+    output -= a1 * o1 + a2 * o2;
+    i2 = i1; i1 = input;
+    o2 = o1; o1 = output;
+    return output;
+  }
+};
+
+inline float4 hadamard4(float4 x)
+{
+  x = float4{ x[0], x[0], x[2], x[2] } + float4{ x[1], -x[1], x[3], -x[3] };
+  return float4{ x[0], x[1], x[0], x[1] } + float4{ x[2], x[3], -x[2], -x[3] };
+}
+}
+
 void FV3_(zrev2)::processreplace(fv3_float_t *inputL, fv3_float_t *inputR, fv3_float_t *outputL, fv3_float_t *outputR, long numsamples)
 		 throw(std::bad_alloc)
 {
@@ -71,6 +171,23 @@ void FV3_(zrev2)::processreplace(fv3_float_t *inputL, fv3_float_t *inputR, fv3_f
 
   fv3_float_t outL, outR;
 
+  lines4 in[FV3_ZREV2_NUM_IALLPASS/2], diff[2], delay[2];
+  filter4 lsf[2], hsf[2];
+  for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS;i ++)
+    {
+      in[i/2].load(i%2*2, iAllpassL[i].buffer, iAllpassL[i].bufsize, iAllpassL[i].readidx, iAllpassL[i].writeidx, iAllpassL[i].z_1, iAllpassL[i].feedback_mod);
+      in[i/2].load(i%2*2+1, iAllpassR[i].buffer, iAllpassR[i].bufsize, iAllpassR[i].readidx, iAllpassR[i].writeidx, iAllpassR[i].z_1, iAllpassR[i].feedback_mod);
+    }
+  for(long i = 0;i < FV3_ZREV_NUM_DELAYS;i ++)
+    {
+      diff[i/4].load(i%4, _diff1[i].buffer, _diff1[i].bufsize, _diff1[i].readidx, _diff1[i].writeidx, _diff1[i].z_1, _diff1[i].feedback_mod);
+      delay[i/4].load(i%4, _delay[i].buffer, _delay[i].bufsize, _delay[i].readidx, _delay[i].writeidx, _delay[i].z_1, _delay[i].feedback);
+      const FV3_(biquad) &l = _lsf0[i], &h = _hsf0[i];
+      lsf[i/4].load(i%4, l.b0, l.b1, l.b2, l.a1, l.a2, l.i1, l.i2, l.o1, l.o2);
+      hsf[i/4].load(i%4, h.b0, h.b1, h.b2, h.a1, h.a2, h.i1, h.i2, h.o1, h.o2);
+    }
+  const fv3_float_t inModulation = iAllpassL[0].modulationsize_f, delayModulation = _delay[0].modulationsize_f;
+
   while(count-- > 0)
     {
       fv3_float_t lfo1q = lfo1_lpf(lfo1()*lfofactor);
@@ -79,54 +196,39 @@ void FV3_(zrev2)::processreplace(fv3_float_t *inputL, fv3_float_t *inputR, fv3_f
       // if(lfo2q < -1.) lfo2q = -1.; if(lfo2q > 1.) lfo2q = 1.;
       fv3_float_t lfo1p = -1 * lfo1q;
       fv3_float_t lfo2p = -1 * lfo2q;
+      const modulation4 i1q(lfo1q, inModulation), i1p(lfo1p, inModulation), i2q(lfo2q, inModulation), i2p(lfo2p, inModulation);
+      const modulation4 d1q(lfo1q, delayModulation), d1p(lfo1p, delayModulation), d2q(lfo2q, delayModulation), d2p(lfo2p, delayModulation);
 
       outL = dccutL(*inputL); outR = dccutR(*inputR);
 
       // input diffusion
-      fv3_float_t i_sign = -1;
-      for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS;i ++)
+      const int4 inWhole = { i1p.whole, i2q.whole, i1q.whole, i2p.whole };
+      const float4 inPart = { i1p.part, i2q.part, i1q.part, i2p.part };
+      for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS/2;i ++)
         {
-          outL = iAllpassL[i]._process(outL, lfo1q*i_sign);
-          outR = iAllpassR[i]._process(outR, lfo2p*i_sign);
-          i_sign *= -1;
+          lines4 &l = in[i];
+          l.read4(inWhole, inPart);
+          fv3_float_t l0 = outL + l.z[0] * l.feedback[0]; outL = l.z[0] - l0 * l.feedback[0];
+          fv3_float_t r0 = outR + l.z[1] * l.feedback[1]; outR = l.z[1] - r0 * l.feedback[1];
+          fv3_float_t l1 = outL + l.z[2] * l.feedback[2]; outL = l.z[2] - l1 * l.feedback[2];
+          fv3_float_t r1 = outR + l.z[3] * l.feedback[3]; outR = l.z[3] - r1 * l.feedback[3];
+          l.write4(l0, r0, l1, r1);
         }
 
-      fv3_float_t t, x0, x1, x2, x3, x4, x5, x6, x7;
-      t = outL;
-      x0 = _diff1[0]._process(_lsf0[0](_hsf0[0](_delay[0]._getlast() + t)), lfo1q);
-      x1 = _diff1[1]._process(_lsf0[1](_hsf0[1](_delay[1]._getlast() + t)), lfo1p);
-      x2 = _diff1[2]._process(_lsf0[2](_hsf0[2](_delay[2]._getlast() - t)), lfo1q);
-      x3 = _diff1[3]._process(_lsf0[3](_hsf0[3](_delay[3]._getlast() - t)), lfo1p);
-      t = outR;
-      x4 = _diff1[4]._process(_lsf0[4](_hsf0[4](_delay[4]._getlast() + t)), lfo2p);
-      x5 = _diff1[5]._process(_lsf0[5](_hsf0[5](_delay[5]._getlast() + t)), lfo2q);
-      x6 = _diff1[6]._process(_lsf0[6](_hsf0[6](_delay[6]._getlast() - t)), lfo2p);
-      x7 = _diff1[7]._process(_lsf0[7](_hsf0[7](_delay[7]._getlast() - t)), lfo2q);
+      const float4 inL = { outL, outL, -outL, -outL }, inR = { outR, outR, -outR, -outR };
+      float4 a = lsf[0].process(hsf[0].process(delay[0].z + inL));
+      float4 b = lsf[1].process(hsf[1].process(delay[1].z + inR));
+      a = diff[0].allpass(a, int4{ d1q.whole, d1p.whole, d1q.whole, d1p.whole }, float4{ d1q.part, d1p.part, d1q.part, d1p.part });
+      b = diff[1].allpass(b, int4{ d2p.whole, d2q.whole, d2p.whole, d2q.whole }, float4{ d2p.part, d2q.part, d2p.part, d2q.part });
 
-      t = x0 - x1; x0 += x1;  x1 = t;
-      t = x2 - x3; x2 += x3;  x3 = t;
-      t = x4 - x5; x4 += x5;  x5 = t;
-      t = x6 - x7; x6 += x7;  x7 = t;
-      t = x0 - x2; x0 += x2;  x2 = t;
-      t = x1 - x3; x1 += x3;  x3 = t;
-      t = x4 - x6; x4 += x6;  x6 = t;
-      t = x5 - x7; x5 += x7;  x7 = t;
-      t = x0 - x4; x0 += x4;  x4 = t;
-      t = x1 - x5; x1 += x5;  x5 = t;
-      t = x2 - x6; x2 += x6;  x6 = t;
-      t = x3 - x7; x3 += x7;  x7 = t;
+      a = hadamard4(a); b = hadamard4(b);
+      const float4 x = a + b, y = a - b;
 
-      _delay[0]._process(x0, lfo2q);
-      _delay[1]._process(x1, lfo1q);
-      _delay[2]._process(x2, lfo2p);
-      _delay[3]._process(x3, lfo1p);
-      _delay[4]._process(x4, lfo1p);
-      _delay[5]._process(x5, lfo2q);
-      _delay[6]._process(x6, lfo1p);
-      _delay[7]._process(x7, lfo2q);
+      delay[0].delay(x, int4{ d2q.whole, d1q.whole, d2p.whole, d1p.whole }, float4{ d2q.part, d1q.part, d2p.part, d1p.part });
+      delay[1].delay(y, int4{ d1p.whole, d2q.whole, d1p.whole, d2q.whole }, float4{ d1p.part, d2q.part, d1p.part, d2q.part });
 
-      outL = .2*(x0 - x1 + x2 - x3);
-      outR = .2*(x4 + x5 - x6 - x7);
+      outL = .2*(x[0] - x[1] + x[2] - x[3]);
+      outR = .2*(y[0] + y[1] - y[2] - y[3]);
 
       fv3_float_t spinlfo = spin1_lpf(spin1_lfo()*spin_factor);
       outL = spincombl._process_ff(outL, spinlfo);
@@ -138,6 +240,19 @@ void FV3_(zrev2)::processreplace(fv3_float_t *inputL, fv3_float_t *inputR, fv3_f
       *outputR = fpR*wet1 + fpL*wet2 + delayR(*inputR)*dry;
       UNDENORMAL(*outputL); UNDENORMAL(*outputR);
       inputL ++; inputR ++; outputL ++; outputR ++;
+    }
+
+  for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS;i ++)
+    {
+      in[i/2].save(i%2*2, iAllpassL[i].readidx, iAllpassL[i].writeidx, iAllpassL[i].z_1);
+      in[i/2].save(i%2*2+1, iAllpassR[i].readidx, iAllpassR[i].writeidx, iAllpassR[i].z_1);
+    }
+  for(long i = 0;i < FV3_ZREV_NUM_DELAYS;i ++)
+    {
+      diff[i/4].save(i%4, _diff1[i].readidx, _diff1[i].writeidx, _diff1[i].z_1);
+      delay[i/4].save(i%4, _delay[i].readidx, _delay[i].writeidx, _delay[i].z_1);
+      lsf[i/4].save(i%4, _lsf0[i].i1, _lsf0[i].i2, _lsf0[i].o1, _lsf0[i].o2);
+      hsf[i/4].save(i%4, _hsf0[i].i1, _hsf0[i].i2, _hsf0[i].o1, _hsf0[i].o2);
     }
 }
 
@@ -257,10 +372,16 @@ void FV3_(zrev2)::setFsFactors()
   fv3_float_t totalFactor = getTotalFactorFs()/(fv3_float_t)FV3_ZREV2_ALLPASS_FS;
   fv3_float_t excurFactor = getTotalSampleRate()/(fv3_float_t)FV3_ZREV2_ALLPASS_FS;
 
+  // RMG-K: no longer than the shortest line, which processreplace relies on
+  long excursion = p_(allpM_EXCURSION/3,excurFactor);
   for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS;i ++)
     {
-      iAllpassL[i].setsize(p_(iAllpassLCo[i],totalFactor), p_(allpM_EXCURSION/3,excurFactor));
-      iAllpassR[i].setsize(p_(iAllpassRCo[i],totalFactor), p_(allpM_EXCURSION/3,excurFactor));
+      excursion = std::min(excursion, std::min(p_(iAllpassLCo[i],totalFactor), p_(iAllpassRCo[i],totalFactor)));
+    }
+  for(long i = 0;i < FV3_ZREV2_NUM_IALLPASS;i ++)
+    {
+      iAllpassL[i].setsize(p_(iAllpassLCo[i],totalFactor), excursion);
+      iAllpassR[i].setsize(p_(iAllpassRCo[i],totalFactor), excursion);
     }
 
   setrt60(getrt60());

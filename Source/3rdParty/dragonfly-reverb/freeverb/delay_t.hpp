@@ -159,6 +159,7 @@ class _FV3_(delaym)
   inline _fv3_float_t _getlast(){ return z_1; }
   
  private:
+  friend class _FV3_(zrev2);
   _FV3_(delaym)(const _FV3_(delaym)& x);
   _FV3_(delaym)& operator=(const _FV3_(delaym)& x);  
   _fv3_float_t feedback, *buffer, z_1, modulationsize_f;

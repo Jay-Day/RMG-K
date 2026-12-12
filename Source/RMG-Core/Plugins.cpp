@@ -841,7 +841,7 @@ CORE_EXPORT bool CoreApplyCameraSmoothSetting(bool romOpened)
 
 using SetGameVolumes    = void (CALL *)(unsigned int, int, int, int);
 using SetMusicReverb    = void (CALL *)(int);
-using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int, const void**, int*);
+using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int, const void**, int*, int*);
 using SetSampleSource   = void (CALL *)(GetGameSamples);
 using DropGameSamples   = void (CALL *)(void);
 using GameSamplesState  = void (CALL *)(const void*, int);

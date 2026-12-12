@@ -22,3 +22,11 @@ Changes:
   freeverb/earlyref.cpp).
 - The pink noise generator, which Hall doesn't use, is gone
   (freeverb/efilter_t.hpp).
+- Quicker, with the same output. The caller turns denormals off, so freeverb
+  doesn't check every sample for them where that does it (fv3_config.h). The
+  late reverb runs its delay lines and filters four at a time
+  (freeverb/zrev2.cpp, a friend of the classes in allpass_t.hpp, delay_t.hpp and
+  biquad_t.hpp for that). A delay line's process is inline
+  (freeverb/delayline.cpp, delayline_t.hpp).
+- For that, the input filters sway by no more than their shortest delay line,
+  which only makes a difference for the smallest sizes at high sample rates.

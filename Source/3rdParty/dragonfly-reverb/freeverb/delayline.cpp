@@ -95,15 +95,6 @@ void FV3_(delayline)::mute()
   FV3_(utils)::mute(buffer, bufsize);
 }
 
-fv3_float_t FV3_(delayline)::process(fv3_float_t input)
-{
-  // simple delay line example
-  baseidx --; if(baseidx < 0) baseidx += bufsize;
-  fv3_float_t lastOut = (*this)[0];
-  (*this)[0] = input;
-  return lastOut;
-}
-
 long FV3_(delayline)::p_(fv3_float_t ms)
 {
   long base = static_cast<long>(currentfs*ms*0.001);

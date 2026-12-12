@@ -78,6 +78,7 @@ class _FV3_(biquad)
   }
 
  private:
+  friend class _FV3_(zrev2);
   _FV3_(biquad)(const _FV3_(biquad)& x);
   _FV3_(biquad)& operator=(const _FV3_(biquad)& x);
   _fv3_float_t calcAlpha(_fv3_float_t fc, _fv3_float_t bw, _fv3_float_t fs, unsigned mode);

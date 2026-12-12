@@ -32,7 +32,14 @@ class _FV3_(delayline)
   void setsize(long size) throw(std::bad_alloc);
   long getsize();
   virtual void mute();
-  virtual _fv3_float_t process(_fv3_float_t input);
+  virtual _fv3_float_t process(_fv3_float_t input)
+  {
+    // simple delay line example
+    baseidx --; if(baseidx < 0) baseidx += bufsize;
+    _fv3_float_t lastOut = (*this)[0];
+    (*this)[0] = input;
+    return lastOut;
+  }
   /**
    * set the prime mode for delay lines.
    * the size of the delay lines will prime numbers by default.

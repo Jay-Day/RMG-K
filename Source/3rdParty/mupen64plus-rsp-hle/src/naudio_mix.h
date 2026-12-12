@@ -27,9 +27,10 @@
 struct hle_t;
 
 /* true: naudio_mix_command has to see every command of this task, each before
- * the game's own handler runs it */
+ * the game's own handler runs it, and naudio_mix_voice every ENVMIXER after that */
 bool naudio_mix_begin(struct hle_t* hle);
 void naudio_mix_command(struct hle_t* hle, uint32_t w1, uint32_t w2);
+void naudio_mix_voice(struct hle_t* hle);
 
 void naudio_mix_rom_opened(void);
 void naudio_mix_rom_closed(void);

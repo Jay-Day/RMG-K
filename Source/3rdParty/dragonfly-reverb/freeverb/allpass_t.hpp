@@ -308,6 +308,7 @@ class _FV3_(allpassm)
   }
  
  private:
+  friend class _FV3_(zrev2);
   _FV3_(allpassm)(const _FV3_(allpassm)& x);
   _FV3_(allpassm)& operator=(const _FV3_(allpassm)& x);
   _fv3_float_t feedback, feedback_mod, *buffer, z_1, decay, modulationsize_f;

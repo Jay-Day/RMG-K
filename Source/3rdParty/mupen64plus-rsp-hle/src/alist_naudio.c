@@ -287,11 +287,18 @@ static void NAUDIO_MIX(struct hle_t* hle, uint32_t w1, uint32_t w2)
     (*NAUDIO_ABI[(w1 >> 24) & 0x7f])(hle, w1, w2);
 }
 
+static void ENVMIXER_MIX(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    naudio_mix_command(hle, w1, w2);
+    ENVMIXER(hle, w1, w2);
+    naudio_mix_voice(hle);
+}
+
 /* global functions */
 void alist_process_naudio(struct hle_t* hle)
 {
     static const acmd_callback_t MIX_ABI[0x10] = {
-        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,
+        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     ENVMIXER_MIX,
         NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,
         NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,
         NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX

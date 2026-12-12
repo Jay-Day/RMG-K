@@ -26,6 +26,9 @@
 #include <SDL3/SDL_audio.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 
 #include "main.hpp"
 
@@ -64,12 +67,50 @@ static int l_Volume = 80;
 static bool l_Muted = 0;
 
 // what to play in place of RDRAM, nullptr for RDRAM itself, with the music send
-// that goes with it, and whether the game's sound is mono
-typedef const void* (CALL *ptr_GetSamples)(unsigned int address, unsigned int length, const void** send, int* mono);
+// that goes with it, whether the game's sound is mono, and whether it is to be
+// silent and then fade in
+typedef const void* (CALL *ptr_GetSamples)(unsigned int address, unsigned int length, const void** send, int* mono, int* silent);
 static ptr_GetSamples l_GetSamples = nullptr;
 static int l_Mono = 0;
 
+// the fade-in of all that is played, in output frames
+static unsigned int l_Frequency = 32000;
+static unsigned int l_FadeLength = 0;
+static unsigned int l_FadeDone = 0;
+static std::vector<int16_t> l_FadeBuffer;
+
 /* Helper functions */
+// Silent while the sample source says so, then from silence to full over 0.2 s.
+// What is played is changed, in a copy of its own.
+static const void* fade_in(const void* samples, unsigned int length, bool silent)
+{
+    if (silent)
+    {
+        l_FadeLength = l_Frequency / 5;
+        l_FadeDone = 0;
+    }
+    if (l_FadeDone >= l_FadeLength)
+    {
+        return samples;
+    }
+
+    l_FadeBuffer.resize(length / 2);
+    std::memcpy(l_FadeBuffer.data(), samples, l_FadeBuffer.size() * 2);
+    for (size_t i = 0; i + 1 < l_FadeBuffer.size(); i += 2)
+    {
+        const int32_t done = silent ? 0 : static_cast<int32_t>(++l_FadeDone);
+        for (size_t channel = i; channel < i + 2; ++channel)
+        {
+            l_FadeBuffer[channel] = static_cast<int16_t>(l_FadeBuffer[channel] * done / static_cast<int32_t>(l_FadeLength));
+        }
+        if (l_FadeDone == l_FadeLength)
+        {
+            break;
+        }
+    }
+    return l_FadeBuffer.data();
+}
+
 static void apply_volume_settings(void)
 {
     float volume = 0;
@@ -235,6 +276,7 @@ EXPORT void CALL AiDacrateChanged(int SystemType)
 
     sdl_set_frequency(l_sdl_backend, frequency);
     music_reverb_set_frequency(frequency);
+    l_Frequency = (frequency != 0) ? frequency : 32000;
     apply_volume_settings();
 }
 
@@ -251,8 +293,10 @@ EXPORT void CALL AiLenChanged(void)
     {
         // once for every push: the music reverb goes on by each one's length
         const void* send = nullptr;
-        const void* mix = l_GetSamples(address, length, &send, &l_Mono);
+        int silent = 0;
+        const void* mix = l_GetSamples(address, length, &send, &l_Mono, &silent);
         samples = music_reverb_process((mix != nullptr) ? mix : samples, send, length, l_Mono != 0);
+        samples = fade_in(samples, length, silent != 0);
     }
 
     sdl_push_samples(l_sdl_backend, samples, length);
@@ -276,6 +320,7 @@ EXPORT int CALL RomOpen(void)
     apply_volume_settings();
     music_reverb_reset();
     l_Mono = 0;
+    l_FadeLength = l_FadeDone = 0;
 
     return 1;
 }
