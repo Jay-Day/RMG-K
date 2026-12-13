@@ -845,6 +845,34 @@ CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
            gfxFile.find("angrylion") != std::string::npos;
 }
 
+using GetFrameBufferEmulation = int (CALL *)(void);
+
+CORE_EXPORT int CorePluginsGetGfxFrameBufferEmulation(void)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    if (!plugin.IsHooked())
+    {
+        return -1;
+    }
+
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    if (gfxFile.find("GLideN64") == std::string::npos)
+    {
+        return -1;
+    }
+
+    // RMG-K's GLideN64 reports what it runs with, per-game settings included
+    const auto get = reinterpret_cast<GetFrameBufferEmulation>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkGetFrameBufferEmulation"));
+    if (get != nullptr)
+    {
+        return get() != 0 ? 1 : 0;
+    }
+    // an older build: the setting in the config (GLideN64's own default is off)
+    return CoreSettingsGetBoolValue("Video-GLideN64", "EnableFBEmulation", false) ? 1 : 0;
+}
+
 CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)
 {
     if (!get_plugin(CorePluginType::Gfx).IsHooked())

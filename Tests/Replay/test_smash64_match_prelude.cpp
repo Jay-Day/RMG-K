@@ -165,6 +165,9 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
         "",
     };
     meta.sessionSettings = SessionSettingsData{2u, 1u, 2304, 1u, 2u, 1u, 3u};
+    meta.sessionSettings.gfxPlugin = MakePluginId("mupen64plus-video-parallel.so");
+    meta.sessionSettings.rspPlugin = MakePluginId("mupen64plus-rsp-cxd4.so");
+    meta.sessionSettings.frameBufferEmulation = kFbEmulationUnknown;
     meta.cheats = cheats;
     meta.saveDataAvailable = true;
     meta.saveData = saves;
@@ -217,6 +220,8 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
         const std::uint8_t* ss = bytes.data() + events[1].payloadOffset;
         CHECK(ReadLe32(ss + 0x00) == 2u && ReadLe32(ss + 0x04) == 1u && ReadLeS32(ss + 0x08) == 2304);
         CHECK(ss[0x0C] == 1u && ss[0x0D] == 2u && ss[0x0E] == 1u && ss[0x0F] == 3u);
+        CHECK(std::memcmp(ss + 0x10, "mupen64plus-video-parallel\0\0\0\0\0\0", 32u) == 0);
+        CHECK(std::memcmp(ss + 0x30, "mupen64plus-rsp-cxd4\0", 21u) == 0 && ss[0x50] == 0xFFu);
 
         // CheatCode: frame=0 and u32 cheatIndex clamping.
         for (std::size_t i = 0; i < 3u; ++i)

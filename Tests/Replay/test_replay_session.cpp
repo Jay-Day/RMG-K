@@ -3,6 +3,7 @@
 #include "Callback.hpp"
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
+#include "Plugins.hpp"
 #include "Replay/RdramView.hpp"
 #include "Replay/RmgrFormat.hpp"
 #include "Replay/Smash64Format.hpp"
@@ -75,6 +76,7 @@ std::vector<LogEntry> SnapshotLogs()
 CoreRomSettings g_MockRom{};
 bool g_MockRomAvailable = true;
 int g_MockSaveSource = 0;
+int g_MockFbEmulation = 1;
 bool g_MockDisableSaveLoading = false;
 // False after the core's run loop has returned: only the after-stop view stays readable.
 bool g_MockRdramLive = true;
@@ -602,6 +604,31 @@ void TestAbortedMatchReadsRdramAfterStop()
     }
 }
 
+void TestPluginEnvironmentInSessionSettings()
+{
+    using namespace rmgk::replay;
+
+    UseSmash64UsRom();
+    SetPlayerNames("Alice");
+
+    const int cases[] = {1, 0, -1};
+    const std::uint8_t expected[] = {kFbEmulationOn, kFbEmulationOff, kFbEmulationUnknown};
+    for (std::size_t i = 0; i < 3u; ++i)
+    {
+        g_MockFbEmulation = cases[i];
+        TempDirGuard dir("plugin_env");
+        const RmgrContents file = RecordOfflineMatch(dir.path, false);
+        CHECK(file.ok);
+        const std::size_t start = file.ok ? file.MatchStartPayload("Alice") : 0u;
+        CHECK(start > 0u);
+        if (start == 0u) { continue; }
+        CHECK(FixedString(file.events, start + 132u + 1u + 0x10u, 32u) == "mupen64plus-video-GLideN64");
+        CHECK(FixedString(file.events, start + 132u + 1u + 0x30u, 32u) == "mupen64plus-rsp-hle");
+        CHECK(file.SessionSetting(start, 0x50u) == expected[i]);
+    }
+    g_MockFbEmulation = 1;
+}
+
 void TestSaveSourceInSessionSettings()
 {
     using namespace rmgk::replay;
@@ -786,6 +813,13 @@ bool CoreSettingsGetBoolValue(SettingsID id)
 {
     return id == SettingsID::Core_DisableSaveFileLoading && g_MockDisableSaveLoading;
 }
+bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin)
+{
+    if (type == CorePluginType::Gfx) { plugin = {"mupen64plus-video-GLideN64.dll", "GLideN64", type}; return true; }
+    if (type == CorePluginType::Rsp) { plugin = {"C:\\RMG\\Plugin\\RSP\\mupen64plus-rsp-hle.dll", "HLE", type}; return true; }
+    return false;
+}
+int CorePluginsGetGfxFrameBufferEmulation() { return g_MockFbEmulation; }
 int CoreGetRunningSaveSource() { return g_MockSaveSource; }
 bool CoreGetRunningSaveData(CoreNetplaySaveData&, std::uint32_t&) { return false; }
 std::uint64_t CoreGetAppliedCheatsGeneration() { return 0; }
@@ -822,6 +856,7 @@ int main()
     TestOfflineSessionIgnoresStalePlayerNames();
     TestAbortedMatchReadsRdramAfterStop();
     TestSaveSourceInSessionSettings();
+    TestPluginEnvironmentInSessionSettings();
     TestRollbackLoadAndConfirmHooks();
     TestRollbackTimestamps();
 

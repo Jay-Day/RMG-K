@@ -4,6 +4,8 @@
 #include "N64.h"
 #include "RSP.h"
 #include "CameraSmooth.h"
+#include "Config.h"
+#include "FrameBufferTransitions.h"
 
 extern "C" {
 
@@ -83,6 +85,15 @@ EXPORT void CALL RmgkSetSkipHiddenRendering(int skip)
 EXPORT void CALL RmgkSetCameraSmooth(int mode)
 {
 	CamSmooth_SetFromCore(mode);
+}
+
+// RMG-K: whether frame buffer emulation is on in the user's settings for the
+// ROM that is open (the per-game custom settings included), 1 = on, 0 = off.
+// The temporary forcing for Smash 64's results transition is not counted
+// (see FrameBufferTransitions.cpp). Read by the .rmgr recorder.
+EXPORT int CALL RmgkGetFrameBufferEmulation(void)
+{
+	return (config.frameBufferEmulation.enable != 0 && !FBTransitions_IsForced()) ? 1 : 0;
 }
 
 } // extern "C"

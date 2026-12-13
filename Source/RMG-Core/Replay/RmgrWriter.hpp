@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -18,11 +19,17 @@ inline constexpr std::size_t kPlayerNameSize = 32;
 inline constexpr std::size_t kSaveDataHeaderSize = 16;
 inline constexpr std::size_t kSaveDataChunkSize = 256;
 inline constexpr std::uint16_t kCheatIndexNone = 0xFFFFu;
+inline constexpr std::size_t kPluginIdSize = 32;
+
+// SessionSettings.frameBufferEmulation values (docs/RMGR_SPEC.md §4.4).
+inline constexpr std::uint8_t kFbEmulationOff = 0;
+inline constexpr std::uint8_t kFbEmulationOn = 1;
+inline constexpr std::uint8_t kFbEmulationUnknown = 0xFF;
 
 inline constexpr std::uint16_t kMatchStartPayloadSize = 132;
 inline constexpr std::uint16_t kInputFramePayloadSize = 9;
 inline constexpr std::uint16_t kMatchEndPayloadSize = 5;
-inline constexpr std::uint16_t kSessionSettingsPayloadSize = 16;
+inline constexpr std::uint16_t kSessionSettingsPayloadSize = 81;
 inline constexpr std::uint16_t kCheatCodePayloadSize = 14;
 inline constexpr std::uint16_t kSaveDataPayloadSize = 272;
 
@@ -113,7 +120,21 @@ struct SessionSettingsData
     std::uint8_t saveType = 0;
     std::uint8_t randomizeInterrupt = 0;
     std::uint8_t saveSource = 0;
+    // NUL-padded ASCII plugin ids, see MakePluginId.
+    std::array<std::uint8_t, kPluginIdSize> gfxPlugin{};
+    std::array<std::uint8_t, kPluginIdSize> rspPlugin{};
+    std::uint8_t frameBufferEmulation = kFbEmulationUnknown;
 };
+
+// The id recorded for a plugin: its file name without directory (either
+// separator) and without a platform extension (.dll, .so, .dylib), so the
+// Windows and Linux builds of a plugin give the same id. Cut at 32 bytes,
+// NUL-padded. An empty name gives all zeros.
+std::array<std::uint8_t, kPluginIdSize> MakePluginId(std::string_view pluginFile) noexcept;
+
+// The frame buffer emulation byte for a plugin's own answer (>0 on, 0 off,
+// <0 no such setting or unknown).
+std::uint8_t FrameBufferEmulationByte(int pluginValue) noexcept;
 
 struct CheatCodeData
 {

@@ -173,6 +173,38 @@ bool RmgrWriter::WriteMatchEnd(const MatchEndData& data) noexcept
     return true;
 }
 
+std::array<std::uint8_t, kPluginIdSize> MakePluginId(std::string_view pluginFile) noexcept
+{
+    const std::size_t slash = pluginFile.find_last_of("/\\");
+    std::string_view name = (slash == std::string_view::npos) ? pluginFile : pluginFile.substr(slash + 1);
+    for (const std::string_view ext : {std::string_view(".dll"), std::string_view(".so"), std::string_view(".dylib")})
+    {
+        if (name.size() <= ext.size()) { continue; }
+        const std::string_view tail = name.substr(name.size() - ext.size());
+        bool same = true;
+        for (std::size_t i = 0; i < ext.size() && same; ++i)
+        {
+            char c = tail[i];
+            if (c >= 'A' && c <= 'Z') { c = static_cast<char>(c + ('a' - 'A')); }
+            same = (c == ext[i]);
+        }
+        if (same)
+        {
+            name.remove_suffix(ext.size());
+            break;
+        }
+    }
+    std::array<std::uint8_t, kPluginIdSize> id{};
+    WriteFixedUtf8(id.data(), id.size(), name);
+    return id;
+}
+
+std::uint8_t FrameBufferEmulationByte(int pluginValue) noexcept
+{
+    if (pluginValue < 0) { return kFbEmulationUnknown; }
+    return pluginValue > 0 ? kFbEmulationOn : kFbEmulationOff;
+}
+
 bool RmgrWriter::WriteSessionSettings(const SessionSettingsData& data) noexcept
 {
     std::array<std::uint8_t, kSessionSettingsPayloadSize> buf{};
@@ -184,6 +216,9 @@ bool RmgrWriter::WriteSessionSettings(const SessionSettingsData& data) noexcept
     w.WriteU8(data.saveType);
     w.WriteU8(data.randomizeInterrupt);
     w.WriteU8(data.saveSource);
+    w.WriteBytes(data.gfxPlugin.data(), data.gfxPlugin.size());
+    w.WriteBytes(data.rspPlugin.data(), data.rspPlugin.size());
+    w.WriteU8(data.frameBufferEmulation);
     assert(w.Ok() && w.Written() == kSessionSettingsPayloadSize);
     return this->WriteRawEvent(
         static_cast<std::uint8_t>(CoreEventCode::SessionSettings), buf.data(), buf.size());

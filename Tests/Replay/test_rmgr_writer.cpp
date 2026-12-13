@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace
@@ -66,6 +67,9 @@ void TestCoreEventsAndPayloads()
     sess.saveType = 2;
     sess.randomizeInterrupt = 0;
     sess.saveSource = 1;
+    sess.gfxPlugin = MakePluginId("mupen64plus-video-GLideN64.so");
+    sess.rspPlugin = MakePluginId("C:\\plugins\\mupen64plus-rsp-hle.dll");
+    sess.frameBufferEmulation = kFbEmulationOn;
     CHECK(writer.WriteSessionSettings(sess));
 
     CheatCodeData cheat;
@@ -98,7 +102,7 @@ void TestCoreEventsAndPayloads()
     CHECK(stream[off + 2] == 0x02u && ReadLe16(stream.data() + off + 3) == 132u);
     CHECK(stream[off + 5] == 0x03u && ReadLe16(stream.data() + off + 6) == 9u);
     CHECK(stream[off + 8] == 0x05u && ReadLe16(stream.data() + off + 9) == 5u);
-    CHECK(stream[off + 11] == 0x0Au && ReadLe16(stream.data() + off + 12) == 16u);
+    CHECK(stream[off + 11] == 0x0Au && ReadLe16(stream.data() + off + 12) == 81u);
     CHECK(stream[off + 14] == 0x0Bu && ReadLe16(stream.data() + off + 15) == 14u);
     CHECK(stream[off + 17] == 0x0Eu && ReadLe16(stream.data() + off + 18) == 272u);
     CHECK(stream[off + 20] == 0x04u && ReadLe16(stream.data() + off + 21) == 62u);
@@ -118,7 +122,7 @@ void TestCoreEventsAndPayloads()
     CHECK(stream[startOff + 0x83] == 1u);
     off += 1u + kMatchStartPayloadSize;
 
-    // SessionSettings (1 + 16)
+    // SessionSettings (1 + 81)
     CHECK(stream[off] == 0x0Au);
     const std::size_t sessOff = off + 1u;
     CHECK(ReadLe32(stream.data() + sessOff + 0x00) == 1u);
@@ -128,6 +132,12 @@ void TestCoreEventsAndPayloads()
     CHECK(stream[sessOff + 0x0D] == 2u);
     CHECK(stream[sessOff + 0x0E] == 0u);
     CHECK(stream[sessOff + 0x0F] == 1u);
+    // golden bytes of the appended diagnostic fields
+    static_assert(kSessionSettingsPayloadSize == 0x51);
+    CHECK(std::memcmp(stream.data() + sessOff + 0x10, "mupen64plus-video-GLideN64\0\0\0\0\0\0", 32) == 0);
+    CHECK(std::memcmp(stream.data() + sessOff + 0x30, "mupen64plus-rsp-hle", 19) == 0);
+    for (std::size_t i = 0x30 + 19; i < 0x50; ++i) { CHECK(stream[sessOff + i] == 0u); }
+    CHECK(stream[sessOff + 0x50] == 1u);
     off += 1u + kSessionSettingsPayloadSize;
 
     // CheatCode (1 + 14)
@@ -155,6 +165,40 @@ void TestCoreEventsAndPayloads()
     CHECK(stream[off + 1u + 0x04] == 1u);
     off += 1u + kMatchEndPayloadSize;
     CHECK(off == stream.size());
+}
+
+void TestPluginIdAndFbMapping()
+{
+    using namespace rmgk::replay;
+    auto str = [](const std::array<std::uint8_t, kPluginIdSize>& id)
+    { return std::string(reinterpret_cast<const char*>(id.data()), kPluginIdSize); };
+    auto padded = [](std::string s) { s.resize(kPluginIdSize, '\0'); return s; };
+
+    // the same id from the Windows and the Linux file name
+    CHECK(str(MakePluginId("mupen64plus-video-GLideN64.dll")) == padded("mupen64plus-video-GLideN64"));
+    CHECK(str(MakePluginId("mupen64plus-video-GLideN64.so")) == padded("mupen64plus-video-GLideN64"));
+    CHECK(str(MakePluginId("MUPEN64PLUS-RSP-HLE.DLL")) == padded("MUPEN64PLUS-RSP-HLE"));
+    CHECK(str(MakePluginId("libfoo.dylib")) == padded("libfoo"));
+    // directories of either kind are dropped
+    CHECK(str(MakePluginId("/usr/lib/RMG/Plugin/GFX/mupen64plus-video-parallel.so")) == padded("mupen64plus-video-parallel"));
+    CHECK(str(MakePluginId("C:\\RMG\\Plugin\\mupen64plus-rsp-cxd4.dll")) == padded("mupen64plus-rsp-cxd4"));
+    // only a known platform extension is removed, and a name that is just one stays
+    CHECK(str(MakePluginId("plugin.v2")) == padded("plugin.v2"));
+    CHECK(str(MakePluginId(".so")) == padded(".so"));
+    CHECK(str(MakePluginId("dir/")) == padded(""));
+    CHECK(str(MakePluginId("")) == padded(""));
+    // exactly 32 bytes fills the field, with no terminator
+    CHECK(str(MakePluginId("mupen64plus-video-angrylion-plus.so")) == "mupen64plus-video-angrylion-plus");
+    // longer names are cut at 32 bytes
+    CHECK(str(MakePluginId("0123456789012345678901234567890123456789.dll")) == "01234567890123456789012345678901");
+
+    CHECK(FrameBufferEmulationByte(0) == kFbEmulationOff);
+    CHECK(FrameBufferEmulationByte(1) == kFbEmulationOn);
+    CHECK(FrameBufferEmulationByte(7) == kFbEmulationOn);
+    CHECK(FrameBufferEmulationByte(-1) == kFbEmulationUnknown);
+    CHECK(kFbEmulationUnknown == 0xFFu);
+    // an unset SessionSettingsData says unknown, not off
+    CHECK(SessionSettingsData{}.frameBufferEmulation == kFbEmulationUnknown);
 }
 
 void TestValidationErrors()
@@ -499,6 +543,7 @@ void TestTruncateToBoundariesAndRestoreDetached()
 int main()
 {
     TestCoreEventsAndPayloads();
+    TestPluginIdAndFbMapping();
     TestValidationErrors();
     TestSaveDataLiteralUnswizzleAndValidation();
     TestBadAllocRollbacks();

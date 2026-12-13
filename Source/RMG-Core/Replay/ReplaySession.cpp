@@ -3,6 +3,7 @@
 #include "Callback.hpp"
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
+#include "Plugins.hpp"
 #include "Replay/RdramView.hpp"
 #include "Replay/RollbackRecorder.hpp"
 #include "RomSettings.hpp"
@@ -86,6 +87,10 @@ SessionSettingsData ReadSessionSettings(const CoreRomSettings& rom, bool loadedF
         s.expansionPak = noExtra ? 0u : 1u;
         s.saveType = static_cast<std::uint8_t>(rom.SaveType);
         s.randomizeInterrupt = CoreSettingsGetBoolValue(SettingsID::Core_RandomizeInterrupt) ? 1u : 0u;
+        CorePlugin plugin;
+        if (CorePluginsGetCurrent(CorePluginType::Gfx, plugin)) { s.gfxPlugin = MakePluginId(plugin.File); }
+        if (CorePluginsGetCurrent(CorePluginType::Rsp, plugin)) { s.rspPlugin = MakePluginId(plugin.File); }
+        s.frameBufferEmulation = FrameBufferEmulationByte(CorePluginsGetGfxFrameBufferEmulation());
         if (s.saveType == 5u) { s.saveSource = 1u; }
         else if (loadedFromState) { s.saveSource = 3u; }
         else
