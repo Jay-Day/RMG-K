@@ -235,7 +235,7 @@ void MappingButton::reloadText()
         elidedText = " ";
     }
 
-    this->setToolTip(text);
+    this->setToolTip(elidedText != text && !text.isEmpty() ? text : QString());
     this->setText(elidedText);
 }
 

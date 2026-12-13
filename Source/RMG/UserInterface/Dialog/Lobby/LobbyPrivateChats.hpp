@@ -38,9 +38,10 @@ struct PrivateConversation
     qint64 lastMs = 0;
 };
 
-// The private conversations, a chat tab each after the bar's fixed tabs (Lobby,
-// Room, Spectators). Each one's page goes at the same index of the chat stack, so
-// a tab's index picks its page there as it does for the fixed tabs. Closing a tab
+// The private conversations, a chat tab each, added after the bar's fixed tabs
+// (Lobby, Room, Spectators). Each one's page goes last in the chat stack, so its
+// index there is its tab's id (ChatTabBar::tabId), as for the fixed tabs. Tabs are
+// given by id here: their index in the bar changes as they're dragged. Closing a tab
 // only hides it: a conversation lasts as long as the connection, and its next line
 // brings the tab back. The server keeps nothing.
 class PrivateChats : public QObject
@@ -107,7 +108,7 @@ private:
     int tabOf(const Entry& entry) const;
     void refreshTab(const Entry& entry);
     void setUnread(Entry& entry, int unread);
-    void onCurrentChanged(int tab);
+    void onCurrentChanged(int index);
 
     ChatTabBar* m_tabs;
     QStackedWidget* m_stack;

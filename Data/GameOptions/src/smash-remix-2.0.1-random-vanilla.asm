@@ -1,4 +1,4 @@
-// Smash Remix 2.0.1: "Random: original 12" game option
+// Smash Remix 2.0.1: "Random is vanilla only" game option
 //
 // Remix's Random Select setting starts on VANILLA ONLY instead of DEFAULT,
 // so the random "?" portrait, L-button random (when that toggle is on) and

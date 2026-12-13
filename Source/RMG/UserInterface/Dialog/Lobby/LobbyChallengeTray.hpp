@@ -162,7 +162,7 @@ signals:
     void acceptClicked();
     void declineClicked();
     // Decline, and ignore the sender's challenges from now on.
-    void ignoreClicked();
+    void challengerMenuRequested(const QString& name, const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -192,7 +192,6 @@ private:
     ElidedLabel* m_forText;
     QWidget* m_warnRow;
     ElidedLabel* m_warn;
-    LobbyButton* m_ignore;
     LobbyButton* m_decline;
     LobbyButton* m_accept;
 };
@@ -251,8 +250,13 @@ public:
 
     void setIncoming(const QList<ChallengeCardView>& views);
     void setOutgoing(const OutgoingChallengeView& view);
-    // How the sent challenge went, for a few seconds. icon is the badge's.
-    void showOutcome(const QString& title, const QString& detail, LobbyTheme::Role role, const QString& icon);
+    // How the sent challenge went, or why one can't be sent, for a few seconds.
+    // icon is the badge's. Returns this outcome's number, for isOutcomeShown.
+    int showOutcome(const QString& title, const QString& detail, LobbyTheme::Role role, const QString& icon);
+    // Whether that one is still up: not gone, nor replaced by a later one.
+    bool isOutcomeShown(int outcome) const { return m_outcomeShown && outcome == m_outcomeGeneration; }
+    // New words under the title of the one that's up, which stays no longer for it.
+    void setOutcomeDetail(const QString& detail);
     void clearOutcome();
     // After a match, who challenged this PC while it played. An empty title hides it.
     void setSummary(const QString& title, const QString& names);
@@ -271,7 +275,7 @@ public:
 signals:
     void acceptClicked(quint64 challengeId);
     void declineClicked(quint64 challengeId);
-    void ignoreClicked(quint64 challengeId);
+    void challengerMenuRequested(const QString& name, const QPoint& globalPos);
     void cancelClicked();
     void summaryViewClicked();
     void summaryDismissed();

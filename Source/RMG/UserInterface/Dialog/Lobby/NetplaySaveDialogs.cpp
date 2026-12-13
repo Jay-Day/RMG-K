@@ -233,9 +233,6 @@ StartingSaveDialog::StartingSaveDialog(const QString& romFile, const QString& ro
     // stays as it is.
     m_keepFileCheck = new ToggleSwitch(tr("Keep this save file updated as the game saves"), this);
     m_keepFileCheck->setObjectName("StartingSaveKeepFile");
-    m_keepFileCheck->setToolTip(tr("Rewrites the picked file each time the game saves, so it always holds your latest progress\n"
-                                   "and each match starts where the last one left off.\n"
-                                   "Turn this off to leave the file as it is: every match then starts from it as it is now."));
     m_keepFileWanted = !current || current->File.isEmpty() || current->KeepFileUpdated;
     layout->addWidget(m_keepFileCheck);
     root->addLayout(layout, 1);
@@ -438,9 +435,7 @@ void StartingSaveDialog::showDetails(void)
     const Entry& entry = m_entries[size_t(row)];
     if (entry.Blank)
     {
-        m_details->setText(tr("%1 starts as on a new cartridge, with nothing saved, and so does every match. "
-                              "Use Save As during a match to keep what the game saves.")
-                               .arg(m_gameName.toHtmlEscaped()));
+        m_details->setText(tr("Use Save As during a match to keep what the game saves."));
         m_useButton->setEnabled(true);
         return;
     }
@@ -480,12 +475,10 @@ void StartingSaveDialog::showDetails(void)
     if (entry.LastMatch)
         lines << tr("Every match starts where the one before it left off, so the progress carries on "
                     "from match to match.");
-    else if (entry.Offline)
-        lines << tr("Every match starts from a copy of your save. Your own save file isn't changed.");
-    else if (!entry.OtherRom && m_keepFileCheck->isChecked())
+    else if (!entry.Offline && !entry.OtherRom && m_keepFileCheck->isChecked())
         lines << tr("Every match starts from this file, and the game's saves are written back to it, "
                     "so the progress carries on from match to match.");
-    else if (!entry.OtherRom)
+    else if (!entry.Offline && !entry.OtherRom)
         lines << tr("Every match starts from this save as it is now. The file isn't changed.");
     m_details->setText(lines.join(QStringLiteral("<br>")));
     m_useButton->setEnabled(!entry.OtherRom);
@@ -574,7 +567,7 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     auto* layout = new QVBoxLayout;
     layout->setContentsMargins(18, 14, 18, 14);
     layout->setSpacing(13);
-    auto* intro = new QLabel(tr("Saves the game's save data as everyone has it now. Only your copy is written."), this);
+    auto* intro = new QLabel(tr("Only your copy is written."), this);
     intro->setFont(LobbyTheme::uiFont(11));
     intro->setProperty("role", "muted");
     intro->setWordWrap(true);
@@ -609,7 +602,6 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     m_keepCheck->setObjectName("SaveNetplayKeep");
     m_keepCheck->setSubText(tr("Rewritten each time the game saves"));
     m_keepCheck->setChecked(keepUpdated);
-    m_keepCheck->setToolTip(tr("Rewrites the file each time the game saves, once every player's game agrees on it."));
     layout->addWidget(m_keepCheck);
     root->addLayout(layout);
     // a taller window keeps the form together, its buttons at the bottom

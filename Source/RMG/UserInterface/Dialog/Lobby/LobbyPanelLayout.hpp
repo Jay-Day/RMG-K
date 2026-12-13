@@ -9,6 +9,7 @@
 #include <QSplitter>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 
 class QLayout;
@@ -39,6 +40,11 @@ public:
     void setDocked(bool docked, int cardsGap, bool structural = false);
     bool isDocked() const { return m_docked; }
     bool isStructural() const { return m_structural; }
+    // Dragged, a divider above or below stage holds where stage gets this
+    // height; 0: nowhere. Asked as a drag starts.
+    void setStageSnap(QWidget* stage, std::function<int()> height);
+    // Where that puts the divider index, or -1.
+    int snapPosition(int index) const;
 
 protected:
     QSplitterHandle* createHandle() override;
@@ -46,6 +52,8 @@ protected:
 private:
     bool m_docked = false;
     bool m_structural = false;
+    QPointer<QWidget> m_stage;
+    std::function<int()> m_stageSnap;
 };
 
 // Docked, the width of a divider beside the stage and of the rule under the
@@ -90,6 +98,8 @@ public:
     // The stage, and the layout that pads it: the padding is set to fit where
     // the stage sits, so the gaps between panels stay even.
     void setStage(QWidget* stage, QLayout* padding);
+    // The stage height a dragged divider holds at (PanelSplitter::setStageSnap).
+    void setStageSnap(std::function<int()> height) { m_stageSnap = std::move(height); }
     // Live and Open rooms, the two children of browse.
     void setBrowse(QSplitter* browse, QWidget* live, QWidget* rooms);
     void setSidePanel(Panel panel, QWidget* card);
@@ -110,9 +120,6 @@ public:
     // divider between them. Either way keeps the arrangement and its sizes.
     bool docked() const { return m_docked; }
     void setDocked(bool docked);
-
-    // Where the stage's cards sit inside it, for the room window.
-    QMargins stageMargins() const { return m_stageMargins; }
 
     // Adds the layout items (Reset layout) to a menu.
     void addMenuItems(LobbyMenu& menu);
@@ -189,6 +196,7 @@ private:
 
     QPointer<QWidget> m_stage;
     QLayout* m_stagePadding = nullptr;
+    std::function<int()> m_stageSnap;
     QMargins m_stageMargins;
     bool m_docked = false;
     QPointer<QSplitter> m_browse;

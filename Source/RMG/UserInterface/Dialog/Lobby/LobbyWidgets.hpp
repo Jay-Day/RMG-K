@@ -1,11 +1,12 @@
 #ifndef LOBBYWIDGETS_HPP
 #define LOBBYWIDGETS_HPP
 
-#ifdef NETPLAY
+// Built without netplay too, as LobbyTheme.
 
 #include "LobbyTheme.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFrame>
 #include <QPushButton>
 #include <QToolButton>
@@ -13,6 +14,7 @@
 
 #include <functional>
 
+class QBoxLayout;
 class QHBoxLayout;
 class QHelpEvent;
 class QLabel;
@@ -24,6 +26,25 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+// Global area available to a popup within its owning window and screen.
+QRect lobbyPopupBounds(const QWidget* owner);
+
+QRect fitLobbyPopup(const QRect& desired, const QRect& bounds);
+
+// An open combo box's list, moved to where it fits.
+void fitLobbyPopup(QComboBox* combo);
+
+class LobbyComboBox : public QComboBox
+{
+public:
+    using QComboBox::QComboBox;
+    void showPopup() override;
+
+protected:
+    // Text too long for the box ends in an ellipsis.
+    void initStyleOption(QStyleOptionComboBox* option) const override;
+};
 
 // Tooltips that only repeat text already on screen show only while that text is
 // cut off. Tooltips that add something (details, a reason) show as usual.
@@ -88,6 +109,8 @@ public:
     // Display-font caps, for the big calls to action.
     void setPixelLabel(bool pixel);
     void setButtonSize(Size size);
+    // The room left and right of the label, in place of the size's own.
+    void setSidePadding(int padding);
     // A dashed outline: there's a reason you can't, not just "not now".
     void setDashed(bool dashed);
     // For the main window's own windows (the Replays window): the app's
@@ -110,6 +133,7 @@ private:
 
     Kind m_kind;
     Size m_size = Size::Medium;
+    int m_sidePadding = -1; // the size's own
     QString m_iconName;
     QString m_subText;
     bool m_pixelLabel = false;
@@ -151,6 +175,14 @@ private:
     QColor m_override;
     bool m_boxed = false;
 };
+
+// The icons at the right end of a panel's header: as big, as far apart and as
+// far from the edge on every panel.
+inline constexpr int kHeaderIconSide = 28;
+inline constexpr int kHeaderIconGap = 4;
+inline constexpr int kHeaderIconInset = 7;
+// Ends a header's row with a row for its icons.
+QHBoxLayout* addHeaderIcons(QHBoxLayout* header);
 
 // A tinted icon that follows the theme.
 class IconLabel : public QWidget
@@ -626,6 +658,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -647,25 +680,6 @@ private:
     int m_current = -1;
     int m_hover = -1;
     bool m_keyFocus = false;
-};
-
-// The room's state as an LED and a word in a soft pill.
-class StatePill : public QWidget
-{
-    Q_OBJECT
-
-public:
-    explicit StatePill(QWidget* parent = nullptr);
-    void setState(const QString& text, const QColor& color);
-
-    QSize sizeHint() const override;
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-
-private:
-    QString m_text;
-    QColor m_color;
 };
 
 // One player's seat in a room. The dialog owns the seat logic; this is the
@@ -701,17 +715,30 @@ public:
     void setLifted(bool lifted);
     void setDropTarget(bool target);
 
+    // Tall, Wide and Tight are cards: wide, the stats are stacked beside the
+    // portrait and name, not under them, and tight is that in as little room as
+    // it can. Strip and Slim are rows of the room's list view, with the cap on
+    // their left: a slim one has a single line. RoomWindow picks, for all the
+    // seats at once.
+    enum class Mode { Tall, Wide, Tight, Strip, Slim };
+    void setMode(Mode mode);
+    Mode mode() const { return m_mode; }
+    // The least a wide card's width can be, and a tight one's.
+    int wideMinimumWidth() const { return m_wideMinimum; }
+    static constexpr int kTightWidth = 210;
+    static int stripHeight(Mode mode);
+    // What a strip's host tools need, and the room it keeps for them: the same
+    // on every strip, so their stats line up.
+    int toolsWidth() const;
+    void reserveTools(int width);
+
     QWidget* dragHandle() const { return m_dragHandle; }
-    // The whole colored cap, the grip included: a drag can start anywhere on it.
+    // The whole colored cap: a drag can start anywhere on it, or on the grip.
     QWidget* dragArea() const { return m_cap; }
     IconButton* kickButton() const { return m_kick; }
     LobbyButton* admitButton() const { return m_admit; }
     int slotNumber() const { return m_slot; }
     bool isOpen() const { return m_open; }
-
-    // What the Delay stat says on hover: how the delay was picked, and what
-    // Auto would pick.
-    void setDelayTip(const QString& tip);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -722,9 +749,20 @@ private:
     class StatBox;
     class NameLabel;
 
+    bool isStrip() const { return m_mode == Mode::Strip || m_mode == Mode::Slim; }
+    bool isWide() const { return m_mode == Mode::Wide || m_mode == Mode::Tight; }
+    // Lays the same widgets out for the mode.
+    void arrange();
+    void arrangeCard();
+    void arrangeStrip();
     void refreshBottom();
+    // Shows the tags there's room for, and returns the width they take.
+    int refreshTags(int room);
+    // The least the name's column needs in a wide seat.
+    int wideNameWidth() const;
     // The name keeps its line while the badges fit beside it; otherwise they
     // go on the line under it, and the name wraps if it needs more than one.
+    // On a strip they all stay on one line.
     void refreshNameLayout();
     // What the connection state shows above the stats. A member waiting to join
     // isn't in the match yet, so there's no connection to report on.
@@ -737,18 +775,27 @@ private:
     bool m_waiting = false;
     bool m_admitVisible = false;
     bool m_dropTarget = false;
+    Mode m_mode = Mode::Tall;
+    int m_toolsWidth = 0;
+    int m_wideMinimum = 0;
 
+    QBoxLayout* m_root = nullptr;
     QWidget* m_cap = nullptr;
     QLabel* m_capLabel = nullptr;
     QWidget* m_hostBadge = nullptr;
+    IconLabel* m_crown = nullptr;
+    QLabel* m_hostText = nullptr;
+    QWidget* m_tools = nullptr;
     IconLabel* m_dragHandle = nullptr;
     IconButton* m_kick = nullptr;
 
     QWidget* m_openPage = nullptr;
     QLabel* m_openSlot = nullptr;
+    QLabel* m_openWord = nullptr;
     QLabel* m_openHint = nullptr;
 
     QWidget* m_playerPage = nullptr;
+    QBoxLayout* m_statsLayout = nullptr;
     Portrait* m_portrait = nullptr;
     NameLabel* m_name = nullptr;
     QHBoxLayout* m_nameRow = nullptr;
@@ -769,5 +816,4 @@ private:
 } // namespace Dialog
 } // namespace UserInterface
 
-#endif // NETPLAY
 #endif // LOBBYWIDGETS_HPP

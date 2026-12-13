@@ -61,7 +61,7 @@ struct LoadedOption
     std::string Label;
     std::string Description;
     Translations Text;
-    // With a stage list, its three ranges are in here too, holding the
+    // With a stage list, its five ranges are in here too, holding the
     // unpatched bytes: the list's bytes replace them when it resolves.
     std::vector<CoreGameOptionPatch> Patches;
     std::string Group;
@@ -986,6 +986,28 @@ static bool parse_stage_id(const JsonValue* value, int& out)
     return true;
 }
 
+// { "sprite": ..., "files": { stage id: file id } } of a stage list's icons.
+static bool parse_stage_list_backgrounds(const JsonValue& json, CoreStageListLayout& layout)
+{
+    const JsonValue* sprite = json.find("sprite");
+    const JsonValue* files = json.find("files");
+    if (sprite == nullptr || !parse_offset(*sprite, layout.BackgroundSprite) || files == nullptr ||
+        files->type != JsonValue::Type::Object)
+        return false;
+    for (const auto& [key, value] : files->object)
+    {
+        JsonValue id;
+        id.type = JsonValue::Type::String;
+        id.text = key;
+        int stage = 0;
+        uint32_t file = 0;
+        if (!parse_stage_id(&id, stage) || !parse_offset(value, file))
+            return false;
+        layout.Backgrounds[stage] = file;
+    }
+    return true;
+}
+
 // { "offset": ..., "expect": ... } of a stage list's range.
 static bool parse_stage_list_range(const JsonValue& json, const char* key, uint32_t& offset,
                                    std::vector<uint8_t>& expect, std::string& error)
@@ -1002,7 +1024,7 @@ static bool parse_stage_list_range(const JsonValue& json, const char* key, uint3
     return true;
 }
 
-// [[stage id, mode], ...]
+// A preset list's stages: [[stage id, mode], ...] in match order.
 static bool parse_stage_entries(const JsonValue* list, std::vector<CoreStageListEntry>& out)
 {
     out.clear();
@@ -1019,9 +1041,33 @@ static bool parse_stage_entries(const JsonValue* list, std::vector<CoreStageList
     return true;
 }
 
+// A preset list's layout: pages of rows, each row [start column, length].
+static bool parse_stage_pages(const JsonValue* pages, std::vector<CoreStageListPage>& out)
+{
+    out.clear();
+    if (pages == nullptr || pages->type != JsonValue::Type::Array)
+        return false;
+    for (const JsonValue& page : pages->array)
+    {
+        if (page.type != JsonValue::Type::Array)
+            return false;
+        CoreStageListPage rows;
+        for (const JsonValue& row : page.array)
+        {
+            int start = 0, length = 0;
+            if (row.type != JsonValue::Type::Array || row.array.size() != 2 || !parse_int(&row.array[0], 0, 5, start) ||
+                !parse_int(&row.array[1], 1, 6, length))
+                return false;
+            rows.push_back({ uint8_t(start), uint8_t(length) });
+        }
+        out.push_back(std::move(rows));
+    }
+    return true;
+}
+
 // An option's "stageList": the stages a host can list, the rules of the
 // stage select it fills, its share codes and where its icons are. The list's
-// three ranges are added to the option's patches with their unpatched bytes,
+// five ranges are added to the option's patches with their unpatched bytes,
 // so the usual overlap and conflict checks cover them.
 static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const std::filesystem::path& file,
                              std::string& error)
@@ -1059,32 +1105,47 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
     info.CodeSalt = *salt;
 
     const JsonValue* table = block->find("table");
-    int random = 0;
+    int random = 0, blank = 0;
     if (!parse_stage_list_range(*block, "table", layout.TableOffset, layout.TableExpect, error) ||
         !parse_stage_list_range(*block, "pages", layout.PagesOffset, layout.PagesExpect, error) ||
-        !parse_stage_list_range(*block, "modes", layout.ModesOffset, layout.ModesExpect, error))
+        !parse_stage_list_range(*block, "modes", layout.ModesOffset, layout.ModesExpect, error) ||
+        !parse_stage_list_range(*block, "grid", layout.GridOffset, layout.GridExpect, error) ||
+        !parse_stage_list_range(*block, "shifts", layout.ShiftsOffset, layout.ShiftsExpect, error))
     {
         error = where + error;
         return false;
     }
-    if (!parse_int(table->find("pageIcons"), 1, 64, info.PageIcons) ||
-        !parse_int(table->find("pageStages"), 1, info.PageIcons, info.PageStages) ||
-        !parse_stage_id(table->find("random"), random) || layout.TableExpect.size() % size_t(info.PageIcons) != 0)
+    if (layout.GridExpect.size() != CoreStageListGridBlockSize)
     {
-        error = where + "its table needs pageIcons (1-64), pageStages (1 to pageIcons), a random stage id, "
-            "and room for whole pages";
+        error = where + "its grid needs " + std::to_string(CoreStageListGridBlockSize) + " bytes";
+        return false;
+    }
+    // The grid block has room for 6 columns and 3 rows, and a share code
+    // for 7 pages.
+    if (!parse_int(table->find("pageCells"), 1, 64, info.PageCells) ||
+        !parse_int(table->find("columns"), 1, 6, info.Columns) || !parse_int(table->find("rows"), 1, 3, info.Rows) ||
+        info.Columns * info.Rows > info.PageCells || !parse_stage_id(table->find("random"), random) ||
+        !parse_stage_id(table->find("blank"), blank) || random == blank ||
+        layout.TableExpect.size() % size_t(info.PageCells) != 0 ||
+        layout.TableExpect.size() / size_t(info.PageCells) > 7)
+    {
+        error = where + "its table needs pageCells (1-64), columns (1-6) and rows (1-3) that fit a page, "
+            "random and blank stage ids, and room for 1 to 7 whole pages";
         return false;
     }
     info.RandomStage = uint8_t(random);
-    if (!parse_int(table->find("pageColumns"), 1, info.PageIcons, info.PageColumns))
-        info.PageColumns = info.PageIcons;
-    info.MaxPages = int(layout.TableExpect.size() / size_t(info.PageIcons));
-    const int fits = info.PageStages * info.MaxPages;
-    // The code counts entries (stages and Random icons) in 7 bits.
-    info.MaxEntries = std::min(fits, 127);
-    if (!parse_int(block->find("maxStages"), 1, info.MaxEntries, info.MaxStages))
+    info.BlankCell = uint8_t(blank);
+    info.MaxPages = int(layout.TableExpect.size() / size_t(info.PageCells));
+    if (layout.ShiftsExpect.size() != size_t(info.MaxPages) * 8)
     {
-        error = where + "maxStages must be 1 to " + std::to_string(info.MaxEntries);
+        error = where + "its shifts need 8 bytes per page of the table";
+        return false;
+    }
+    // The code counts stages in 7 bits.
+    const int fits = std::min(info.Columns * info.Rows * info.MaxPages, 127);
+    if (!parse_int(block->find("maxStages"), 1, fits, info.MaxStages))
+    {
+        error = where + "maxStages must be 1 to " + std::to_string(fits);
         return false;
     }
     if (layout.PagesExpect.size() > 4 || (layout.PagesExpect.size() < 4 && info.MaxPages >= (1 << (8 * layout.PagesExpect.size()))))
@@ -1101,11 +1162,13 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
         const JsonValue* sprites = icons->find("sprites");
         const JsonValue* randomSprite = icons->find("randomSprite");
         const JsonValue* fileBases = icons->find("fileBases");
+        const JsonValue* backgrounds = icons->find("backgrounds");
         if (fileTable == nullptr || !parse_offset(*fileTable, layout.FileTable) || !parse_int(icons->find("files"), 1, 0xFFFF, files) ||
             iconFile == nullptr || !parse_offset(*iconFile, layout.IconFile) || sprites == nullptr ||
             !parse_offset(*sprites, layout.Sprites) || randomSprite == nullptr ||
             !parse_offset(*randomSprite, layout.RandomSprite) || fileBases == nullptr ||
-            !parse_offset(*fileBases, layout.FileBases))
+            !parse_offset(*fileBases, layout.FileBases) ||
+            (backgrounds != nullptr && !parse_stage_list_backgrounds(*backgrounds, layout)))
         {
             log_pack(file, where + "icons isn't complete, ignored (the list shows names only)");
             layout.FileCount = 0;
@@ -1158,9 +1221,9 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
         int id = 0;
         const std::string* name = entry.type == JsonValue::Type::Object ? string_member(entry, "name") : nullptr;
         if (!parse_stage_id(entry.find("id"), id) || name == nullptr || !valid_label(*name) || id == random ||
-            size_t(id) >= layout.ModesExpect.size() || info.stage(id) != nullptr)
+            id == blank || size_t(id) >= layout.ModesExpect.size() || info.stage(id) != nullptr)
         {
-            error = where + "a stage has no valid id or name, or its id is Random's, past the modes table or taken";
+            error = where + "a stage has no valid id or name, or its id is Random's or blank's, past the modes table or taken";
             return false;
         }
         s.Id = uint8_t(id);
@@ -1176,13 +1239,13 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
             s.VariantOf = baseId;
             const std::string* shortName = string_member(entry, "short");
             s.Short = shortName != nullptr && valid_label(*shortName) ? *shortName : s.Name;
-            if (const std::string* kind = string_member(entry, "kind"))
-                s.Kind = *kind;
         }
         else if (const std::string* group = string_member(entry, "group"))
         {
             s.Group = *group;
         }
+        if (const std::string* kind = string_member(entry, "kind"))
+            s.Kind = *kind;
         const JsonValue* hazards = entry.find("hazards");
         const JsonValue* movement = entry.find("movement");
         s.Hazards = hazards != nullptr && hazards->type == JsonValue::Type::Bool && hazards->boolean;
@@ -1199,15 +1262,15 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
                 error = where + "stage \"" + s.Name + "\" is a variant of a stage that isn't a base stage on the list";
                 return false;
             }
-            if (!s.Kind.empty() && std::none_of(info.Kinds.begin(), info.Kinds.end(),
-                    [&s](const CoreStageListText& k) { return k.Id == s.Kind; }))
-                s.Kind.clear();
         }
         else if (!s.Group.empty() && std::none_of(info.Groups.begin(), info.Groups.end(),
                      [&s](const CoreStageListText& g) { return g.Id == s.Group; }))
         {
             s.Group.clear();
         }
+        if (!s.Kind.empty() && std::none_of(info.Kinds.begin(), info.Kinds.end(),
+                [&s](const CoreStageListText& k) { return k.Id == s.Kind; }))
+            s.Kind.clear();
     }
 
     // Ready-made lists with names; one that breaks the rules is left out.
@@ -1219,15 +1282,19 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
             CoreStageListPreset preset;
             const std::string* id = string_member(entry, "id");
             const std::string* label = string_member(entry, "label");
+            const JsonValue* random = entry.find("random");
+            const bool read = parse_stage_entries(entry.find("stages"), preset.List.Stages) &&
+                              parse_stage_pages(entry.find("pages"), preset.List.Pages) && random != nullptr &&
+                              random->type == JsonValue::Type::Bool;
+            preset.List.Random = read && random->boolean;
             if (id == nullptr || !valid_option_id(*id) || id->rfind("user-", 0) == 0 || label == nullptr ||
-                !valid_label(*label) || !parse_stage_entries(entry.find("stages"), preset.Stages) ||
-                CoreNormalizeStageList(info, preset.Stages) != CoreStageListProblem::None)
+                !valid_label(*label) || !read || CoreNormalizeStageList(info, preset.List) != CoreStageListProblem::None)
             {
                 log_pack(file, where + "skipped a preset list that isn't valid");
                 continue;
             }
             const auto same = std::find_if(info.Presets.begin(), info.Presets.end(), [&](const CoreStageListPreset& other) {
-                return other.Id == *id || other.Stages == preset.Stages;
+                return other.Id == *id || other.List == preset.List;
             });
             if (same != info.Presets.end())
             {
@@ -1250,6 +1317,8 @@ static bool parse_stage_list(const JsonValue& json, LoadedOption& option, const 
         { layout.TableOffset, layout.TableExpect, layout.TableExpect },
         { layout.PagesOffset, layout.PagesExpect, layout.PagesExpect },
         { layout.ModesOffset, layout.ModesExpect, layout.ModesExpect },
+        { layout.GridOffset, layout.GridExpect, layout.GridExpect },
+        { layout.ShiftsOffset, layout.ShiftsExpect, layout.ShiftsExpect },
     };
     size_t totalBytes = 0;
     for (const CoreGameOptionPatch& patch : option.Patches)
@@ -1636,7 +1705,7 @@ static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPr
                 return false;
             }
             listPresets[optionId] = presetId.text;
-            preset.Lists[optionId] = CoreEncodeStageList(option->StageList->Info, list->Stages);
+            preset.Lists[optionId] = CoreEncodeStageList(option->StageList->Info, list->List);
         }
     }
     std::vector<std::string> ids;
@@ -2419,11 +2488,11 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
         CoreNetplayGameOption resolved{ option->Id, option->Label, option->Patches };
         if (option->StageList)
         {
-            // The list's three ranges get the list's bytes; the rest is the
+            // The list's five ranges get the list's bytes; the rest is the
             // same for every list.
             const LoadedStageList& list = *option->StageList;
             const auto code = lists.find(option->Id);
-            std::vector<CoreStageListEntry> entries;
+            CoreStageList entries;
             const CoreStageListProblem problem = code == lists.end() ? CoreStageListProblem::Empty
                 : CoreDecodeStageList(list.Info, code->second, entries);
             if (problem != CoreStageListProblem::None)
