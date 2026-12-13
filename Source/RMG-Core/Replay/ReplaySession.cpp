@@ -87,10 +87,6 @@ SessionSettingsData ReadSessionSettings(const CoreRomSettings& rom, bool loadedF
         s.expansionPak = noExtra ? 0u : 1u;
         s.saveType = static_cast<std::uint8_t>(rom.SaveType);
         s.randomizeInterrupt = CoreSettingsGetBoolValue(SettingsID::Core_RandomizeInterrupt) ? 1u : 0u;
-        CorePlugin plugin;
-        if (CorePluginsGetCurrent(CorePluginType::Gfx, plugin)) { s.gfxPlugin = MakePluginId(plugin.File); }
-        if (CorePluginsGetCurrent(CorePluginType::Rsp, plugin)) { s.rspPlugin = MakePluginId(plugin.File); }
-        s.frameBufferEmulation = FrameBufferEmulationByte(CorePluginsGetGfxFrameBufferEmulation());
         if (s.saveType == 5u) { s.saveSource = 1u; }
         else if (loadedFromState) { s.saveSource = 3u; }
         else
@@ -100,6 +96,16 @@ SessionSettingsData ReadSessionSettings(const CoreRomSettings& rom, bool loadedF
                 ? static_cast<std::uint8_t>(src)
                 : (CoreSettingsGetBoolValue(SettingsID::Core_DisableSaveFileLoading) ? 1u : 0u);
         }
+    }
+    catch (...) {}
+    // After the settings above and on their own, so a failure here can't leave
+    // them half read (a thrown saveSource would read as a definite "own save").
+    try
+    {
+        CorePlugin plugin;
+        if (CorePluginsGetCurrent(CorePluginType::Gfx, plugin)) { s.gfxPlugin = MakePluginId(plugin.File); }
+        if (CorePluginsGetCurrent(CorePluginType::Rsp, plugin)) { s.rspPlugin = MakePluginId(plugin.File); }
+        s.frameBufferEmulation = FrameBufferEmulationByte(CorePluginsGetGfxFrameBufferEmulation());
     }
     catch (...) {}
     return s;

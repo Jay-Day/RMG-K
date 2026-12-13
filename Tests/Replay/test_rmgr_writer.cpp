@@ -187,6 +187,15 @@ void TestPluginIdAndFbMapping()
     CHECK(str(MakePluginId(".so")) == padded(".so"));
     CHECK(str(MakePluginId("dir/")) == padded(""));
     CHECK(str(MakePluginId("")) == padded(""));
+    // a multi-byte character that would straddle byte 32 is dropped whole
+    {
+        // 31 ASCII bytes, then U+00E9 (2 bytes): byte 32 would be half a character
+        const auto id = MakePluginId(std::string(31, 'a') + "\xC3\xA9.so");
+        CHECK(str(id) == std::string(31, 'a') + std::string(1, '\0'));
+        // 30 ASCII bytes, then the 2-byte character fits exactly
+        const auto id2 = MakePluginId(std::string(30, 'a') + "\xC3\xA9.so");
+        CHECK(str(id2) == std::string(30, 'a') + "\xC3\xA9");
+    }
     // exactly 32 bytes fills the field, with no terminator
     CHECK(str(MakePluginId("mupen64plus-video-angrylion-plus.so")) == "mupen64plus-video-angrylion-plus");
     // longer names are cut at 32 bytes
@@ -335,12 +344,8 @@ void TestBadAllocRollbacks()
     // 1. Mid-WriteRawEvent rollback: 1-byte code fits at kSlab - 1, payload triggers slab 1 bad_alloc.
     {
         RmgrWriter w;
-        // 1951 * (1 + 132) = 259,483; plus 153 * (1 + 16) = 2,601 -> 262,084.
-        // Remaining to kSlab - 1 (262,143): 59 bytes = 5 * (1 + 9) + ... let's compute exact remainder:
-        // Use InputFrame (10 B) and MatchEnd (6 B) to hit kSlab - 1 = 262,143 cleanly:
-        // 262,143 = 26,211 * 10 + 33? No: 26,214 * 10 = 262,140 (rem 3);
-        // 26,210 * 10 = 262,100 (rem 43): 1 * 17 (SessionSettings) + 26 = 43 -> 1 * 10 + 16?
-        // Simpler: 133 (MatchStart) = 133; 262,143 - 133 = 262,010 = 26,201 * 10! Exact!
+        // Fill to kSlab - 1 (262,143) with MatchStart (1 + 132 = 133) and InputFrames (10 B each):
+        // 262,143 - 133 = 262,010 = 26,201 * 10, exact.
         CHECK(w.WriteMatchStart(MatchStartData{}));
         for (int i = 0; i < 26201; ++i)
         {

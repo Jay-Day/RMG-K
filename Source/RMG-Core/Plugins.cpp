@@ -869,8 +869,10 @@ CORE_EXPORT int CorePluginsGetGfxFrameBufferEmulation(void)
     {
         return get() != 0 ? 1 : 0;
     }
-    // an older build: the setting in the config (GLideN64's own default is off)
-    return CoreSettingsGetBoolValue("Video-GLideN64", "EnableFBEmulation", false) ? 1 : 0;
+    // A GLideN64 without the export: RMG builds it with GLideNUI, which keeps
+    // its settings in its own ini rather than in mupen64plus.cfg, so the config
+    // key says nothing. Unknown.
+    return -1;
 }
 
 CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)
