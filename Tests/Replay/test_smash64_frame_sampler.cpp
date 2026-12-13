@@ -292,8 +292,9 @@ void TestFailedControllerReadWritesZeros()
     using namespace rmgk::replay;
     using namespace rmgk::replay::smash64;
 
-    // Everything the sampler reads for this fixture lives below the controller block, which is
-    // cut off mid-port-3 by the truncated view, so only port 3's device read fails.
+    // The view is truncated to 0x4524C (rounded down from the requested size), cutting port 3's
+    // controller block (0x45246..0x4524F) mid-struct, so its stickX read fails too. The item link
+    // table and Whispy addresses sit above the controller block and also fail harmlessly.
     FakeRdram ram;
     constexpr std::uint32_t kMi = 0x80010000u;
     MatchInfo mi{};
@@ -310,7 +311,7 @@ void TestFailedControllerReadWritesZeros()
     FrameTrackState track{};
     CountdownRefList refs(16u);
     std::array<ItemObject, kMaxItemObjects> items{};
-    // Port 3 controller: base 0x45228 + 30 = 0x45246, stickY at +9 = 0x4524F; cut the view there.
+    // Port 3 controller: base 0x45228 + 30 = 0x45246, stickY at +9 = 0x4524F; the view is cut there (rounded down to 0x4524C).
     const RdramView view = ram.ViewTruncated(0x4524Fu);
     CHECK(RecordGameplayFrame(w, view, RomVariant::VanillaNa, mi, false, track, refs, items));
 

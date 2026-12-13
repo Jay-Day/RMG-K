@@ -180,6 +180,13 @@ void TestItemObjectsAndListBoundaries()
     ram.WriteF32(0x80250800u + 0x44u, 4.0f);
     CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u);
     CHECK(items[0].holderPort == 2u && items[0].scaleX == 3.0f && items[0].scaleY == 4.0f);
+    // Null or KSEG1 child pointers fall back to the joint's own scale.
+    ram.WriteU32(0x80250000u + 0x10u, 0u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u);
+    CHECK(items[0].holderPort == 2u && items[0].scaleX == 1.0f && items[0].scaleY == 1.0f);
+    ram.WriteU32(0x80250000u + 0x10u, 0xA0250800u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u);
+    CHECK(items[0].holderPort == 2u && items[0].scaleX == 1.0f && items[0].scaleY == 1.0f);
     ram.WriteU32(0x80250000u + 0x10u, 0u);
 
     // Bad holder port (>= 4) is treated as not held; weapon (link 5) never reads is_hold.

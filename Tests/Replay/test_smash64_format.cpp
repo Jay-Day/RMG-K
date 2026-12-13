@@ -425,14 +425,15 @@ void TestPerFrameAndResultEvents()
     CHECK(!WritePauseFrame(w, 0, 0u, 4u, ControllerInput{}, 0u) && w.Failed());
 }
 
-void TestGoldenFv6ByteEquivalence()
+void TestGoldenFv7ByteEquivalence()
 {
     using namespace rmgk::replay;
     using namespace rmgk::replay::smash64;
 
     // Hand-transcribed exact wire bytes for the first MatchSettings, StateFrame, ItemUpdate,
     // and RngSeed events from a real fv5 Smash Remix match,
-    // with the fv6 backupErrorFlags byte (0) appended.
+    // with the fv6 backupErrorFlags byte (0) appended to MatchSettings and the fv7 holderPort
+    // byte (0xFF, not held) appended to ItemUpdate.
     constexpr std::array<std::uint8_t, 101> kGoldenMatchSettings = {
         0x08, 0x06, 0x03, 0x03, 0x08, 0x64, 0x00, 0x00, 0x00, 0x00, 0x09, 0x1C, 0x1C,
         0x02, 0x02, 0x00, 0x00, 0x00, 0x01, 0x04, 0x04, 0x00, 0x01, 0x02, 0x03, 0x09,
@@ -544,7 +545,7 @@ int main()
     TestMatchSettingsOffsetsAndSentinels();
     TestRemixSettingsChunkBoundaries();
     TestPerFrameAndResultEvents();
-    TestGoldenFv6ByteEquivalence();
+    TestGoldenFv7ByteEquivalence();
 
     if (g_Failures != 0)
     {
