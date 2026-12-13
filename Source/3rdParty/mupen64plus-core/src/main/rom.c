@@ -63,6 +63,8 @@ static _romdatabase g_romdatabase;
 
 /* Global loaded rom size. */
 int g_rom_size = 0;
+/* Bytes of RAM past 8 MB the open ROM runs with. */
+uint32_t g_rom_extra_ram = 0;
 
 m64p_rom_header   ROM_HEADER;
 rom_params        ROM_PARAMS;
@@ -158,6 +160,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
     /* Clear Byte-swapped flag, since ROM is now deleted. */
     g_RomWordsLittleEndian = 0;
+    g_rom_extra_ram = 0;
     /* allocate new buffer for ROM and copy into this buffer */
     g_rom_size = size;
     swap_copy_rom((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), romimage, size, &imagetype);
@@ -257,6 +260,7 @@ m64p_error close_rom(void)
 {
     /* Clear Byte-swapped flag, since ROM is now deleted. */
     g_RomWordsLittleEndian = 0;
+    g_rom_extra_ram = 0;
     DebugMessage(M64MSG_STATUS, "Rom closed.");
 
     return M64ERR_SUCCESS;
@@ -308,6 +312,20 @@ m64p_error patch_rom(const m64p_rom_patch* patches, int count)
             *rom_byte(rom, patches[i].offset + k) = patches[i].data[k];
     }
     DebugMessage(M64MSG_INFO, "Patched the ROM in %d place(s).", count);
+    return M64ERR_SUCCESS;
+}
+
+m64p_error set_rom_extra_ram(int size)
+{
+    if (size < 0 || size > RDRAM_EXTRA_MAX_SIZE || (size & 0xfff) != 0)
+    {
+        DebugMessage(M64MSG_ERROR, "set_rom_extra_ram(): can't add %d bytes of RAM", size);
+        return M64ERR_INPUT_INVALID;
+    }
+
+    g_rom_extra_ram = (uint32_t)size;
+    if (size != 0)
+        DebugMessage(M64MSG_INFO, "Running the ROM with %d KB of extra RAM.", size / 1024);
     return M64ERR_SUCCESS;
 }
 

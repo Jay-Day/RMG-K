@@ -388,6 +388,14 @@
             <translation>音量を下げる</translation>
         </message>
         <message>
+            <source>Increase Volume by 1%</source>
+            <translation>音量を1%上げる</translation>
+        </message>
+        <message>
+            <source>Decrease Volume by 1%</source>
+            <translation>音量を1%下げる</translation>
+        </message>
+        <message>
             <source>Toggle Mute Volume</source>
             <translation>ミュートを切り替え</translation>
         </message>
@@ -1152,6 +1160,10 @@
         <message>
             <source>Still saving the last save state.</source>
             <translation>前回のステートをまだ保存しています。</translation>
+        </message>
+        <message>
+            <source>Save states can't be used with this match's game options.</source>
+            <translation>この対戦のゲームオプションでは、セーブステートは使えません。</translation>
         </message>
         <message>
             <source>Save state available again in %1 s.</source>
@@ -8789,6 +8801,45 @@ USB %2</translation>
         <message>
             <source>Load state from slot %1</source>
             <translation>スロット%1からステートを読み込み</translation>
+        </message>
+    </context>
+    <context>
+        <name>MainDialog</name>
+        <message>
+            <source>Smash 64 Music</source>
+            <translation>スマブラ64の音楽</translation>
+        </message>
+        <message>
+            <source>Volume</source>
+            <translation>音量</translation>
+        </message>
+        <message>
+            <source>Reverb</source>
+            <translation>リバーブ</translation>
+        </message>
+        <message>
+            <source>Original</source>
+            <translation>オリジナル</translation>
+        </message>
+        <message>
+            <source>Studio</source>
+            <translation>スタジオ</translation>
+        </message>
+        <message>
+            <source>The game's own reverb, unmodified.</source>
+            <translation>ゲーム本来のリバーブを、そのまま使います。</translation>
+        </message>
+        <message>
+            <source>Smoother, modern reverb tuned by the Smash Remix team.</source>
+            <translation>Smash Remixチームが調整した、なめらかで現代的なリバーブです。</translation>
+        </message>
+        <message>
+            <source>Needs the HLE RSP plugin.</source>
+            <translation>HLE RSPプラグインが必要です。</translation>
+        </message>
+        <message>
+            <source>Only for Super Smash Bros. and Smash Remix.</source>
+            <translation>スマブラ64とSmash Remixでのみ使えます。</translation>
         </message>
     </context>
 </TS>

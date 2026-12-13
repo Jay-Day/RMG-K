@@ -249,6 +249,8 @@ enum class SettingsID
     KeyBinding_Settings,
     KeyBinding_IncreaseVolume,
     KeyBinding_DecreaseVolume,
+    KeyBinding_IncreaseVolumeFine,
+    KeyBinding_DecreaseVolumeFine,
     KeyBinding_ToggleMuteVolume,
 
     // RomBrowser Settings
@@ -283,6 +285,8 @@ enum class SettingsID
     Audio_Muted,
     Audio_Synchronize,
     Audio_SimpleBackend,
+    Audio_SmashMusicVolume,
+    Audio_SmashReverb,
 
     // HLE RSP Plugin Settings
     RSP_Version,

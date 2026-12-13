@@ -182,6 +182,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // Hotkey exclusive QActions
     QAction* action_Audio_IncreaseVolume   = nullptr;
     QAction* action_Audio_DecreaseVolume   = nullptr;
+    QAction* action_Audio_IncreaseVolumeFine = nullptr;
+    QAction* action_Audio_DecreaseVolumeFine = nullptr;
     QAction* action_Audio_ToggleVolumeMute = nullptr;
 
     bool ui_SilentUpdateCheck = false;
@@ -192,6 +194,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     int ui_FullscreenTimerId = 0;
     int ui_GamesharkButtonTimerId = 0;
     int ui_UpdateSaveStateSlotTimerId = 0;
+    int ui_SaveVolumeTimerId = 0;
     int ui_CheckVideoSizeTimerId = 0;
     int ui_RollbackLivePumpTimerId = 0;
 
@@ -326,6 +329,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void applyAutomaticInputSelection(void);
     bool applyInputPluginSelection(Dialog::UnifiedInputDialog::InputPluginType plugin, bool rememberPreference = false);
     void rememberInputPluginPreference(void);
+    // The volume hotkeys: what they set is also what the audio settings show.
+    void changeVolume(int step);
+    void saveChangedVolume(void);
 
     void updateUI(bool inEmulation, bool isPaused);
 
@@ -477,6 +483,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void on_Action_Audio_IncreaseVolume(void);
     void on_Action_Audio_DecreaseVolume(void);
+    void on_Action_Audio_IncreaseVolumeFine(void);
+    void on_Action_Audio_DecreaseVolumeFine(void);
     void on_Action_Audio_ToggleVolumeMute(void);
 
     void on_Emulation_Started(void);

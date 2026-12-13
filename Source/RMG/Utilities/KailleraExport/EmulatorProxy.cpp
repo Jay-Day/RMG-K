@@ -580,6 +580,26 @@ bool EmulatorProxy::patchRom(const std::vector<CoreGameOptionPatch>& patches)
     return true;
 }
 
+bool EmulatorProxy::setExtraRam(uint32_t bytes)
+{
+    if (bytes == 0)
+    {
+        return true;
+    }
+    if (coreDoCommand == nullptr || !m_RomOpen)
+    {
+        return false;
+    }
+
+    const m64p_error result = coreDoCommand(M64CMD_ROM_EXTRA_RAM, static_cast<int>(bytes), nullptr);
+    if (result != M64ERR_SUCCESS)
+    {
+        writeLog(M64MSG_ERROR, "M64CMD_ROM_EXTRA_RAM failed with error %d", result);
+        return false;
+    }
+    return true;
+}
+
 m64p_error EmulatorProxy::execute()
 {
     return coreDoCommand(M64CMD_EXECUTE, 0, nullptr);

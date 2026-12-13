@@ -26,6 +26,7 @@
 #include "Callback.hpp"
 #include "Directories.hpp"
 #include "Error.hpp"
+#include "GameOptions.hpp"
 #include "Library.hpp"
 #include "NetplaySave.hpp"
 #include "Plugins.hpp"
@@ -76,7 +77,8 @@ namespace
 // one for run-ahead). A state at most: RDRAM (8 MiB), the rest of the machine
 // (~16 KiB), SRAM (32 KiB), EEPROM (2 KiB) and FlashRAM (128 KiB), about
 // 8.2 MiB; a delta state (see CoreRollbackStartDeltaSaves) is that without
-// RDRAM. A state that doesn't fit fails its save, which ends the session.
+// RDRAM. Both grow by the extra RAM the match's game options use, if any. A
+// state that doesn't fit fails its save, which ends the session.
 constexpr unsigned int kGekkoFullStateCapacity = 9u * 1024u * 1024u;
 constexpr unsigned int kGekkoDeltaStateCapacity = 256u * 1024u;
 // The largest prediction window a session can have. GekkoNet keeps window + 2
@@ -1445,7 +1447,8 @@ void rmgk_pacing_trace_end_frame(
 // record written for F has index recordingFrameCount()-1, so the tail must begin at
 // that index + 1. Keeping this explicit prevents the original one-frame input shift.
 constexpr int kKeyframeNextInputOffset = 1;
-// Room for a full state: about 16.2 MiB with every kind of cartridge save.
+// Room for a full state: about 16.2 MiB with every kind of cartridge save, and
+// the match's extra RAM on top.
 constexpr size_t kKeyframeCapacity = 17u * 1024u * 1024u;
 std::atomic<bool> g_GekkoKeyframeRequested{false};
 bool g_GekkoKeyframePending = false;
@@ -2103,7 +2106,8 @@ void configure_gekko_state_storage(GekkoConfig& config)
         fullReason = "RDRAM writes can't be tracked on this machine";
     }
     g_GekkoDeltaSaves = fullReason.empty();
-    g_GekkoStateCapacity = g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity;
+    g_GekkoStateCapacity = (g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity) +
+        CoreGetNetplayExtraRam();
     config.state_size = g_GekkoStateCapacity;
     std::ostringstream stream;
     stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
@@ -2316,11 +2320,12 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (captureKeyframe && save.frame >= 0)
     {
         std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
-        if (keyframe.capacity() < kKeyframeCapacity)
+        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam();
+        if (keyframe.capacity() < keyframeCapacity)
         {
             // what it holds is an old keyframe's bytes at most: don't copy them over
             keyframe.clear();
-            keyframe.reserve(kKeyframeCapacity);
+            keyframe.reserve(keyframeCapacity);
         }
         keyframe.resize(keyframe.capacity());
         CoreRollbackState fullState{};

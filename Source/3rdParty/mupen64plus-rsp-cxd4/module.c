@@ -580,12 +580,25 @@ EXPORT void CALL InitiateRSP(RSP_INFO Rsp_Info, pu32 CycleCount)
             break;
     }
     su_max_address = (1 << SR[at]) - 1;
+#else
+    su_max_address = 0x7FFFFFul; /* RmgkSetExtraRam was for the last game */
 #endif
 
     if (su_max_address < 0x1FFFFFul)
         su_max_address = 0x1FFFFFul; /* 2 MiB */
     if (su_max_address > 0xFFFFFFul)
         su_max_address = 0xFFFFFFul; /* 16 MiB */
+    return;
+}
+
+/*
+ * RMG-K: the next game runs with this many bytes of RAM past 8 MiB (the core's
+ * M64CMD_ROM_EXTRA_RAM), which the RSP can reach too.  Call it with the plugin
+ * attached (after InitiateRSP); a game without any doesn't call it at all.
+ */
+EXPORT void CALL RmgkSetExtraRam(unsigned int size)
+{
+    su_max_address = 0x7FFFFFul + size;
     return;
 }
 

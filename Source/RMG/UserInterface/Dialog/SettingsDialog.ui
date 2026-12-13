@@ -1823,6 +1823,42 @@ GLideN64 and paraLLEl-RDP only.</string>
                     </layout>
                    </item>
                    <item>
+                    <layout class="QHBoxLayout" name="horizontalLayout_increaseVolumeFine">
+                     <item>
+                      <widget class="QLabel" name="label_increaseVolumeFine">
+                       <property name="text">
+                        <string>Increase Volume by 1%</string>
+                       </property>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="KeybindButton" name="increaseVolumeFineKeyButton">
+                       <property name="text">
+                        <string/>
+                       </property>
+                      </widget>
+                     </item>
+                    </layout>
+                   </item>
+                   <item>
+                    <layout class="QHBoxLayout" name="horizontalLayout_decreaseVolumeFine">
+                     <item>
+                      <widget class="QLabel" name="label_decreaseVolumeFine">
+                       <property name="text">
+                        <string>Decrease Volume by 1%</string>
+                       </property>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="KeybindButton" name="decreaseVolumeFineKeyButton">
+                       <property name="text">
+                        <string/>
+                       </property>
+                      </widget>
+                     </item>
+                    </layout>
+                   </item>
+                   <item>
                     <layout class="QHBoxLayout" name="horizontalLayout_121">
                      <item>
                       <widget class="QLabel" name="label_118">

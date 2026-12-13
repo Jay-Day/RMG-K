@@ -281,6 +281,7 @@ SOURCE = \
 	$(SRCDIR)/memory.c \
 	$(SRCDIR)/mp3.c \
 	$(SRCDIR)/musyx.c \
+	$(SRCDIR)/naudio_mix.c \
 	$(SRCDIR)/re2.c \
 	$(SRCDIR)/plugin.c
 

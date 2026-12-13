@@ -45,10 +45,14 @@ m64p_error close_rom(void);
  * them or (on any bad one) none. See M64CMD_ROM_PATCH. */
 m64p_error patch_rom(const m64p_rom_patch* patches, int count);
 
+/* Netplay game options: RAM past 8 MB for the open ROM. See M64CMD_ROM_EXTRA_RAM. */
+m64p_error set_rom_extra_ram(int size);
+
 m64p_error open_disk(void);
 m64p_error close_disk(void);
 
 extern int g_rom_size;
+extern uint32_t g_rom_extra_ram;
 
 typedef struct _rom_params
 {
