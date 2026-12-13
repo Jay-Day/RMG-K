@@ -5601,13 +5601,17 @@ void RollbackLobbyDialog::onRoomCreateFailed(const QString& reason)
 
 namespace
 {
-    // This client's own pack's entry for one of a game's options, if it has one.
+    // This client's own pack's entry for one of a game's options, if it has
+    // one, named as players see it (GameSettingsCatalog::markedName).
     std::optional<CoreGameOptionInfo> ownGameOption(const QString& romMd5, const QString& id)
     {
         for (CoreGameOptionInfo& info : CoreGetGameOptions(romMd5.toStdString(), GameSettingsCatalog::language()))
         {
             if (QString::fromStdString(info.Id) == id)
+            {
+                info.Label = GameSettingsCatalog::markedName(id, QString::fromStdString(info.Label)).toStdString();
                 return std::move(info);
+            }
         }
         return std::nullopt;
     }
@@ -6755,10 +6759,10 @@ bool RollbackLobbyDialog::writeMatchSave(const QString& file, QString* error)
 // The host turns on options the game options packs offer for the room's
 // game (say, Vanilla CSS for Smash Remix), as one of the packs' presets or
 // one by one. The server only keeps the list and the preset's name, for the
-// room and the room list. At match start the host's client resolves them into
-// ROM patches for the manifest, and every player, late joiner, live viewer and
-// replay patches its game the same way, so only the host needs the pack.
-// Everyone else sees the host's labels, or their own pack's.
+// room and the room list. At match start the host's client resolves them, and
+// the manifest and replay carry their ids: every player, late joiner, live
+// viewer and replay makes the patches from its own pack, so everyone needs it.
+// In the room, everyone sees their own pack's labels, or the host's.
 
 QStringList RollbackLobbyDialog::gameOptionLabels(const QString& romMd5,
                                                   const QList<LobbyClient::LobbyGameOption>& options) const
@@ -6767,7 +6771,7 @@ QStringList RollbackLobbyDialog::gameOptionLabels(const QString& romMd5,
     for (const auto& option : options)
     {
         const std::optional<CoreGameOptionInfo> own = ownGameOption(romMd5, option.id);
-        labels << (own ? QString::fromStdString(own->Label) : option.label);
+        labels << (own ? QString::fromStdString(own->Label) : GameSettingsCatalog::markedName(option.id, option.label));
     }
     return labels;
 }
@@ -6811,7 +6815,7 @@ QString RollbackLobbyDialog::gameOptionsTip(const QString& romMd5,
         else if (own && !own->Description.empty())
             line = QStringLiteral("%1: %2").arg(QString::fromStdString(own->Label), QString::fromStdString(own->Description));
         else
-            line = own ? QString::fromStdString(own->Label) : option.label;
+            line = own ? QString::fromStdString(own->Label) : GameSettingsCatalog::markedName(option.id, option.label);
         lines << (lines.isEmpty() ? line : QStringLiteral("• ") + line);
     }
     return lines.join(QLatin1Char('\n'));
@@ -6827,7 +6831,7 @@ QString RollbackLobbyDialog::gameOptionsPresetName(const QString& romMd5,
     if (!preset.id.isEmpty())
     {
         const CoreGameOptionPresetInfo* own = catalog.preset(preset.id);
-        return own ? QString::fromStdString(own->Label) : preset.label;
+        return own ? QString::fromStdString(own->Label) : GameSettingsCatalog::markedName(preset.id, preset.label);
     }
     const CoreGameOptionPresetInfo* own = catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
     return own ? QString::fromStdString(own->Label) : QString();
@@ -10267,9 +10271,10 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         std::vector<std::string> ids;
         for (const QString& id : matchIds)
             ids.push_back(id.toStdString());
-        // A stage list becomes its patches here, from the code the room shows,
-        // so what every player sees is what the match plays; they, late
-        // joiners, live viewers and the replay get the patches.
+        // A stage list is checked here, from the code the room shows, so what
+        // every player sees is what the match plays. The manifest and the
+        // replay carry the ids with that code; every client makes the patches
+        // from its own pack.
         std::map<std::string, std::string> lists;
         const QMap<QString, QString> roomLists = roomGameOptionLists();
         for (auto it = roomLists.cbegin(); it != roomLists.cend(); ++it)
@@ -10284,7 +10289,7 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     }
     QString prematchError;
     if (!m_client->syncPrematchManifest(LobbyClient::connectionPeers(peers), local.slot, m_currentRoomHostId,
-                                        localRomFile, prematchError))
+                                        localRomFile, m_currentRoomMd5, prematchError))
     {
         abortMatchStart(prematchError.isEmpty() ? tr("Pre-match sync failed.") : prematchError);
         return;
@@ -10659,6 +10664,17 @@ void RollbackLobbyDialog::launchAsLateJoiner()
         abortLateJoin(QStringLiteral("manifest_failed"), true);
         return;
     }
+    // The match's game options come as ids: this client's pack makes their
+    // patches now, so a joiner without one says which instead of failing
+    // as the game boots.
+    CoreNetplayGameOptions gameOptions = CoreGetNetplayGameOptions();
+    if (!CoreResolveNetplayGameOptions(m_currentRoomMd5.toStdString(), gameOptions, false))
+    {
+        appendChatSystemLine(CHANNEL_ROOM, QString::fromStdString(CoreGetError()));
+        abortLateJoin(QStringLiteral("game_options"), true);
+        return;
+    }
+    CoreSetNetplayGameOptions(gameOptions);
     beginMatchSave();
 
     const quint64 selfId = m_client->selfUserId();
@@ -11000,6 +11016,9 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
                    : tr("a player was too far ahead to stop in time — try again");
     else if (reason == QStringLiteral("rom_missing"))
         why = self ? tr("you don't have the ROM") : tr("they don't have the ROM");
+    else if (reason == QStringLiteral("game_options"))
+        why = self ? tr("your RMG-K can't play this match's game options")
+                   : tr("their RMG-K can't play this match's game options");
     else if (reason == QStringLiteral("match_over"))
         why = tr("the match ended");
     else if (reason.endsWith(QStringLiteral("_timeout")) || reason == QStringLiteral("timeout"))

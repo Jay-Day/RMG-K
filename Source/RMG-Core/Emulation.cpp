@@ -1221,11 +1221,16 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         CoreNetplaySaveData replaySave;
         CoreNetplayGameOptions replayOptions;
         CoreNetplayRomSettings replayRomSettings;
+        CoreRomSettings replayRom;
         const std::string recorded = n02::playbackSaveData();
         const std::string recordedOptions = n02::playbackGameOptions();
         const std::string recordedRomSettings = n02::playbackRomSettings();
+        // The replay names its game options by id: this client's pack makes
+        // their patches, for this ROM.
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
-            (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions)) ||
+            (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions, true)) ||
+            (!replayOptions.IsEmpty() && (!CoreGetCurrentRomSettings(replayRom) ||
+                                          !CoreResolveNetplayGameOptions(replayRom.MD5, replayOptions, true))) ||
             (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)))
         {
             CoreClearCheats();

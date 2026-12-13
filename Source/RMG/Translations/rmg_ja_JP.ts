@@ -3527,6 +3527,14 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ROMがありません</translation>
         </message>
         <message>
+            <source>your RMG-K can't play this match's game options</source>
+            <translation>このRMG-Kでは、この対戦のゲームオプションを使えません</translation>
+        </message>
+        <message>
+            <source>their RMG-K can't play this match's game options</source>
+            <translation>相手のRMG-Kでは、この対戦のゲームオプションを使えません</translation>
+        </message>
+        <message>
             <source>the match ended</source>
             <translation>対戦が終了しました</translation>
         </message>
@@ -7246,6 +7254,11 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Game Settings</source>
             <translation>ゲーム設定</translation>
+        </message>
+        <message>
+            <source>%1 (custom pack)</source>
+            <comment>a game option or preset from a game options pack a player made</comment>
+            <translation>%1（カスタムパック）</translation>
         </message>
         <message>
             <source>Every player's game is changed this way for the next match, and so is its replay. Pick a preset from the Game Settings list, or turn options on here one by one.</source>
