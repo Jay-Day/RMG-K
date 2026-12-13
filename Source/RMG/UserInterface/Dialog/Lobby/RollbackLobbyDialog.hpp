@@ -1337,6 +1337,8 @@ private:
     bool m_playingAlone = false;
     int autoFrameDelay() const;
     QSet<quint64> m_outOfMatchUsers;
+    // Everyone who has played in the running match, including those who dropped.
+    QSet<quint64> m_matchPlayedUsers;
     QSet<quint64> m_lateJoinCapableUsers;
 
     // From ROOM_STATE "saveData": present when the room has the option.

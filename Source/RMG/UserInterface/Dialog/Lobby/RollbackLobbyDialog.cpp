@@ -6002,6 +6002,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     {
         const quint64 selfId = m_client->selfUserId();
         QSet<quint64> outOfMatch;
+        QSet<quint64> playedThisMatch;
         m_lateJoinCapableUsers.clear();
         m_saveDataCapableUsers.clear();
         m_gameOptionsUserMax.clear();
@@ -6025,7 +6026,16 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
                 if (uid == selfId)
                     selfOutOfMatch = true;
             }
+            else if (state == "in_game")
+            {
+                playedThisMatch.insert(uid);
+            }
         }
+        // Someone who drops stays known as a player of this match.
+        if (state == "in_game")
+            m_matchPlayedUsers.unite(playedThisMatch);
+        else
+            m_matchPlayedUsers.clear();
         // A refusal for another build holds only while that PC stays seated.
         QSet<quint64> seatedPcs;
         for (const auto& seat : m_seats)
@@ -8269,6 +8279,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_roomLateJoinEnabled = false;
     if (m_lateJoinCheck) m_lateJoinCheck->setVisible(false);
     m_outOfMatchUsers.clear();
+    m_matchPlayedUsers.clear();
     m_waitingNoticeMs.clear();
     m_lateJoinCapableUsers.clear();
     m_admitRequestedUserId = 0;
@@ -8507,7 +8518,15 @@ void RollbackLobbyDialog::onChatMessageReceived(const LobbyClient::ChatMessage& 
     // the dialog or via the in-game chat key.
     if (msg.channel == CHANNEL_ROOM)
     {
-        emit roomChatReceived(msg.fromUsername, displayMessage);
+        // Someone who joined the room mid-match and hasn't been added to the
+        // game yet isn't playing: their chat stays in the lobby window, off the
+        // players' screens (and out of the saved replay). A player who dropped
+        // still shows, and so does everything for a member who is waiting too.
+        const bool senderWaiting = m_outOfMatchUsers.contains(msg.fromUserId) &&
+            !m_matchPlayedUsers.contains(msg.fromUserId);
+        const bool selfInMatch = m_client && !m_outOfMatchUsers.contains(m_client->selfUserId());
+        if (!(senderWaiting && selfInMatch))
+            emit roomChatReceived(msg.fromUsername, displayMessage);
     }
     else if (notifyPing)
     {
