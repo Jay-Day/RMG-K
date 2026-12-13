@@ -133,17 +133,24 @@ void TestItemObjectsAndListBoundaries()
         }
         if (ud != 0) { ram.WriteS32(ud + 0x0Cu, kind); }
     };
+    // ITStruct flag byte (NA 0x2CE, JP 0x2CA; is_hold = 0x40) and player (0x15).
+    auto setHeld = [&](std::uint32_t ud, std::uint32_t flagsOff, std::uint8_t flags, std::uint8_t player) {
+        ram.WriteU8(ud + flagsOff, flags);
+        ram.WriteU8(ud + 0x15u, player);
+    };
 
     // NA Item list (0x800466F0 + 4*4):
-    //   item1 at (9.9, 0, 0) (held threshold < 10 -> skipped)
+    //   item1 held by port 2 (is_hold set; Link-bomb-like constant hand-local position) -> kept, holderPort 2
     //   -> item2 (wrong linkId 3 -> skipped)
-    //   -> item3 at (10.0, 0, 0) (exactly at threshold -> kept, distinct scaleX/scaleY, null userData -> kind 0)
-    //   -> item4 free with userData -> kind 15
+    //   -> item3 near origin, not held (distinct scaleX/scaleY, null userData -> kind 0, holderPort 0xFF)
+    //   -> item4 free with userData -> kind 15; its player byte is stale (3) but is_hold is clear -> 0xFF
     ram.WriteU32(0x800466F0u + 4u * 4u, 0x80240000u);
-    makeNode(0x80240000u, 0x80240100u, 4u, 0x80250000u, 0x80260000u, 11, 9.9f, 0.0f, 0.0f, 1.0f, 1.0f);
+    makeNode(0x80240000u, 0x80240100u, 4u, 0x80250000u, 0x80260000u, 11, -69.8f, 341.6f, 113.8f, 1.0f, 1.0f);
+    setHeld(0x80260000u, 0x2CEu, 0xC0u, 2u);
     makeNode(0x80240100u, 0x80240200u, 3u, 0x80250100u, 0x80260100u, 99, 500.0f, 100.0f, 0.0f, 1.0f, 1.0f);
     makeNode(0x80240200u, 0x80240300u, 4u, 0x80250200u, 0x00000000u, 0, 10.0f, 0.0f, 0.0f, 1.25f, 0.75f);
     makeNode(0x80240300u, 0x00000000u, 4u, 0x80250300u, 0x80260300u, 15, 250.0f, -40.0f, 5.0f, 1.5f, 2.0f);
+    setHeld(0x80260300u, 0x2CEu, 0xBFu, 3u);
 
     // NA Weapon list (0x800466F0 + 5*4): weapon near origin is never filtered as held; distinct scaleX/Y.
     ram.WriteU32(0x800466F0u + 5u * 4u, 0x80240600u);
@@ -152,27 +159,56 @@ void TestItemObjectsAndListBoundaries()
     const auto v = ram.View();
     std::array<ItemObject, kMaxItemObjects> items{};
     const std::size_t n = ReadItemObjects(v, RomVariant::VanillaNa, items);
-    CHECK(n == 3u);
-    if (n == 3u)
+    CHECK(n == 4u);
+    if (n == 4u)
     {
-        CHECK(items[0].objectAddress == 0x80240200u && items[0].linkId == 4u && items[0].kind == 0);
-        CHECK(items[0].positionX == 10.0f && items[0].scaleX == 1.25f && items[0].scaleY == 0.75f);
-        CHECK(items[1].objectAddress == 0x80240300u && items[1].linkId == 4u && items[1].kind == 15);
-        CHECK(items[1].positionX == 250.0f && items[1].positionY == -40.0f && items[1].positionZ == 5.0f);
-        CHECK(items[1].scaleX == 1.5f && items[1].scaleY == 2.0f);
-        CHECK(items[2].objectAddress == 0x80240600u && items[2].linkId == 5u && items[2].kind == 4);
-        CHECK(items[2].scaleX == 2.5f && items[2].scaleY == 1.75f);
+        CHECK(items[0].objectAddress == 0x80240000u && items[0].kind == 11 && items[0].holderPort == 2u);
+        CHECK(items[0].positionX == -69.8f && items[0].positionZ == 113.8f);
+        CHECK(items[1].objectAddress == 0x80240200u && items[1].linkId == 4u && items[1].kind == 0);
+        CHECK(items[1].positionX == 10.0f && items[1].scaleX == 1.25f && items[1].scaleY == 0.75f);
+        CHECK(items[1].holderPort == 0xFFu);
+        CHECK(items[2].objectAddress == 0x80240300u && items[2].linkId == 4u && items[2].kind == 15);
+        CHECK(items[2].positionX == 250.0f && items[2].positionY == -40.0f && items[2].positionZ == 5.0f);
+        CHECK(items[2].scaleX == 1.5f && items[2].scaleY == 2.0f && items[2].holderPort == 0xFFu);
+        CHECK(items[3].objectAddress == 0x80240600u && items[3].linkId == 5u && items[3].kind == 4);
+        CHECK(items[3].scaleX == 2.5f && items[3].scaleY == 1.75f && items[3].holderPort == 0xFFu);
     }
+
+    // Held scale comes from the hand joint's child DObj when readable.
+    ram.WriteU32(0x80250000u + 0x10u, 0x80250800u);
+    ram.WriteF32(0x80250800u + 0x40u, 3.0f);
+    ram.WriteF32(0x80250800u + 0x44u, 4.0f);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u);
+    CHECK(items[0].holderPort == 2u && items[0].scaleX == 3.0f && items[0].scaleY == 4.0f);
+    ram.WriteU32(0x80250000u + 0x10u, 0u);
+
+    // Bad holder port (>= 4) is treated as not held; weapon (link 5) never reads is_hold.
+    setHeld(0x80260000u, 0x2CEu, 0xC0u, 4u);
+    setHeld(0x80260600u, 0x2CEu, 0xC0u, 1u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u);
+    CHECK(items[0].holderPort == 0xFFu && items[3].holderPort == 0xFFu);
+    setHeld(0x80260000u, 0x2CEu, 0xC0u, 2u);
+
+    // 0x40 alone selects is_hold: pickup bit set and other bits clear is not held.
+    setHeld(0x80260000u, 0x2CEu, 0xBFu, 2u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u && items[0].holderPort == 0xFFu);
+    setHeld(0x80260000u, 0x2CEu, 0x40u, 2u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 4u && items[0].holderPort == 2u);
+    ram.WriteU8(0x80260000u + 0x2CEu, 0xC0u);
 
     // KSEG1 next pointer ends the walk immediately (KSEG0 only).
     ram.WriteU32(0x80240200u + 0x04u, 0xA0240300u);
     ram.WriteU32(0x800466F0u + 5u * 4u, 0u);
-    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 1u && items[0].objectAddress == 0x80240200u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaNa, items) == 2u && items[1].objectAddress == 0x80240200u);
 
     // JP gGCCommonLinks base (0x800466E0).
     ram.WriteU32(0x800466E0u + 4u * 4u, 0x80240300u);
     ram.WriteU32(0x800466E0u + 5u * 4u, 0u);
     CHECK(ReadItemObjects(v, RomVariant::VanillaJp, items) == 1u && items[0].kind == 15);
+    // JP layout: the flag byte is at 0x2CA, not 0x2CE.
+    setHeld(0x80260300u, 0x2CAu, 0x40u, 1u);
+    CHECK(ReadItemObjects(v, RomVariant::VanillaJp, items) == 1u && items[0].holderPort == 1u);
+    CHECK(ReadItemObjects(v, RomVariant::Te16Jp, items) == 1u && items[0].holderPort == 1u);
 
     // Small output buffer truncates cleanly without overrun.
     ram.WriteU32(0x80240200u + 0x04u, 0x80240300u);
@@ -200,17 +236,16 @@ void TestItemObjectsAndListBoundaries()
     CHECK(items[32].linkId == 5u && items[32].kind == 101);
     CHECK(items[63].linkId == 5u && items[63].kind == 132);
 
-    // Skipped nodes (held item + wrong linkId) inside the first 32 still count toward the 32-node cap,
+    // Skipped nodes (wrong linkId) inside the first 32 still count toward the 32-node cap,
     // so the 33rd node (kind 33) must NOT be emitted even though fewer than 32 items were written.
     ram.WriteU32(0x800466F0u + 5u * 4u, 0u);
-    ram.WriteF32(0x80290000u + 0u * 0x80u + 0x1Cu, 0.0f); // node 0: held item near origin
     ram.WriteU8(0x80280000u + 1u * 0x100u + 0x0Cu, 3u);   // node 1: wrong linkId
     const std::size_t nSkipped = ReadItemObjects(v, RomVariant::VanillaNa, items);
-    CHECK(nSkipped == 30u);
-    if (nSkipped == 30u)
+    CHECK(nSkipped == 31u);
+    if (nSkipped == 31u)
     {
-        CHECK(items[0].kind == 3);
-        CHECK(items[29].kind == 32); // node 32 (kind 33) was never reached
+        CHECK(items[0].kind == 1);
+        CHECK(items[30].kind == 32); // node 32 (kind 33) was never reached
     }
 
     // Corrupt 2-node cycle on Weapon list terminates at the 32-node cap.

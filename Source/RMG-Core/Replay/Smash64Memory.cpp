@@ -20,15 +20,18 @@ struct RegionAddrs
     std::uint32_t controllerDevices; // gSYControllerDevices[4] (stride 0x0A)
     std::uint32_t pausePlayer;       // sIFCommonBattlePausePlayer (u8, 0..3)
     std::uint32_t backupErrorFlags;  // gSCManagerBackupData.error_flags (u8)
+    // Byte of ITStruct holding the (is_allow_pickup, is_hold, ...) bitfield. NA-layout ITStruct
+    // carries 4 extra bytes (reflect_stat_flags/count) before it that the JP layout lacks.
+    std::uint32_t itemFlagsOffset;
 };
 
 constexpr RegionAddrs kNaAddrs = {
     0x800A4AD0u, 0x800A4AE2u, 0x800A50E8u, 0x8003B940u, 0x800466F0u,
-    0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u, 0x800A4AC2u,
+    0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u, 0x800A4AC2u, 0x2CEu,
 };
 constexpr RegionAddrs kJpAddrs = {
     0x800A2A90u, 0x800A2AA2u, 0x800A30A8u, 0x8003BD50u, 0x800466E0u,
-    0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u, 0x800A2A82u,
+    0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u, 0x800A2A82u, 0x2CAu,
 };
 
 const RegionAddrs* AddrsFor(RomVariant variant) noexcept
@@ -79,6 +82,9 @@ constexpr std::uint32_t kGObjUserDataPtr = 0x84u;
 constexpr std::uint8_t kGObjLinkItem = 4u;
 constexpr std::uint8_t kGObjLinkWeapon = 5u;
 constexpr std::uint32_t kItOrWpKind = 0x0Cu;
+constexpr std::uint32_t kItPlayer = 0x15u;       // ITStruct.player (u8), set to the holder's port on pickup
+constexpr std::uint8_t kItIsHoldMask = 0x40u;    // ITStruct.is_hold: bit 1 from the MSB of the flag byte
+constexpr std::uint32_t kDObjChild = 0x10u;
 constexpr std::uint32_t kDObjPosX = 0x1Cu;
 constexpr std::uint32_t kDObjPosY = 0x20u;
 constexpr std::uint32_t kDObjPosZ = 0x24u;
@@ -109,19 +115,8 @@ constexpr std::uint32_t kPsPassiveVar = 0xADCu;      // passive_vars[0] (Samus/D
 constexpr std::uint32_t kPsHitstunCounter = 0xB1Au;
 
 constexpr std::size_t kMaxNodesPerGObjList = 32u;
-constexpr float kHeldItemPosEpsilon = 10.0f;
 constexpr std::uint8_t kStageIdDreamLand = 0x06u;
 constexpr std::uint8_t kWhispyStatusBlow = 4u;
-
-// Held items are re-parented onto the fighter's hand bone (lbCommonEjectTreeDObj restores
-// world coordinates on release), so their DObj reads near (0,0,0) while held. ITStruct::owner_gobj
-// stays non-null after release for KO attribution and cannot be used as a held proxy (§5.3).
-bool IsHeldItemPosition(float x, float y, float z) noexcept
-{
-    return std::fabs(x) < kHeldItemPosEpsilon &&
-           std::fabs(y) < kHeldItemPosEpsilon &&
-           std::fabs(z) < kHeldItemPosEpsilon;
-}
 
 // KSEG0 only (0x80000000..0x807FFFFF within rdram.Size()).
 bool IsRdramPtr(const RdramView& rdram, std::uint32_t addr) noexcept
@@ -345,15 +340,37 @@ std::size_t ReadItemObjects(
             const float pz = dr.F32(*dObj + kDObjPosZ);
             const float sx = dr.F32(*dObj + kDObjScaleX);
             const float sy = dr.F32(*dObj + kDObjScaleY);
-            if (!dr.ok || (linkId == kGObjLinkItem && IsHeldItemPosition(px, py, pz))) { continue; }
+            if (!dr.ok) { continue; }
 
             std::int32_t kind = 0;
+            std::uint8_t holderPort = kItemNotHeld;
+            float scaleX = sx;
+            float scaleY = sy;
             if (const auto userData = rdram.ReadU32(node + kGObjUserDataPtr);
                 userData && IsRdramPtr(rdram, *userData))
             {
                 if (const auto k = rdram.ReadS32(*userData + kItOrWpKind); k) { kind = *k; }
+                if (linkId == kGObjLinkItem)
+                {
+                    const auto flags = rdram.ReadU8(*userData + addrs->itemFlagsOffset);
+                    const auto player = rdram.ReadU8(*userData + kItPlayer);
+                    if (flags && (*flags & kItIsHoldMask) != 0u && player && *player < 4u)
+                    {
+                        holderPort = *player;
+                        // While held, GObj.obj is a hand joint and the item's own DObj is its
+                        // child; take the render scale from the child when readable.
+                        if (const auto child = rdram.ReadU32(*dObj + kDObjChild);
+                            child && IsRdramPtr(rdram, *child))
+                        {
+                            FieldReader cr{rdram};
+                            const float cx = cr.F32(*child + kDObjScaleX);
+                            const float cy = cr.F32(*child + kDObjScaleY);
+                            if (cr.ok) { scaleX = cx; scaleY = cy; }
+                        }
+                    }
+                }
             }
-            out[written++] = ItemObject{node, linkId, kind, px, py, pz, sx, sy};
+            out[written++] = ItemObject{node, linkId, kind, px, py, pz, scaleX, scaleY, holderPort};
         }
     };
 

@@ -174,6 +174,7 @@ bool WriteItemUpdate(RmgrWriter& writer, std::int32_t frame, const ItemObject& i
             w.WriteF32(item.positionZ);
             w.WriteF32(item.scaleX);
             w.WriteF32(item.scaleY);
+            w.WriteU8(item.holderPort);
         });
 }
 

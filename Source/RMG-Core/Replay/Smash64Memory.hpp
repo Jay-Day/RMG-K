@@ -98,7 +98,10 @@ struct ControllerInput
     std::int8_t stickY = 0;
 };
 
-// One live, non-held Item (linkId 4) or Weapon (linkId 5) GObj (docs/RMGR_SPEC.md §5.3).
+// ItemObject::holderPort value for an item that no fighter is holding (and for all Weapons).
+constexpr std::uint8_t kItemNotHeld = 0xFFu;
+
+// One live Item (linkId 4) or Weapon (linkId 5) GObj (docs/RMGR_SPEC.md §5.3).
 struct ItemObject
 {
     std::uint32_t objectAddress = 0;
@@ -109,6 +112,9 @@ struct ItemObject
     float positionZ = 0.0f;
     float scaleX = 0.0f;
     float scaleY = 0.0f;
+    // Port (0-3) of the fighter holding this Item (ITStruct.is_hold set), else kItemNotHeld.
+    // While held the position fields are not world coordinates.
+    std::uint8_t holderPort = kItemNotHeld;
 };
 
 // Live stage-hazard flags; currently Dream Land's Whispy Woods wind (docs/RMGR_SPEC.md §5.4).
@@ -152,7 +158,7 @@ std::optional<ControllerInput> ReadControllerDevice(
 std::optional<std::uint8_t> ReadPausingPort(const RdramView& rdram, RomVariant variant) noexcept;
 
 // Walks gGCCommonLinks[4] (Items) and gGCCommonLinks[5] (Weapons) into caller-supplied out,
-// skipping held Items and capping each list at 32 nodes so corrupt cycles terminate cleanly.
+// reporting held Items via holderPort and capping each list at 32 nodes so corrupt cycles terminate cleanly.
 // Returns a count (not std::optional) because unreadable lists and empty lists both emit zero
 // sparse ItemUpdate events.
 std::size_t ReadItemObjects(

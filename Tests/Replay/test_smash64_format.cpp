@@ -152,7 +152,7 @@ void TestMatchSettingsOffsetsAndSentinels()
     using namespace rmgk::replay;
     using namespace rmgk::replay::smash64;
 
-    CHECK(kSmash64FamilyVersion == 6u && kMatchSettingsPayloadSize == 100u);
+    CHECK(kSmash64FamilyVersion == 7u && kMatchSettingsPayloadSize == 100u && kItemUpdatePayloadSize == 34u);
 
     RmgrWriter w;
     const std::size_t base = InitSmash64Writer(w);
@@ -360,10 +360,10 @@ void TestPerFrameAndResultEvents()
     // Invalid port >= 4 fails StateFrame and marks writer failed.
     CHECK(!WriteStateFrame(w, 0, 4u, pm, st) && w.Failed());
 
-    // 2. ItemUpdate (0x06, 33 bytes, §5.3), StageHazardUpdate (0x07, 5 bytes, §5.4),
+    // 2. ItemUpdate (0x06, 34 bytes, §5.3), StageHazardUpdate (0x07, 5 bytes, §5.4),
     //    RngSeed (0x0C, 8 bytes, §5.6), PauseFrame (0x0D, 14 bytes, §5.7), MatchResult (0x09, 4 bytes, §5.5).
     const std::size_t b = InitSmash64Writer(w);
-    const ItemObject item{0x8032C3A0u, 5u, -4, -10.5f, -0.0f, 50.25f, 1.5f, 2.25f};
+    const ItemObject item{0x8032C3A0u, 5u, -4, -10.5f, -0.0f, 50.25f, 1.5f, 2.25f, 2u};
     CHECK(WriteItemUpdate(w, 549, item));
     CHECK(EncodeStageHazardFlags({false, false}) == 0x00u);
     CHECK(EncodeStageHazardFlags({false, true}) == 0x00u);
@@ -393,7 +393,8 @@ void TestPerFrameAndResultEvents()
     CHECK(ReadLe32(it + 0x15) == std::bit_cast<std::uint32_t>(50.25f));
     CHECK(ReadLe32(it + 0x19) == std::bit_cast<std::uint32_t>(1.5f));
     CHECK(ReadLe32(it + 0x1D) == std::bit_cast<std::uint32_t>(2.25f));
-    off += 1u + 33u;
+    CHECK(it[0x21] == 2u); // holderPort
+    off += 1u + 34u;
 
     CHECK(all[off] == 0x07u);
     CHECK(ReadLeS32(all.data() + off + 1u + 0x00) == 549 && all[off + 1u + 0x04] == 0x03u);
@@ -450,10 +451,10 @@ void TestGoldenFv6ByteEquivalence()
         0x5C, 0x8F, 0x3F, 0x29, 0x5C, 0x8F, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x37, 0x00,
         0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
     };
-    constexpr std::array<std::uint8_t, 34> kGoldenItemUpdate = {
+    constexpr std::array<std::uint8_t, 35> kGoldenItemUpdate = {
         0x06, 0x25, 0x02, 0x00, 0x00, 0xA0, 0xC3, 0x32, 0x80, 0x05, 0x00, 0x00, 0x00,
         0x00, 0x75, 0x74, 0x92, 0xC4, 0x6B, 0xDA, 0x37, 0x44, 0x1F, 0x82, 0x4B, 0x42,
-        0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x80, 0x3F,
+        0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x80, 0x3F, 0xFF,
     };
     constexpr std::array<std::uint8_t, 9> kGoldenRngSeed = {
         0x0C, 0x78, 0xFE, 0xFF, 0xFF, 0x95, 0xFA, 0xBB, 0x92,
@@ -524,7 +525,7 @@ void TestGoldenFv6ByteEquivalence()
         std::bit_cast<float>(0xC4927475u),
         std::bit_cast<float>(0x4437DA6Bu),
         std::bit_cast<float>(0x424B821Fu),
-        1.0f, 1.0f,
+        1.0f, 1.0f, 0xFFu,
     };
     CHECK(WriteItemUpdate(w, 549, goldenItem));
     checkExact(w.CopyBytes(), base, kGoldenItemUpdate);

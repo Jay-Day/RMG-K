@@ -14,12 +14,12 @@
 
 namespace rmgk::replay::smash64
 {
-// Game-family identity and wire sizes for smash64 familyVersion 6 (docs/RMGR_SPEC.md §5).
+// Game-family identity and wire sizes for smash64 familyVersion 7 (docs/RMGR_SPEC.md §5).
 inline constexpr std::string_view kSmash64GameFamily = "smash64";
-inline constexpr std::uint16_t kSmash64FamilyVersion = 6;
+inline constexpr std::uint16_t kSmash64FamilyVersion = 7;
 
 inline constexpr std::uint16_t kStateFramePayloadSize = 71;
-inline constexpr std::uint16_t kItemUpdatePayloadSize = 33;
+inline constexpr std::uint16_t kItemUpdatePayloadSize = 34;
 inline constexpr std::uint16_t kStageHazardUpdatePayloadSize = 5;
 inline constexpr std::uint16_t kMatchSettingsPayloadSize = 100;
 inline constexpr std::uint16_t kMatchResultPayloadSize = 4;
@@ -35,7 +35,7 @@ inline constexpr std::uint16_t kSceneSeedMaxDraws = 0xFFFFu;
 inline constexpr std::uint8_t kHazardFlagWhispyBlowing = 0x01u;
 inline constexpr std::uint8_t kHazardFlagWhispyBlowingRight = 0x02u;
 
-// smash64 familyVersion 6 extension event codes (docs/RMGR_SPEC.md §5.0).
+// smash64 familyVersion 7 extension event codes (docs/RMGR_SPEC.md §5.0).
 enum class Smash64EventCode : std::uint8_t
 {
     StateFrame        = 0x04,
@@ -101,7 +101,7 @@ bool WriteRemixSettingsKind(RmgrWriter& writer, std::uint8_t kind, std::uint8_t 
 bool WriteStateFrame(RmgrWriter& writer, std::int32_t frame, std::uint8_t port,
                      const PortMatchInfo& portInfo, const PortPlayerState& state) noexcept;
 
-// Writes ItemUpdate (0x06, 33 B, §5.3).
+// Writes ItemUpdate (0x06, 34 B, §5.3).
 bool WriteItemUpdate(RmgrWriter& writer, std::int32_t frame, const ItemObject& item) noexcept;
 
 // Writes StageHazardUpdate (0x07, 5 B, §5.4) unconditionally; caller gates sparse emission.

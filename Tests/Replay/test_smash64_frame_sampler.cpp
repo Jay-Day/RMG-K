@@ -240,7 +240,7 @@ void TestGameplaySamplingRenumberingAndZeroAlloc()
 
     const std::vector<std::uint8_t> bytes = w.CopyBytes();
     std::array<std::uint16_t, 256> sizes{};
-    sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 33; sizes[0x07] = 5; sizes[0x0C] = 8;
+    sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 34; sizes[0x07] = 5; sizes[0x0C] = 8;
 
     struct SeenEvent { std::uint8_t code; std::int32_t frame; std::uint16_t buttons; std::int8_t sx; std::int8_t sy; std::uint8_t port; };
     std::vector<SeenEvent> seen;
@@ -316,7 +316,7 @@ void TestFailedControllerReadWritesZeros()
 
     const std::vector<std::uint8_t> bytes = w.CopyBytes();
     std::array<std::uint16_t, 256> sizes{};
-    sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 33; sizes[0x07] = 5; sizes[0x0C] = 8;
+    sizes[0x03] = 9; sizes[0x04] = 71; sizes[0x06] = 34; sizes[0x07] = 5; sizes[0x0C] = 8;
     int inputs = 0;
     for (std::size_t off = eventsStart; off < bytes.size(); )
     {
