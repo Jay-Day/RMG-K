@@ -59,6 +59,7 @@
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/Version.hpp>
 #include <RMG-Core/rmgk_gekko.hpp> // request_disconnect_player (instant peer drop)
 
@@ -7649,9 +7650,10 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     endLiveRollbackSettings();
     finishMatchSave();
     // Nothing after this match may boot with its game options by accident,
-    // or on its host's ROM settings.
+    // or on its host's ROM settings, or with its game fixes.
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
+    CoreClearNetplayGameFixes();
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -10305,6 +10307,15 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
             return;
         }
         m_client->setPrematchGameOptions(std::move(gameOptions));
+
+        // The game fixes this game may have, unless this PC turned them off.
+        // Every player, late joiner and live viewer plays with the match's
+        // choice from its manifest, whatever their own setting.
+        const uint32_t gameFixes = CoreGetHostGameFixes(localRomFile.toStdU32String());
+        if (gameFixes != 0)
+            CoreAddCallbackMessage(CoreDebugMessageType::Info,
+                QString("Game fixes: 0x%1 for this match").arg(gameFixes, 0, 16).toUtf8().constData());
+        m_client->setPrematchGameFixes(gameFixes);
     }
     QString prematchError;
     if (!m_client->syncPrematchManifest(LobbyClient::connectionPeers(peers), local.slot, m_currentRoomHostId,

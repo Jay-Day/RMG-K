@@ -17,6 +17,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
@@ -455,6 +456,29 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
                 *errorMessage = "Failed to set the replay's extra RAM";
             }
             return false;
+        }
+    }
+
+    // Then its game fixes, as CoreApplyGameFixes does: each where this ROM
+    // still has the code it fixes.
+    {
+        uint32_t gameFixes = 0;
+        if (!krecData.gameFixes.empty() && !CoreDeserializeNetplayGameFixes(krecData.gameFixes, gameFixes, true))
+        {
+            const std::string error = CoreGetError();
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = error;
+            }
+            return false;
+        }
+        if (gameFixes != 0)
+        {
+            for (const CoreGameFix& fix : CoreFindGameFixes(options.romPath, gameFixes))
+            {
+                emulator.patchRom(fix.Patches);
+            }
         }
     }
 
