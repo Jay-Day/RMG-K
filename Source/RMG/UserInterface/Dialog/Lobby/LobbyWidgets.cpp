@@ -1472,7 +1472,8 @@ void FrameStepper::setChipLabels(const QString& automaticLabel, const QString& m
 void FrameStepper::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::EnabledChange || event->type() == QEvent::ApplicationPaletteChange)
+    if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange ||
+        event->type() == QEvent::ApplicationPaletteChange)
         refresh();
 }
 
@@ -1783,7 +1784,7 @@ QSize SegmentedChoice::sizeHint() const
     const QFontMetrics fm(LobbyTheme::uiFont(12));
     int widest = 0;
     for (const Choice& choice : m_choices)
-        widest = std::max(widest, kSegmentIconSize + 6 + fm.horizontalAdvance(choice.text));
+        widest = std::max(widest, (choice.icon.isEmpty() ? 0 : kSegmentIconSize + 6) + fm.horizontalAdvance(choice.text));
     const int segments = int(m_choices.size());
     return QSize(kMenuRowIconLeft * 2 + 2 * kSegmentInset + segments * (widest + 20), kSegmentFrameHeight + 2 * kSegmentRowMargin);
 }
@@ -1856,6 +1857,12 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
             }
         }
         const QColor ink = !isEnabled() ? (current ? t.muted : t.faint) : current || i == m_hover ? t.ink : t.muted;
+        if (choice.icon.isEmpty())
+        {
+            painter.setPen(ink);
+            painter.drawText(segment, Qt::AlignCenter, fm.elidedText(choice.text, Qt::ElideRight, segment.width() - 6));
+            continue;
+        }
         const QString text = fm.elidedText(choice.text, Qt::ElideRight, segment.width() - kSegmentIconSize - 14);
         const int contentWidth = kSegmentIconSize + 5 + fm.horizontalAdvance(text);
         const int x = segment.left() + std::max(4, (segment.width() - contentWidth) / 2);

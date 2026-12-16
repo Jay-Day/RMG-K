@@ -90,6 +90,7 @@ signals:
     void currentChanged();
     // A conversation's tab showed or hid.
     void tabsChanged();
+    void tabOpening(int tab, bool activate);
     void focusRequested(int tab);
     void returnRequested(int tab);
     void userActivated(quint64 userId, const QPoint& globalPos);

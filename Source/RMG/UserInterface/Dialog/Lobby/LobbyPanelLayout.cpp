@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,7 @@ namespace
     };
     // The handle occupies the whole gap so its hover and drag target align.
     constexpr Spacing kCards = { 14, 14, 12 };
-    constexpr Spacing kDocked = { 0, kDockedStructuralRule, 1 };
+    constexpr Spacing kDocked = { 0, 2, 1 };
     // How far a docked divider grabs either side of its rule: 7 px in all.
     // Beside a rule that runs down, the panel on the left has its scroll bar
     // along it, so all but a pixel of that goes to the right.
@@ -397,8 +398,17 @@ namespace
         const int axis = axisOf(orientation);
         const int stageNeed = axis == 0 ? need.width() : need.height();
         const bool before = leading(zone);
-        const int size = extent(target, orientation);
         Node* parent = target->parent;
+        const bool movingStage = moving->panel == PanelLayout::Stage;
+        const bool withStage = movingStage || targetPanel == PanelLayout::Stage;
+        // The room and its neighbor should get the same shares whichever
+        // one was dragged. The old splitter may have just freed the room's space.
+        const int size = movingStage && parent && parent->orientation == orientation && sized(parent)
+            ? parent->sizes.at(indexIn(parent, target)) : extent(target, orientation);
+        const auto movingShare = [&](int handle) {
+            const int side = stageShare(size, axis, handle, stageNeed, std::min(kPreferred[axis], size / 2));
+            return movingStage ? std::max(1, size - handle - side) : side;
+        };
 
         if (parent && parent->orientation == orientation)
         {
@@ -406,12 +416,12 @@ namespace
             const int at = before ? index : index + 1;
             if (sized(parent) && size > 0)
             {
-                const int handle = handleOf(parent, spacing);
+                const int handle = movingStage ? spacing.stageHandle : handleOf(parent, spacing);
                 int share = 0;
                 int rest = 0;
-                if (targetPanel == PanelLayout::Stage)
+                if (withStage)
                 {
-                    share = stageShare(size, axis, handle, stageNeed, std::min(kPreferred[axis], size / 2));
+                    share = movingShare(handle);
                     rest = size - share - handle;
                 }
                 else
@@ -450,10 +460,8 @@ namespace
         NodePtr targetNode = replaceNode(root, target, std::move(split));
         if (size > 0)
         {
-            const int handle = targetPanel == PanelLayout::Stage ? spacing.stageHandle : spacing.sideGap;
-            const int share = targetPanel == PanelLayout::Stage
-                ? stageShare(size, axis, handle, stageNeed, std::min(kPreferred[axis], size / 2))
-                : (size - handle) / 2;
+            const int handle = withStage ? spacing.stageHandle : spacing.sideGap;
+            const int share = withStage ? movingShare(handle) : (size - handle) / 2;
             const int rest = std::max(0, size - share - handle);
             splitNode->sizes = before ? QList<int>{ share, rest } : QList<int>{ rest, share };
         }
@@ -480,6 +488,30 @@ namespace
         const bool before = leading(zone);
         const int total = axis == 0 ? host.width() : host.height();
         const int most = std::min(kPreferred[axis], total * 2 / 5);
+
+        if (moving->panel == PanelLayout::Stage)
+        {
+            // The remaining tree contains only side panels. Keep the room's
+            // current span where it fits and scale the others proportionally.
+            const bool sameAxis = root->panel < 0 && root->orientation == orientation;
+            const int count = sameAxis ? int(root->children.size()) : 1;
+            const int available = total - count * spacing.stageHandle;
+            const int mostRoom = std::max(1, available - count * kLeast[axis]);
+            const int share = std::min(mostRoom, std::max(stageNeed, extent(moving.get(), orientation)));
+            const int rest = std::max(1, available - share);
+            if (sameAxis && sized(root.get()))
+            {
+                const int sum = std::max(1, std::accumulate(root->sizes.begin(), root->sizes.end(), 0));
+                for (int& size : root->sizes)
+                    size = std::max(1, qRound(double(size) * rest / sum));
+            }
+            NodePtr old = std::move(root);
+            root = before ? makeSplit(orientation, std::move(moving), std::move(old), { share, rest })
+                          : makeSplit(orientation, std::move(old), std::move(moving), { rest, share });
+            if (sameAxis)
+                flattenAt(root.get(), before ? 1 : 0);
+            return;
+        }
 
         if (root->panel < 0 && root->orientation == orientation)
         {
@@ -1142,9 +1174,10 @@ PanelLayout::~PanelLayout()
         qApp->removeEventFilter(this);
 }
 
-void PanelLayout::setStage(QWidget* stage, QLayout* padding)
+void PanelLayout::setStage(QWidget* stage, QLayout* padding, QWidget* roomHeader)
 {
     m_stage = stage;
+    m_roomHeader = roomHeader;
     m_stagePadding = padding;
     if (padding)
         m_stageMargins = padding->contentsMargins();
@@ -1255,6 +1288,19 @@ void PanelLayout::splitChat(int tab, bool beside)
     finishChange();
 }
 
+void PanelLayout::groupChat(int tab, int withTab)
+{
+    // New conversations start in the main chat. Only a split destination
+    // needs a layout change.
+    Node* group = m_root ? chatGroup(m_root.get(), ServerChat + withTab) : nullptr;
+    if (!group || chatGroup(m_root.get(), ServerChat + tab))
+        return;
+    captureSizes(m_root.get());
+    group->tabs.append(ServerChat + tab);
+    rebuild();
+    finishChange();
+}
+
 void PanelLayout::mergeChat(int tab)
 {
     Node* group = m_root ? chatGroup(m_root.get(), ServerChat + tab) : nullptr;
@@ -1292,6 +1338,8 @@ QString PanelLayout::panelTitle(int panel) const
 {
     switch (panel)
     {
+    case Stage:
+        return tr("Room");
     case Players:
         return tr("Players");
     case Chat:
@@ -1391,7 +1439,7 @@ void PanelLayout::rebuild(int returnedTab)
     refreshVisibility();
     m_overlay->raise();
 
-    if (focus)
+    if (focus && focus->isVisibleTo(this))
         focus->setFocus(Qt::OtherFocusReason);
 }
 
@@ -1739,7 +1787,7 @@ int PanelLayout::headerPanelAt(QWidget* widget, const QPoint& pos) const
     for (QWidget* ancestor = widget; ancestor && ancestor != this && !ancestor->isWindow();
          ancestor = ancestor->parentWidget())
     {
-        int panel = -1;
+        int panel = ancestor == m_roomHeader ? Stage : -1;
         for (int candidate : { Players, Chat, Live, Rooms })
         {
             if (ancestor == panelWidget(candidate))
@@ -1751,7 +1799,8 @@ int PanelLayout::headerPanelAt(QWidget* widget, const QPoint& pos) const
             continue;
         if ((panel == Live || panel == Rooms) && !m_browse)
             return -1;
-        if (!ancestor->isEnabled() || !headerRect(ancestor).contains(widget->mapTo(ancestor, pos)))
+        const QRect header = panel == Stage ? ancestor->rect() : headerRect(ancestor);
+        if (!ancestor->isEnabled() || !header.contains(widget->mapTo(ancestor, pos)))
             return -1;
         for (QWidget* inner = widget; inner != ancestor; inner = inner->parentWidget())
         {
@@ -1964,6 +2013,8 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
     // After the release has been delivered: the widget that took it moves.
     QTimer::singleShot(0, this, [this, target, panel, source, page]() {
         // The room, stream or private conversation could have closed mid-drag.
+        if (panel == Stage && (!m_roomHeader || !m_roomHeader->isVisible() || !isAncestorOf(m_roomHeader)))
+            return;
         if (source >= 0 && (!page || !page->isVisible() || !isAncestorOf(page)))
             return;
         if (source >= 0 && panel >= ServerChat)

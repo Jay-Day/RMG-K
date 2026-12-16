@@ -1461,11 +1461,13 @@ int LobbyClient::localPlayerController(quint64 userId) const
     return 0;
 }
 
-void LobbyClient::addLocalPlayer(const QString& name, int controller)
+void LobbyClient::addLocalPlayer(const QString& name, int controller, quint64 roomId)
 {
     m_pendingLocalControllers.insert(name, controller);
     QJsonObject d;
     d["name"] = name;
+    if (roomId)
+        d["roomId"] = QJsonValue(qint64(roomId));
     sendEnvelope("LOCAL_PLAYER_ADD", d);
 }
 

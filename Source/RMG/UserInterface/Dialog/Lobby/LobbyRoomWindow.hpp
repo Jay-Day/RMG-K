@@ -8,17 +8,65 @@
 #include <QFrame>
 #include <QPointer>
 #include <QRect>
+#include <QSlider>
 
 class QHBoxLayout;
 class QScrollArea;
 class QScrollBar;
-class QSpacerItem;
 class QVBoxLayout;
 
 namespace UserInterface
 {
 namespace Dialog
 {
+
+// The same checkbox keeps the room's state and permissions in each layout.
+class RoomToggle : public ToggleSwitch
+{
+public:
+    enum class Display { Switch, Icon, Label };
+    RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent);
+    void setDisplay(Display display);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool event(QEvent* event) override;
+
+private:
+    QString m_icon;
+    QString m_shortTitle;
+    Display m_display = Display::Switch;
+};
+
+// Both direct frame pickers preview locally and commit once on release.
+class RoomDelayPicker : public QSlider
+{
+    Q_OBJECT
+
+public:
+    explicit RoomDelayPicker(QWidget* parent);
+    void setKeys(bool keys);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+signals:
+    void picked(int frames);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    int frameAt(int x) const;
+    bool m_keys = false;
+    int m_hover = -1;
+};
 
 // The room page is shared by the main lobby and the optional native window.
 class RoomWindow : public QWidget
@@ -30,6 +78,7 @@ public:
 
     // The title bar: the room's badge and name on the left; its state and
     // settings on the right, before the window buttons.
+    QWidget* header() const { return m_header; }
     QHBoxLayout* titleLeft() const { return m_titleLeft; }
     QHBoxLayout* titleRight() const { return m_titleRight; }
     // seatRow holds the seats' cards, somewhere in the body, which scrolls.
@@ -42,6 +91,7 @@ public:
     void setListMode(bool list);
     // Too narrow for the body's columns side by side. Goes by the width alone.
     bool isNarrow() const { return m_narrow; }
+    bool isWide() const { return m_wide; }
     // The least height at which the page doesn't scroll at this width, with the
     // view and seats it has. Right while it's hidden too, or was never shown.
     int fitHeight(int width);
@@ -49,13 +99,11 @@ public:
     void setDocked(bool docked);
     bool isPoppedOut() const { return m_poppedOut; }
     void setPoppedOut(bool poppedOut);
-    // How many seats the room has (1-4): the title stripe has a color for each.
-    void setSeats(int seats);
 
 signals:
     void backToLobbyRequested();
     void popOutRequested(bool out);
-    void narrowChanged();
+    void widthClassChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -67,12 +115,10 @@ private:
     void fitSeats();
     // The seats' mode for the width and height they'd have with no scrolling.
     PortCard::Mode seatMode(int viewWidth, int height, int shown) const;
-    void setNarrow(bool narrow);
+    void setLayoutWidth(int width);
     void placeScrollBar();
     QWidget* m_header = nullptr;
-    LobbyCard* m_titleCard = nullptr; // around the header, when it isn't docked
-    QSpacerItem* m_titleGap = nullptr;
-    QSpacerItem* m_actionsGap = nullptr;
+    LobbyCard* m_card = nullptr;
     QScrollArea* m_scroll = nullptr;
     // Drawn over the page, so nothing on it moves when it shows.
     QScrollBar* m_scrollBar = nullptr;
@@ -87,8 +133,8 @@ private:
     bool m_fitQueued = false;
     bool m_list = false;
     bool m_narrow = false;
+    bool m_wide = false;
     int m_cardGap = 0;
-    int m_seats = 4;
 };
 
 // The room in a window of its own, from the room window's pop out button, so

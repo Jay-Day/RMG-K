@@ -3295,6 +3295,46 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>チャットタブを同じ幅にする</translation>
         </message>
         <message>
+            <source>Room controls</source>
+            <translation>ルームの操作パネル</translation>
+        </message>
+        <message>
+            <source>Classic</source>
+            <translation>従来</translation>
+        </message>
+        <message>
+            <source>Compact</source>
+            <translation>コンパクト</translation>
+        </message>
+        <message>
+            <source>Keys</source>
+            <translation>数字キー</translation>
+        </message>
+        <message>
+            <source>Slider</source>
+            <translation>スライダー</translation>
+        </message>
+        <message>
+            <source>Input delay</source>
+            <translation>入力遅延</translation>
+        </message>
+        <message>
+            <source>Delay</source>
+            <translation>遅延</translation>
+        </message>
+        <message>
+            <source>Replay</source>
+            <translation>リプレイ</translation>
+        </message>
+        <message>
+            <source>Late join</source>
+            <translation>途中参加</translation>
+        </message>
+        <message>
+            <source>Sync save</source>
+            <translation>セーブ同期</translation>
+        </message>
+        <message>
             <source>Return to chat tabs</source>
             <translation>チャットタブに戻す</translation>
         </message>
@@ -4667,6 +4707,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ルームに戻る</translation>
         </message>
         <message>
+            <source>Browse rooms</source>
+            <translation>ルーム一覧</translation>
+        </message>
+        <message>
             <source>Searching…</source>
             <translation>検索中…</translation>
         </message>
@@ -4885,6 +4929,26 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Leave the room to change who's playing on this PC.</source>
             <translation>このPCのプレイヤーを変更するには、ルームを退出してください。</translation>
+        </message>
+        <message>
+            <source>This server only supports adding local players outside a room.</source>
+            <translation>このサーバーでは、ルームの外でのみローカルプレイヤーを追加できます。</translation>
+        </message>
+        <message>
+            <source>This room is full.</source>
+            <translation>このルームは満員です。</translation>
+        </message>
+        <message>
+            <source>You can only add a local player while the room is waiting.</source>
+            <translation>ローカルプレイヤーを追加できるのは対戦の開始前だけです。</translation>
+        </message>
+        <message>
+            <source>Another player needs to update to support local players.</source>
+            <translation>ローカルプレイヤーを追加するには、他のプレイヤーのアップデートが必要です。</translation>
+        </message>
+        <message>
+            <source>This player was kicked from the room.</source>
+            <translation>このプレイヤーはルームからキックされました。</translation>
         </message>
         <message>
             <source>Stop searching to change who's playing on this PC.</source>
@@ -6899,6 +6963,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
 </context>
 <context>
     <name>UserInterface::Dialog::PanelLayout</name>
+    <message>
+        <source>Room</source>
+        <translation>ルーム</translation>
+    </message>
     <message>
         <source>Players</source>
         <translation>プレイヤー</translation>

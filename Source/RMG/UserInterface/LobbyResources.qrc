@@ -33,6 +33,8 @@
   <file alias="icons/forbid-line.svg">Resource/lobby/icons/forbid-line.svg</file>
   <file alias="icons/gamepad-line.svg">Resource/lobby/icons/gamepad-line.svg</file>
   <file alias="icons/n64-controller.svg">Resource/lobby/icons/n64-controller.svg</file>
+  <file alias="icons/replay.svg">Resource/lobby/icons/replay.svg</file>
+  <file alias="icons/save-data.svg">Resource/lobby/icons/save-data.svg</file>
   <file alias="icons/global-line.svg">Resource/lobby/icons/global-line.svg</file>
   <file alias="icons/home-4-line.svg">Resource/lobby/icons/home-4-line.svg</file>
   <file alias="icons/information-line.svg">Resource/lobby/icons/information-line.svg</file>

@@ -415,6 +415,8 @@ bool PrivateChats::open(quint64 localId, quint64 remoteId)
     const auto it = m_entries.constFind(keyOf(localId, remoteId));
     if (it == m_entries.constEnd())
         return false;
+    if (it->bar == m_tabs && !m_tabs->isTabVisible(m_tabs->tabIndex(it->tab)))
+        emit tabOpening(it->tab, true);
     if (it->bar != m_tabs)
     {
         emit focusRequested(it->tab);
@@ -434,6 +436,8 @@ void PrivateChats::noteMessage(quint64 localId, quint64 remoteId, qint64 timeMs,
     if (it == m_entries.end())
         return;
     it->conversation.lastMs = timeMs;
+    if (it->bar == m_tabs && !m_tabs->isTabVisible(m_tabs->tabIndex(it->tab)))
+        emit tabOpening(it->tab, false);
     auto* bar = it->bar;
     const int index = bar->tabIndex(it->tab);
     const bool shown = bar->isTabVisible(index);

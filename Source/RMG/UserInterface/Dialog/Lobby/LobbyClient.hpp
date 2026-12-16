@@ -97,6 +97,12 @@ public:
         QString param;
         QString paramPresetId;
         QString paramPresetLabel;
+
+        bool operator==(const LobbyGameOption& other) const
+        {
+            return id == other.id && label == other.label && param == other.param &&
+                paramPresetId == other.paramPresetId && paramPresetLabel == other.paramPresetLabel;
+        }
     };
     // The "gameOptions" array of ROOM_STATE or a ROOM_LIST entry.
     static QList<LobbyGameOption> parseGameOptions(const QJsonValue& value);
@@ -226,8 +232,8 @@ public:
     const QHash<quint64, LobbyUser>& users() const { return m_users; }
     const QHash<quint64, LobbyRoomSummary>& rooms() const { return m_rooms; }
 
-    // Local players. They're added and removed in the lobby; the server refuses
-    // both while in a room or searching.
+    // A waiting room can also seat a new player. Removals require leaving
+    // the room first, and searching locks the whole roster.
     bool localPlayersSupported() const { return m_localPlayersSupported; }
     const QList<LocalPlayer>& localPlayers() const { return m_localPlayers; }
     // The seats this PC needs: its own, plus one per local player.
@@ -236,7 +242,7 @@ public:
     // This client's own user, or one of its local players.
     bool isOnThisPc(quint64 userId) const { return userId == m_selfUserId || isLocalPlayer(userId); }
     int localPlayerController(quint64 userId) const;
-    void addLocalPlayer(const QString& name, int controller);
+    void addLocalPlayer(const QString& name, int controller, quint64 roomId);
     void removeLocalPlayer(quint64 userId);
     void setLocalPlayerController(quint64 userId, int controller);
     // A seat's connection: its peerId, or its user with a server that sends none.

@@ -88,6 +88,8 @@ class PrivateChats;
 class RoomsColumn;
 class RoomPopout;
 class RoomWindow;
+class RoomToggle;
+class RoomDelayPicker;
 class SignalBars;
 class Spinner;
 class StatusTag;
@@ -658,6 +660,7 @@ private:
     void refreshRoomListButton();
     // Spaces the room's page for its size and look: one column when it's narrow.
     void arrangeRoomPage();
+    void setRoomDelayValue(int frames);
     void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
     void renderSeatEmpty(SeatRow& row);
     void renderSeatFilled(SeatRow& row, const QString& username, bool isHost,
@@ -740,7 +743,7 @@ private:
     // Settings list or one by one in its Custom view. Hidden on servers
     // without them, in quick match, and for games without a pack.
     void updateGameOptionControls();
-    void onGameSettingsPicked(int index);
+    bool onGameSettingsPicked(int index);
     void openGameSettings();
     // Host: makes these options the room's, with the preset they make up (a
     // pack's, else one of the host's saved sets, savedHint first), after
@@ -855,6 +858,7 @@ private:
     QTreeWidget* m_selfRow = nullptr;
     void buildLocalRoster();
     void refreshLocalRoster();
+    void refreshRosterAdd();
     void openRosterEditor();
     void showRosterEditor();
     void closeRosterEditor();
@@ -945,6 +949,7 @@ private:
         StatusTag* as = nullptr;
     };
     QHash<int, ChatPanel> m_chatPanels;
+    bool m_groupingIncomingChat = false;
     QHash<int, QString> m_chatDrafts;
     int m_topDraftTab = -1;
     IconButton*  m_chatSplitButton = nullptr;
@@ -1007,12 +1012,7 @@ private:
 
     // ── Cards or Docked (setDockedLayout): what changes between them ──
     bool         m_docked = false;
-    QWidget*     m_dockRule = nullptr;        // under the top bar, docked
     LobbyCard*   m_playersCard = nullptr;
-    QLayout*     m_roomPageLayout = nullptr;  // the room window's body
-    LobbyCard*   m_roomRosterCard = nullptr;
-    LobbyCard*   m_roomSettingsCard = nullptr;
-    LobbyCard*   m_roomActionsCard = nullptr;
     void applyDockedLayout();
     QString      m_renameUsername;          // reconnect under this once disconnected
     bool         m_rejoining = false;       // reconnect under the same name once disconnected
@@ -1036,6 +1036,8 @@ private:
     QLabel*         m_ticketValues[2] = {};
     QLabel*         m_ticketCaptions[2] = {};
     LobbyButton*    m_ticketAction = nullptr;
+    LobbyButton*    m_browseRoomsBtn = nullptr;
+    QWidget*        m_ticketMark = nullptr;
     LobbyButton*    m_ticketLeave  = nullptr;
 
     // The room window's title bar
@@ -1048,7 +1050,8 @@ private:
     // Delay is locally editable for every player; prediction is room-wide and
     // host-editable. Both stay editable during this client's own match.
     FrameStepper* m_delayStepper      = nullptr;
-    ToggleSwitch* m_delayAutoCheck    = nullptr;
+    RoomToggle*   m_delayAutoCheck    = nullptr;
+    RoomDelayPicker* m_delayPicker    = nullptr;
     QLabel*       m_delaySuggestion   = nullptr;
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
@@ -1058,7 +1061,7 @@ private:
     // Per-player local toggle: when checked, this client writes a .krec of the
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
-    ToggleSwitch* m_recordCheck  = nullptr;
+    RoomToggle* m_recordCheck  = nullptr;
     // The player's own choice. While they wait to join a running game, the
     // switch shows off and this keeps what to restore.
     bool          m_recordLocallyChoice = false;
@@ -1066,7 +1069,7 @@ private:
     // Host-only room option: the next match can take players mid-game. Those
     // who join it mid-game don't record it (see updateRecordingControls).
     // Hidden on servers without the option.
-    ToggleSwitch* m_lateJoinCheck = nullptr;
+    RoomToggle* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
@@ -1086,10 +1089,8 @@ private:
 
     // Host-only room option: the next match starts from the host's pick of
     // save data instead of a blank save. Hidden on servers without it.
-    ToggleSwitch* m_saveDataCheck     = nullptr;
+    RoomToggle*   m_saveDataCheck     = nullptr;
     QWidget*      m_saveDataRow       = nullptr;
-    QFrame*       m_saveDataRule      = nullptr;
-    QHBoxLayout*  m_saveDataControls  = nullptr;
     QLabel*       m_saveDataNote      = nullptr;   // which save, and how the match's stands
     LobbyButton*  m_saveDataChangeBtn = nullptr;   // host, waiting room
     LobbyButton*  m_saveDataSaveAsBtn = nullptr;   // everyone, from match start
@@ -1109,16 +1110,17 @@ private:
     // The change last sent, while its ROOM_STATE hasn't come: a saved set's
     // or saved stage list's name that doesn't come back was refused. Refused
     // names go without a name for the rest of the session.
-    QStringList          m_sentGameOptions;
-    QMap<QString, QString> m_sentGameOptionLists;
+    QList<LobbyClient::LobbyGameOption> m_sentGameOptions;
     LobbyClient::LobbyGameOption m_sentGameOptionsPreset;
     // The saved stage lists' names in it (label by option id).
     QMap<QString, QString> m_sentSavedListNames;
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
-    QBoxLayout*          m_settingsColumns = nullptr;
-    QBoxLayout*          m_delayLine = nullptr;
+    QString              m_roomControlStyle;
+    QWidget*             m_roomControls = nullptr;
+    QWidget*             m_sessionControls = nullptr;
+    QLabel*              m_delayLabel = nullptr;
     QWidget*             m_settingsSeparator = nullptr;
     QLabel*              m_sessionLabel = nullptr;
 
@@ -1126,7 +1128,7 @@ private:
     // independently of whether a local .krec file is saved. On the emulation thread,
     // bytes are staged into m_broadcastBuf (under m_broadcastMutex) by the n02 sink
     // and drained to the WebSocket by m_broadcastDrainTimer on the UI thread.
-    ToggleSwitch* m_broadcastCheck    = nullptr;
+    RoomToggle*   m_broadcastCheck    = nullptr;
     QTimer*    m_broadcastDrainTimer  = nullptr;
     QMutex     m_broadcastMutex;
     QByteArray m_broadcastBuf;

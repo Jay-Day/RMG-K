@@ -7,17 +7,20 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QHBoxLayout>
+#include <QHelpEvent>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QMap>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSpacerItem>
+#include <QStyle>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
+#include <QToolTip>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <functional>
@@ -28,12 +31,12 @@ using LobbyTheme::Tokens;
 namespace
 {
     constexpr int kTitleHeight = 38;
-    constexpr int kStripe = 3;
     constexpr int kListGap = 5; // between the list view's strips
     constexpr int kStripWidth = 480; // narrower, they're slim
     constexpr int kScrollBarWidth = 8;
     // Narrower than this, the body's columns go one under the other.
     constexpr int kNarrowWidth = 620;
+    constexpr int kWideWidth = 850;
     // The least the page is shown of.
     constexpr int kLeastWidth = 420;
     constexpr int kLeastHeight = 96;
@@ -44,15 +47,248 @@ namespace
     constexpr int kWideHeight = 170;
 }
 
+RoomToggle::RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent)
+    : ToggleSwitch(title, parent), m_icon(icon), m_shortTitle(shortTitle)
+{
+    setAccessibleName(title);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void RoomToggle::setDisplay(Display display)
+{
+    if (m_display == display)
+        return;
+    m_display = display;
+    updateGeometry();
+    update();
+}
+
+QSize RoomToggle::sizeHint() const
+{
+    if (m_display == Display::Switch)
+        return ToggleSwitch::sizeHint();
+    if (m_display == Display::Icon)
+        return QSize(30, 30);
+    const QFontMetrics fm(LobbyTheme::uiFont(12, QFont::DemiBold));
+    return QSize(18 + (m_icon.isEmpty() ? 0 : 21) + fm.horizontalAdvance(m_shortTitle), 30);
+}
+
+bool RoomToggle::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip && m_display != Display::Switch)
+    {
+        QString tip = text();
+        if (!toolTip().isEmpty())
+            tip += QLatin1Char('\n') + toolTip();
+        QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), tip, this);
+        return true;
+    }
+    return ToggleSwitch::event(event);
+}
+
+void RoomToggle::paintEvent(QPaintEvent* event)
+{
+    if (m_display == Display::Switch)
+    {
+        ToggleSwitch::paintEvent(event);
+        return;
+    }
+    const Tokens& t = LobbyTheme::tokens();
+    const bool hover = isEnabled() && underMouse();
+    const bool on = isChecked();
+    const bool label = m_display == Display::Label;
+    const QColor ink = on ? t.accentInk : hover ? t.ink : t.muted;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setOpacity(isEnabled() ? 1 : 0.55);
+    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.setPen(QPen(on ? t.accent : hover ? t.muted : t.line2, 1));
+    p.setBrush(on ? (hover ? LobbyTheme::mix(t.accent, t.accentTint, 0.15) : t.accentTint)
+                  : (hover ? t.raise : t.well));
+    p.drawRoundedRect(box, 7, 7);
+    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    {
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(ink, 1, Qt::DotLine));
+        p.drawRoundedRect(box.adjusted(3, 3, -3, -3), 4, 4);
+    }
+    if (isDown())
+        p.translate(0, 1);
+    if (!m_icon.isEmpty())
+    {
+        const int side = label ? 16 : 18;
+        p.drawPixmap(label ? 9 : (width() - side) / 2, (height() - side) / 2,
+                     LobbyTheme::icon(m_icon, ink, side, devicePixelRatioF()));
+    }
+    if (label)
+    {
+        p.setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
+        p.setPen(ink);
+        p.drawText(rect().adjusted(m_icon.isEmpty() ? 0 : 21, 0, 0, 0), Qt::AlignCenter, m_shortTitle);
+    }
+    // A second cue for the checked state, independent of the color scheme.
+    if (on)
+    {
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        p.drawRoundedRect(QRectF(width() / 2.0 - 5, height() - 4, 10, 2), 1, 1);
+    }
+}
+
+RoomDelayPicker::RoomDelayPicker(QWidget* parent) : QSlider(Qt::Horizontal, parent)
+{
+    setObjectName("RoomDelayPicker");
+    setRange(0, 9);
+    setPageStep(1);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setCursor(Qt::PointingHandCursor);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    connect(this, &QSlider::valueChanged, this, [this](int frames) {
+        if (!isSliderDown())
+            emit picked(frames); // keyboard
+    });
+}
+
+void RoomDelayPicker::setKeys(bool keys)
+{
+    m_keys = keys;
+    updateGeometry();
+    update();
+}
+
+QSize RoomDelayPicker::sizeHint() const
+{
+    return QSize(m_keys ? 300 : 226, 30);
+}
+
+QSize RoomDelayPicker::minimumSizeHint() const
+{
+    return QSize(m_keys ? 220 : 122, 30);
+}
+
+namespace
+{
+    constexpr int kTrackInset = 9;
+    constexpr int kReadout = 44;
+}
+
+int RoomDelayPicker::frameAt(int x) const
+{
+    if (m_keys)
+        return std::clamp(10 * x / width(), 0, 9);
+    const int span = std::max(1, width() - kReadout - 2 * kTrackInset);
+    return QStyle::sliderValueFromPosition(0, 9, x - kTrackInset, span);
+}
+
+void RoomDelayPicker::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton || (!m_keys && event->position().x() >= width() - kReadout))
+    {
+        event->ignore();
+        return;
+    }
+    setSliderDown(true);
+    setValue(frameAt(event->pos().x()));
+}
+
+void RoomDelayPicker::mouseMoveEvent(QMouseEvent* event)
+{
+    m_hover = frameAt(event->pos().x());
+    if (isSliderDown())
+        setValue(m_hover);
+    update();
+}
+
+void RoomDelayPicker::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton || !isSliderDown())
+        return;
+    setValue(frameAt(event->pos().x()));
+    setSliderDown(false);
+    // Even the currently suggested frame is a valid explicit manual pick.
+    emit picked(value());
+}
+
+void RoomDelayPicker::wheelEvent(QWheelEvent* event)
+{
+    // Scrolling the room past this control should leave the player's delay alone.
+    if (hasFocus())
+        QSlider::wheelEvent(event);
+    else
+        event->ignore();
+}
+
+void RoomDelayPicker::leaveEvent(QEvent* event)
+{
+    m_hover = -1;
+    update();
+    QSlider::leaveEvent(event);
+}
+
+void RoomDelayPicker::paintEvent(QPaintEvent*)
+{
+    const Tokens& t = LobbyTheme::tokens();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setOpacity(isEnabled() ? 1 : 0.5);
+    if (m_keys)
+    {
+        p.setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
+        for (int i = 0; i <= 9; ++i)
+        {
+            const int left = i * width() / 10;
+            const QRectF key(left + 1.5, 0.5, (i + 1) * width() / 10 - left - 3, height() - 1);
+            const bool selected = i == value();
+            p.setPen(QPen(selected ? t.accent : i == m_hover ? t.muted : t.line2, 1));
+            p.setBrush(selected ? t.primaryFill : i == m_hover ? t.raise : t.well);
+            p.drawRoundedRect(key, 6, 6);
+            p.setPen(selected ? t.onAccent : t.ink2);
+            p.drawText(key, Qt::AlignCenter, QString::number(i));
+        }
+    }
+    else
+    {
+        const int y = height() / 2;
+        const int span = width() - kReadout - 2 * kTrackInset;
+        const int x = kTrackInset + QStyle::sliderPositionFromValue(0, 9, value(), span);
+        p.setPen(QPen(t.line2, 4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(kTrackInset, y, kTrackInset + span, y);
+        p.setPen(QPen(t.accent, 4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(kTrackInset, y, x, y);
+        p.setPen(Qt::NoPen);
+        for (int i = 0; i <= 9; ++i)
+        {
+            const QPoint tick(kTrackInset + QStyle::sliderPositionFromValue(0, 9, i, span), y);
+            p.setBrush(i <= value() ? t.onAccent : t.muted);
+            p.drawEllipse(tick, 1, 1);
+        }
+        p.setBrush(t.well);
+        p.setPen(QPen(t.accent, isSliderDown() || underMouse() ? 3 : 2));
+        p.drawEllipse(QPoint(x, y), 7, 7);
+        p.setPen(t.ink);
+        p.setFont(LobbyTheme::pixelFont(16));
+        p.drawText(QRect(width() - kReadout, 0, kReadout, height()), Qt::AlignCenter, QString::number(value()) + "F");
+    }
+    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    {
+        p.setPen(QPen(t.ink, 1, Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(rect().adjusted(1, 1, -2, -2), 6, 6);
+    }
+}
+
 RoomWindow::RoomWindow(QWidget* parent)
     : QWidget(parent)
 {
     setObjectName("RoomPage");
-    m_root = new QVBoxLayout(this);
-    m_root->setContentsMargins(0, 0, 0, 0);
+    auto* outer = new QVBoxLayout(this);
+    m_card = new LobbyCard(this);
+    outer->addWidget(m_card);
+    m_root = new QVBoxLayout(m_card);
     m_root->setSpacing(0);
 
-    m_header = new QWidget(this);
+    m_header = new QWidget(m_card);
     m_header->setObjectName("RoomPageHeader");
     m_header->setFixedHeight(kTitleHeight);
     auto* title = new QHBoxLayout(m_header);
@@ -85,14 +321,10 @@ RoomWindow::RoomWindow(QWidget* parent)
     connect(m_popOut, &QToolButton::clicked, this, [this]() { emit popOutRequested(!m_poppedOut); });
     title->addWidget(m_popOut);
 
-    m_titleCard = new LobbyCard(this);
-    auto* titleLay = new QVBoxLayout(m_titleCard);
-    titleLay->setContentsMargins(0, 0, 0, 0);
-    titleLay->addWidget(m_header);
-    m_root->addWidget(m_titleCard);
-    m_titleGap = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
-    m_root->addItem(m_titleGap);
-    m_actionsGap = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_root->addWidget(m_header);
+    auto* headerRule = new QFrame(m_card);
+    headerRule->setObjectName("FieldRule");
+    m_root->addWidget(headerRule);
 
     setPoppedOut(false);
 }
@@ -111,7 +343,7 @@ void RoomWindow::setPoppedOut(bool poppedOut)
 void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
 {
     m_seatRow = seatRow;
-    m_scroll = new QScrollArea(this);
+    m_scroll = new QScrollArea(m_card);
     m_scroll->setObjectName("RoomPageScroll");
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setWidgetResizable(true);
@@ -122,10 +354,12 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
     body->setAutoFillBackground(false);
     m_scroll->viewport()->setAutoFillBackground(false);
     m_root->addWidget(m_scroll, 1);
-    m_root->addItem(m_actionsGap);
+    auto* actionRule = new QFrame(m_card);
+    actionRule->setObjectName("FieldRule");
+    m_root->addWidget(actionRule);
     m_root->addWidget(actions);
 
-    m_scrollBar = new QScrollBar(Qt::Vertical, this);
+    m_scrollBar = new QScrollBar(Qt::Vertical, m_card);
     m_scrollBar->hide();
     QScrollBar* page = m_scroll->verticalScrollBar();
     connect(page, &QScrollBar::rangeChanged, this, &RoomWindow::placeScrollBar);
@@ -158,15 +392,18 @@ void RoomWindow::setListMode(bool list)
 void RoomWindow::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    setNarrow(width() < kNarrowWidth);
+    setLayoutWidth(width());
 }
 
-void RoomWindow::setNarrow(bool narrow)
+void RoomWindow::setLayoutWidth(int width)
 {
-    if (narrow == m_narrow)
+    const bool narrow = width < kNarrowWidth;
+    const bool wide = width >= kWideWidth;
+    if (narrow == m_narrow && wide == m_wide)
         return;
     m_narrow = narrow;
-    emit narrowChanged();
+    m_wide = wide;
+    emit widthClassChanged();
 }
 
 void RoomWindow::placeScrollBar()
@@ -266,7 +503,7 @@ PortCard::Mode RoomWindow::seatMode(int viewWidth, int height, int shown) const
 
 int RoomWindow::fitHeight(int width)
 {
-    setNarrow(width < kNarrowWidth);
+    setLayoutWidth(width);
 
     QList<PortCard*> cards = m_seatRow->findChildren<PortCard*>(Qt::FindDirectChildrenOnly);
     cards.removeIf([](PortCard* card) { return card->isHidden(); });
@@ -275,12 +512,12 @@ int RoomWindow::fitHeight(int width)
         return 0;
 
     // Around the part that scrolls.
-    const QMargins margins = m_root->contentsMargins();
+    const QMargins margins = layout()->contentsMargins() + m_root->contentsMargins();
     int around = margins.top() + margins.bottom();
     for (int i = 0; i < m_root->count(); ++i)
     {
         QLayoutItem* item = m_root->itemAt(i);
-        if (item->widget() != m_scroll && (item->spacerItem() != nullptr || !item->isEmpty()))
+        if (item->widget() != m_scroll && !item->isEmpty())
             around += item->sizeHint().height();
     }
 
@@ -364,13 +601,7 @@ void RoomWindow::setDocked(bool docked)
     if (docked == m_docked)
         return;
     m_docked = docked;
-    // Cards has the title on a card of its own. Docked, it runs edge to edge.
-    if (docked)
-        m_root->insertWidget(0, m_header);
-    else
-        m_titleCard->layout()->addWidget(m_header);
-    m_titleCard->setVisible(!docked);
-    m_header->show();
+    m_card->setDocked(docked);
     updatePageMargins();
     update();
 }
@@ -379,38 +610,15 @@ void RoomWindow::updatePageMargins()
 {
     // In the lobby, PanelLayout supplies the same outer gutters as Players and Chat.
     const int margin = !m_poppedOut || m_docked ? 0 : 8;
-    m_root->setContentsMargins(margin, margin, margin, margin);
-    const int gap = m_docked ? 0 : 6;
-    m_titleGap->changeSize(0, m_docked ? kStripe : gap, QSizePolicy::Minimum, QSizePolicy::Fixed);
-    m_actionsGap->changeSize(0, gap, QSizePolicy::Minimum, QSizePolicy::Fixed);
-    m_root->invalidate();
+    layout()->setContentsMargins(margin, margin, margin, margin);
+    const int border = m_docked ? 0 : 1;
+    m_root->setContentsMargins(border, border, border, border);
 }
 
 void RoomWindow::paintEvent(QPaintEvent*)
 {
-    QPainter painter(this);
-    const Tokens& t = LobbyTheme::tokens();
-    if (!m_docked)
-    {
-        if (m_poppedOut)
-            painter.fillRect(rect(), t.bg);
-        return;
-    }
-    painter.fillRect(rect(), LobbyTheme::verticalGradientBrush(t.panel, t.panelB, 0, height(), devicePixelRatioF()));
-    const int title = m_header->height();
-    painter.fillRect(QRect(0, 0, width(), title), LobbyTheme::verticalGradientBrush(t.bandA, t.bandB, 0, title, devicePixelRatioF()));
-    const qreal share = width() / qreal(m_seats);
-    for (int i = 0; i < m_seats; ++i)
-        painter.fillRect(QRectF(i * share, title, share + 1, kStripe), LobbyTheme::portColor(i + 1));
-}
-
-void RoomWindow::setSeats(int seats)
-{
-    seats = qBound(1, seats, 4);
-    if (seats == m_seats)
-        return;
-    m_seats = seats;
-    update();
+    if (m_poppedOut && !m_docked)
+        QPainter(this).fillRect(rect(), LobbyTheme::tokens().bg);
 }
 
 // ── RoomPopout ───────────────────────────────────────────────────────

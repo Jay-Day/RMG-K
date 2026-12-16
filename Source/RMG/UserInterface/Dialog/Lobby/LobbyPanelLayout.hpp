@@ -57,18 +57,11 @@ private:
     std::function<int()> m_stageSnap;
 };
 
-// Docked, the width of a divider beside the stage and of the rule under the
-// top bar, and their color (LobbyTheme's line2, a step stronger than the 1 px
-// rules' line).
-inline constexpr int kDockedStructuralRule = 2;
-
 // The lobby's panels, which the player arranges by dragging them by their
 // headers. Two groups of them:
 //
-//   - The stage: Live and Open rooms (the launcher is in the top bar, and
-//     doesn't move). A room opens as a
-//     window over it, so the stage moves as one piece and its two lists only
-//     move within it: beside each other or one above the other, in either order.
+//   - The room and browser share the stage. The room's header moves the
+//     whole stage. While browsing, Live and Open rooms only move within it.
 //   - Players and Chat go anywhere around the stage, beside each other, or
 //     along a whole edge of the window.
 //
@@ -103,7 +96,7 @@ public:
 
     // The stage, and the layout that pads it: the padding is set to fit where
     // the stage sits, so the gaps between panels stay even.
-    void setStage(QWidget* stage, QLayout* padding);
+    void setStage(QWidget* stage, QLayout* padding, QWidget* roomHeader);
     // The stage height a dragged divider holds at (PanelSplitter::setStageSnap).
     void setStageSnap(std::function<int()> height) { m_stageSnap = std::move(height); }
     // Live and Open rooms, the two children of browse.
@@ -113,6 +106,7 @@ public:
     void setChatOrder(QWidget* card, const QList<int>& tabs);
     void dragChatTab(int tab, QWidget* page, const QString& label, const QPoint& globalPos, bool lastInBar);
     void splitChat(int tab, bool beside);
+    void groupChat(int tab, int withTab);
     void mergeChat(int tab);
     // Builds the saved arrangement, or today's when there's none or it can't be used.
     void restore();
@@ -209,6 +203,7 @@ private:
     PanelDropOverlay* m_overlay = nullptr;
 
     QPointer<QWidget> m_stage;
+    QPointer<QWidget> m_roomHeader;
     QLayout* m_stagePadding = nullptr;
     std::function<int()> m_stageSnap;
     QMargins m_stageMargins;
