@@ -2018,8 +2018,8 @@ Choose N64 Controller (Raphnet) for better support.</source>
             <translation>Raphnetのrawアクセス対応アダプターが見つかりませんでした。</translation>
         </message>
         <message>
-            <source>Could not start the raphnet input test. Close other apps using the adapter; RMG-K will retry automatically.</source>
-            <translation>Raphnet入力テストを開始できませんでした。アダプターを使用中の他のアプリを閉じてください。RMG-Kが自動的に再試行します。</translation>
+            <source>The Raphnet adapter didn't respond. Retrying automatically.</source>
+            <translation>Raphnetアダプターが応答しませんでした。自動的に再試行します。</translation>
         </message>
         <message>
             <source>No valid controller response. Check the selected adapter port and connection.</source>
@@ -4799,8 +4799,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ホストが設定（%1）</translation>
         </message>
         <message>
-            <source>This PC</source>
-            <translation>このPC</translation>
+            <source>Local</source>
+            <translation>ローカル</translation>
         </message>
         <message>
             <source>That room doesn't have a free seat for everyone on this PC.</source>
@@ -4839,8 +4839,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コントローラー%1</translation>
         </message>
         <message>
-            <source>Controller %1 (off)</source>
-            <translation>コントローラー%1（オフ）</translation>
+            <source>Controller %1 (unavailable)</source>
+            <translation>コントローラー%1（使用不可）</translation>
+        </message>
+        <message>
+            <source>No free controllers</source>
+            <translation>空きコントローラーなし</translation>
         </message>
         <message>
             <source>Names are 2 to 20 letters, numbers, or _ - . in one alphabet, at most 10 Japanese, Chinese or Korean characters, and can&apos;t be offensive.</source>
@@ -4875,8 +4879,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1が使うコントローラーです。</translation>
         </message>
         <message>
-            <source>This controller is off. Turn it on in Input settings before playing.</source>
-            <translation>このコントローラーはオフです。プレイする前に入力設定でオンにしてください。</translation>
+            <source>Connect this controller or check Input settings.</source>
+            <translation>このコントローラーを接続するか、入力設定を確認してください。</translation>
         </message>
         <message>
             <source>Remove %1 from this PC</source>
@@ -4887,8 +4891,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>追加した人は自分のコントローラーで、あなたと一緒にすべてのルームに参加します。</translation>
         </message>
         <message>
-            <source>%1 can't play yet: controller %2 is off. Turn it on in Input settings.</source>
-            <translation>%1はまだプレイできません。コントローラー%2がオフです。入力設定でオンにしてください。</translation>
+            <source>%1 can't play yet. Connect controller %2 or check Input settings.</source>
+            <translation>%1はまだプレイできません。コントローラー%2を接続するか、入力設定を確認してください。</translation>
         </message>
         <message>
             <source>%1 and %2</source>

@@ -184,6 +184,8 @@ bool CorePluginsGfxRdramWritesTracked(void);
 float CorePluginsGetGfxPictureAspect(void);
 
 bool CoreRaphnetAutoUsesCache(void);
+// Bit zero is emulator controller 1, after applying the adapter port swap.
+unsigned CoreRaphnetRespondingControllers(void);
 bool CoreHasRaphnetLatencyWarning(void);
 using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);
 using RaphnetArmHint = void (*)(std::uint64_t, unsigned int, RaphnetHintCallback);

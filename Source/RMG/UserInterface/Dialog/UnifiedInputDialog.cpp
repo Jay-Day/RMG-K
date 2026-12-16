@@ -3002,6 +3002,14 @@ void UnifiedInputDialog::clearPreview(void)
 
 void UnifiedInputDialog::openPreviewSource(void)
 {
+    // Both player tabs share one raw HID interface. Changing the selected
+    // channel only changes the next read. A device refresh closes it first.
+    if (this->selectedPlugin == InputPluginType::Raphnet && this->previewBackend == PreviewBackend::Raphnet)
+    {
+        this->clearPreview();
+        this->pollPreview();
+        return;
+    }
     this->closePreviewSource();
     this->clearPreview();
     this->gamecubeSelectedPortMissingController = false;
@@ -3178,7 +3186,7 @@ bool UnifiedInputDialog::openRaphnetPreview(void)
     for (int i = 0; i < this->controllerPages.size(); ++i) this->updatePageDeviceChoices(i);
     if (!this->setRaphnetPollingSuspended(true))
     {
-        show_status(page->statusLabel, tr("Could not start the raphnet input test. Close other apps using the adapter; RMG-K will retry automatically."));
+        show_status(page->statusLabel, tr("The Raphnet adapter didn't respond. Retrying automatically."));
         return false;
     }
     this->previewBackend = PreviewBackend::Raphnet;
@@ -3204,7 +3212,13 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
         return false;
     }
 
-    for (int attempt = 0; attempt < 8; attempt++)
+    // Empty reports mean the adapter is still busy. With both ports in
+    // use, suspending its own polling can take dozens of USB transfers.
+    // Keep ordinary reads bounded by the preview timer's interval.
+    const int timeoutMs = command[0] == kRaphnetSuspendPolling ? 100 : this->pollTimer->interval();
+    QElapsedTimer wait;
+    wait.start();
+    do
     {
         std::memset(buffer, 0, sizeof(buffer));
         buffer[0] = 0x00;
@@ -3225,7 +3239,7 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
         {
             return true;
         }
-    }
+    } while (wait.elapsed() < timeoutMs);
 
     return false;
 }

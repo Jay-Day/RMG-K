@@ -856,8 +856,8 @@ private:
     void placeRosterPopover(bool opening = false);
     void onLocalPlayerFailed(const QString& name, const QString& reason);
     void onQuickMatchRefused(const QString& reason);
-    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
-    int nextFreeController() const;
+    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId, unsigned mask) const;
+    void refreshRosterController(int current);
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
     QWidget*     m_rosterBox      = nullptr;
@@ -865,6 +865,7 @@ private:
     QWidget*     m_rosterEditor   = nullptr;
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
+    QPushButton* m_rosterConfirm = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;

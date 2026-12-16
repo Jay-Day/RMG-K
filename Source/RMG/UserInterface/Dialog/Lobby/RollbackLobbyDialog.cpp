@@ -56,6 +56,10 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Settings.hpp>
+#include <RMG-Core/Plugins.hpp>
+#include <RMG-Input-GCA/ControllerPorts.hpp>
+#include <RMG-Input/DeviceIdentity.hpp>
+#include <RMG-Input/common.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
@@ -2312,7 +2316,7 @@ void RollbackLobbyDialog::renderSeatFilled(SeatRow& s, const QString& username, 
     s.frameDelay = frameDelay;
 
     s.row->showPlayer(username, isSelf, isHost,
-                      m_client && m_client->isLocalPlayer(s.userId) ? tr("This PC") : QString());
+                      m_client && m_client->isLocalPlayer(s.userId) ? tr("Local") : QString());
     s.row->setConnection(connectionType);
     s.row->setDelay(frameDelay);
     // Self is a local zero-latency endpoint. Remote ping appears after the
@@ -8986,15 +8990,93 @@ namespace
     constexpr int kMaxPlayersOnPc = 4; // the lobby's limit too
     constexpr const char* kLocalNamesSetting = "Lobby/LocalPlayers/Names";
 
-    // Whether the player has turned this controller on. Only RMG-Input has an
-    // on switch per controller; other input plugins decide for themselves.
-    bool localControllerOn(int controller)
+    class LocalControllerCombo final : public LobbyComboBox
     {
-        if (CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin).find("RMG-Input") == std::string::npos)
-            return true;
-        const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
-        return CoreSettingsSectionExists(section) &&
-               CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
+    public:
+        using LobbyComboBox::LobbyComboBox;
+
+        QSize sizeHint() const override
+        {
+            // Give the number room before the name takes the rest of the row.
+            // Qt's default hint can round down at fractional display scales.
+            QSize size = LobbyComboBox::sizeHint();
+            QStyleOptionComboBox option;
+            QComboBox::initStyleOption(&option);
+            option.rect.setSize(size);
+            const int field = style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                       QStyle::SC_ComboBoxEditField, this).width();
+            int text = count() ? 0 : option.fontMetrics.horizontalAdvance(placeholderText());
+            for (int i = 0; i < count(); ++i)
+                text = std::max(text, option.fontMetrics.horizontalAdvance(itemText(i)));
+            // Allow for LobbyComboBox's inset and a little space beside the arrow.
+            size.rwidth() += std::max(0, text + 6 - field);
+            return size;
+        }
+    };
+
+    // The roster is chosen before a game, so use the global input profiles.
+    unsigned localControllerMask()
+    {
+        const auto file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+        if (file.find("raphnetraw") != std::string::npos)
+            return CoreRaphnetRespondingControllers();
+        unsigned mask = 0;
+        if (file.find("RMG-Input-GCA") != std::string::npos)
+        {
+            const auto ports = ResolveGameCubeControllerPorts(CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts),
+                {CoreSettingsGetBoolValue(SettingsID::GCAInput_Port1Enabled), CoreSettingsGetBoolValue(SettingsID::GCAInput_Port2Enabled),
+                 CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled), CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled)});
+            for (int i = 0; i < kMaxPlayersOnPc; ++i)
+                if (ports[i] >= 0) mask |= 1u << i;
+            return mask;
+        }
+        if (file.find("RMG-Input") == std::string::npos)
+            return 15; // No per-port information from third-party plugins.
+
+        const auto profiles = CoreSettingsGetStringListValue(SettingsID::Input_Profiles);
+        std::optional<std::vector<InputDeviceIdentity>> devices;
+        for (int i = 1; i < kMaxPlayersOnPc; ++i)
+        {
+            std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(i);
+            if (!CoreSettingsSectionExists(section))
+                continue;
+            const auto profile = CoreSettingsGetStringValue(SettingsID::Input_UseProfile, section);
+            if (!profile.empty() && std::find(profiles.begin(), profiles.end(), profile) != profiles.end())
+            {
+                const auto named = "Rosalie's Mupen GUI - Input Plugin User Profile \"" + profile + "\"";
+                if (CoreSettingsSectionExists(named))
+                    section = named;
+            }
+            if (!CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section))
+                continue;
+            const auto type = InputDeviceType(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
+            if (type == InputDeviceType::Keyboard)
+            {
+                mask |= 1u << i;
+                continue;
+            }
+            if (type != InputDeviceType::Joystick && type != InputDeviceType::Automatic)
+                continue;
+            if (!devices)
+            {
+                devices.emplace();
+                int count = 0;
+                SDL_JoystickID* ids = SDL_GetJoysticks(&count);
+                for (int j = 0; j < count; ++j)
+                {
+                    auto device = ReadInputDeviceIdentity(ids[j]);
+                    if (device.hasInputs) devices->push_back(std::move(device));
+                }
+                SDL_free(ids);
+            }
+            if (type == InputDeviceType::Automatic ? i < int(devices->size()) :
+                FindInputDevice({CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section),
+                                 CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section),
+                                 CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section),
+                                 CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section)}, *devices) >= 0)
+                mask |= 1u << i;
+        }
+        return mask;
     }
 }
 
@@ -9037,7 +9119,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     m_rosterName->setAccessibleName(tr("Name"));
     m_rosterName->setMaxLength(20);
     m_rosterName->setValidator(new QRegularExpressionValidator(LobbyConnectDialog::usernameCharacters(), m_rosterName));
-    m_rosterController = new LobbyComboBox(m_rosterEditor);
+    m_rosterController = new LocalControllerCombo(m_rosterEditor);
     m_rosterController->setObjectName("LocalPlayerController");
     m_rosterController->setFont(LobbyTheme::uiFont(11));
     m_rosterController->setMinimumHeight(m_rosterName->sizeHint().height());
@@ -9065,6 +9147,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     cancel->setButtonSize(LobbyButton::Size::Small);
     auto* confirm = new LobbyButton(tr("Add"), LobbyButton::Kind::Primary, m_rosterEditor);
     confirm->setObjectName("LocalPlayerConfirm");
+    m_rosterConfirm = confirm;
     confirm->setButtonSize(LobbyButton::Size::Small);
     buttons->addWidget(cancel);
     buttons->addWidget(confirm);
@@ -9075,6 +9158,15 @@ void RollbackLobbyDialog::buildLocalRoster()
     m_rosterName->installEventFilter(this);
     connect(confirm, &QPushButton::clicked, this, &RollbackLobbyDialog::submitRosterEditor);
     connect(cancel, &QPushButton::clicked, this, &RollbackLobbyDialog::closeRosterEditor);
+    // The idle Raphnet monitor may still be scanning when Input Settings closes.
+    auto* scan = new QTimer(m_rosterEditor);
+    connect(scan, &QTimer::timeout, this, [this]() {
+        if (m_rosterEditor->isVisible() &&
+            CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin).find("raphnetraw") != std::string::npos &&
+            m_rosterController->property("responding").toUInt() != CoreRaphnetRespondingControllers())
+            refreshRosterController(m_rosterController->currentData().toInt());
+    });
+    scan->start(500);
     // Queued: they open once the click is over.
     connect(m_rosterControllerSettings, &QToolButton::clicked, this,
             &RollbackLobbyDialog::openRosterControllerSettings, Qt::QueuedConnection);
@@ -9083,7 +9175,7 @@ void RollbackLobbyDialog::buildLocalRoster()
 }
 
 // Controllers 2-4 that no other local player has. The first is the owner's.
-void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const
+void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId, unsigned mask) const
 {
     QSet<int> taken;
     for (const auto& player : m_client->localPlayers())
@@ -9095,33 +9187,27 @@ void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, qui
     combo->clear();
     for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
     {
-        if (taken.contains(controller))
+        const bool available = mask & (1u << controller);
+        const bool assigned = exceptUserId != 0 && controller == current;
+        if (taken.contains(controller) || (!available && !assigned))
             continue;
-        combo->addItem(localControllerOn(controller)
+        combo->addItem(available
                            ? tr("Controller %1").arg(controller + 1)
-                           : tr("Controller %1 (off)").arg(controller + 1),
+                           : tr("Controller %1 (unavailable)").arg(controller + 1),
                        controller);
     }
     combo->setCurrentIndex(std::max(0, combo->findData(current)));
 }
 
-// The next controller that's turned on, or else the next one free.
-int RollbackLobbyDialog::nextFreeController() const
+void RollbackLobbyDialog::refreshRosterController(int current)
 {
-    QSet<int> taken;
-    for (const auto& player : m_client->localPlayers())
-        taken.insert(player.controller);
-    int firstFree = -1;
-    for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
-    {
-        if (taken.contains(controller))
-            continue;
-        if (localControllerOn(controller))
-            return controller;
-        if (firstFree < 0)
-            firstFree = controller;
-    }
-    return firstFree;
+    const unsigned mask = localControllerMask();
+    m_rosterController->setProperty("responding", mask);
+    m_rosterController->setPlaceholderText(tr("No free controllers"));
+    fillControllerCombo(m_rosterController, current, 0, mask);
+    const bool available = m_rosterController->count() > 0;
+    m_rosterController->setEnabled(available);
+    m_rosterConfirm->setEnabled(available);
 }
 
 QString RollbackLobbyDialog::nextRememberedLocalName() const
@@ -9140,7 +9226,7 @@ void RollbackLobbyDialog::openRosterEditor()
 {
     m_rosterError->setVisible(false);
     m_rosterName->setText(nextRememberedLocalName());
-    fillControllerCombo(m_rosterController, nextFreeController(), 0);
+    refreshRosterController(-1);
     // It drops down in the log's place. A click on the button has closed the
     // log already; a key press on it hasn't.
     if (m_challengeTray && m_challengeTray->isLogOpen())
@@ -9162,7 +9248,15 @@ void RollbackLobbyDialog::showRosterEditor()
 
 void RollbackLobbyDialog::openRosterControllerSettings()
 {
-    const int controller = m_rosterController->currentData().toInt();
+    int controller = m_rosterController->currentData().toInt();
+    if (controller < 1)
+    {
+        controller = 1;
+        const auto& players = m_client->localPlayers();
+        while (controller < kMaxPlayersOnPc - 1 && std::any_of(players.cbegin(), players.cend(),
+               [controller](const auto& p) { return p.controller == controller; }))
+            ++controller;
+    }
     // A popup would stay over them and take their clicks.
     m_rosterEditor->hide();
     emit inputSettingsRequested(controller);
@@ -9176,7 +9270,7 @@ void RollbackLobbyDialog::openRosterControllerSettings()
         std::any_of(players.cbegin(), players.cend(), [&name](const LobbyClient::LocalPlayer& player) { return player.name == name; }))
         return;
     activateWindow();
-    fillControllerCombo(m_rosterController, controller, 0);
+    refreshRosterController(controller);
     showRosterEditor();
 }
 
@@ -9199,6 +9293,10 @@ void RollbackLobbyDialog::placeRosterPopover(bool opening)
 
 void RollbackLobbyDialog::submitRosterEditor()
 {
+    const int controller = m_rosterController->currentData().toInt();
+    refreshRosterController(controller);
+    if (controller < 1 || m_rosterController->currentData().toInt() != controller)
+        return;
     const QString name = m_rosterName->text().trimmed();
     if (name.size() < 2 || !LobbyConnectDialog::usernameFits(name))
     {
@@ -9206,7 +9304,7 @@ void RollbackLobbyDialog::submitRosterEditor()
         return;
     }
     m_rosterSubmittedName = name;
-    m_client->addLocalPlayer(name, m_rosterController->currentData().toInt());
+    m_client->addLocalPlayer(name, controller);
 }
 
 void RollbackLobbyDialog::onLocalPlayerFailed(const QString& name, const QString& reason)
@@ -9277,6 +9375,7 @@ void RollbackLobbyDialog::refreshLocalRoster()
         }
         delete item;
     }
+    const unsigned mask = players.isEmpty() ? 0 : localControllerMask();
     for (const auto& player : players)
     {
         auto* row = new QWidget(m_rosterBox);
@@ -9289,14 +9388,14 @@ void RollbackLobbyDialog::refreshLocalRoster()
         name->setText(player.name);
         rowLay->addWidget(name, 1);
 
-        auto* combo = new LobbyComboBox(row);
+        auto* combo = new LocalControllerCombo(row);
         combo->setFont(LobbyTheme::uiFont(11));
-        fillControllerCombo(combo, player.controller, player.userId);
+        fillControllerCombo(combo, player.controller, player.userId, mask);
         combo->setEnabled(!locked);
         combo->setToolTip(locked ? lockedWhy
-            : localControllerOn(player.controller)
+            : (mask & (1u << player.controller))
                 ? QString()
-                : tr("This controller is off. Turn it on in Input settings before playing."));
+                : tr("Connect this controller or check Input settings."));
         const quint64 userId = player.userId;
         connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo, userId](int) {
             m_client->setLocalPlayerController(userId, combo->currentData().toInt());
@@ -9335,11 +9434,14 @@ void RollbackLobbyDialog::refreshLocalRoster()
 
 void RollbackLobbyDialog::warnAboutLocalControllers()
 {
+    if (m_client->localPlayers().isEmpty())
+        return;
+    const unsigned mask = localControllerMask();
     for (const auto& player : m_client->localPlayers())
     {
-        if (!localControllerOn(player.controller))
+        if (!(mask & (1u << player.controller)))
             appendChatSystemLine(CHANNEL_ROOM,
-                tr("%1 can't play yet: controller %2 is off. Turn it on in Input settings.")
+                tr("%1 can't play yet. Connect controller %2 or check Input settings.")
                     .arg(player.name).arg(player.controller + 1),
                 QStringLiteral("gamepad-line"), Role::Warn);
     }

@@ -20,6 +20,7 @@ void pb_pauseMonitoring(int pause);
 void pb_setHealthCallback(void (*callback)(int));
 int pb_usesRawData(int control);
 int pb_getKeys(int Control, unsigned int *Keys);
+void pb_getKeysBatch(unsigned int channels, unsigned int *keys);
 typedef void (*pb_hint_callback)(uint64_t ticket, unsigned int buttons, unsigned int revision);
 typedef void (*pb_pad_sample_callback)(uint64_t ticket, uint32_t pad);
 void pb_armButtonHint(int channel, uint64_t ticket, unsigned int buttons, pb_hint_callback publish,

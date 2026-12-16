@@ -12,7 +12,8 @@
 /* Flags reported by RaphnetSetHealthCallback. */
 enum {
     RAPHNET_HEALTH_AUTO_CACHED = 1 << 0,
-    RAPHNET_HEALTH_LATENCY_WARNING = 1 << 1
+    RAPHNET_HEALTH_LATENCY_WARNING = 1 << 1,
+    RAPHNET_HEALTH_PORT_SHIFT = 2 /* one bit per responding physical channel */
 };
 
 static inline int raphnet_average_exceeds_warning_cutoff(int64_t total_us, int samples)

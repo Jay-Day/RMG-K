@@ -709,6 +709,15 @@ CORE_EXPORT bool CoreHasRaphnetLatencyWarning(void)
     return (l_RaphnetHealth.load() & RAPHNET_HEALTH_LATENCY_WARNING) != 0;
 }
 
+CORE_EXPORT unsigned CoreRaphnetRespondingControllers(void)
+{
+    unsigned mask = (l_RaphnetHealth.load() >> RAPHNET_HEALTH_PORT_SHIFT) & 15;
+    const int first = CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort) - 1;
+    if (first > 0 && first < 4 && (mask & 1u) != ((mask >> first) & 1u))
+        mask ^= 1u | (1u << first);
+    return mask;
+}
+
 using ConfigureInputLive = m64p_error (CALL *)(void (*)(void*), void*);
 
 CORE_EXPORT bool CorePluginsCanConfigureInputLive(void)
