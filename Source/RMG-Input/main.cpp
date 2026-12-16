@@ -56,6 +56,7 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 //
 // Local Defines
@@ -211,6 +212,36 @@ static bool l_HasControlInfo = false;
 
 // mupen64plus control info
 static CONTROL_INFO l_ControlInfo;
+
+// The controllers this plugin plays, bit 0 for controller 1: all of them, or
+// with RMG-Input-Mixed only the players who use a USB controller or keyboard.
+static int l_OwnedControllers = 0xf;
+
+static bool owns_controller(int index)
+{
+    return (l_OwnedControllers & (1 << index)) != 0;
+}
+
+// The controller's place among this plugin's: Automatic takes the controller
+// in that place, so a mixed setup's first USB player gets the first one.
+static int owned_controller_rank(int index)
+{
+    int rank = 0;
+    for (int i = 0; i < index; i++)
+    {
+        if (owns_controller(i)) rank++;
+    }
+    return rank;
+}
+
+#define RAPHNET_VENDOR_ID 0x289b
+
+// Whether a player uses the raphnet type (RMG-Input-Mixed's types).
+static bool raphnet_player_in_use(void)
+{
+    const std::array<int, 4> types = CoreGetInputPlayerTypes();
+    return std::find(types.begin(), types.end(), 1) != types.end();
+}
 
 // mupen64plus debug callback
 static void (*l_DebugCallback)(void *, int, const char *) = nullptr;
@@ -410,7 +441,7 @@ static void load_settings(void)
             continue;
         }
 
-        profile->PluggedIn = CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
+        profile->PluggedIn = owns_controller(i) && CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
         profile->DeadzoneValue = static_cast<double>(CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section)) / 100.0;
         profile->ControllerPak = static_cast<N64ControllerPak>(CoreSettingsGetIntValue(SettingsID::Input_Pak, section));
         profile->DeviceName = CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section);
@@ -609,7 +640,10 @@ static void open_controller_automatic(int index, InputProfile* profile, SDL_Joys
     debugMessageBase += std::to_string(index);
     debugMessageBase += "): ";
 
-    for (int i = index; i < joysticksCount; i++)
+    // the index among this plugin's controllers, the same as index unless
+    // other players use another controller type
+    const int rank = owned_controller_rank(index);
+    for (int i = rank; i < joysticksCount; i++)
     {
         joystickId = joysticks[i];
 
@@ -662,7 +696,7 @@ static void open_controller_automatic(int index, InputProfile* profile, SDL_Joys
 
     if (!foundJoystick)
     { // fallback to keyboard
-        if (index == 0)
+        if (rank == 0)
         {
             debugMessage = debugMessageBase + "falling back to keyboard";
             PluginDebugMessage(M64MSG_VERBOSE, debugMessage);
@@ -879,18 +913,33 @@ static void open_controllers(void)
         joysticksCount = usableCount;
     }
 
+    // With RMG-Input-Mixed and a player of the raphnet type, the raphnet
+    // plugin plays the raphnet adapters: Automatic leaves them to it, so the
+    // first USB/keyboard player doesn't read that player's controller too.
+    std::vector<SDL_JoystickID> automaticJoysticks(joysticks, joysticks + joysticksCount);
+    if (l_OwnedControllers != 0xf && raphnet_player_in_use())
+    {
+        // (erase/remove_if: this plugin may be built as C++17, without std::erase_if)
+        automaticJoysticks.erase(std::remove_if(automaticJoysticks.begin(), automaticJoysticks.end(),
+            [](SDL_JoystickID id) { return SDL_GetJoystickVendorForID(id) == RAPHNET_VENDOR_ID; }), automaticJoysticks.end());
+    }
+
     for (int i = 0; i < NUM_CONTROLLERS; i++)
     {
         InputProfile* profile = &l_InputProfiles[i];
 
         close_controller(profile);
+        if (!owns_controller(i))
+        { // another controller type's player
+            continue;
+        }
         std::string debugMessage = "open_controllers(): preparing port " + std::to_string(i) +
             " (" + std::string(input_device_type_to_string(profile->DeviceType)) + ")";
         PluginDebugMessage(M64MSG_VERBOSE, debugMessage);
 
         if (profile->DeviceType == InputDeviceType::Automatic)
         {
-            open_controller_automatic(i, profile, joysticks, joysticksCount);
+            open_controller_automatic(i, profile, automaticJoysticks.data(), static_cast<int>(automaticJoysticks.size()));
         }
         else if (profile->DeviceType == InputDeviceType::Joystick)
         {
@@ -1226,6 +1275,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
     // setup debug callback
     l_DebugCallback    = DebugCallback;
     l_DebugCallContext = Context;
+    l_OwnedControllers = 0xf;
 
     sdl_init();
 
@@ -1928,6 +1978,14 @@ extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
         return -1;
     }
     return static_cast<int>(std::clamp<std::int64_t>(nowUs - changeUs, 0, 1'000'000'000));
+}
+
+// RMG-Input-Mixed: the controllers this plugin plays, called before
+// InitiateControllers. Bit 0 is controller 1.
+extern "C" EXPORT void CALL RMGKInputSetOwnedControllers(int mask)
+{
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    l_OwnedControllers = mask & 0xf;
 }
 
 EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)

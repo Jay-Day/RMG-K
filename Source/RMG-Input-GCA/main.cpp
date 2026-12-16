@@ -92,6 +92,9 @@ static bool l_LiveConfigOpen = false;
 // Maps Control index (0-3) to physical adapter port index (0-3).
 // -1 means no controller mapped to this Control slot.
 static std::array<int, NUM_CONTROLLERS> l_ControlToPort = {-1, -1, -1, -1};
+// The players this plugin reads, one bit each: all of them, unless the
+// mixed-types plugin gives some to another plugin.
+static std::atomic<int> l_OwnedControllers{0xf};
 
 struct HintRequest
 {
@@ -459,8 +462,11 @@ static void load_settings(void)
         CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled),
         CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled)
     };
-    const auto controlToPort = ResolveGameCubeControllerPorts(
+    auto controlToPort = ResolveGameCubeControllerPorts(
         CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts), portEnabled);
+    const int owned = l_OwnedControllers.load();
+    for (int player = 0; player < NUM_CONTROLLERS; ++player)
+        if (!(owned & (1 << player))) controlToPort[static_cast<size_t>(player)] = -1;
     std::array<SettingsProfile, NUM_CONTROLLERS> profiles;
     for (int player = 0; player < NUM_CONTROLLERS; ++player)
     {
@@ -588,6 +594,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
         return M64ERR_SYSTEM_FAIL;
     }
 
+    l_OwnedControllers = 0xf;
     load_settings();
     return M64ERR_SUCCESS;
 }
@@ -647,6 +654,14 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
     load_settings();
 
     return M64ERR_SUCCESS;
+}
+
+// From the mixed-types plugin: the players this plugin reads, one bit each.
+// The others read nothing here and aren't reported present.
+extern "C" EXPORT void CALL RMGKInputSetOwnedControllers(int mask)
+{
+    l_OwnedControllers = mask & 0xf;
+    load_settings();
 }
 
 extern "C" EXPORT void CALL RMGGameCubeReadControllerState(int port, GameCubeAdapterControllerState& state)

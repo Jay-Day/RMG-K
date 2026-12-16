@@ -2319,6 +2319,12 @@ void MainWindow::applyAutomaticInputSelection(void)
 {
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
     const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
+    // Players given different controller types chose them themselves: their
+    // setup is kept, also when an adapter isn't plugged in.
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        return;
+    }
     // Automatic selection covers the built-in controller backends. Preserve
     // an explicitly configured third-party input plugin.
     if (!currentFile.empty() && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
@@ -2373,11 +2379,58 @@ bool MainWindow::applyInputPluginSelection(InputPluginType plugin, bool remember
     return true;
 }
 
+bool MainWindow::applyInputPlayerTypes(const std::array<InputPluginType, 4>& types, bool rememberPreference)
+{
+    const std::vector<int> previousTypes = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);
+    if (std::all_of(types.begin(), types.end(), [&types](InputPluginType type) { return type == types[0]; }))
+    {
+        // one type for everyone: that type's own plugin, as before types could differ
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, std::vector<int>{});
+        if (this->applyInputPluginSelection(types[0], rememberPreference)) return true;
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        return false;
+    }
+
+    std::vector<int> values;
+    for (const InputPluginType type : types) values.push_back(static_cast<int>(type));
+    CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, values);
+    const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        // already in use: it starts and stops the types' plugins as needed
+        CoreSettingsSave();
+        CorePluginsInputSettingsChanged();
+        if (rememberPreference) this->rememberInputPluginPreference();
+        return true;
+    }
+
+    CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string(CORE_MIXED_INPUT_PLUGIN));
+    CoreSettingsSave();
+    if (!CoreApplyPluginSettings())
+    {
+        const QString error = QString::fromStdString(CoreGetError());
+        CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, currentFile);
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        CoreApplyPluginSettings();
+        this->showErrorMessage("CoreApplyPluginSettings() Failed", error);
+        return false;
+    }
+
+    if (rememberPreference) this->rememberInputPluginPreference();
+    this->updateActions(CoreIsEmulationRunning(), CoreIsEmulationPaused());
+    return true;
+}
+
 void MainWindow::rememberInputPluginPreference(void)
 {
     const std::string file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType plugin = plugin_type_from_filename(file);
-    const bool builtIn = QFileInfo(QString::fromStdString(file)).fileName().compare(
+    // (with types that differ, Player 1's)
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const InputPluginType plugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(file);
+    const bool builtIn = mixed || QFileInfo(QString::fromStdString(file)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(plugin)), Qt::CaseInsensitive) == 0;
     CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, builtIn ? static_cast<int>(plugin) : -1);
     CoreSettingsSave();
@@ -4471,7 +4524,8 @@ void MainWindow::showInputSettings(QWidget* over, int player)
             if (dialog.ShouldRememberInputChoice())
             {
                 // The running ROM can override the globally configured plugin.
-                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
+                // (Player 1's type: with types that differ, the dialog has them.)
+                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(dialog.GetSelectedPlugin()));
                 CoreSettingsSave();
             }
         }, &settings))
@@ -4482,8 +4536,11 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     }
 
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
-    if (QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
+    // (with types that differ, the dialog reads each player's)
+    const bool mixed = CoreIsMixedInputPlugin(currentFile);
+    const InputPluginType currentPlugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(currentFile);
+    if (!mixed && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(currentPlugin)), Qt::CaseInsensitive) != 0)
     {
         CorePluginsOpenConfig(CorePluginType::Input, this);
@@ -4496,8 +4553,7 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     const int result = dialog.exec();
     if (result == QDialog::Accepted)
     {
-        const InputPluginType selectedPlugin = dialog.GetSelectedPlugin();
-        this->applyInputPluginSelection(selectedPlugin, dialog.ShouldRememberInputChoice());
+        this->applyInputPlayerTypes(dialog.GetPlayerTypes(), dialog.ShouldRememberInputChoice());
     }
 }
 

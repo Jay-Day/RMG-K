@@ -71,8 +71,11 @@ static const int default_emu2adap_portmap[MAX_CONTROLLERS] = { 0, 1, 2, 3 };
 #define EMU_2_ADAP_PORT(a)	((a) == -1 ? -1 : emu2adap_portmap[a])
 
 #define RAPHNETRAW_CONFIG_SECTION "Input-RaphnetRaw"
-#define RAPHNETRAW_CONFIG_PLAYER1_ADAPTER_PORT "Player1AdapterPort"
 #define RAPHNETRAW_CONFIG_POLLING_MODE "PollingMode"
+
+static const char *const player_adapter_port_keys[MAX_CONTROLLERS] = {
+	"Player1AdapterPort", "Player2AdapterPort", "Player3AdapterPort", "Player4AdapterPort"
+};
 
 static ptr_ConfigOpenSection l_ConfigOpenSection = NULL;
 static ptr_ConfigSetDefaultInt l_ConfigSetDefaultInt = NULL;
@@ -138,12 +141,14 @@ static int load_polling_mode_config(void)
     return l_ConfigGetParamInt(l_RaphnetConfigSection, RAPHNETRAW_CONFIG_POLLING_MODE);
 }
 
+/* Each player's adapter channel (1-4), numbered across all adapters. Player 1
+ * defaults to channel 1, and the player who had the channel player 1 takes gets
+ * player 1's, as when only player 1's could be set. The others default to 0,
+ * which leaves them there; one set reads that channel, even if another player
+ * reads it too. */
 static void load_port_map_config(void)
 {
-	int player1AdapterPort;
-	int player1AdapterChannel;
-	int swapIndex = -1;
-	int i;
+	int port, holder, i;
 
 	memcpy(emu2adap_portmap, default_emu2adap_portmap, sizeof(emu2adap_portmap));
 
@@ -153,31 +158,30 @@ static void load_port_map_config(void)
 		return;
 	}
 
-	(*l_ConfigSetDefaultInt)(l_RaphnetConfigSection, RAPHNETRAW_CONFIG_PLAYER1_ADAPTER_PORT, 1,
-		"Adapter channel used for emulator controller 1 (1-4)");
+	for (i = 0; i < MAX_CONTROLLERS; i++) {
+		(*l_ConfigSetDefaultInt)(l_RaphnetConfigSection, player_adapter_port_keys[i], i == 0 ? 1 : 0,
+			i == 0 ? "Adapter channel used for emulator controller 1 (1-4)" :
+			"Adapter channel used for this emulator controller (1-4; 0 = the one player 1's choice left it)");
 
-	player1AdapterPort = (*l_ConfigGetParamInt)(l_RaphnetConfigSection, RAPHNETRAW_CONFIG_PLAYER1_ADAPTER_PORT);
-	if (player1AdapterPort < 1 || player1AdapterPort > MAX_CONTROLLERS) {
-		player1AdapterPort = 1;
-	}
-
-	player1AdapterChannel = player1AdapterPort - 1;
-	if (emu2adap_portmap[0] == player1AdapterChannel) {
-		return;
-	}
-
-	for (i = 1; i < MAX_CONTROLLERS; i++) {
-		if (emu2adap_portmap[i] == player1AdapterChannel) {
-			swapIndex = i;
-			break;
+		port = (*l_ConfigGetParamInt)(l_RaphnetConfigSection, player_adapter_port_keys[i]);
+		if (port < 1 || port > MAX_CONTROLLERS) {
+			if (i > 0) continue;
+			port = 1;
 		}
+
+		if (i == 0) {
+			for (holder = 1; holder < MAX_CONTROLLERS; holder++) {
+				if (emu2adap_portmap[holder] == port - 1) {
+					emu2adap_portmap[holder] = emu2adap_portmap[0];
+					break;
+				}
+			}
+		}
+		emu2adap_portmap[i] = port - 1;
 	}
 
-	if (swapIndex >= 0) {
-		emu2adap_portmap[swapIndex] = emu2adap_portmap[0];
-		emu2adap_portmap[0] = player1AdapterChannel;
-		DebugMessage(M64MSG_INFO, "Mapping emulator controller 1 to raphnet adapter channel %d", player1AdapterPort);
-	}
+	DebugMessage(M64MSG_INFO, "Raphnet adapter channels for emulator controllers 1-4: %d, %d, %d, %d",
+		emu2adap_portmap[0] + 1, emu2adap_portmap[1] + 1, emu2adap_portmap[2] + 1, emu2adap_portmap[3] + 1);
 }
 
 /* Optional RMG extensions. The callback only publishes state; UI work is queued
@@ -196,6 +200,22 @@ EXPORT void CALL RaphnetArmButtonHint(uint64_t ticket, unsigned int buttons, pb_
 EXPORT void CALL RaphnetArmPadSamples(uint64_t ticket, pb_pad_sample_callback sample)
 {
     pb_armButtonHint(EMU_2_ADAP_PORT(0), ticket, 0, NULL, sample);
+}
+
+/* The same for any emulator controller, for RMG-Input-Mixed, which hands this
+ * plugin only the players who use a raphnet adapter. */
+EXPORT void CALL RaphnetArmControllerPadSamples(int Control, uint64_t ticket, pb_pad_sample_callback sample)
+{
+    if (Control < 0 || Control >= MAX_CONTROLLERS) return;
+    pb_armButtonHint(EMU_2_ADAP_PORT(Control), ticket, 0, NULL, sample);
+}
+
+/* RMG-Input-Mixed: the emulator controllers this plugin plays (bit 0 for
+ * controller 1). The others are left out, so they never share a channel. */
+static int l_OwnedControllers = 0xf;
+EXPORT void CALL RMGKInputSetOwnedControllers(int mask)
+{
+    l_OwnedControllers = mask & 0xf;
 }
 
 /* Rollback netplay asks this once per real frame, just before its controller
@@ -242,6 +262,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
 
 	l_DebugCallback = DebugCallback;
 	l_DebugCallContext = Context;
+	l_OwnedControllers = 0xf;
 
     /* attach and call the CoreGetAPIVersions function, check Config API version for compatibility */
     CoreAPIVersionFunc = (ptr_CoreGetAPIVersions) osal_dynlib_getproc(CoreLibHandle, "CoreGetAPIVersions");
@@ -353,7 +374,7 @@ EXPORT m64p_error CALL PluginGetVersion(m64p_plugin_type *PluginType, int *Plugi
 *******************************************************************/
 EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 {
-    int i, n_controllers, adap_port;
+    int i, j, n_controllers, adap_port, shared;
 
 
 	load_port_map_config();
@@ -368,8 +389,15 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 	for (i=0; i<MAX_CONTROLLERS; i++) {
 		adap_port = EMU_2_ADAP_PORT(i);
 
-		if (adap_port < n_controllers) {
-			ControlInfo.Controls[i].RawData = pb_usesRawData(adap_port) ? 1 : 0;
+		if (adap_port < n_controllers && (l_OwnedControllers & (1 << i))) {
+			/* Raw traffic (controller pak, rumble) goes only to the first
+			 * controller on a channel. One that shares it reads its buttons
+			 * and stick, so two emulated controllers never write one pak. */
+			shared = 0;
+			for (j = 0; j < i; j++) {
+				if ((l_OwnedControllers & (1 << j)) && EMU_2_ADAP_PORT(j) == adap_port) shared = 1;
+			}
+			ControlInfo.Controls[i].RawData = !shared && pb_usesRawData(adap_port) ? 1 : 0;
             ControlInfo.Controls[i].Plugin = PLUGIN_NONE;
 
 			/* Setting this is currently required or we

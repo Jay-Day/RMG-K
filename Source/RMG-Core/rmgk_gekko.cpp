@@ -3576,7 +3576,13 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     CorePlugin plugin;
     std::string file = CorePluginsGetCurrent(CorePluginType::Input, plugin) ? plugin.File : std::string();
     file.erase(0, file.find_last_of("/\\") + 1); // npos + 1 erases nothing
-    const bool rmgInput = file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
+    // With RMG-Input-Mixed each controller has its own type (0 USB/keyboard,
+    // 1 raphnet, 2 GameCube); with another plugin they all have its one.
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes() : std::array<int, 4>{};
+    const bool anyRaphnet = file.find("raphnet") != std::string::npos ||
+        std::find(controllerTypes.begin(), controllerTypes.end(), 1) != controllerTypes.end();
+    const bool rmgInput = !mixed && file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
     std::ostringstream stream;
     stream << "local_inputs plugin=" << log_token(file)
            << " pad_schedule=" << (CoreGetInputPadSchedule() != nullptr)
@@ -3584,7 +3590,7 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
            << " hint_pad_samples=" << (CoreGetInputArmPadSamples() != nullptr)
            << " hint_raphnet_buttons=" << (CoreGetRaphnetArmHint() != nullptr)
            << " hint_raphnet_samples=" << (CoreGetRaphnetArmPadSamples() != nullptr);
-    if (file.find("raphnet") != std::string::npos)
+    if (anyRaphnet)
     {
         static constexpr const char* modes[] = {"automatic", "cached", "direct"};
         const int mode = CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode);
@@ -3599,7 +3605,15 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     {
         const std::string key = " seat" + std::to_string(seat) + "_";
         stream << key << "controller=" << controller;
-        if (!rmgInput)
+        if (mixed)
+        {
+            static constexpr const char* typeNames[] = {"usb", "raphnet", "gamecube"};
+            const int type = controller >= 0 && controller < 4 ? controllerTypes[static_cast<size_t>(controller)] : -1;
+            stream << key << "type=" << (type >= 0 && type <= 2 ? typeNames[type] : "unknown");
+            if (type != 0)
+                continue;
+        }
+        else if (!rmgInput)
             continue;
         const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
         if (!CoreSettingsSectionExists(section))
