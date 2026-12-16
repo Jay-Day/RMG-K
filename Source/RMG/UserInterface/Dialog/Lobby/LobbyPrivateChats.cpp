@@ -35,8 +35,8 @@ namespace
     constexpr int kFaceRight = 3;   // after the close button
     constexpr int kFaceEnd = 6;     // after the tile, when it's all there is
     constexpr int kLeastName = 22;  // a name with less room than this isn't shown
-    // The current tab, at its least: the tile and the close button.
-    constexpr int kCurrentLeast = kFaceLeft + kFaceTile + kFaceGap + kFaceClose + kFaceRight;
+    // Reserve space for a readable name alongside the selected tab's close button.
+    constexpr int kCurrentLeast = kFaceLeft + kFaceTile + kFaceGap + kLeastName + kFaceGap + kFaceClose + kFaceRight;
 } // namespace
 
 // ── The tab's face ───────────────────────────────────────────────────
@@ -75,6 +75,13 @@ public:
     }
 
     IconButton* closeButton() const { return m_close; }
+
+    void setEqualWidthTabs(bool equal)
+    {
+        m_equalWidth = equal;
+        m_name->setFadeOverflow(equal);
+        placeParts();
+    }
 
     void setConversation(const PrivateConversation& c, const QString& tip)
     {
@@ -141,12 +148,16 @@ protected:
     {
         QWidget::enterEvent(event);
         refreshName();
+        if (m_equalWidth)
+            placeParts();
     }
 
     void leaveEvent(QEvent* event) override
     {
         QWidget::leaveEvent(event);
         refreshName();
+        if (m_equalWidth)
+            placeParts();
     }
 
 private:
@@ -181,8 +192,9 @@ private:
         const int h = height();
         const int y = (h - kFaceTile) / 2;
         const int closeRoom = kFaceGap + kFaceClose + kFaceRight;
-        const int fullLeast = kFaceLeft + kFaceTile + kFaceGap + kLeastName + badgeRoom() + closeRoom;
-        const bool closeAtEnd = m_selected || width() >= fullLeast;
+        const int leastName = std::min(kLeastName, m_name->sizeHint().width());
+        const int fullLeast = kFaceLeft + kFaceTile + kFaceGap + leastName + badgeRoom() + closeRoom;
+        const bool closeAtEnd = m_equalWidth ? underMouse() : m_selected || width() >= fullLeast;
         m_tile->move(kFaceLeft, y);
         int right = width() - (closeAtEnd ? closeRoom : kFaceEnd);
         if (closeAtEnd)
@@ -201,9 +213,10 @@ private:
             m_badge->setGeometry(right, (h - badge.height()) / 2, badge.width(), badge.height());
             right -= kFaceGap;
         }
-        const int nameWidth = std::min(right - nameLeft, kMaxTabNameWidth);
-        m_name->setVisible(nameWidth >= kLeastName);
-        if (nameWidth >= kLeastName)
+        const int nameWidth = m_equalWidth ? right - nameLeft : std::min(right - nameLeft, kMaxTabNameWidth);
+        const bool showName = nameWidth >= (m_equalWidth ? 6 : leastName);
+        m_name->setVisible(showName);
+        if (showName)
             m_name->setGeometry(nameLeft, (h - m_name->sizeHint().height()) / 2, nameWidth, m_name->sizeHint().height());
     }
 
@@ -221,6 +234,7 @@ private:
     QString m_tip;
     bool m_unread = false;
     bool m_selected = false;
+    bool m_equalWidth = false;
     bool m_gone = false;
 };
 
@@ -230,7 +244,7 @@ private:
 class PrivateChats::Page : public QWidget
 {
 public:
-    explicit Page(QWidget* parent)
+    Page(const QString& remoteName, QWidget* parent)
         : QWidget(parent)
     {
         auto* root = new QVBoxLayout(this);
@@ -274,7 +288,7 @@ public:
         root->addLayout(viewWrap, 1);
         m_view->addLine(QString("<i style='color:%1;'>%2</i>")
             .arg(LobbyTheme::tokens().muted.name(),
-                 PrivateChats::tr("Only the two of you see this. It's gone when either of you leaves the lobby.")));
+                 PrivateChats::tr("This is a private message with %1").arg(remoteName).toHtmlEscaped()));
     }
 
     ChatView* view() const { return m_view; }
@@ -329,10 +343,27 @@ PrivateChats::PrivateChats(ChatTabBar* tabs, QStackedWidget* stack, QObject* par
 {
     m_currentPage = m_stack->widget(m_tabs->currentTab());
     connect(m_tabs, &QTabBar::currentChanged, this, &PrivateChats::onCurrentChanged);
-    connect(m_tabs, &QTabBar::tabCloseRequested, this, [this](int index) { close(m_tabs->tabId(index)); });
-    connect(m_tabs, &ChatTabBar::tabMenuRequested, this, [this](int index, const QPoint& globalPos) {
-        if (const PrivateConversation* c = conversationAt(m_tabs->tabId(index)); c && !c->gone)
+    watchBar(m_tabs);
+}
+
+void PrivateChats::watchBar(ChatTabBar* tabs)
+{
+    connect(tabs, &QTabBar::tabCloseRequested, this, [this, tabs](int index) { close(tabs->tabId(index)); });
+    connect(tabs, &ChatTabBar::tabMenuRequested, this, [this, tabs](int index, const QPoint& globalPos) {
+        if (const PrivateConversation* c = conversationAt(tabs->tabId(index)); c && !c->gone)
             emit menuRequested(c->remoteId, globalPos);
+    });
+    connect(tabs, &QTabBar::currentChanged, this, [this, tabs](int index) {
+        for (Entry& entry : m_entries)
+        {
+            if (entry.bar != tabs)
+                continue;
+            const bool selected = entry.tab == tabs->tabId(index);
+            if (entry.face)
+                entry.face->setSelected(selected);
+            if (selected)
+                setUnread(entry, 0);
+        }
     });
 }
 
@@ -344,17 +375,20 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
         return it->page->view();
 
     Entry& entry = m_entries[key];
+    entry.bar = m_tabs;
     entry.conversation.localId = localId;
     entry.conversation.localName = localName;
     entry.conversation.localIsOwner = localIsOwner;
     entry.conversation.remoteId = remoteId;
     entry.conversation.remoteName = remoteName;
-    entry.page = new Page(m_stack);
+    entry.page = new Page(remoteName, m_stack);
     entry.face = new Face;
-    m_keyOfPage.insert(entry.page, key);
+    entry.face->setEqualWidthTabs(m_tabs->equalWidthTabs());
+    connect(m_tabs, &ChatTabBar::equalWidthTabsChanged, entry.face, &Face::setEqualWidthTabs);
 
     // Tab and page are both the newest: the tab's id is the page's index.
-    m_stack->addWidget(entry.page);
+    entry.tab = m_stack->addWidget(entry.page);
+    m_keyOfTab.insert(entry.tab, key);
     const int index = m_tabs->addTab(QString());
     m_tabs->setTabFace(index, entry.face);
     m_tabs->showTab(index, false);
@@ -368,9 +402,8 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
     connect(more, &QToolButton::clicked, this, [this, remoteId, more]() {
         emit menuRequested(remoteId, more->mapToGlobal(QPoint(0, more->height())));
     });
-    Page* page = entry.page;
-    connect(entry.face->closeButton(), &QToolButton::clicked, this, [this, page]() {
-        close(m_stack->indexOf(page));
+    connect(entry.face->closeButton(), &QToolButton::clicked, this, [this, tab = entry.tab]() {
+        close(tab);
     });
 
     refreshTab(entry);
@@ -382,10 +415,16 @@ bool PrivateChats::open(quint64 localId, quint64 remoteId)
     const auto it = m_entries.constFind(keyOf(localId, remoteId));
     if (it == m_entries.constEnd())
         return false;
-    const int index = m_tabs->tabIndex(tabOf(*it));
+    if (it->bar != m_tabs)
+    {
+        emit focusRequested(it->tab);
+        return true;
+    }
+    const int index = m_tabs->tabIndex(it->tab);
     m_tabs->showTab(index, true);
     m_tabs->setCurrentIndex(index);
     emit tabsChanged();
+    emit focusRequested(it->tab);
     return true;
 }
 
@@ -395,13 +434,27 @@ void PrivateChats::noteMessage(quint64 localId, quint64 remoteId, qint64 timeMs,
     if (it == m_entries.end())
         return;
     it->conversation.lastMs = timeMs;
-    const int index = m_tabs->tabIndex(tabOf(*it));
-    const bool shown = m_tabs->isTabVisible(index);
-    m_tabs->showTab(index, true);
-    if (incoming && m_tabs->currentIndex() != index)
+    auto* bar = it->bar;
+    const int index = bar->tabIndex(it->tab);
+    const bool shown = bar->isTabVisible(index);
+    bar->showTab(index, true);
+    if (incoming && bar->currentIndex() != index)
         setUnread(*it, it->conversation.unread + 1);
     if (!shown)
         emit tabsChanged();
+}
+
+void PrivateChats::moveTab(int tab, ChatTabBar* tabs)
+{
+    Entry* entry = entryAt(tab);
+    if (!entry || entry->bar == tabs)
+        return;
+    entry->bar->setTabButton(entry->bar->tabIndex(tab), QTabBar::LeftSide, nullptr);
+    entry->bar = tabs;
+    tabs->setTabFace(tabs->tabIndex(tab), entry->face);
+    if (tabs->currentTab() == tab)
+        entry->conversation.unread = 0;
+    refreshTab(*entry);
 }
 
 void PrivateChats::close(int tab)
@@ -409,12 +462,13 @@ void PrivateChats::close(int tab)
     Entry* entry = entryAt(tab);
     if (!entry)
         return;
+    if (entry->bar != m_tabs)
+        emit returnRequested(tab);
     const int index = m_tabs->tabIndex(tab);
     if (m_tabs->currentIndex() == index)
     {
         // Back to where they were, else the nearest tab to the left, else to
-        // the right. With none, Lobby: it comes out of the split chat's second
-        // pane. Before hiding: Qt would otherwise move on to the next visible tab.
+        // the right. Choose before hiding to override Qt's default selection.
         int next = m_previousPage ? m_tabs->tabIndex(m_stack->indexOf(m_previousPage)) : -1;
         if (next < 0 || next == index || !m_tabs->isTabVisible(next))
         {
@@ -427,7 +481,8 @@ void PrivateChats::close(int tab)
                     next = right;
             }
         }
-        m_tabs->setCurrentIndex(next >= 0 ? next : m_tabs->tabIndex(0));
+        if (next >= 0)
+            m_tabs->setCurrentIndex(next);
     }
     m_tabs->showTab(index, false);
     setUnread(*entry, 0);
@@ -456,7 +511,7 @@ void PrivateChats::clear()
         entry.page->deleteLater();
     }
     m_entries.clear();
-    m_keyOfPage.clear();
+    m_keyOfTab.clear();
     emit currentChanged();
     emit tabsChanged();
 }
@@ -469,8 +524,11 @@ const PrivateConversation* PrivateChats::conversationAt(int tab) const
 
 bool PrivateChats::isCurrent(quint64 localId, quint64 remoteId) const
 {
+    const auto it = m_entries.constFind(keyOf(localId, remoteId));
+    if (it != m_entries.constEnd() && it->bar != m_tabs)
+        return it->page->isVisible() && it->page->isActiveWindow();
     const PrivateConversation* c = conversationAt(m_tabs->currentTab());
-    return c && c->localId == localId && c->remoteId == remoteId;
+    return m_tabs->isActiveWindow() && c && c->localId == localId && c->remoteId == remoteId;
 }
 
 quint64 PrivateChats::localFor(quint64 remoteId) const
@@ -534,7 +592,7 @@ void PrivateChats::markGone(quint64 userId)
                  c.localGone ? tr("%1 left this PC. Nobody can answer as them any more.").arg(c.localName.toHtmlEscaped())
                              : tr("%1 left the lobby. Messages can't reach them.").arg(c.remoteName.toHtmlEscaped())));
         refreshTab(entry);
-        current = current || tabOf(entry) == m_tabs->currentTab();
+        current = current || entry.bar != m_tabs || entry.tab == m_tabs->currentTab();
     }
     if (current)
         emit currentChanged();
@@ -542,8 +600,8 @@ void PrivateChats::markGone(quint64 userId)
 
 PrivateChats::Entry* PrivateChats::entryAt(int tab)
 {
-    const auto key = m_keyOfPage.constFind(m_stack->widget(tab));
-    if (key == m_keyOfPage.constEnd())
+    const auto key = m_keyOfTab.constFind(tab);
+    if (key == m_keyOfTab.constEnd())
         return nullptr;
     const auto it = m_entries.find(*key);
     return it != m_entries.end() ? &it.value() : nullptr;
@@ -551,22 +609,18 @@ PrivateChats::Entry* PrivateChats::entryAt(int tab)
 
 const PrivateChats::Entry* PrivateChats::entryAt(int tab) const
 {
-    const auto key = m_keyOfPage.constFind(m_stack->widget(tab));
-    if (key == m_keyOfPage.constEnd())
+    const auto key = m_keyOfTab.constFind(tab);
+    if (key == m_keyOfTab.constEnd())
         return nullptr;
     const auto it = m_entries.constFind(*key);
     return it != m_entries.constEnd() ? &it.value() : nullptr;
 }
 
-int PrivateChats::tabOf(const Entry& entry) const
-{
-    return m_stack->indexOf(entry.page);
-}
-
 void PrivateChats::refreshTab(const Entry& entry)
 {
     const PrivateConversation& c = entry.conversation;
-    const int index = m_tabs->tabIndex(tabOf(entry));
+    auto* bar = entry.bar;
+    const int index = bar->tabIndex(entry.tab);
     QString tip = c.remoteName;
     if (!c.localIsOwner)
         tip += QLatin1Char('\n') + tr("To %1").arg(c.localName);
@@ -578,13 +632,13 @@ void PrivateChats::refreshTab(const Entry& entry)
     {
         // The face shows the name alone only while the tab cuts it off.
         entry.face->setConversation(c, tip);
-        entry.face->setSelected(index == m_tabs->currentIndex());
+        entry.face->setSelected(index == bar->currentIndex());
     }
     entry.page->refresh(c);
-    m_tabs->setTabToolTip(index, tip);
-    m_tabs->setAccessibleTabName(index, c.remoteName);
-    m_tabs->setTabAttention(index, c.unread > 0);
-    m_tabs->refreshTab(index);
+    bar->setTabToolTip(index, tip);
+    bar->setAccessibleTabName(index, c.remoteName);
+    bar->setTabAttention(index, c.unread > 0);
+    bar->refreshTab(index);
 }
 
 void PrivateChats::setUnread(Entry& entry, int unread)
@@ -602,14 +656,6 @@ void PrivateChats::onCurrentChanged(int index)
     {
         m_previousPage = m_currentPage;
         m_currentPage = page;
-    }
-    for (Entry& entry : m_entries)
-    {
-        const bool selected = tabOf(entry) == tab;
-        if (entry.face)
-            entry.face->setSelected(selected);
-        if (selected)
-            setUnread(entry, 0);
     }
 }
 

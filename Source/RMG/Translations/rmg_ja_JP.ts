@@ -2857,8 +2857,8 @@ A local replay is saved only if Record locally is checked.</source>
             <translation>  （あなた）</translation>
         </message>
         <message>
-            <source>Message the lobby…</source>
-            <translation>ロビーにメッセージを送信…</translation>
+            <source>Message the server…</source>
+            <translation>サーバーにメッセージを送信…</translation>
         </message>
         <message>
             <source>LOBBY CHAT</source>
@@ -3287,6 +3287,18 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>チャット</translation>
         </message>
         <message>
+            <source>Server</source>
+            <translation>サーバー</translation>
+        </message>
+        <message>
+            <source>Equal-width chat tabs</source>
+            <translation>チャットタブを同じ幅にする</translation>
+        </message>
+        <message>
+            <source>Return to chat tabs</source>
+            <translation>チャットタブに戻す</translation>
+        </message>
+        <message>
             <source>Spectate</source>
             <translation>観戦</translation>
         </message>
@@ -3301,10 +3313,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>End your game, leave your room and join &quot;%1&quot;?</source>
             <translation>ゲームを終了し、現在のルームを退出して「%1」に参加しますか？</translation>
-        </message>
-        <message>
-            <source>Lobby</source>
-            <translation>ロビー</translation>
         </message>
         <message>
             <source>Spectators</source>
@@ -5842,8 +5850,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>その他</translation>
         </message>
         <message>
-            <source>Only the two of you see this. It's gone when either of you leaves the lobby.</source>
-            <translation>2人だけに表示されます。どちらかがロビーを退出すると消えます。</translation>
+            <source>This is a private message with %1</source>
+            <translation>%1 とのプライベートメッセージです</translation>
         </message>
         <message>
             <source>%1 left the lobby. Messages can't reach them.</source>
@@ -8487,8 +8495,8 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>カード表示</translation>
         </message>
         <message>
-            <source>One chat pane</source>
-            <translation>チャットを1つに戻す</translation>
+            <source>Cancel split</source>
+            <translation>分割をキャンセル</translation>
         </message>
         <message>
             <source>Spectator chat is hidden. Turn on Show chat to read it.</source>

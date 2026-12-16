@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 #include <vector>
 
 using namespace UserInterface::Dialog;
@@ -42,7 +43,8 @@ using LobbyTheme::Tokens;
 
 struct PanelLayout::Node
 {
-    int panel = -1; // Stage, Players or Chat; -1 for a divided area
+    int panel = -1; // PanelLayout::Panel or a private chat; -1 for a divided area
+    QList<int> tabs; // separated chats sharing this leaf, keyed by the first
     Qt::Orientation orientation = Qt::Horizontal;
     std::vector<std::unique_ptr<Node>> children;
     QList<int> sizes; // the splitter's, when known
@@ -103,7 +105,33 @@ namespace
     const char* const kStackedDockedSetting    = "RollbackLobby/LiveRoomsStackedDocked";
     constexpr int kLayoutVersion = 1;
 
-    const char* const kPanelNames[] = { "stage", "players", "chat", "live", "rooms" };
+    const char* const kPanelNames[] = { "stage", "players", "chat", "live", "rooms",
+                                       "serverChat", "roomChat", "spectatorChat" };
+    static_assert(std::size(kPanelNames) == PanelLayout::PrivateChat);
+
+    QString panelName(int panel)
+    {
+        return panel < PanelLayout::PrivateChat ? QString::fromLatin1(kPanelNames[panel])
+            : QStringLiteral("pm%1").arg(panel - PanelLayout::PrivateChat);
+    }
+
+    void collectChats(const Node* node, QMap<int, QList<int>>& groups)
+    {
+        for (int id : node->tabs)
+            groups[node->panel - PanelLayout::ServerChat].append(id - PanelLayout::ServerChat);
+        for (const auto& child : node->children)
+            collectChats(child.get(), groups);
+    }
+
+    Node* chatGroup(Node* node, int id)
+    {
+        if (node->tabs.contains(id))
+            return node;
+        for (const auto& child : node->children)
+            if (Node* found = chatGroup(child.get(), id))
+                return found;
+        return nullptr;
+    }
     const char* const kDefaultShape = "h(stage,v(players,chat))";
     // Whether Open rooms come first until the player moves them, side by side
     // and stacked: Live on the left, and Open rooms on top.
@@ -168,6 +196,8 @@ namespace
     {
         auto node = std::make_unique<Node>();
         node->panel = panel;
+        if (panel >= PanelLayout::ServerChat)
+            node->tabs.append(panel);
         return node;
     }
 
@@ -187,6 +217,7 @@ namespace
     {
         auto copy = std::make_unique<Node>();
         copy->panel = node->panel;
+        copy->tabs = node->tabs;
         copy->orientation = node->orientation;
         copy->sizes = node->sizes;
         copy->box = node->box;
@@ -198,8 +229,15 @@ namespace
 
     QString shape(const Node* node)
     {
+        if (node->tabs.size() > 1)
+        {
+            QStringList tabs;
+            for (int id : node->tabs)
+                tabs.append(panelName(id));
+            return QStringLiteral("tabs(%1)").arg(tabs.join(QLatin1Char(',')));
+        }
         if (node->panel >= 0)
-            return QString::fromLatin1(kPanelNames[node->panel]);
+            return panelName(node->panel);
         QStringList parts;
         for (const auto& child : node->children)
             parts << shape(child.get());
@@ -332,6 +370,20 @@ namespace
                 flattenAt(grandparent, indexIn(grandparent, onlyNode));
         }
         return taken;
+    }
+
+    // Extract one tab without relocating its neighbors. The first remaining
+    // tab becomes the leaf's key when its original one moves out.
+    NodePtr takeChat(NodePtr& root, int id, const Spacing& spacing)
+    {
+        Node* group = chatGroup(root.get(), id);
+        if (!group)
+            return makeLeaf(id);
+        if (group->tabs.size() == 1)
+            return takeLeaf(root, id, spacing);
+        group->tabs.removeOne(id);
+        group->panel = group->tabs.first();
+        return makeLeaf(id);
     }
 
     // Puts moving beside the target panel, on the zone's side of it. need is
@@ -470,15 +522,25 @@ namespace
         Node* first = findLeaf(root, a);
         Node* second = findLeaf(root, b);
         if (first && second)
+        {
             std::swap(first->panel, second->panel);
+            first->tabs.swap(second->tabs);
+        }
     }
 
     // ── Saving ──
 
     QJsonValue toJson(const Node* node)
     {
+        if (node->tabs.size() > 1)
+        {
+            QJsonArray tabs;
+            for (int id : node->tabs)
+                tabs.append(panelName(id));
+            return tabs;
+        }
         if (node->panel >= 0)
-            return QString::fromLatin1(kPanelNames[node->panel]);
+            return panelName(node->panel);
         QJsonObject object;
         object[QStringLiteral("split")] = node->orientation == Qt::Horizontal ? QStringLiteral("h") : QStringLiteral("v");
         QJsonArray children;
@@ -499,11 +561,31 @@ namespace
     // panel, a split of one, a nonsense size.
     NodePtr fromJson(const QJsonValue& value, int depth, QSet<int>& seen)
     {
-        if (depth > 4)
+        constexpr int maxLeaves = 6; // stage, players, tabs and the three channels
+        if (depth >= maxLeaves)
             return nullptr;
+        if (value.isArray())
+        {
+            const auto tabs = value.toArray();
+            if (tabs.size() < 2 || tabs.size() > 3)
+                return nullptr;
+            auto group = std::make_unique<Node>();
+            for (const auto& name : tabs)
+            {
+                if (!name.isString())
+                    return nullptr;
+                auto tab = fromJson(name, depth, seen);
+                if (!tab || tab->panel < PanelLayout::ServerChat)
+                    return nullptr;
+                group->tabs.append(tab->panel);
+            }
+            group->panel = group->tabs.first();
+            return group;
+        }
         if (value.isString())
         {
-            for (int panel : { PanelLayout::Stage, PanelLayout::Players, PanelLayout::Chat })
+            for (int panel : { PanelLayout::Stage, PanelLayout::Players, PanelLayout::Chat,
+                               PanelLayout::ServerChat, PanelLayout::RoomChat, PanelLayout::SpectatorChat })
             {
                 if (value.toString() == QLatin1String(kPanelNames[panel]))
                 {
@@ -522,7 +604,7 @@ namespace
         if (split != QLatin1String("h") && split != QLatin1String("v"))
             return nullptr;
         const QJsonArray children = object.value(QStringLiteral("children")).toArray();
-        if (children.size() < 2 || children.size() > 3)
+        if (children.size() < 2 || children.size() > maxLeaves)
             return nullptr;
         auto node = std::make_unique<Node>();
         node->orientation = split == QLatin1String("h") ? Qt::Horizontal : Qt::Vertical;
@@ -566,7 +648,8 @@ namespace
             return nullptr;
         QSet<int> seen;
         NodePtr tree = fromJson(object.value(QStringLiteral("tree")), 0, seen);
-        if (!tree || tree->panel >= 0 || seen.size() != 3)
+        if (!tree || !seen.contains(PanelLayout::Stage) || !seen.contains(PanelLayout::Players) ||
+            !seen.contains(PanelLayout::Chat))
             return nullptr;
         normalize(tree.get());
         const QJsonObject first = object.value(QStringLiteral("roomsFirst")).toObject();
@@ -1111,6 +1194,81 @@ void PanelLayout::setSidePanel(Panel panel, QWidget* card)
     card->setMinimumWidth(std::max(card->minimumWidth(), kSideMinWidth));
 }
 
+void PanelLayout::setChatPanel(int tab, QWidget* card)
+{
+    const int panel = ServerChat + tab;
+    if (!card)
+    {
+        m_chatPanels.remove(panel);
+        return;
+    }
+    card->setMinimumWidth(kSideMinWidth);
+    m_chatPanels.insert(panel, card);
+}
+
+void PanelLayout::setChatOrder(QWidget* card, const QList<int>& tabs)
+{
+    const int id = m_chatPanels.key(card, -1);
+    if (id < ServerChat || tabs.isEmpty())
+        return;
+    const auto previous = m_chatGroups.value(id - ServerChat);
+    if (!std::is_permutation(previous.cbegin(), previous.cend(), tabs.cbegin(), tabs.cend()))
+        return;
+    auto* group = findLeaf(m_root.get(), id);
+    group->tabs.clear();
+    for (int tab : tabs)
+        group->tabs.append(ServerChat + tab);
+    group->panel = group->tabs.first();
+    m_chatPanels.remove(id);
+    m_chatPanels.insert(group->panel, card);
+    m_chatGroups.remove(id - ServerChat);
+    m_chatGroups.insert(tabs.first(), tabs);
+    finishChange();
+}
+
+void PanelLayout::dragChatTab(int tab, QWidget* page, const QString& label, const QPoint& globalPos, bool lastInBar)
+{
+    if (!m_root || m_dragActive || tab < 0 || !page)
+        return;
+    m_pressPanel = -1;
+    m_dragPanel = lastInBar ? Chat : ServerChat + tab;
+    const auto* source = chatGroup(m_root.get(), ServerChat + tab);
+    m_dragSource = source ? source->panel : Chat;
+    m_dragChatPage = page;
+    m_dragTabLabel = label;
+    beginDrag(globalPos);
+}
+
+void PanelLayout::splitChat(int tab, bool beside)
+{
+    if (!m_root || tab < 0)
+        return;
+    captureSizes(m_root.get());
+    const Spacing& spacing = spacingFor(m_docked);
+    const int panel = ServerChat + tab;
+    const auto* group = chatGroup(m_root.get(), panel);
+    const int neighbor = group && group->tabs.size() > 1
+        ? group->tabs.at(group->panel == panel ? 1 : 0) : Chat;
+    NodePtr moving = takeChat(m_root, panel, spacing);
+    insertBeside(m_root, neighbor, std::move(moving), beside ? Zone::Right : Zone::Bottom, stageNeed(), spacing);
+    rebuild();
+    finishChange();
+}
+
+void PanelLayout::mergeChat(int tab)
+{
+    Node* group = m_root ? chatGroup(m_root.get(), ServerChat + tab) : nullptr;
+    if (!group)
+        return;
+    captureSizes(m_root.get());
+    // If the other channels have closed, keep the sole chat where it is.
+    if (m_chat->isHidden() && group->tabs.size() == 1)
+        swapLeaves(m_root.get(), Chat, ServerChat + tab);
+    takeChat(m_root, ServerChat + tab, spacingFor(m_docked));
+    rebuild(tab);
+    finishChange();
+}
+
 QWidget* PanelLayout::panelWidget(int panel) const
 {
     switch (panel)
@@ -1126,7 +1284,7 @@ QWidget* PanelLayout::panelWidget(int panel) const
     case Rooms:
         return m_rooms;
     default:
-        return nullptr;
+        return m_chatPanels.value(panel);
     }
 }
 
@@ -1143,7 +1301,7 @@ QString PanelLayout::panelTitle(int panel) const
     case Rooms:
         return tr("Open rooms");
     default:
-        return QString();
+        return panelWidget(panel) ? panelWidget(panel)->accessibleName() : QString();
     }
 }
 
@@ -1182,7 +1340,7 @@ void PanelLayout::applyLegacySizes()
     restoreSplitterState(side->splitter, settings.value(kSidebarSetting).toByteArray(), side->sizes, m_docked);
 }
 
-void PanelLayout::rebuild()
+void PanelLayout::rebuild(int returnedTab)
 {
     if (!m_root || !m_stage || !m_players || !m_chat)
         return;
@@ -1197,12 +1355,23 @@ void PanelLayout::rebuild()
     // Out of the old dividers before they go, keeping whether each is hidden.
     // Until the new ones are up, the tree points at widgets on their way out.
     m_rebuilding = true;
-    QWidget* panels[] = { m_stage, m_players, m_chat };
-    bool hidden[3] = {};
-    for (int i = 0; i < 3; ++i)
+    QMap<int, QList<int>> groups;
+    collectChats(m_root.get(), groups);
+    if (groups != m_chatGroups)
     {
-        hidden[i] = panels[i]->isHidden() && panels[i]->testAttribute(Qt::WA_WState_ExplicitShowHide);
-        panels[i]->setParent(this);
+        m_chatGroups = groups;
+        m_chatPanels.clear();
+        emit chatPanelsChanged(groups, returnedTab);
+    }
+    QList<QWidget*> panels = { m_stage, m_players, m_chat };
+    for (const auto& card : std::as_const(m_chatPanels))
+        panels.append(card);
+    QSet<QWidget*> hidden;
+    for (QWidget* panel : panels)
+    {
+        if (panel->isHidden() && panel->testAttribute(Qt::WA_WState_ExplicitShowHide))
+            hidden.insert(panel);
+        panel->setParent(this);
     }
     if (m_rootBox)
     {
@@ -1215,8 +1384,8 @@ void PanelLayout::rebuild()
     const int outer = spacingFor(m_docked).outer;
     m_rootBox = build(m_root.get(), QMargins(outer, outer, outer, outer));
     m_layout->addWidget(m_rootBox);
-    for (int i = 0; i < 3; ++i)
-        panels[i]->setVisible(!hidden[i]);
+    for (QWidget* panel : panels)
+        panel->setVisible(!hidden.contains(panel));
     m_rootBox->show();
     m_rebuilding = false;
     refreshVisibility();
@@ -1279,7 +1448,7 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
                 horizontal ? childEdges.setRight(0) : childEdges.setBottom(0);
         }
         splitter->addWidget(build(child, childEdges));
-        const bool grows = stageHere ? holds(child, Stage) : holds(child, Chat);
+        const bool grows = stageHere ? holds(child, Stage) : child->panel != Players;
         splitter->setStretchFactor(i, grows ? 1 : 0);
     }
     if (sized(node))
@@ -1327,13 +1496,29 @@ void PanelLayout::captureSizes(Node* node) const
 {
     if (!node || node->panel >= 0)
         return;
-    // A splitter that's never been laid out, or holds a hidden panel, reports
-    // nothing worth keeping: the last sizes stay.
+    // Preserve the share of a hidden room or spectator chat while remembering
+    // divider adjustments between the panels that are still on screen.
     if (node->splitter && node->splitter->count() == int(node->children.size()))
     {
         const QList<int> sizes = node->splitter->sizes();
         if (std::all_of(sizes.begin(), sizes.end(), [](int size) { return size > 0; }))
             node->sizes = sizes;
+        else if (sized(node))
+        {
+            int before = 0, now = 0;
+            for (int i = 0; i < sizes.size(); ++i)
+            {
+                if (sizes[i] > 0)
+                {
+                    before += node->sizes[i];
+                    now += sizes[i];
+                }
+            }
+            if (before > 0 && now > 0)
+                for (int i = 0; i < sizes.size(); ++i)
+                    if (sizes[i] > 0)
+                        node->sizes[i] = std::max(1, qRound(double(sizes[i]) * before / now));
+        }
     }
     for (const auto& child : node->children)
         captureSizes(child.get());
@@ -1365,7 +1550,13 @@ void PanelLayout::save()
     {
         QJsonObject object;
         object[QStringLiteral("version")] = kLayoutVersion;
-        object[QStringLiteral("tree")] = toJson(m_root.get());
+        // Private tab ids are only meaningful for this connection.
+        auto tree = clone(m_root.get());
+        for (const auto& tabs : std::as_const(m_chatGroups))
+            for (int tab : tabs)
+                if (ServerChat + tab >= PrivateChat)
+                    takeChat(tree, ServerChat + tab, spacingFor(m_docked));
+        object[QStringLiteral("tree")] = toJson(tree.get());
         QJsonObject first;
         first[QStringLiteral("side")] = m_roomsFirst[0];
         first[QStringLiteral("stacked")] = m_roomsFirst[1];
@@ -1555,6 +1746,8 @@ int PanelLayout::headerPanelAt(QWidget* widget, const QPoint& pos) const
                 panel = candidate;
         }
         if (panel < 0)
+            panel = m_chatPanels.key(ancestor, -1);
+        if (panel < 0)
             continue;
         if ((panel == Live || panel == Rooms) && !m_browse)
             return -1;
@@ -1596,7 +1789,8 @@ bool PanelLayout::eventFilter(QObject* watched, QEvent* event)
     {
     case QEvent::ShowToParent:
     case QEvent::HideToParent:
-        if (watched == m_players || watched == m_chat || watched == m_stage)
+        if (watched == m_players || watched == m_chat || watched == m_stage ||
+            (watched->isWidgetType() && m_chatPanels.key(static_cast<QWidget*>(watched), -1) >= 0))
             refreshVisibility();
         return false;
     case QEvent::ApplicationDeactivate:
@@ -1733,13 +1927,15 @@ void PanelLayout::moveDrag(const QPoint& globalPos)
     QApplication::changeOverrideCursor(allowed ? Qt::ClosedHandCursor : Qt::ForbiddenCursor);
 
     PanelDropOverlay::Scene scene;
-    scene.source = panelRect(m_dragPanel);
-    scene.label = panelTitle(m_dragPanel);
+    const auto* group = m_dragSource >= ServerChat ? findLeaf(m_root.get(), m_dragSource) : nullptr;
+    if (m_dragSource < 0 || m_dragPanel == Chat || (group && group->tabs.size() == 1))
+        scene.source = panelRect(m_dragPanel);
+    scene.label = m_dragTabLabel.isEmpty() ? panelTitle(m_dragPanel) : m_dragTabLabel;
     scene.indicator = m_target.indicator;
     scene.outline = m_target.outline;
     scene.cursor = pos;
     scene.allowed = allowed;
-    if (allowed && m_target.zone == Zone::Center)
+    if (allowed && m_target.zone == Zone::Center && m_target.kind != Target::Kind::Merge)
         scene.sourceLabel = panelTitle(m_target.panel);
     m_overlay->setScene(scene);
 }
@@ -1752,6 +1948,10 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
         moveDrag(globalPos);
     const Target target = m_target;
     const int panel = m_dragPanel;
+    const int source = std::exchange(m_dragSource, -1);
+    const auto page = m_dragChatPage;
+    m_dragChatPage.clear();
+    m_dragTabLabel.clear();
     m_dragActive = false;
     m_dragPanel = -1;
     m_target = Target();
@@ -1762,7 +1962,42 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
         return;
 
     // After the release has been delivered: the widget that took it moves.
-    QTimer::singleShot(0, this, [this, target, panel]() {
+    QTimer::singleShot(0, this, [this, target, panel, source, page]() {
+        // The room, stream or private conversation could have closed mid-drag.
+        if (source >= 0 && (!page || !page->isVisible() || !isAncestorOf(page)))
+            return;
+        if (source >= 0 && panel >= ServerChat)
+        {
+            auto* group = chatGroup(m_root.get(), panel);
+            if ((group ? group->panel : Chat) != source)
+                return;
+        }
+        if (target.kind == Target::Kind::Merge)
+        {
+            if (target.panel == source || panelRect(target.panel).isEmpty())
+                return;
+            if (target.panel == Chat)
+            {
+                mergeChat(panel - ServerChat);
+                return;
+            }
+            if (!holds(m_root.get(), target.panel))
+                return;
+            if (panel == Chat)
+            {
+                // Moving the final main tab carries the main bar with it.
+                swapLeaves(m_root.get(), Chat, target.panel);
+                takeLeaf(m_root, target.panel, spacingFor(m_docked));
+            }
+            else
+            {
+                takeChat(m_root, panel, spacingFor(m_docked));
+                findLeaf(m_root.get(), target.panel)->tabs.append(panel);
+            }
+            rebuild();
+            finishChange();
+            return;
+        }
         if (target.kind == Target::Kind::Browse)
         {
             bool stacked = false;
@@ -1782,9 +2017,12 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
         else
         {
             const int saved = m_dragPanel;
+            const int savedSource = m_dragSource;
+            m_dragSource = source;
             m_dragPanel = panel;
             NodePtr next = arrangementFor(target);
             m_dragPanel = saved;
+            m_dragSource = savedSource;
             if (!next)
                 return;
             m_root = std::move(next);
@@ -1806,8 +2044,11 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
     else
     {
         const Spacing& spacing = spacingFor(m_docked);
-        NodePtr moving = takeLeaf(tree, m_dragPanel, spacing);
+        NodePtr moving = m_dragSource >= 0 && m_dragPanel >= ServerChat
+            ? takeChat(tree, m_dragPanel, spacing) : takeLeaf(tree, m_dragPanel, spacing);
         if (!moving)
+            return nullptr;
+        if (target.kind == Target::Kind::Panel && !holds(tree.get(), target.panel))
             return nullptr;
         if (target.kind == Target::Kind::Edge)
             insertAtEdge(tree, std::move(moving), target.zone, size(), stageNeed(), spacing);
@@ -1849,6 +2090,26 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
         return Target();
     const Spacing& spacing = spacingFor(m_docked);
 
+    // A tab strip can be flush against the edge of a docked layout.
+    // Returning a tab there takes precedence over a full-width split.
+    const bool tabDrag = m_dragSource >= 0;
+    QList<int> panels = { Stage, Players, Chat };
+    panels.append(m_chatPanels.keys());
+    if (tabDrag)
+    {
+        for (int panel : panels)
+        {
+            if (panel < Chat)
+                continue;
+            const QRect area = panelRect(panel);
+            if (!area.contains(pos))
+                continue;
+            const QRect header = headerRect(panelWidget(panel)).translated(area.topLeft());
+            if (header.contains(pos))
+                return panel == m_dragSource ? Target() : Target{ Target::Kind::Merge, panel, Zone::Center, header, area };
+        }
+    }
+
     // Along a whole edge of the window, when that's somewhere new.
     const int left = pos.x() - host.left(), right = host.right() - pos.x();
     const int top = pos.y() - host.top(), bottom = host.bottom() - pos.y();
@@ -1867,18 +2128,33 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
         }
     }
 
-    for (int panel : { Stage, Players, Chat })
+    for (int panel : panels)
     {
         if (!panelBox(panel).contains(pos))
             continue;
-        if (panel == m_dragPanel)
-            return Target();
         Target target;
         target.kind = Target::Kind::Panel;
         target.panel = panel;
         target.outline = panelRect(panel);
-        // The stage can't trade places with a panel: it only makes room.
-        target.zone = zoneIn(target.outline, pos, panel != Stage);
+        const bool newPanel = tabDrag && m_dragPanel != Chat &&
+            (m_dragSource == Chat || m_chatGroups.value(m_dragSource - ServerChat).size() > 1);
+        if (panel == m_dragPanel)
+        {
+            if (!newPanel)
+                return Target();
+            // The second tab will identify this panel once the first leaves.
+            target.panel = ServerChat + m_chatGroups.value(panel - ServerChat).at(1);
+        }
+        // Drop onto the middle of another chat to combine the tabs.
+        const bool canMerge = tabDrag && panel >= Chat && panel != m_dragSource;
+        target.zone = zoneIn(target.outline, pos, canMerge || (panel != Stage && !newPanel));
+        if (canMerge && target.zone == Zone::Center)
+        {
+            target.kind = Target::Kind::Merge;
+            target.zone = Zone::Center;
+            target.indicator = target.outline;
+            return target;
+        }
         const NodePtr next = arrangementFor(target);
         if (!next)
             return Target();

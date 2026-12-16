@@ -597,82 +597,118 @@ int ChatTabBar::leastWidth(int index) const
     return std::min(least, face->sizeHint().width()) + 2;
 }
 
-// As they'd sit with room to spare; short of it, the faces shrink alike and
-// the other tabs keep their width; past that, tabs leave the row from the end,
-// conversations first, never the current tab, and the "⋯" takes a place.
+void ChatTabBar::setEqualWidthTabs(bool equal)
+{
+    if (m_equalWidth == equal)
+        return;
+    m_equalWidth = equal;
+    emit equalWidthTabsChanged(equal);
+    if (count())
+        refreshTab(0);
+    updateGeometry();
+    update();
+}
+
+QList<int> ChatTabBar::equalWidths() const
+{
+    // The narrowest tab can still show a player tile and its close button.
+    constexpr int minimum = 50;
+    constexpr int maximum = 168;
+    QList<int> widths(count(), 0);
+    QList<int> row;
+    for (int i = 0; i < count(); ++i)
+        if (isTabVisible(i))
+            row.append(i);
+    if (row.isEmpty())
+        return widths;
+
+    int room = width();
+    if (row.size() > 1 && row.size() * minimum > room)
+    {
+        room -= kOverflowWidth;
+        const int capacity = std::max(1, room / minimum);
+        const int selected = row.indexOf(currentIndex());
+        row.resize(capacity);
+        if (selected >= capacity)
+            row.last() = currentIndex();
+    }
+    const int size = std::clamp(room / int(row.size()), 1, maximum);
+    for (int index : row)
+        widths[index] = size;
+    return widths;
+}
+
+// Keep the selected label readable. Inactive channels can collapse to an
+// icon and conversations can share the remaining space for their names.
 QList<int> ChatTabBar::fittedWidths() const
 {
+    if (m_equalWidth)
+        return equalWidths();
     const int n = count();
     QList<int> natural(n, 0);
-    QList<int> least(n, 0);
-    QList<bool> inRow(n, false);
-    int naturalSum = 0;
+    QList<int> widths(n, 0);
+    const int selected = currentIndex();
+    int spare = width();
+    int visible = 0;
     for (int i = 0; i < n; ++i)
     {
         if (!isTabVisible(i))
             continue;
+        ++visible;
         natural[i] = naturalWidth(i);
-        least[i] = leastWidth(i);
-        inRow[i] = true;
-        naturalSum += natural[i];
+        widths[i] = i == selected && !tabFace(i) ? natural[i] : leastWidth(i);
+        spare -= widths[i];
     }
-    if (width() <= 0 || naturalSum <= width())
+    if (width() <= 0)
         return natural;
 
-    const auto fitsIn = [&](int room) {
-        int sum = 0;
-        for (int i = 0; i < n; ++i)
-            sum += inRow[i] ? least[i] : 0;
-        return sum <= room;
-    };
-    int room = width();
-    if (!fitsIn(room))
+    // Overflow conversations from the end first, then channels. Leave the
+    // selected tab in the row even if it's the only one that fits.
+    if (spare < 0 && visible > 1)
     {
-        room = width() - kOverflowWidth;
-        // Conversations from the last, then the fixed tabs from the last.
+        spare -= kOverflowWidth;
         for (bool faces : { true, false })
         {
-            for (int i = n - 1; i >= 0 && !fitsIn(room); --i)
+            for (int i = n - 1; i >= 0 && spare < 0; --i)
             {
-                if (inRow[i] && i != currentIndex() && (tabFace(i) != nullptr) == faces)
-                    inRow[i] = false;
+                if (widths[i] && i != selected && (tabFace(i) != nullptr) == faces)
+                {
+                    spare += widths[i];
+                    widths[i] = 0;
+                }
             }
         }
     }
 
-    // The faces' share: as wide as they'd like, up to a width they all get.
-    int fixed = 0;
-    int widest = 0;
-    for (int i = 0; i < n; ++i)
+    if (selected >= 0 && widths[selected])
     {
-        if (!inRow[i])
+        const int extra = std::min(spare, natural[selected] - widths[selected]);
+        widths[selected] += extra;
+        spare -= extra;
+    }
+    // A channel label either fits or collapses to its icon. Give any
+    // remaining space to inactive conversations, shortest names first.
+    QList<int> conversations;
+    for (int i = 0; i < n && spare > 0; ++i)
+    {
+        if (!widths[i] || i == selected)
             continue;
-        if (least[i] < natural[i])
-            widest = std::max(widest, natural[i]);
-        else
-            fixed += natural[i];
+        if (tabFace(i))
+            conversations.append(i);
+        else if (const int extra = natural[i] - widths[i]; extra <= spare)
+        {
+            widths[i] = natural[i];
+            spare -= extra;
+        }
     }
-    const auto facesAt = [&](int cap) {
-        int sum = 0;
-        for (int i = 0; i < n; ++i)
-            sum += inRow[i] && least[i] < natural[i] ? std::clamp(cap, least[i], natural[i]) : 0;
-        return sum;
-    };
-    int low = 0;
-    int high = widest;
-    while (low < high)
+    std::sort(conversations.begin(), conversations.end(), [&](int a, int b) { return natural[a] < natural[b]; });
+    int remaining = conversations.size();
+    for (int i : conversations)
     {
-        const int middle = (low + high + 1) / 2;
-        if (facesAt(middle) <= room - fixed)
-            low = middle;
-        else
-            high = middle - 1;
-    }
-    QList<int> widths(n, 0);
-    for (int i = 0; i < n; ++i)
-    {
-        if (inRow[i])
-            widths[i] = least[i] < natural[i] ? std::clamp(low, least[i], natural[i]) : natural[i];
+        const int extra = std::min(spare / remaining, natural[i] - widths[i]);
+        widths[i] += extra;
+        spare -= extra;
+        --remaining;
     }
     return widths;
 }
@@ -735,7 +771,8 @@ bool ChatTabBar::event(QEvent* event)
         {
             QStyleOptionTab option;
             initStyleOption(&option, index);
-            if (option.text.isEmpty())
+            if (m_equalWidth ? fontMetrics().horizontalAdvance(tabText(index)) > channelTextRect(index).width()
+                             : option.text != tabText(index))
                 QToolTip::showText(help->globalPos(), tabText(index), this, tabRect(index));
             else
                 QToolTip::hideText();
@@ -748,8 +785,13 @@ bool ChatTabBar::event(QEvent* event)
 void ChatTabBar::initStyleOption(QStyleOptionTab* option, int index) const
 {
     QTabBar::initStyleOption(option, index);
-    if (!tabFace(index) && !option->icon.isNull() && !tabText(index).isEmpty() && option->rect.width() < naturalWidth(index))
-        option->text.clear();
+    if (!m_equalWidth && !tabFace(index) && !option->icon.isNull() && !tabText(index).isEmpty() && option->rect.width() < naturalWidth(index))
+    {
+        // Even the selected label may exceed the whole row beside overflow.
+        const int room = option->rect.width() - leastWidth(index) - 6;
+        option->text = index == currentIndex() && room > 0
+            ? fontMetrics().elidedText(tabText(index), Qt::ElideRight, room) : QString();
+    }
     // The pointer holds the dragged tab; the others under it aren't hovered.
     if (m_dragTab >= 0)
         option->state &= ~QStyle::State_MouseOver;
@@ -757,7 +799,8 @@ void ChatTabBar::initStyleOption(QStyleOptionTab* option, int index) const
 
 void ChatTabBar::paintEvent(QPaintEvent* event)
 {
-    if (m_liftedTab < 0)
+    // Some styles still paint an icon for a zero-width tab over the overflow button.
+    if (!m_equalWidth && m_liftedTab < 0 && m_overflow->isHidden())
     {
         QTabBar::paintEvent(event);
         return;
@@ -772,6 +815,13 @@ void ChatTabBar::paintEvent(QPaintEvent* event)
     }
 }
 
+QRect ChatTabBar::channelTextRect(int index) const
+{
+    const QWidget* badge = tabButton(index, QTabBar::RightSide);
+    const int right = 5 + (badge ? badge->width() + 4 : 0);
+    return tabRect(index).adjusted(tabIcon(index).isNull() ? 7 : 27, 2, -right, 0);
+}
+
 // The shift goes to the painter, not to the option's rect: the style sheet
 // places a tab's text by the bar's tabRect, not by the option.
 void ChatTabBar::paintTab(QPainter& painter, int index, int shift)
@@ -780,7 +830,23 @@ void ChatTabBar::paintTab(QPainter& painter, int index, int shift)
     initStyleOption(&option, index);
     painter.save();
     painter.translate(shift, 0);
+    // Let the theme paint the tab itself. Paint the label separately so
+    // only its ink fades, including when the tab is lifted for dragging.
+    const bool channel = m_equalWidth && !tabFace(index);
+    if (channel)
+    {
+        option.icon = QIcon();
+        option.text.clear();
+    }
     style()->drawControl(QStyle::CE_TabBarTab, &option, &painter, this);
+    if (channel)
+    {
+        const auto& theme = LobbyTheme::tokens();
+        const bool active = option.state & (QStyle::State_Selected | QStyle::State_MouseOver);
+        const QRect label = channelTextRect(index);
+        tabIcon(index).paint(&painter, QRect(option.rect.left() + 7, label.center().y() - 7, 16, 16));
+        drawFadedText(painter, label, tabText(index), active ? theme.ink : theme.muted);
+    }
     painter.restore();
 }
 
@@ -883,11 +949,26 @@ void ChatTabBar::mouseMoveEvent(QMouseEvent* event)
         endDrag();
     }
     // Not position(): it's off when it came through a face that has moved since.
-    const int x = mapFromGlobal(event->globalPosition()).toPoint().x();
-    if (m_pressedTab >= 0 && std::abs(x - m_pressPos.x()) >= QApplication::startDragDistance())
+    const QPoint pos = mapFromGlobal(event->globalPosition()).toPoint();
+    if (m_pressedTab >= 0 && (pos - m_pressPos).manhattanLength() >= QApplication::startDragDistance())
         beginDrag();
     if (m_dragTab >= 0)
-        dragTo(x);
+    {
+        const bool outside = !rect().adjusted(-24, -16, 24, 16).contains(pos);
+        if (outside)
+        {
+            // Hand the drag to the lobby's panel overlay. A cancelled drop
+            // must leave the tabs in their original order.
+            const int tab = m_dragTab;
+            setTabOrder(m_dragOrder);
+            endDrag();
+            endSlide();
+            emit panelDragStarted(tab, event->globalPosition().toPoint());
+            event->accept();
+            return;
+        }
+        dragTo(pos.x());
+    }
     QTabBar::mouseMoveEvent(event);
 }
 
@@ -937,7 +1018,7 @@ void ChatTabBar::beginDrag()
     const int index = tabIndex(id);
     const QList<int> row = rowTabs();
     // The press made it the current tab, so it's in the row.
-    if (index < 0 || index != currentIndex() || row.size() < 2)
+    if (index < 0 || index != currentIndex() || !row.contains(id))
         return;
     endSlide();
     const QRect rect = tabRect(index);
@@ -1099,7 +1180,7 @@ void ChatTabBar::endSlide()
 // there the panel can (PanelLayout, which has the hand to itself otherwise).
 void ChatTabBar::refreshHand()
 {
-    const bool hand = rowTabs().size() > 1;
+    const bool hand = !rowTabs().isEmpty();
     if (hand && !testAttribute(Qt::WA_SetCursor))
         setCursor(Qt::OpenHandCursor);
     else if (!hand && m_hand)
@@ -1155,7 +1236,8 @@ void ChatTabBar::placeTabButtons(int index)
             face->setVisible(inRow);
         // Across the whole tab, inside its border.
         const QRect tab = tabRect(index).translated(drawnShift(index), 0).adjusted(1, 0, -1, 0);
-        const QRect rect(tab.left(), tab.top() + (tab.height() - kTabFaceHeight + 1) / 2, tab.width(), kTabFaceHeight);
+        const QRect rect = m_equalWidth ? tab
+            : QRect(tab.left(), tab.top() + (tab.height() - kTabFaceHeight + 1) / 2, tab.width(), kTabFaceHeight);
         if (inRow && face->geometry() != rect)
             face->setGeometry(rect);
     }
@@ -1166,13 +1248,19 @@ void ChatTabBar::placeTabButtons(int index)
         badge->setVisible(inRow);
     if (!badge || !inRow)
         return;
+    if (m_equalWidth)
+    {
+        const QRect tab = tabRect(index).translated(drawnShift(index), 0);
+        badge->move(tab.right() + 1 - 5 - badge->width(), tab.top() + (tab.height() - badge->height()) / 2);
+        return;
+    }
 
     QStyleOptionTab option;
     initStyleOption(&option, index);
     const QRect button = style()->subElementRect(QStyle::SE_TabBarTabRightButton, &option, this);
     const QRect text = style()->subElementRect(QStyle::SE_TabBarTabText, &option, this);
     // With no text, where QTabBar has it.
-    const bool textless = tabText(index).isEmpty();
+    const bool textless = option.text.isEmpty();
     const int left = textless ? button.left() : std::min(button.left(), text.right() + 1 + gap);
     const QPoint pos(left + drawnShift(index), button.top());
     if ((textless || text.isValid()) && badge->pos() != pos)

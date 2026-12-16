@@ -51,6 +51,8 @@ protected:
 //
 // Whether text in font is wider than width, so drawing it there elides it.
 bool textElided(const QFont& font, const QString& text, int width);
+// Draw a single line with a transparent right edge only when clipped.
+void drawFadedText(QPainter& painter, const QRect& area, const QString& text, const QColor& color);
 // For a widget drawing text it may cut off (a QLabel, a painted box): its
 // tooltip (or fullText, when it has none) shows only while elided() says the
 // text is cut off. The widget keeps the filter.
@@ -75,6 +77,7 @@ public:
     QString text() const { return m_text; }
     void setRole(LobbyTheme::Role role);
     void setAlignment(Qt::Alignment alignment);
+    void setFadeOverflow(bool fade) { m_fadeOverflow = fade; update(); }
     // Whether the lead and text don't fit as it's sized now.
     bool isElided() const;
 
@@ -90,6 +93,7 @@ private:
     QString m_lead;
     LobbyTheme::Role m_role;
     Qt::Alignment m_alignment = Qt::AlignLeft | Qt::AlignVCenter;
+    bool m_fadeOverflow = false;
 };
 
 // The lobby's buttons, drawn with a console-style lip that the face presses into.

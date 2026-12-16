@@ -4,6 +4,7 @@
 #ifdef NETPLAY
 
 #include <QMargins>
+#include <QMap>
 #include <QPointer>
 #include <QRect>
 #include <QSplitter>
@@ -89,7 +90,12 @@ public:
         Chat,
         Live,
         Rooms,
-        PanelCount
+        // The first tab identifies a grouped chat panel. Private
+        // conversations have session-only ids starting at PrivateChat.
+        ServerChat,
+        RoomChat,
+        SpectatorChat,
+        PrivateChat
     };
 
     explicit PanelLayout(QWidget* parent = nullptr);
@@ -103,6 +109,11 @@ public:
     // Live and Open rooms, the two children of browse.
     void setBrowse(QSplitter* browse, QWidget* live, QWidget* rooms);
     void setSidePanel(Panel panel, QWidget* card);
+    void setChatPanel(int tab, QWidget* card);
+    void setChatOrder(QWidget* card, const QList<int>& tabs);
+    void dragChatTab(int tab, QWidget* page, const QString& label, const QPoint& globalPos, bool lastInBar);
+    void splitChat(int tab, bool beside);
+    void mergeChat(int tab);
     // Builds the saved arrangement, or today's when there's none or it can't be used.
     void restore();
     void save();
@@ -133,6 +144,9 @@ signals:
     void arrangementChanged();
     // Reset layout: what the panels keep of their own layout goes back too.
     void layoutReset();
+    // Before rebuilding the splitters, give the dialog a chance to move
+    // the actual chat pages into or out of the requested cards.
+    void chatPanelsChanged(const QMap<int, QList<int>>& groups, int returnedTab);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -145,7 +159,7 @@ public:
     enum class Zone { Left, Top, Right, Bottom, Center };
     struct Target
     {
-        enum class Kind { None, Panel, Edge, Browse } kind = Kind::None;
+        enum class Kind { None, Panel, Edge, Browse, Merge } kind = Kind::None;
         int panel = -1; // the panel dropped on (Panel, Browse)
         Zone zone = Zone::Center;
         QRect indicator;
@@ -157,7 +171,7 @@ public:
     };
 
 private:
-    void rebuild();
+    void rebuild(int returnedTab = -1);
     QWidget* build(Node* node, const QMargins& edges);
     void refreshVisibility();
     void captureSizes(Node* node) const;
@@ -205,6 +219,8 @@ private:
     QPointer<QWidget> m_rooms;
     QPointer<QWidget> m_players;
     QPointer<QWidget> m_chat;
+    QMap<int, QPointer<QWidget>> m_chatPanels;
+    QMap<int, QList<int>> m_chatGroups;
     // Open rooms first (left of or above Live), for side by side and stacked.
     // Until the player moves them: Live on the left, Open rooms on top.
     bool m_roomsFirst[2] = { false, true };
@@ -215,6 +231,9 @@ private:
     QPoint m_pressGlobal;
     bool m_dragActive = false;
     int m_dragPanel = -1;
+    QString m_dragTabLabel;
+    QPointer<QWidget> m_dragChatPage;
+    int m_dragSource = -1;
     Target m_target;
     QPointer<QWidget> m_hover; // a header widget showing the open hand
     bool m_hoverSetCursor = false;

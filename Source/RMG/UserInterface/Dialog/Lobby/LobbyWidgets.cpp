@@ -275,6 +275,28 @@ bool ElidedLabel::event(QEvent* event)
     return QWidget::event(event);
 }
 
+void UserInterface::Dialog::drawFadedText(QPainter& painter, const QRect& area, const QString& text, const QColor& color)
+{
+    if (area.isEmpty())
+        return;
+    painter.save();
+    painter.setClipRect(area, Qt::IntersectClip);
+    if (painter.fontMetrics().horizontalAdvance(text) > area.width())
+    {
+        const int end = area.right() + 1;
+        QLinearGradient fade(end - std::min(16, area.width()), 0, end, 0);
+        fade.setColorAt(0, color);
+        QColor transparent = color;
+        transparent.setAlpha(0);
+        fade.setColorAt(1, transparent);
+        painter.setPen(QPen(fade, 1));
+    }
+    else
+        painter.setPen(color);
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, text);
+    painter.restore();
+}
+
 void ElidedLabel::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
@@ -294,6 +316,11 @@ void ElidedLabel::paintEvent(QPaintEvent*)
         painter.setFont(font());
     }
 
+    if (m_fadeOverflow)
+    {
+        drawFadedText(painter, area, m_text, LobbyTheme::roleColor(m_role));
+        return;
+    }
     const QString text = QFontMetrics(font()).elidedText(m_text, Qt::ElideRight, area.width());
     painter.setPen(LobbyTheme::roleColor(m_role));
     painter.drawText(area, static_cast<int>(m_alignment), text);

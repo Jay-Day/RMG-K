@@ -502,24 +502,30 @@ private:
     QString chatMessageHtml(const QString& time, quint64 userId, const QString& who, const QString& bodyHtml,
                             bool fromAdmin, bool mine = false, bool fromPlayer = false) const;
     void    refreshChatInput();
+    QWidget* makeCompose(QWidget* parent, QLineEdit** input);
+    void refreshCompose(QLineEdit* input, StatusTag* as, int tab, bool connected);
+    QString chatTitle(int tab) const;
+    void syncChatPanels(const QMap<int, QList<int>>& groups, int returnedTab);
+    void createChatPanel(const QList<int>& group, int selected);
+    void selectPanelTab(int tab);
+    void returnChatTab(int tab);
+    void splitChat(int tab, bool beside);
+    int visibleChatTabs() const;
+    QWidget* chatCardFor(int tab) const;
     // A channel's message box (Lobby, Room or Spectators): what it says, and
     // whether it takes a message.
     void    refreshChannelCompose(QLineEdit* input, int tab, bool connected);
     void    setChatUnread(int tab, int count);
     void    setRoomChatVisible(bool visible);
 
-    // Split chat (see the section in the .cpp): a second pane, under the tabs
-    // or beside them, holding one channel, with its own message box.
+    // Separated tabs live in the same splitter tree as the other lobby panels.
     void    setChatTabAvailable(int tab, bool available);
-    void    setChatSplit(bool on, bool beside = false);
     // The fixed tabs, in the order they were last dragged into.
     void    restoreChatTabOrder();
-    // Turns the divider the way the split is, where the player left it.
-    void    restoreChatDivider();
     void    refreshChatSplit();
     void    refreshChatSplitButtons();
     // The tab the focused message box sends to, and whether a tab's lines are
-    // on screen (selected, or in the second pane).
+    // on screen (selected, or in its own panel).
     int     activeChatTab() const;
     bool    chatTabShown(int tab) const;
     ChatView* chatViewFor(int tab) const;
@@ -906,10 +912,10 @@ private:
     QFrame*      m_spectatorListRule = nullptr;   // between the list and the chat
     bool         m_spectatorListOpen = true;      // kept between sessions
     void refreshSpectatorList(const QList<quint64>& viewerIds, int viewerCount);
-    ChatTabBar*  m_chatTabs      = nullptr; // Lobby | Room | Spectators | a tab per private conversation
+    ChatTabBar*  m_chatTabs      = nullptr; // Server | Room | Spectators | a tab per private conversation
     QStackedWidget* m_chatStack  = nullptr; // one view per tab, at its tab's id
     QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
-    QLineEdit*   m_chatInput     = nullptr; // the message box in use: the tabs' or the split pane's
+    QLineEdit*   m_chatInput     = nullptr; // the message box in use, in any chat panel
     QWidget*     m_chatCard      = nullptr;
     StatusTag*   m_composeAs     = nullptr; // who on this PC a private reply is from
     // Room only shows while seated, Spectators only while watching. Private
@@ -926,18 +932,23 @@ private:
     int          m_mentionJumpTab = -1; // the tab the jump button scrolls
     // Split chat.
     bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
-    bool         m_chatSplitOn    = false; // the player wants it
-    bool         m_chatSplitBeside = false; // side by side, else stacked
-    int          m_chatSplitTab   = -1;    // the channel in the second pane, -1 while not split
-    QSplitter*   m_chatSplit      = nullptr;
-    QWidget*     m_chatSplitPane  = nullptr;
-    ChatTabBar*  m_chatSplitTabs  = nullptr; // one tab: the second pane's channel
-    QVBoxLayout* m_chatSplitPage  = nullptr; // where its page goes
-    QWidget*     m_chatSplitCompose = nullptr;
-    QLineEdit*   m_chatSplitInput = nullptr;
+    bool         m_pendingChatSplit = false; // split when another tab becomes available
+    bool         m_pendingChatBeside = false;
     QWidget*     m_chatTopCompose = nullptr;
-    IconButton*  m_chatSplitButtons[2] = {}; // stacked, side by side
-    QWidget*     m_chatStandIn[kChatTabCount] = {}; // holds a moved page's place in the stack
+    struct ChatPanel
+    {
+        LobbyCard* card = nullptr;
+        ChatTabBar* tabs = nullptr;
+        QWidget* page = nullptr;
+        QWidget* body = nullptr;
+        QLineEdit* input = nullptr;
+        StatusTag* as = nullptr;
+    };
+    QHash<int, ChatPanel> m_chatPanels;
+    QHash<int, QString> m_chatDrafts;
+    int m_topDraftTab = -1;
+    IconButton*  m_chatSplitButton = nullptr;
+    IconButton*  m_cancelChatSplit = nullptr;
     PrivateChats* m_privateChats = nullptr;
     quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
     quint64      m_lastPmRemote  = 0; // ...and theirs
