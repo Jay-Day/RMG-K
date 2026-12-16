@@ -708,6 +708,8 @@ void LobbyCard::setDocked(bool docked, Qt::Edges rules)
 
 void LobbyCard::paintEvent(QPaintEvent*)
 {
+    if (m_frameless)
+        return;
     QPainter painter(this);
     const Tokens& t = LobbyTheme::tokens();
     if (m_docked)

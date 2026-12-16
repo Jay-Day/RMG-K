@@ -88,6 +88,7 @@ class PrivateChats;
 class RoomsColumn;
 class RoomPopout;
 class RoomWindow;
+class RoomActionBar;
 class RoomToggle;
 class RoomDelayPicker;
 class SignalBars;
@@ -327,7 +328,7 @@ private:
     QWidget* buildLobbyView();
     QWidget* buildMarquee();
     QWidget* buildPlayBar();
-    QWidget* buildBrowseView();
+    LobbyCard* buildBrowseView();
     void buildInRoomView();
     QWidget* buildChatColumn();
     QWidget* buildPlayersColumn();
@@ -826,12 +827,7 @@ private:
     // ── Top bar ──
     LobbyBand* m_marquee   = nullptr;
     QLabel*  m_brandLabel  = nullptr;
-    QWidget* m_marqueeTop  = nullptr;     // the top bar's first row
-    QBoxLayout* m_marqueeLayout = nullptr;
-    QHBoxLayout* m_launcherArea = nullptr;
-    QWidget* m_launcherRow = nullptr;     // the launcher's own row, in a narrow window
-    bool     m_launcherFitQueued = false;
-    void     fitLauncher();
+    QHBoxLayout* m_matchArea = nullptr;
     QPushButton* m_userChip = nullptr;
     UserAvatar*  m_userAvatar = nullptr;
     QLabel*      m_userName = nullptr;
@@ -1005,7 +1001,12 @@ private:
 
     // ── The stage: the browser and room pages ──
     QWidget*     m_stage      = nullptr;
-    QWidget*     m_browsePage      = nullptr;
+    LobbyCard*   m_browsePage = nullptr;
+    RoomActionBar* m_browseActions = nullptr;
+    RoomActionBar* m_roomActions = nullptr;
+    bool         m_roomBarAtTop = false;
+    void setRoomBarAtTop(bool atTop);
+    void applyRoomBarPosition();
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomPageRequested = true;
     RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
@@ -1018,10 +1019,12 @@ private:
     bool         m_rejoining = false;       // reconnect under the same name once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
-    // ── The launcher, in the top bar: one size whatever it's showing ──
+    // ── The launcher, shared by the browser and the live match banner ──
     QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
+    QString         m_ticketTitleText;
+    void fitBrowseActions();
     bool            m_ticketValueWanted[2] = {};
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
@@ -1037,7 +1040,6 @@ private:
     QLabel*         m_ticketCaptions[2] = {};
     LobbyButton*    m_ticketAction = nullptr;
     LobbyButton*    m_browseRoomsBtn = nullptr;
-    QWidget*        m_ticketMark = nullptr;
     LobbyButton*    m_ticketLeave  = nullptr;
 
     // The room window's title bar

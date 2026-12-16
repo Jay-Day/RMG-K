@@ -209,7 +209,6 @@ private:
     QMargins m_stageMargins;
     bool m_docked = false;
     QPointer<QSplitter> m_browse;
-    int m_browseGap = 0; // the browse divider's width as cards
     QPointer<QWidget> m_live;
     QPointer<QWidget> m_rooms;
     QPointer<QWidget> m_players;

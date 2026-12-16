@@ -258,6 +258,8 @@ public:
     // foot), in the border's color.
     void setDocked(bool docked, Qt::Edges rules = {});
     bool isDocked() const { return m_docked; }
+    // An enclosing card paints the shared background and border.
+    void setFrameless(bool frameless) { m_frameless = frameless; update(); }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -266,6 +268,7 @@ private:
     bool m_scanlines;
     QColor m_borderColor;
     QColor m_fillTint;
+    bool m_frameless = false;
     bool m_docked = false;
     Qt::Edges m_rules;
 };

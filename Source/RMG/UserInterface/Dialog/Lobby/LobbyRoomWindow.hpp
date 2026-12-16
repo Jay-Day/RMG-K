@@ -82,8 +82,9 @@ public:
     QHBoxLayout* titleLeft() const { return m_titleLeft; }
     QHBoxLayout* titleRight() const { return m_titleRight; }
     // seatRow holds the seats' cards, somewhere in the body, which scrolls.
-    // actions stays under it.
+    // The action bar stays outside the scroller at either edge of the card.
     void setBody(QWidget* body, QWidget* seatRow, QWidget* actions);
+    void setActionsAtTop(bool atTop);
 
     // List view: the seats a strip each, one under the other. Card view
     // otherwise. After setBody.
@@ -128,6 +129,8 @@ private:
     IconButton* m_popOut = nullptr;
     IconButton* m_minimize = nullptr;
     QVBoxLayout* m_root = nullptr;
+    QWidget* m_actions = nullptr;
+    bool m_actionsAtTop = false;
     bool m_docked = false;
     bool m_poppedOut = false;
     bool m_fitQueued = false;

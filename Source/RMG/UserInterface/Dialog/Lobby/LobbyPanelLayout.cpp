@@ -104,6 +104,16 @@ namespace
     // the gap between the cards.
     const char* const kSideBySideDockedSetting = "RollbackLobby/LiveRoomsSideBySideDocked";
     const char* const kStackedDockedSetting    = "RollbackLobby/LiveRoomsStackedDocked";
+    const char* const kSideBySideJoinedSetting = "RollbackLobby/LiveRoomsSideBySideJoined";
+    const char* const kStackedJoinedSetting    = "RollbackLobby/LiveRoomsStackedJoined";
+
+    const char* browseSizesKey(bool stacked, bool docked)
+    {
+        if (docked)
+            return stacked ? kStackedDockedSetting : kSideBySideDockedSetting;
+        return stacked ? kStackedJoinedSetting : kSideBySideJoinedSetting;
+    }
+
     constexpr int kLayoutVersion = 1;
 
     const char* const kPanelNames[] = { "stage", "players", "chat", "live", "rooms",
@@ -1188,12 +1198,6 @@ void PanelLayout::setBrowse(QSplitter* browse, QWidget* live, QWidget* rooms)
     m_browse = browse;
     m_live = live;
     m_rooms = rooms;
-    if (browse)
-    {
-        m_browseGap = browse->handleWidth();
-        if (auto* splitter = qobject_cast<PanelSplitter*>(browse))
-            splitter->setDocked(m_docked, m_browseGap);
-    }
 }
 
 // Before the first restore it only sets how restore builds. After, the
@@ -1206,8 +1210,6 @@ void PanelLayout::setDocked(bool docked)
         endDrag(QPoint(), false);
     m_docked = docked;
     m_overlay->setDocked(docked);
-    if (auto* splitter = qobject_cast<PanelSplitter*>(m_browse.data()))
-        splitter->setDocked(docked, m_browseGap);
     if (!m_root)
         return;
     captureSizes(m_root.get());
@@ -1614,21 +1616,16 @@ void PanelLayout::save()
     saveBrowseSplit(settings);
 }
 
-// Live and Open rooms' divider, in the setting for its direction: a splitter
-// state as cards, its sizes docked.
+// Save sizes only. Older builds must never restore a thin divider as the
+// gap between two separate cards.
 void PanelLayout::saveBrowseSplit(QSettings& settings) const
 {
     if (!m_browse)
         return;
     const bool stacked = m_browse->orientation() == Qt::Vertical;
-    if (!m_docked)
-    {
-        settings.setValue(stacked ? kStackedSetting : kSideBySideSetting, m_browse->saveState());
-        return;
-    }
     const QList<int> sizes = m_browse->sizes();
     if (std::all_of(sizes.begin(), sizes.end(), [](int size) { return size > 0; }))
-        settings.setValue(stacked ? kStackedDockedSetting : kSideBySideDockedSetting, sizesText(sizes));
+        settings.setValue(browseSizesKey(stacked, m_docked), sizesText(sizes));
 }
 
 void PanelLayout::reset()
@@ -1637,7 +1634,7 @@ void PanelLayout::reset()
         endDrag(QPoint(), false);
     QSettings settings("RMG-K", "n02");
     for (const char* key : { kLayoutSetting, kMainSetting, kSidebarSetting, kSideBySideSetting, kStackedSetting,
-                             kSideBySideDockedSetting, kStackedDockedSetting })
+                             kSideBySideDockedSetting, kStackedDockedSetting, kSideBySideJoinedSetting, kStackedJoinedSetting })
         settings.remove(key);
     m_roomsFirst[0] = kDefaultRoomsFirst[0];
     m_roomsFirst[1] = kDefaultRoomsFirst[1];
@@ -1704,17 +1701,13 @@ void PanelLayout::restoreBrowseSplit()
     const Qt::Orientation orientation = m_browse->orientation();
     const int handleWidth = m_browse->handleWidth();
     QSettings settings("RMG-K", "n02");
-    if (m_docked)
+    // Fall back to the separate cards' state on first use.
+    const QList<int> sizes = parseSizes(
+        settings.value(browseSizesKey(orientation == Qt::Vertical, m_docked)).toString(), m_browse->count());
+    if (!sizes.isEmpty())
     {
-        // Docked sizes of its own, or else the cards' state.
-        const QList<int> sizes = parseSizes(
-            settings.value(orientation == Qt::Vertical ? kStackedDockedSetting : kSideBySideDockedSetting).toString(),
-            m_browse->count());
-        if (!sizes.isEmpty())
-        {
-            m_browse->setSizes(sizes);
-            return;
-        }
+        m_browse->setSizes(sizes);
+        return;
     }
     const QByteArray state = settings.value(orientation == Qt::Vertical ? kStackedSetting : kSideBySideSetting).toByteArray();
     if (state.isEmpty() || !m_browse->restoreState(state) || m_browse->orientation() != orientation)
@@ -1729,9 +1722,9 @@ void PanelLayout::restoreBrowseSplit()
         else
             m_browse->setSizes({ 1, 1 });
     }
-    else if (m_docked && m_browse->handleWidth() != handleWidth)
+    else if (m_browse->handleWidth() != handleWidth)
     {
-        // The state carries the cards' gap.
+        // The saved split can come from either separate or joined cards.
         m_browse->setHandleWidth(handleWidth);
     }
 }

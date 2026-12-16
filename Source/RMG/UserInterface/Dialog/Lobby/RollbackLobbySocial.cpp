@@ -844,6 +844,9 @@ void RollbackLobbyDialog::showUserMenu()
         setDockedLayout(key == QLatin1String("docked"));
     });
     menu.addLiveWidget(layout);
+    auto* barAtTop = addToggle("RoomBarAtTop", QStringLiteral("panels-docked"), tr("Room bar at top"),
+                             tr("When off, the action bar sits at the bottom of the room panel."), m_roomBarAtTop, true);
+    connect(barAtTop, &QCheckBox::toggled, this, &RollbackLobbyDialog::setRoomBarAtTop);
     auto* equalTabs = addToggle("EqualWidthChatTabs", QStringLiteral("layout-column-line"), tr("Equal-width chat tabs"),
                                QString(), m_chatTabs->equalWidthTabs(), true);
     connect(equalTabs, &QCheckBox::toggled, this, [this](bool checked) {
