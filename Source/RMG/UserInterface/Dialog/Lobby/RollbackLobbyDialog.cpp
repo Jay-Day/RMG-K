@@ -1501,12 +1501,12 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     ticketLay->setContentsMargins(0, 0, 0, 0);
     ticketLay->setSpacing(10);
 
-    m_ticketIdentity = new QWidget(ticket);
-    auto* identity = new QHBoxLayout(m_ticketIdentity);
+    auto* ticketIdentity = new QWidget(ticket);
+    auto* identity = new QHBoxLayout(ticketIdentity);
     identity->setContentsMargins(0, 0, 0, 0);
     identity->setSpacing(ticketLay->spacing());
-    ticketLay->addWidget(m_ticketIdentity, 1);
-    auto* mark = new QWidget(m_ticketIdentity);
+    ticketLay->addWidget(ticketIdentity, 1);
+    auto* mark = new QWidget(ticketIdentity);
     mark->setFixedSize(30, 30);
     m_ticketBadge = new IconBadge(30, 8, 16, mark);
     m_ticketSpinner = new Spinner(16, mark);
@@ -2209,6 +2209,17 @@ void RollbackLobbyDialog::buildInRoomView()
     m_startBtn->setIconName(QStringLiteral("play-fill"));
     connect(m_startBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onStartGameClicked);
     actionRow->addWidget(m_startBtn);
+
+    m_roomWatchBtn = new LobbyButton(tr("Spectate"), LobbyButton::Kind::Primary, actions);
+    m_roomWatchBtn->setObjectName("RoomSpectateBtn");
+    m_roomWatchBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_roomWatchBtn->setPixelLabel(true);
+    m_roomWatchBtn->setIconName(QStringLiteral("eye-line"));
+    m_roomWatchBtn->hide();
+    connect(m_roomWatchBtn, &QPushButton::clicked, this, [this]() {
+        requestWatch(m_currentRoomId, true);
+    });
+    actionRow->addWidget(m_roomWatchBtn);
 
     m_roomWindow->setBody(page, seatsBox, actions);
     connect(m_roomWindow, &RoomWindow::narrowChanged, this, &RollbackLobbyDialog::arrangeRoomPage);
@@ -3790,6 +3801,7 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         m_quickMatchActive = false;
         // The client dropped its side of a ping check with the connection.
         m_pingCheck = PendingPingCheck{};
+        m_roomSwitch = {};
         m_joinSentRoomId = 0;
         resetSocialState();
 
@@ -3969,7 +3981,6 @@ void RollbackLobbyDialog::refreshPlayBar()
 
     const MatchStatus status = match ? matchStatus() : MatchStatus();
     m_ticketLeave->setVisible(inRoom && !match);
-    m_ticketIdentity->setVisible(!inGame || match);
     m_ticketLed->setVisible(match);
     m_ticketAction->setVisible(!match || status.playing);
     m_ticketAction->setAccessibleName(QString());
@@ -4076,7 +4087,7 @@ void RollbackLobbyDialog::refreshTicketFit()
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
     const int words = m_matchInTopBar ? 90 : 150;
-    int need = m_ticketIdentity->isHidden() ? 0 : 30 + spacing + words;
+    int need = 30 + spacing + words;
     // Shorter still, the button back to the game is only its icon.
     if (m_matchInTopBar && !m_ticketAction->isHidden())
     {
@@ -4635,6 +4646,7 @@ QString RollbackLobbyDialog::stateGlyph(const QString& state) const
 
 void RollbackLobbyDialog::onRoomListChanged()
 {
+    refreshRoomWatchButton();
     refreshPlayerSpectatorChat();
     const bool connected = m_client->state() == LobbyClient::ConnectionState::Connected;
     const QVariantMap selectedRom = selectedBrowseRom();
@@ -4703,6 +4715,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             match.watching = (m_spectatingMatchId != 0 && m_spectatingMatchId == r.matchId) || match.watchingInWindow;
             match.watchingOther = m_spectatingMatchId != 0 && m_spectatingMatchId != r.matchId;
             match.inRoom = m_currentRoomId != 0;
+            match.canSwitchRooms = r.id != m_currentRoomId && aloneInRoom();
             match.mine = isOwnMatch(r);
             for (const QString& name : r.playerNames)
                 match.players.append({ name, countries.value(name), connections.value(name) });
@@ -5310,6 +5323,7 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     // In a room, by whatever way: a join still measuring the ping is moot.
     cancelPendingPingCheck();
     m_currentRoomId = roomId;
+    m_roomSwitch = {};
     m_liveReplayPreferencePublished = false;
 
     // The dialog survives reconnects and room changes. Recheck storage and
@@ -5391,15 +5405,39 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     QTimer::singleShot(600, this, &RollbackLobbyDialog::onPingProbeTick);
 }
 
+bool RollbackLobbyDialog::aloneInRoom() const
+{
+    return m_currentRoomId != 0 && m_roomSeatsSeen && m_currentRoomHostId == m_client->selfUserId() &&
+        std::none_of(std::begin(m_seats), std::end(m_seats), [this](const auto& seat) {
+            return seat.userId != 0 && seat.peerId != m_client->selfUserId();
+        });
+}
+
 void RollbackLobbyDialog::onRoomJoinRequested(quint64 roomId)
 {
-    if (m_client->state() != LobbyClient::ConnectionState::Connected) return;
+    tryJoinRoom(roomId, std::nullopt);
+}
+
+void RollbackLobbyDialog::finishRoomSwitch()
+{
+    // ROOM_LEFT and shutdown of a solo match can arrive in either order.
+    // The next room needs its own ICE mesh, so wait for both.
+    if (!m_roomSwitch.roomId || m_currentRoomId != 0 || matchTransportInProgress())
+        return;
+    const auto next = std::exchange(m_roomSwitch, RoomSwitch{});
+    tryJoinRoom(next.roomId, next.password);
+}
+
+void RollbackLobbyDialog::tryJoinRoom(quint64 roomId, const std::optional<QString>& suppliedPassword)
+{
+    if (m_client->state() != LobbyClient::ConnectionState::Connected || m_roomSwitch.roomId != 0) return;
     if (roomId == m_currentRoomId)
     {
         switchToInRoomView();
         return;
     }
-    if (m_currentRoomId != 0)
+    const quint64 previous = m_currentRoomId;
+    if (previous != 0 && !aloneInRoom())
     {
         QMessageBox::information(this, tr("Already in a room"),
             tr("Leave your current room before joining another."));
@@ -5414,14 +5452,19 @@ void RollbackLobbyDialog::onRoomJoinRequested(quint64 roomId)
         return;
 
     auto it = m_client->rooms().constFind(roomId);
-    if (it == m_client->rooms().constEnd()) return;
+    if (it == m_client->rooms().constEnd())
+    {
+        if (suppliedPassword)
+            onRoomJoinFailed(QStringLiteral("room_not_found"));
+        return;
+    }
     // A copy: the password prompt below runs an event loop, and a room list
     // arriving under it replaces the client's rooms.
     const LobbyClient::LobbyRoomSummary summary = it.value();
 
     if ((summary.state == "in_game" || summary.state == "starting") && !summary.lateJoin)
     {
-        if (summary.broadcasting && summary.matchId != 0)
+        if (!suppliedPassword && summary.broadcasting && summary.matchId != 0)
         {
             requestWatch(roomId, kWatchOpensViewerWindow);
         }
@@ -5466,8 +5509,13 @@ void RollbackLobbyDialog::onRoomJoinRequested(quint64 roomId)
     // Another room's ping check is moot once this one is asked for.
     cancelPendingPingCheck();
 
-    QString password;
-    if (summary.hasPassword)
+    if (summary.maxPlayers > 0 && summary.maxPlayers - summary.players < m_client->seatsOnThisPc())
+    {
+        onRoomJoinFailed(summary.maxPlayers == summary.players ? QStringLiteral("full") : QStringLiteral("not_enough_seats"));
+        return;
+    }
+    QString password = suppliedPassword.value_or(QString());
+    if (summary.hasPassword && !suppliedPassword)
     {
         bool ok = false;
         password = QInputDialog::getText(this, tr("Password required"),
@@ -5475,9 +5523,44 @@ void RollbackLobbyDialog::onRoomJoinRequested(quint64 roomId)
             QLineEdit::Password, QString(), &ok);
         if (!ok) return;
         // The prompt ran an event loop: the connection or the room may be gone.
-        if (m_client->state() != LobbyClient::ConnectionState::Connected || m_currentRoomId != 0 ||
+        if (m_client->state() != LobbyClient::ConnectionState::Connected || m_currentRoomId != previous ||
             m_pingCheck.roomId != 0)
             return;
+    }
+
+    if (previous != 0)
+    {
+        if (!aloneInRoom())
+            return;
+        const QString prompt = inLiveMatch()
+            ? tr("End your game, leave your room and join \"%1\"?")
+            : tr("Leave your room and join \"%1\"?");
+        QMessageBox question(QMessageBox::Question, tr("Switch rooms"), prompt.arg(summary.name),
+                             QMessageBox::Yes | QMessageBox::Cancel, this);
+        question.setTextFormat(Qt::PlainText);
+        question.setDefaultButton(QMessageBox::Cancel);
+        if (question.exec() != QMessageBox::Yes)
+            return;
+        // Both prompts run an event loop. Never close a room someone just joined.
+        if (m_client->state() != LobbyClient::ConnectionState::Connected || m_currentRoomId != previous ||
+            !aloneInRoom() || m_roomSwitch.roomId != 0)
+            return;
+        const auto target = m_client->rooms().constFind(roomId);
+        if (target == m_client->rooms().constEnd() || target->hostId != summary.hostId)
+        {
+            onRoomJoinFailed(QStringLiteral("room_not_found"));
+            return;
+        }
+        const bool full = target->maxPlayers > 0 && target->players + m_client->seatsOnThisPc() > target->maxPlayers;
+        if (full ||
+            ((target->state == "in_game" || target->state == "starting") && !target->lateJoin))
+        {
+            onRoomJoinFailed(full ? QStringLiteral("not_enough_seats") : QStringLiteral("already_started"));
+            return;
+        }
+        m_roomSwitch = {roomId, password};
+        onLeaveRoomClicked();
+        return;
     }
 
     // A ping limit and no measurement: the lobby lets this PC measure the host
@@ -5736,6 +5819,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     if (roomId == 0 || roomId != m_currentRoomId)
         return;
 
+    const bool wasAlone = aloneInRoom();
     const QString name = roomState.value("name").toString();
     const QJsonObject rom = roomState.value("rom").toObject();
     const QString romName = rom.value("name").toString();
@@ -6168,6 +6252,8 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     refreshStartButton();
     refreshAdmitButtons();
     refreshDelaySuggestions();
+    if (wasAlone != aloneInRoom())
+        onRoomListChanged();
 }
 
 void RollbackLobbyDialog::rememberRoomChoices(const QVariantMap& choices)
@@ -7377,6 +7463,7 @@ void RollbackLobbyDialog::refreshStartButton()
     m_startBtn->setEnabled(canStart);
     m_startBtn->setText(alone && seated == 1 ? tr("Start alone") : tr("Start Game"));
     m_startBtn->setVisible(iAmHost && waiting);
+    refreshRoomWatchButton();
     m_startBtn->setToolTip(
         !iAmHost         ? tr("Only the host can start the game.")
         : !waiting       ? tr("Already in a match.")
@@ -7677,6 +7764,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         (m_lateJoin.role != LateJoinRole::Joiner || m_lateJoin.launched))
         abortLateJoin(QStringLiteral("game_closed"), true);
     refreshAdmitButtons();
+    finishRoomSwitch();
 
     // A disconnect prompt suppressed during play becomes safe once the game no
     // longer owns ICE. Offer reconnection now without ever stealing focus from
@@ -8279,6 +8367,8 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    if (reason != QLatin1String("left"))
+        m_roomSwitch = {};
     if (m_lateJoin.role != LateJoinRole::None)
         abortLateJoin(QStringLiteral("left_room"), false);
     m_roomLateJoin = false;
@@ -8384,6 +8474,8 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     else if (reason == QLatin1String("admin_closed"))
         QMessageBox::information(this, tr("Room closed"),
             tr("The room was closed by a moderator."));
+    else
+        finishRoomSwitch();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -9825,11 +9917,23 @@ bool RollbackLobbyDialog::watchingStream(quint64 matchId) const
 
 bool RollbackLobbyDialog::isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const
 {
-    // By room, which takes in this PC's other players and a seat waiting to be
-    // added; by match too, for the one being played or joined.
+    // A late joiner's PC has seats but isn't playing until admission starts.
     if (m_currentRoomId != 0 && room.id == m_currentRoomId)
-        return true;
+        return !(m_roomLateJoin && m_currentRoomState == "in_game" && m_outOfMatchUsers.contains(m_client->selfUserId()) &&
+                 !matchTransportInProgress() && m_lateJoin.role == LateJoinRole::None);
     return room.matchId != 0 && (room.matchId == m_currentMatchId || room.matchId == m_lateJoin.matchId);
+}
+
+void RollbackLobbyDialog::refreshRoomWatchButton()
+{
+    if (!m_roomWatchBtn || !m_client)
+        return;
+    const auto room = m_client->rooms().constFind(m_currentRoomId);
+    const bool show = room != m_client->rooms().constEnd() && room->broadcasting &&
+                      room->matchId != 0 && !isOwnMatch(*room);
+    m_roomWatchBtn->setVisible(show);
+    if (show)
+        m_roomWatchBtn->setText(watchingStream(room->matchId) ? tr("Bring to Front") : tr("Spectate"));
 }
 
 QString RollbackLobbyDialog::streamTitle(quint64 matchId) const
@@ -11176,6 +11280,7 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
 
 void RollbackLobbyDialog::refreshAdmitButtons()
 {
+    refreshRoomWatchButton();
     const bool iAmHost = m_client && m_currentRoomHostId == m_client->selfUserId();
     const bool canAdmit = iAmHost && m_roomLateJoin && m_currentRoomState == "in_game" &&
         m_emulationActive && m_currentMatchId != 0;

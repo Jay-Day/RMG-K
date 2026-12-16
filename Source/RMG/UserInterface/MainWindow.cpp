@@ -4885,6 +4885,10 @@ void MainWindow::showSettings(QWidget* over)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
+#ifdef NETPLAY
+        if (this->rollbackLobbyDialog)
+            this->rollbackLobbyDialog->refreshViewerOverlays();
+#endif
     }
 
     // reload UI,
@@ -4919,6 +4923,10 @@ void MainWindow::on_Action_Settings_Plugins(void)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
+#ifdef NETPLAY
+        if (this->rollbackLobbyDialog)
+            this->rollbackLobbyDialog->refreshViewerOverlays();
+#endif
     }
 
     // reload UI,

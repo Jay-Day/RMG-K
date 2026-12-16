@@ -29,6 +29,7 @@ void OnScreenDisplayShutdown(void);
 
 // loads settings for the OSD
 void OnScreenDisplayLoadSettings(void);
+void OnScreenDisplayLoadOverlayVisibility(void);
 
 // sets the display size for the OSD
 bool OnScreenDisplaySetDisplaySize(int width, int height);

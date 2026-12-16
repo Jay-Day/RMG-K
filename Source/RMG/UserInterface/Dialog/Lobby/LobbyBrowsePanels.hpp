@@ -49,7 +49,8 @@ struct LiveMatchView
     bool watchingInWindow = false; // ...in a viewer window of its own
     bool watchingOther = false; // the main window is watching a different one
     bool inRoom = false;      // this client is seated in a room
-    bool mine = false;        // ...this match's room, or plays in it: never watched
+    bool canSwitchRooms = false;
+    bool mine = false;        // playing or joining this match
     QList<Player> players;
     // The host's game settings, named for this client (the preset, the one
     // option, or "Custom (n)"; empty for none), and what they do.

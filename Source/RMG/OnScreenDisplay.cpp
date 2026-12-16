@@ -47,7 +47,7 @@
 //
 
 static bool l_Initialized     = false;
-static bool l_Enabled         = false;
+static std::atomic<bool> l_Enabled = false;
 static bool l_RenderingPaused = false;
 
 // With a Vulkan graphics plugin (Parallel) there is no OpenGL context. The plugin
@@ -127,7 +127,7 @@ static const float l_MessageFadeoutDurationSeconds = 0.26f;
 static const float l_MessageSlideInDurationSeconds = 0.31f;
 static bool        l_InputPromptActive = false;
 static std::string l_InputPrompt;
-static bool        l_KailleraPortLabelsEnabled = false;
+static std::atomic<bool> l_KailleraPortLabelsEnabled = false;
 static int         l_KailleraPortLabelPlayerCount = 0;
 static std::array<std::string, 4> l_KailleraPortLabelPlayerNames;
 static bool        l_KailleraPortLabelsNamed = false; // a port of this game has had a name
@@ -136,7 +136,7 @@ static constexpr std::array<float, 4> l_KailleraPortLabelCenterOffset720p = { 19
 // a spectator fast-forwards toward a broadcast's live edge. Empty = hidden.
 static std::string l_CenterMessage;
 // The live replay's viewer count, for its players and viewers; -1 = hidden.
-static bool l_LiveReplayStatusEnabled = false;
+static std::atomic<bool> l_LiveReplayStatusEnabled = false;
 static std::atomic<int> l_ViewerCount = -1;
 // Port labels and the center message change on the UI thread during a match
 // while the emulation thread draws them.
@@ -1347,12 +1347,17 @@ void OnScreenDisplayShutdown(void)
     l_RenderingPaused = false;
 }
 
-void OnScreenDisplayLoadSettings(void)
+void OnScreenDisplayLoadOverlayVisibility(void)
 {
     l_Enabled         = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
-    l_KailleraChatEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled);
     l_KailleraPortLabelsEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels);
     l_LiveReplayStatusEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus);
+}
+
+void OnScreenDisplayLoadSettings(void)
+{
+    OnScreenDisplayLoadOverlayVisibility();
+    l_KailleraChatEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled);
     l_MessagePosition = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayLocation);
     l_MessagePaddingX = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingX);
     l_MessagePaddingY = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingY);

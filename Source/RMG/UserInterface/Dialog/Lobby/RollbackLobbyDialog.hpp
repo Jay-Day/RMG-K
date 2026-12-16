@@ -122,6 +122,7 @@ public:
     // so the lobby server stays in sync with the actual game lifecycle.
     void notifyEmulationStarted();
     void notifyEmulationFinished();
+    void refreshViewerOverlays();
 
     // Sends a room-channel chat message — used by the in-game chat overlay so
     // typed messages reach the room while a match is running.
@@ -603,6 +604,7 @@ private:
     bool watchingStream(quint64 matchId) const;
     // The match this PC plays in, or holds a seat in the room of: never watched.
     bool isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const;
+    void refreshRoomWatchButton();
     // The local ROM for a match's game, by MD5, else by name.
     QString romPathForMatch(const LobbyClient::LobbyRoomSummary& room) const;
 
@@ -1009,7 +1011,6 @@ private:
     QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
-    QWidget*        m_ticketIdentity = nullptr;
     bool            m_ticketValueWanted[2] = {};
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
@@ -1190,6 +1191,7 @@ private:
 
     // In-room action bar
     LobbyButton* m_startBtn      = nullptr;
+    LobbyButton* m_roomWatchBtn  = nullptr;
     LobbyButton* m_dropBtn       = nullptr;
     LobbyButton* m_leaveBtn      = nullptr;
     Spinner*     m_whySpinner    = nullptr;
@@ -1241,6 +1243,15 @@ private:
     QString  m_lastRoomName;
     QString  m_serverUrl;
     quint64  m_currentRoomId = 0;
+    bool aloneInRoom() const;
+    struct RoomSwitch
+    {
+        quint64 roomId = 0;
+        QString password;
+    };
+    RoomSwitch m_roomSwitch;
+    void finishRoomSwitch();
+    void tryJoinRoom(quint64 roomId, const std::optional<QString>& password);
 
     // A join waiting on its ping check: the room takes players within a ping,
     // and there's no measurement to its host yet. roomId 0 when none.

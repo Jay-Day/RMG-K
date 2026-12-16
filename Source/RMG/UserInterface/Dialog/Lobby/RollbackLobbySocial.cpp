@@ -420,6 +420,11 @@ bool RollbackLobbyDialog::socialEventFilter(QObject* watched, QEvent* event)
     return false;
 }
 
+void RollbackLobbyDialog::refreshViewerOverlays()
+{
+    m_viewerHost->refreshOverlays();
+}
+
 void RollbackLobbyDialog::refreshChatTabIcons()
 {
     if (!m_chatTabs)
@@ -569,7 +574,7 @@ void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const
     connect(menu.addItem(QStringLiteral("at-line"), tr("Mention in chat")), &QAction::triggered, this,
             [this, name]() { startMention(name); });
 
-    if (hasRoom && !inMyRoom && m_currentRoomId == 0)
+    if (hasRoom && !inMyRoom && (m_currentRoomId == 0 || aloneInRoom()))
     {
         const quint64 roomId = user.currentRoomId;
         if (theirRoom->state == QLatin1String("in_game"))
@@ -584,7 +589,7 @@ void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const
                 // watched already is on screen, wherever it is.
                 if (kWatchOpensViewerWindow)
                 {
-                    if (!watchingStream(theirRoom->matchId))
+                    if (m_currentRoomId == 0 && !watchingStream(theirRoom->matchId))
                         connect(menu.addItem(QStringLiteral("home-4-line"), tr("Watch in Main Window")),
                                 &QAction::triggered, this, [this, roomId]() { requestWatch(roomId, false); });
                 }
@@ -733,11 +738,14 @@ void RollbackLobbyDialog::showUserMenu()
     const auto addSetting = [&](const char* objectName, const QString& iconName, const QString& text, const QString& tip,
                                 SettingsID id, bool enabled, bool reloadOsd) {
         ToggleSwitch* toggle = addToggle(objectName, iconName, text, tip, CoreSettingsGetBoolValue(id), enabled);
-        connect(toggle, &QCheckBox::toggled, this, [id, reloadOsd](bool on) {
+        connect(toggle, &QCheckBox::toggled, this, [this, id, reloadOsd](bool on) {
             CoreSettingsSetValue(id, on);
             CoreSettingsSave();
             if (reloadOsd)
-                OnScreenDisplayLoadSettings();
+            {
+                OnScreenDisplayLoadOverlayVisibility();
+                refreshViewerOverlays();
+            }
         });
     };
     const char* const settingsContext = "UserInterface::Dialog::SettingsDialog";

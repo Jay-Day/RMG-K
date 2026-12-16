@@ -461,7 +461,8 @@ protected:
 
     bool canJoin() const
     {
-        return m_view.openSeats > 0 && m_view.openSeats >= m_view.seatsNeeded && m_view.hasRom && !m_view.inRoom &&
+        return m_view.openSeats > 0 && m_view.openSeats >= m_view.seatsNeeded && m_view.hasRom &&
+               (!m_view.inRoom || m_view.canSwitchRooms) &&
                !watchingHere();
     }
 

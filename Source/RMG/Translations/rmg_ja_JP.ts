@@ -3287,6 +3287,22 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>チャット</translation>
         </message>
         <message>
+            <source>Spectate</source>
+            <translation>観戦</translation>
+        </message>
+        <message>
+            <source>Switch rooms</source>
+            <translation>ルームを移動</translation>
+        </message>
+        <message>
+            <source>Leave your room and join &quot;%1&quot;?</source>
+            <translation>現在のルームを退出して「%1」に参加しますか？</translation>
+        </message>
+        <message>
+            <source>End your game, leave your room and join &quot;%1&quot;?</source>
+            <translation>ゲームを終了し、現在のルームを退出して「%1」に参加しますか？</translation>
+        </message>
+        <message>
             <source>Lobby</source>
             <translation>ロビー</translation>
         </message>
