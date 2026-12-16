@@ -386,7 +386,7 @@ private:
     // The menu on any player's name, everywhere a name appears.
     void showPlayerMenu(quint64 userId, const QPoint& globalPos);
     // The same, with the window it and its dialogs belong to.
-    void showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos);
+    void showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos, QWidget* opener = nullptr);
     void showPlayerMenuForName(const QString& name, const QPoint& globalPos);
     quint64 userIdForName(const QString& name) const;
     void connectChatView(ChatView* view);

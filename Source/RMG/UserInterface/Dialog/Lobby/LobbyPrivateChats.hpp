@@ -95,7 +95,7 @@ signals:
     void returnRequested(int tab);
     void userActivated(quint64 userId, const QPoint& globalPos);
     void challengeRequested(quint64 remoteId);
-    void menuRequested(quint64 remoteId, const QPoint& globalPos);
+    void menuRequested(quint64 remoteId, const QPoint& globalPos, QWidget* opener = nullptr);
 
 private:
     class Face;

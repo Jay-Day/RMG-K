@@ -1248,18 +1248,17 @@ QString styleSheet()
 
         QLabel#NoRomLabel { color: @muted; border: 1px dashed @line2; border-radius: 6px; padding: 3px 8px; }
 
-        QFrame#ChatTabRow, QFrame#ChatSplitRow { background: transparent; border: none; border-bottom: 1px solid @line; }
         QTabBar#ChatTabs, QTabBar#ChatSplitTabs { background: transparent; qproperty-drawBase: 0; }
         /* 2px of the height on top: the display font's capitals sit high in their line. */
         QTabBar#ChatTabs::tab, QTabBar#ChatSplitTabs::tab {
-            height: 24px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
+            height: 27px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
             border: 1px solid transparent; border-top-left-radius: 7px; border-top-right-radius: 7px;
         }
         /* The app's one way of marking where you are (tabs, the Settings list):
            a faint tint and ink on hover; selected, the surface of what it shows,
            ink, and a 2px accent bar on its outer edge (AppTheme paints the bar,
            clipped to the rounded corners: no accent border here). */
-        QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; }
+        QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; background-clip: padding; }
         QTabBar#ChatTabs::tab:selected, QTabBar#ChatSplitTabs::tab:selected {
             color: @ink; background: @panel; border-color: @line; border-bottom-color: @panel;
         }
@@ -1329,14 +1328,6 @@ QString styleSheet()
         QListWidget#StartingSaveList::item:hover { background-color: @tint; }
         QListWidget#StartingSaveList::item:selected { background-color: @accentTint; color: @ink; }
 
-        QComboBox#LiveSort {
-            background: transparent; border: 1px solid @line2; border-radius: 6px;
-            padding: 0 6px 0 9px; min-height: 22px; max-height: 22px; color: @muted;
-        }
-        QComboBox#LiveSort:hover { color: @ink; }
-        QComboBox#LiveSort::drop-down { border: none; width: 15px; }
-        QComboBox#LiveSort::down-arrow { image: url(@chevron); width: 12px; height: 12px; }
-
         QPushButton[chip="true"] {
             min-height: 22px; max-height: 22px; padding: 0 9px; border-radius: 6px;
             border: 1px solid @line2; background: transparent; color: @muted;
@@ -1348,12 +1339,8 @@ QString styleSheet()
            doesn't show through it. */
         QPushButton#StageVariantChip { background-color: @panel; }
         QPushButton#StageVariantChip:checked { background-color: @accentPanel; color: @ink; border-color: @accent; }
-        QFrame#ChipSeg { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
-        QFrame#ChipSeg QPushButton[chip="true"] {
-            min-height: 18px; max-height: 18px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px;
-        }
         /* chips that are a choice of one, marked as a segmented control's */
-        QFrame#ChipSeg QPushButton[chip="true"]:checked, QPushButton[chip="true"][choice="true"]:checked {
+        QPushButton[chip="true"][choice="true"]:checked {
             background-color: @accentTint; color: @ink; border-color: @accent;
         }
 

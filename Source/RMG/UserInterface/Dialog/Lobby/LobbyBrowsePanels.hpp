@@ -9,11 +9,9 @@
 #include <QList>
 #include <QPoint>
 
-class QComboBox;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
-class QPushButton;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -131,6 +129,7 @@ signals:
     void contextMenuRequested(quint64 roomId, const QPoint& globalPos);
     // A right-click on a player's name.
     void playerMenuRequested(const QString& name, const QPoint& globalPos);
+    void filterOptionsChanged();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -140,6 +139,7 @@ private:
     enum class Sort { MostWatched, Newest, Longest };
 
     bool wideEnoughToFeature() const;
+    void showFilterMenu();
     void fitHeader();
     void rebuild();
     void setExpandedRoom(quint64 roomId);
@@ -156,13 +156,14 @@ private:
     quint64 m_expandedRoomId = 0;
     bool m_builtWide = false;
     bool m_thisGameOnly = false;
+    bool m_thisGameAvailable = false;
+    Sort m_sort = Sort::MostWatched;
     bool m_offline = false;
     bool m_minimal = false;
 
-    QPushButton* m_allChip = nullptr;
-    QPushButton* m_thisGameChip = nullptr;
-    QComboBox* m_sortCombo = nullptr;
-    IconButton* m_compactButton = nullptr;
+    QLabel* m_countLabel = nullptr;
+    IconButton* m_filterButton = nullptr;
+    ToggleSwitch* m_compactButton = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;
@@ -229,8 +230,9 @@ private:
     int m_maxPing = 0;
 
     QLabel* m_countLabel = nullptr;
+    QLabel* m_title = nullptr;
     IconButton* m_filterButton = nullptr;
-    IconButton* m_compactButton = nullptr;
+    ToggleSwitch* m_compactButton = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;

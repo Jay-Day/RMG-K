@@ -4,7 +4,6 @@
 #include "LobbySocialWidgets.hpp"
 
 #include <QActionGroup>
-#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDateTime>
 #include <QEvent>
@@ -90,11 +89,74 @@ namespace
         return settings.value(key, settings.value(kMinimalListsSetting, false)).toBool();
     }
 
-    void refreshCompactButton(IconButton* button, bool on)
+    // The two sides select full or compact rows. The regular toggle supplies
+    // the sliding animation, reduced-motion handling and keyboard activation.
+    class ListViewSwitch final : public ToggleSwitch
     {
-        button->setIconColorOverride(on ? LobbyTheme::tokens().accentInk : QColor());
-        button->setToolTip(on ? LiveGallery::tr("Show full rows") : LiveGallery::tr("Show as a compact list"));
-    }
+    public:
+        explicit ListViewSwitch(QWidget* parent) : ToggleSwitch(QString(), parent)
+        {
+            setFixedSize(48, 26);
+            setToolTip(LiveGallery::tr("Full or compact rows"));
+        }
+
+        QSize sizeHint() const override { return size(); }
+        QSize minimumSizeHint() const override { return size(); }
+
+    protected:
+        void mouseReleaseEvent(QMouseEvent* event) override
+        {
+            // The release side also handles dragging from one option to the other.
+            if (event->button() == Qt::LeftButton && isDown() && rect().contains(event->pos()) &&
+                isChecked() == (event->pos().x() >= width() / 2))
+            {
+                setDown(false);
+                event->accept();
+                return;
+            }
+            ToggleSwitch::mouseReleaseEvent(event);
+        }
+
+        void keyPressEvent(QKeyEvent* event) override
+        {
+            if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right)
+            {
+                setChecked(event->key() == Qt::Key_Right);
+                event->accept();
+                return;
+            }
+            ToggleSwitch::keyPressEvent(event);
+        }
+
+        void paintEvent(QPaintEvent*) override
+        {
+            const Tokens& t = LobbyTheme::tokens();
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            const QRectF track = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(t.raise);
+            painter.drawRoundedRect(track, 7, 7);
+            const QRectF thumb(0.5 + knobPosition() * 23, 0.5, 24, 25);
+            painter.setBrush(t.panel);
+            painter.setPen(QPen(underMouse() ? t.muted : t.line2, 1));
+            painter.drawRoundedRect(thumb, 7, 7);
+
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(isChecked() ? t.muted : t.ink, 1.4, Qt::SolidLine, Qt::RoundCap));
+            painter.drawRoundedRect(QRectF(6, 7, 13, 12), 2, 2);
+            for (int y : {11, 15})
+                painter.drawLine(6, y, 19, y);
+            painter.setPen(QPen(isChecked() ? t.ink : t.muted, 1.4, Qt::SolidLine, Qt::RoundCap));
+            for (int y : {7, 11, 15, 19})
+                painter.drawLine(29, y, 42, y);
+            if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+            {
+                painter.setPen(QPen(t.accent, 1));
+                painter.drawRoundedRect(track, 7, 7);
+            }
+        }
+    };
 
     // A list's search box, under its header: the button opens it, and closes
     // and clears it, as Escape does.
@@ -1284,93 +1346,46 @@ LiveGallery::LiveGallery(QWidget* parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    auto* header = new QWidget(this);
-    header->setFixedHeight(42);
+    auto* header = new PanelHeader(this, "LiveHeader");
     auto* head = new QHBoxLayout(header);
     head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::OnAir, header));
     head->addWidget(makeSectionLabel(tr("Live now"), header));
+    m_countLabel = new QLabel(header);
+    m_countLabel->setFont(LobbyTheme::uiFont(11, QFont::Bold));
+    m_countLabel->setProperty("role", "muted");
+    head->addWidget(m_countLabel);
     head->addStretch(1);
 
-    const auto makeChip = [](const QString& name, QWidget* parent) {
-        auto* chip = new QPushButton(parent);
-        chip->setObjectName(name);
-        chip->setProperty("chip", true);
-        chip->setCheckable(true);
-        chip->setAutoDefault(false);
-        chip->setCursor(Qt::PointingHandCursor);
-        chip->setFocusPolicy(Qt::NoFocus);
-        chip->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
-        return chip;
-    };
-    auto* filter = new QFrame(header);
-    filter->setObjectName("ChipSeg");
-    auto* filterLayout = new QHBoxLayout(filter);
-    filterLayout->setContentsMargins(2, 2, 2, 2);
-    filterLayout->setSpacing(2);
-    m_allChip = makeChip(QStringLiteral("LiveAllChip"), filter);
-    m_allChip->setChecked(true);
-    m_thisGameChip = makeChip(QStringLiteral("LiveThisGameChip"), filter);
-    m_thisGameChip->setToolTip(tr("Only show matches of the game selected in the picker."));
-    m_thisGameChip->setEnabled(false);
-    filterLayout->addWidget(m_allChip);
-    filterLayout->addWidget(m_thisGameChip);
-    head->addWidget(filter, 0, Qt::AlignVCenter);
-    connect(m_allChip, &QPushButton::clicked, this, [this]() {
-        m_thisGameOnly = false;
-        m_allChip->setChecked(true);
-        m_thisGameChip->setChecked(false);
-        rebuild();
-    });
-    connect(m_thisGameChip, &QPushButton::clicked, this, [this]() {
-        m_thisGameOnly = true;
-        m_allChip->setChecked(false);
-        m_thisGameChip->setChecked(true);
-        rebuild();
-    });
+    const int saved = QSettings("RMG-K", "n02").value("RollbackLobby/LiveSort", 0).toInt();
+    if (saved >= 0 && saved <= static_cast<int>(Sort::Longest))
+        m_sort = static_cast<Sort>(saved);
+    m_minimal = savedMinimal(kMinimalLiveSetting);
 
-    m_sortCombo = new LobbyComboBox(header);
-    m_sortCombo->setObjectName("LiveSort");
-    m_sortCombo->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
-    m_sortCombo->setFocusPolicy(Qt::NoFocus);
-    m_sortCombo->addItem(tr("Most watched"), static_cast<int>(Sort::MostWatched));
-    m_sortCombo->addItem(tr("Newest"), static_cast<int>(Sort::Newest));
-    m_sortCombo->addItem(tr("Longest running"), static_cast<int>(Sort::Longest));
-    {
-        QSettings settings("RMG-K", "n02");
-        const int saved = m_sortCombo->findData(settings.value("RollbackLobby/LiveSort", 0).toInt());
-        if (saved >= 0)
-            m_sortCombo->setCurrentIndex(saved);
-        m_minimal = savedMinimal(kMinimalLiveSetting);
-    }
-    connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
-        QSettings settings("RMG-K", "n02");
-        settings.setValue("RollbackLobby/LiveSort", m_sortCombo->currentData());
-        m_order.clear();
-        rebuild();
-    });
-    // Short of room it narrows, to a few letters and its arrow.
-    m_sortCombo->setMinimumWidth(56);
-    head->addWidget(m_sortCombo);
     QHBoxLayout* icons = addHeaderIcons(head);
-    m_compactButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, header);
+    m_compactButton = new ListViewSwitch(header);
     m_compactButton->setObjectName("LiveCompactButton");
     m_compactButton->setAccessibleName(tr("Compact live list"));
     icons->addWidget(m_compactButton);
-    connect(m_compactButton, &QToolButton::clicked, this, [this]() {
-        setMinimal(!m_minimal);
+    connect(m_compactButton, &QCheckBox::toggled, this, [this](bool compact) {
+        if (compact == m_minimal)
+            return;
+        setMinimal(compact);
         QSettings("RMG-K", "n02").setValue(kMinimalLiveSetting, m_minimal);
     });
+    m_filterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, header);
+    m_filterButton->setDropdown();
+    m_filterButton->setObjectName("LiveFilterButton");
+    m_filterButton->setToolTip(tr("Filter and sort live matches"));
+    m_filterButton->setAccessibleName(m_filterButton->toolTip());
+    icons->addWidget(m_filterButton);
+    connect(m_filterButton, &QToolButton::clicked, this, &LiveGallery::showFilterMenu);
     auto* searchButton = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, header);
     searchButton->setObjectName("LiveSearchButton");
     searchButton->setAccessibleName(tr("Search live matches"));
     icons->addWidget(searchButton);
     root->addWidget(header);
-
-    auto* rule = new QFrame(this);
-    rule->setObjectName("FieldRule");
-    root->addWidget(rule);
 
     auto* search = new SearchEdit(searchButton, tr("Player, room or game…"), this);
     search->setObjectName("LiveSearch");
@@ -1427,17 +1442,62 @@ void LiveGallery::setMatches(const QList<LiveMatchView>& matches)
 {
     m_matches = matches;
     rebuild();
+    emit filterOptionsChanged();
 }
 
 void LiveGallery::setThisGameAvailable(bool available)
 {
-    m_thisGameChip->setEnabled(available);
+    if (m_thisGameAvailable == available)
+        return;
+    m_thisGameAvailable = available;
     if (!available && m_thisGameOnly)
     {
         m_thisGameOnly = false;
-        m_allChip->setChecked(true);
-        m_thisGameChip->setChecked(false);
+        rebuild();
     }
+    emit filterOptionsChanged();
+}
+
+void LiveGallery::showFilterMenu()
+{
+    LobbyMenu menu(this);
+    menu.addHeading(QString(), tr("Show"), false);
+    auto* games = new QActionGroup(&menu);
+    QAction* all = menu.addCheckItem(QString(), QString(), !m_thisGameOnly, games);
+    QAction* selected = menu.addCheckItem(QString(), QString(), m_thisGameOnly, games);
+    const auto refreshGames = [this, all, selected]() {
+        const auto sameGame = std::count_if(m_matches.cbegin(), m_matches.cend(),
+            [](const LiveMatchView& match) { return match.sameGame; });
+        all->setText(tr("All (%1)").arg(m_matches.size()));
+        selected->setText(tr("This game (%1)").arg(sameGame));
+        selected->setEnabled(m_thisGameAvailable);
+        if (!m_thisGameOnly)
+            all->setChecked(true);
+    };
+    refreshGames();
+    connect(this, &LiveGallery::filterOptionsChanged, &menu, refreshGames);
+    connect(games, &QActionGroup::triggered, this, [this, selected](QAction* choice) {
+        m_thisGameOnly = choice == selected;
+        rebuild();
+    });
+
+    menu.addHeading(QString(), tr("Sort"), false);
+    auto* sorts = new QActionGroup(&menu);
+    const auto addSort = [&](const QString& label, Sort sort) {
+        QAction* action = menu.addCheckItem(QString(), label, m_sort == sort, sorts);
+        connect(action, &QAction::toggled, this, [this, sort](bool on) {
+            if (!on)
+                return;
+            m_sort = sort;
+            QSettings("RMG-K", "n02").setValue("RollbackLobby/LiveSort", static_cast<int>(sort));
+            m_order.clear();
+            rebuild();
+        });
+    };
+    addSort(tr("Most watched"), Sort::MostWatched);
+    addSort(tr("Newest"), Sort::Newest);
+    addSort(tr("Longest running"), Sort::Longest);
+    menu.execBelow(m_filterButton);
 }
 
 void LiveGallery::setOffline(bool offline)
@@ -1479,7 +1539,7 @@ QList<LiveMatchView> LiveGallery::visibleMatches() const
             visible.append(match);
     }
 
-    const Sort sort = static_cast<Sort>(m_sortCombo->currentData().toInt());
+    const Sort sort = m_sort;
     std::stable_sort(visible.begin(), visible.end(), [sort](const LiveMatchView& a, const LiveMatchView& b) {
         if (sort == Sort::Newest && a.startedAtMs != b.startedAtMs)
             return a.startedAtMs > b.startedAtMs;
@@ -1527,23 +1587,21 @@ void LiveGallery::rebuild()
 {
     const QList<LiveMatchView> visible = visibleMatches();
     m_builtWide = wideEnoughToFeature();
-    refreshCompactButton(m_compactButton, m_minimal);
+    m_compactButton->setChecked(m_minimal);
 
     m_order.clear();
     for (const auto& match : visible)
         m_order.append(match.roomId);
 
-    const auto sameGame = std::count_if(m_matches.cbegin(), m_matches.cend(),
-        [](const LiveMatchView& match) { return match.sameGame; });
-    m_allChip->setText(QStringLiteral("%1  %2").arg(tr("All")).arg(m_matches.size()));
-    m_thisGameChip->setText(QStringLiteral("%1  %2").arg(tr("This game")).arg(sameGame));
+    m_filterButton->setIconColorOverride(m_thisGameOnly ? LobbyTheme::tokens().accentInk : QColor());
+    m_countLabel->setText(m_thisGameOnly ? tr("%1 of %2").arg(visible.size()).arg(m_matches.size())
+                                         : QString::number(m_matches.size()));
     fitHeader();
 
     // The most watched 1v1 is featured above the list, when the list is wide
     // enough for it and somebody is actually watching. Not in the minimal list.
-    const Sort sort = static_cast<Sort>(m_sortCombo->currentData().toInt());
     quint64 featuredId = 0;
-    if (sort == Sort::MostWatched && m_builtWide && !m_minimal && !visible.isEmpty())
+    if (m_sort == Sort::MostWatched && m_builtWide && !m_minimal && !visible.isEmpty())
     {
         const LiveMatchView& top = visible.first();
         if (top.matchId != 0 && top.viewers > 0 && top.players.size() == 2 && top.hasRom)
@@ -1630,19 +1688,10 @@ void LiveGallery::setExpandedRoom(quint64 roomId)
 
 void LiveGallery::fitHeader()
 {
-    // A narrow list's sort box narrows, then its header sheds its extras,
-    // least useful first.
-    QLayout* header = m_sortCombo->parentWidget()->layout();
-    QWidget* const extras[] = {m_sortCombo, m_thisGameChip};
-    for (QWidget* extra : extras)
-        extra->setVisible(true);
-    for (QWidget* extra : extras)
-    {
-        header->invalidate();
-        if (header->minimumSize().width() <= width())
-            break;
-        extra->setVisible(false);
-    }
+    QLayout* header = m_countLabel->parentWidget()->layout();
+    m_countLabel->show();
+    header->invalidate();
+    m_countLabel->setVisible(header->minimumSize().width() <= width());
 }
 
 void LiveGallery::resizeEvent(QResizeEvent* event)
@@ -2255,41 +2304,39 @@ RoomsColumn::RoomsColumn(QWidget* parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    auto* header = new QFrame(this);
-    header->setObjectName("FieldHeader");
-    header->setFixedHeight(42);
+    auto* header = new PanelHeader(this, "FieldHeader");
     auto* head = new QHBoxLayout(header);
     head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::Plain, header));
-    head->addWidget(makeSectionLabel(tr("Open rooms"), header));
+    m_title = makeSectionLabel(tr("Open rooms"), header);
+    head->addWidget(m_title);
     m_countLabel = new QLabel(header);
     m_countLabel->setFont(LobbyTheme::uiFont(11, QFont::Bold));
     m_countLabel->setProperty("role", "muted");
     head->addWidget(m_countLabel);
     head->addStretch(1);
     QHBoxLayout* icons = addHeaderIcons(head);
+    m_compactButton = new ListViewSwitch(header);
+    m_compactButton->setObjectName("RoomsCompactButton");
+    m_compactButton->setAccessibleName(tr("Compact room list"));
+    icons->addWidget(m_compactButton);
+    connect(m_compactButton, &QCheckBox::toggled, this, [this](bool compact) {
+        if (compact == m_minimal)
+            return;
+        setMinimal(compact);
+        QSettings("RMG-K", "n02").setValue(kMinimalRoomsSetting, m_minimal);
+    });
     m_filterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, header);
+    m_filterButton->setDropdown();
     m_filterButton->setObjectName("RoomsFilterButton");
     m_filterButton->setToolTip(tr("Filter and sort rooms"));
     m_filterButton->setAccessibleName(tr("Filter and sort rooms"));
     icons->addWidget(m_filterButton);
-    m_compactButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, header);
-    m_compactButton->setObjectName("RoomsCompactButton");
-    m_compactButton->setAccessibleName(tr("Compact room list"));
-    icons->addWidget(m_compactButton);
-    connect(m_compactButton, &QToolButton::clicked, this, [this]() {
-        setMinimal(!m_minimal);
-        QSettings("RMG-K", "n02").setValue(kMinimalRoomsSetting, m_minimal);
-    });
     auto* searchButton = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, header);
     searchButton->setAccessibleName(tr("Search rooms"));
     icons->addWidget(searchButton);
     root->addWidget(header);
-
-    auto* rule = new QFrame(this);
-    rule->setObjectName("FieldRule");
-    root->addWidget(rule);
 
     auto* search = new SearchEdit(searchButton, tr("Room, host or game…"), this);
     search->setObjectName("RoomsSearch");
@@ -2399,7 +2446,7 @@ void RoomsColumn::showFilterMenu()
     addSort(tr("Most players"), Sort::Players);
     addSort(tr("Name"), Sort::Name);
 
-    menu.exec(m_filterButton->mapToGlobal(QPoint(0, m_filterButton->height())));
+    menu.execBelow(m_filterButton);
 }
 
 void RoomsColumn::setRooms(const QList<RoomRowView>& rooms)
@@ -2435,11 +2482,14 @@ void RoomsColumn::setMinimal(bool minimal)
 
 void RoomsColumn::fitHeader()
 {
-    // A narrow list's header goes without the count.
+    // Drop the count first, then shorten the title at the narrowest widths.
     QLayout* header = m_countLabel->parentWidget()->layout();
+    m_title->setText(tr("Open rooms").toUpper());
     m_countLabel->setVisible(true);
     header->invalidate();
     m_countLabel->setVisible(header->minimumSize().width() <= width());
+    if (header->minimumSize().width() > width())
+        m_title->setText(tr("Rooms").toUpper());
 }
 
 void RoomsColumn::resizeEvent(QResizeEvent* event)
@@ -2564,7 +2614,7 @@ void RoomsColumn::rebuild()
         row->setVisible(true);
     }
 
-    refreshCompactButton(m_compactButton, m_minimal);
+    m_compactButton->setChecked(m_minimal);
     m_filterButton->setIconColorOverride(filtering() ? LobbyTheme::tokens().accentInk : QColor());
     m_countLabel->setText(filtering() ? tr("%1 of %2").arg(visible.size()).arg(m_rooms.size())
                                       : QString::number(m_rooms.size()));

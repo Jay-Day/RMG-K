@@ -547,6 +547,13 @@ void IconButton::setBoxed(bool boxed)
     update();
 }
 
+void IconButton::setDropdown()
+{
+    m_dropdown = true;
+    setFixedSize(42, 26);
+    setBoxed(true);
+}
+
 void IconButton::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
@@ -556,8 +563,8 @@ void IconButton::paintEvent(QPaintEvent*)
 
     if (m_boxed)
     {
-        painter.setPen(QPen(t.line2, 1.0));
-        painter.setBrush(hover ? t.raise : t.panel2);
+        painter.setPen(QPen(m_dropdown && isDown() ? t.accent : t.line2, 1.0));
+        painter.setBrush(m_dropdown && isDown() ? t.accentTint : hover ? t.raise : t.panel2);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
     }
     else if (isChecked() || hover || isDown())
@@ -577,9 +584,45 @@ void IconButton::paintEvent(QPaintEvent*)
         : !isEnabled() ? t.faint
         : isChecked() ? t.accentInk
         : hover ? t.ink : t.muted;
+    if (m_dropdown)
+    {
+        painter.drawPixmap(5, 5, LobbyTheme::icon(m_iconName, color, 16, devicePixelRatioF()));
+        painter.drawPixmap(24, 6, LobbyTheme::icon(QStringLiteral("arrow-down-s-line"), color, 14, devicePixelRatioF()));
+        return;
+    }
     const int side = m_boxed ? 15 : std::max(10, width() - 10);
     const QPixmap pixmap = LobbyTheme::icon(m_iconName, color, side, devicePixelRatioF());
     painter.drawPixmap(QPointF((width() - side) / 2.0, (height() - side) / 2.0), pixmap);
+}
+
+PanelHeader::PanelHeader(QWidget* parent, const char* name)
+    : QFrame(parent)
+{
+    setObjectName(QString::fromLatin1(name));
+    setFixedHeight(kPanelHeaderHeight);
+}
+
+void PanelHeader::setDividerGap(const QRect& gap)
+{
+    if (m_gap == gap)
+        return;
+    m_gap = gap;
+    update(0, height() - 1, width(), 1);
+}
+
+void PanelHeader::paintEvent(QPaintEvent*)
+{
+    // A child painting over a full line can leave a seam at fractional scales.
+    QPainter painter(this);
+    const auto line = LobbyTheme::tokens().line;
+    const int y = height() - 1;
+    if (m_gap.isEmpty())
+        painter.fillRect(0, y, width(), 1, line);
+    else
+    {
+        painter.fillRect(0, y, m_gap.left(), 1, line);
+        painter.fillRect(m_gap.right() + 1, y, width() - m_gap.right() - 1, 1, line);
+    }
 }
 
 QHBoxLayout* UserInterface::Dialog::addHeaderIcons(QHBoxLayout* header)

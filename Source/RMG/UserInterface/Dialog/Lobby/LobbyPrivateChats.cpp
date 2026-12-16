@@ -400,7 +400,7 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
     });
     IconButton* more = entry.page->moreButton();
     connect(more, &QToolButton::clicked, this, [this, remoteId, more]() {
-        emit menuRequested(remoteId, more->mapToGlobal(QPoint(0, more->height())));
+        emit menuRequested(remoteId, more->mapToGlobal(QPoint(0, more->height())), more);
     });
     connect(entry.face->closeButton(), &QToolButton::clicked, this, [this, tab = entry.tab]() {
         close(tab);

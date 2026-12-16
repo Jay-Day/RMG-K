@@ -30,7 +30,6 @@ using LobbyTheme::Tokens;
 
 namespace
 {
-    constexpr int kTitleHeight = 38;
     constexpr int kListGap = 5; // between the list view's strips
     constexpr int kStripWidth = 480; // narrower, they're slim
     constexpr int kScrollBarWidth = 8;
@@ -288,9 +287,7 @@ RoomWindow::RoomWindow(QWidget* parent)
     m_root = new QVBoxLayout(m_card);
     m_root->setSpacing(0);
 
-    m_header = new QWidget(m_card);
-    m_header->setObjectName("RoomPageHeader");
-    m_header->setFixedHeight(kTitleHeight);
+    m_header = new PanelHeader(m_card, "RoomPageHeader");
     auto* title = new QHBoxLayout(m_header);
     title->setContentsMargins(12, 0, kHeaderIconInset, 0);
     title->setSpacing(kHeaderIconGap);
@@ -322,9 +319,6 @@ RoomWindow::RoomWindow(QWidget* parent)
     title->addWidget(m_popOut);
 
     m_root->addWidget(m_header);
-    auto* headerRule = new QFrame(m_card);
-    headerRule->setObjectName("FieldRule");
-    m_root->addWidget(headerRule);
 
     setPoppedOut(false);
 }
@@ -612,7 +606,7 @@ void RoomWindow::updatePageMargins()
     const int margin = !m_poppedOut || m_docked ? 0 : 8;
     layout()->setContentsMargins(margin, margin, margin, margin);
     const int border = m_docked ? 0 : 1;
-    m_root->setContentsMargins(border, border, border, border);
+    m_root->setContentsMargins(border, 0, border, border);
 }
 
 void RoomWindow::paintEvent(QPaintEvent*)

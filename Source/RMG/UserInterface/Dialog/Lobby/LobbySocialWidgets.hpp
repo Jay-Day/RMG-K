@@ -42,6 +42,7 @@ class LobbyMenu : public QMenu
 
 public:
     explicit LobbyMenu(QWidget* parent = nullptr);
+    void execBelow(QAbstractButton* button, Qt::Alignment alignment = Qt::AlignLeft);
 
     QAction* addItem(const QString& iconName, const QString& text);
     // Red, for what can't be taken back.
@@ -90,7 +91,7 @@ class ChatTabBar : public QTabBar
     Q_OBJECT
 
 public:
-    explicit ChatTabBar(QWidget* parent = nullptr);
+    explicit ChatTabBar(PanelHeader* header);
     ~ChatTabBar() override;
 
     bool equalWidthTabs() const { return m_equalWidth; }
@@ -151,6 +152,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void updateDivider();
     void positionBadges();
     // Puts a tab's face and badge where they go, which QTabBar doesn't know.
     void placeTabButtons(int index);
@@ -186,6 +188,7 @@ private:
     void endSlide();
     void refreshHand();
 
+    PanelHeader* m_header;
     QToolButton* m_overflow = nullptr;
     bool m_equalWidth = false;
     LiftedTab* m_lifted = nullptr;

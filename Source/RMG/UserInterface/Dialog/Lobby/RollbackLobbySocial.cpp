@@ -31,6 +31,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QIcon>
+#include <QIconEngine>
 #include <QDateTime>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -64,6 +65,33 @@ namespace
     const char* const CHANNEL_LOBBY = "lobby";
     const char* const CHANNEL_ROOM  = "room";
     const char* const CHANNEL_SPECTATE = "spectate";
+
+    // The normal tab style requests a pixmap, while equal-width and lifted
+    // tabs paint directly. Render the SVG at the requested size in both paths
+    // so a move to another screen never stretches a previously rasterized icon.
+    class ChatTabIconEngine final : public QIconEngine
+    {
+    public:
+        explicit ChatTabIconEngine(QString name) : m_name(std::move(name)) {}
+
+        void paint(QPainter* painter, const QRect& rect, QIcon::Mode, QIcon::State) override
+        {
+            const int side = std::min(rect.width(), rect.height());
+            const qreal ratio = painter->device()->devicePixelRatioF();
+            const QPoint offset((rect.width() - side) / 2, (rect.height() - side) / 2);
+            painter->drawPixmap(rect.topLeft() + offset, LobbyTheme::icon(m_name, LobbyTheme::tokens().ink2, side, ratio));
+        }
+
+        QPixmap pixmap(const QSize& size, QIcon::Mode, QIcon::State) override
+        {
+            return LobbyTheme::icon(m_name, LobbyTheme::tokens().ink2, std::min(size.width(), size.height()), 1.0);
+        }
+
+        QIconEngine* clone() const override { return new ChatTabIconEngine(m_name); }
+
+    private:
+        QString m_name;
+    };
 
     // Everyone ignored either way, which is what older versions read (and
     // ignore in full); then who's ignored for what.
@@ -439,7 +467,7 @@ void RollbackLobbyDialog::refreshChatTabIcons()
     if (!m_chatTabs)
         return;
     const auto setChannelIcon = [this](int channel, const QString& name) {
-        const QIcon icon(LobbyTheme::icon(name, LobbyTheme::tokens().ink2, channel == kChatTabRoom ? 16 : 14, devicePixelRatioF()));
+        const QIcon icon(new ChatTabIconEngine(name));
         m_chatTabs->setTabIcon(m_chatTabs->tabIndex(channel), icon);
         if (auto* tabs = m_chatPanels.value(channel).tabs)
             tabs->setTabIcon(tabs->tabIndex(channel), icon);
@@ -521,7 +549,7 @@ void RollbackLobbyDialog::showPlayerMenu(quint64 userId, const QPoint& globalPos
     showPlayerMenuOn(this, userId, globalPos);
 }
 
-void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos)
+void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos, QWidget* opener)
 {
     const auto found = m_client->users().constFind(userId);
     if (found == m_client->users().constEnd() || m_client->isOnThisPc(userId))
@@ -555,6 +583,8 @@ void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const
         status += QStringLiteral(" · ") + connection;
 
     LobbyMenu menu(owner);
+    if (opener)
+        menu.setNoReplayFor(opener);
     menu.addHeaderWidget(new PlayerMenuHeader(name, user.anonymous ? QString() : user.country,
                                               presenceColor(user.state), status, &menu));
 
@@ -860,11 +890,7 @@ void RollbackLobbyDialog::showUserMenu()
     // Queued: they open once this menu has closed.
     connect(settings, &QAction::triggered, this, &RollbackLobbyDialog::settingsRequested, Qt::QueuedConnection);
 
-    // Under the account button, its right edge in line with the button's, so it
-    // hangs inside the window; Qt keeps it on the screen top to bottom.
-    menu.adjustSize();
-    const QPoint corner = m_userChip->mapToGlobal(QPoint(m_userChip->width(), m_userChip->height() + 4));
-    menu.exec(QPoint(corner.x() - menu.sizeHint().width(), corner.y()));
+    menu.execBelow(m_userChip, Qt::AlignRight);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1955,7 +1981,7 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
 void RollbackLobbyDialog::refreshSpectatorTab()
 {
     const int index = m_chatTabs->tabIndex(kChatTabSpectators);
-    m_chatTabs->setTabIcon(index, QIcon(LobbyTheme::icon(QStringLiteral("eye-line"), LobbyTheme::tokens().ink2, 14, devicePixelRatioF())));
+    m_chatTabs->setTabIcon(index, QIcon(new ChatTabIconEngine(QStringLiteral("eye-line"))));
     m_spectatorEye->setColorOverride(LobbyTheme::tokens().stateWatch);
 
     const bool shared = m_client && m_client->spectatorChatSupported();

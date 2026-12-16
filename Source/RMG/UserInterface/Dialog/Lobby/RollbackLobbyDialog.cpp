@@ -2381,8 +2381,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     cardLay->setContentsMargins(0, 0, 0, 0);
     cardLay->setSpacing(0);
 
-    auto* tabRow = new QFrame(card);
-    tabRow->setObjectName("ChatTabRow");
+    auto* tabRow = new PanelHeader(card, "ChatTabRow");
     auto* tabLay = new QHBoxLayout(tabRow);
     tabLay->setContentsMargins(8, 0, 0, 0);
     tabLay->setSpacing(0);
@@ -2412,13 +2411,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
         }
         QSettings("RMG-K", "n02").setValue(kChatTabOrderSetting, names.join(QLatin1Char(',')));
     });
-    const auto addTabs = [](QHBoxLayout* row, QWidget* tabs) {
-        auto* column = new QVBoxLayout;
-        column->setContentsMargins(0, 8, 0, 0);
-        column->addWidget(tabs);
-        row->addLayout(column, 1);
-    };
-    addTabs(tabLay, m_chatTabs);
+    tabLay->addWidget(m_chatTabs, 1, Qt::AlignBottom);
     tabLay->addSpacing(2);
     QHBoxLayout* tabIcons = addHeaderIcons(tabLay);
     m_chatSplitButton = new IconButton(QStringLiteral("layout-row-line"), kHeaderIconSide, tabRow);
@@ -2642,7 +2635,9 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     connect(m_privateChats, &PrivateChats::returnRequested, m_panelLayout, &PanelLayout::mergeChat);
     m_privateChats->setUserResolver([this](quint64 userId, const QString& name) { return chatUserNow(userId, name); });
     connect(m_privateChats, &PrivateChats::userActivated, this, &RollbackLobbyDialog::showPlayerMenu);
-    connect(m_privateChats, &PrivateChats::menuRequested, this, &RollbackLobbyDialog::showPlayerMenu);
+    connect(m_privateChats, &PrivateChats::menuRequested, this, [this](quint64 id, const QPoint& pos, QWidget* opener) {
+        showPlayerMenuOn(this, id, pos, opener);
+    });
     connect(m_privateChats, &PrivateChats::challengeRequested, this, [this](quint64 userId) { startChallenge(userId); });
 
     refreshChatTabIcons();
@@ -2898,8 +2893,7 @@ void RollbackLobbyDialog::createChatPanel(const QList<int>& group, int selected)
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    auto* row = new QFrame(card);
-    row->setObjectName("ChatSplitRow");
+    auto* row = new PanelHeader(card, "ChatSplitRow");
     auto* header = new QHBoxLayout(row);
     header->setContentsMargins(8, 0, 0, 0);
     header->setSpacing(0);
@@ -2913,10 +2907,8 @@ void RollbackLobbyDialog::createChatPanel(const QList<int>& group, int selected)
     tabs->setExpanding(false);
     tabs->setFocusPolicy(Qt::NoFocus);
     tabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto* column = new QVBoxLayout;
-    column->setContentsMargins(0, 8, 0, 0);
-    column->addWidget(tabs);
-    header->addLayout(column, 1);
+    header->addWidget(tabs, 1, Qt::AlignBottom);
+    header->addSpacing(2);
     auto* merge = new IconButton(QStringLiteral("arrow-go-back-line"), kHeaderIconSide, row);
     merge->setObjectName("ChatUnsplitButton");
     merge->setToolTip(tr("Return to chat tabs"));
@@ -3176,12 +3168,13 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     cardLay->setContentsMargins(0, 0, 0, 0);
     cardLay->setSpacing(0);
 
-    auto* head = new QHBoxLayout;
-    head->setContentsMargins(12, 7, 0, 7);
+    auto* header = new PanelHeader(card, "PlayersHeader");
+    auto* head = new QHBoxLayout(header);
+    head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
-    head->addWidget(new SectionMarker(SectionMarker::Kind::Plain, card));
-    head->addWidget(makeSectionLabel(tr("Players"), card));
-    m_playersCount = new QLabel(card);
+    head->addWidget(new SectionMarker(SectionMarker::Kind::Plain, header));
+    head->addWidget(makeSectionLabel(tr("Players"), header));
+    m_playersCount = new QLabel(header);
     m_playersCount->setFont(LobbyTheme::uiFont(11, QFont::Bold));
     m_playersCount->setProperty("role", "muted");
     head->addWidget(m_playersCount);
@@ -3198,17 +3191,18 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
         settings.endGroup();
     }
     QHBoxLayout* icons = addHeaderIcons(head);
-    m_playersFilterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, card);
+    m_playersFilterButton = new IconButton(QStringLiteral("filter-3-line"), kHeaderIconSide, header);
     m_playersFilterButton->setObjectName("PlayersFilterButton");
+    m_playersFilterButton->setDropdown();
     m_playersFilterButton->setToolTip(tr("Sort and filter players"));
     m_playersFilterButton->setAccessibleName(tr("Sort and filter players"));
     connect(m_playersFilterButton, &QToolButton::clicked, this, &RollbackLobbyDialog::showPlayersFilterMenu);
     icons->addWidget(m_playersFilterButton);
-    auto* search = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, card);
+    auto* search = new IconButton(QStringLiteral("search-line"), kHeaderIconSide, header);
     search->setCheckable(true);
     search->setAccessibleName(tr("Find a player"));
     icons->addWidget(search);
-    cardLay->addLayout(head);
+    cardLay->addWidget(header);
 
     m_playersSearch = new QLineEdit(card);
     m_playersSearch->setObjectName("PlayersSearch");
@@ -3223,7 +3217,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     connect(m_playersSearch, &QLineEdit::textChanged, this, [this]() { refreshPlayerGroups(); });
     connect(search, &QToolButton::toggled, this, [this, searchWrap](bool on) {
         m_playersSearch->setVisible(on);
-        searchWrap->setContentsMargins(8, 0, 8, on ? 4 : 0);
+        searchWrap->setContentsMargins(8, on ? 6 : 0, 8, 0);
         if (on)
             m_playersSearch->setFocus();
         else
@@ -3296,7 +3290,7 @@ QWidget* RollbackLobbyDialog::buildPlayersColumn()
     buildLocalRoster();
 
     auto* treeWrap = new QVBoxLayout;
-    treeWrap->setContentsMargins(5, 0, 5, 5);
+    treeWrap->setContentsMargins(5, 5, 5, 5);
     treeWrap->setSpacing(0);
     treeWrap->addWidget(m_selfRowBox);
     treeWrap->addWidget(m_rosterBox);
@@ -4663,7 +4657,7 @@ void RollbackLobbyDialog::showPlayersFilterMenu()
     if (!m_playerRegionFilter.isEmpty() && !regions.contains(LobbyRegions::regionIndex(m_playerRegionFilter)))
         addRegion(QStringLiteral("%1 (0)").arg(LobbyRegions::labelFor(m_playerRegionFilter)), m_playerRegionFilter);
 
-    menu.exec(m_playersFilterButton->mapToGlobal(QPoint(0, m_playersFilterButton->height())));
+    menu.execBelow(m_playersFilterButton, Qt::AlignRight);
 }
 
 // Each heading shows how many players match the search and filters, and hides

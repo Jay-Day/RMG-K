@@ -170,6 +170,8 @@ public:
     void setIconColorOverride(const QColor& color);
     // A visible outline, for the stepper's plus and minus.
     void setBoxed(bool boxed);
+    // Boxed icon with a dropdown arrow.
+    void setDropdown();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -178,6 +180,22 @@ private:
     QString m_iconName;
     QColor m_override;
     bool m_boxed = false;
+    bool m_dropdown = false;
+};
+
+// Includes the 1px bottom divider.
+inline constexpr int kPanelHeaderHeight = 40;
+class PanelHeader final : public QFrame
+{
+public:
+    PanelHeader(QWidget* parent, const char* name);
+    void setDividerGap(const QRect& gap);
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+
+private:
+    QRect m_gap;
 };
 
 // The icons at the right end of a panel's header: as big, as far apart and as
@@ -620,6 +638,7 @@ protected:
     // Space ends in nextCheckState, which Qt runs with checkStateSet held back.
     void checkStateSet() override;
     void nextCheckState() override;
+    qreal knobPosition() const { return m_knob; }
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     // A menu row flips on Return too, and keeps the menu open.

@@ -117,6 +117,18 @@ LobbyMenu::LobbyMenu(QWidget* parent)
     connect(this, &QMenu::aboutToShow, this, &LobbyMenu::fitActionsToWindow);
 }
 
+void LobbyMenu::execBelow(QAbstractButton* button, Qt::Alignment alignment)
+{
+    // Only the opener should swallow a second click. Other controls can
+    // still take the same click that dismisses this menu.
+    setNoReplayFor(button);
+    connect(this, &QMenu::aboutToShow, button, [button]() { button->setDown(true); });
+    connect(this, &QMenu::aboutToHide, button, [button]() { button->setDown(false); });
+    adjustSize();
+    const int x = alignment.testFlag(Qt::AlignRight) ? button->width() - sizeHint().width() : 0;
+    exec(button->mapToGlobal(QPoint(x, button->height() + 4)));
+}
+
 // Qt sizes menu scrolling to the monitor. If the lobby is shorter, keep
 // the remaining actions reachable inside the window through a submenu.
 void LobbyMenu::fitActionsToWindow()
@@ -449,8 +461,8 @@ private:
     ChatTabBar* m_bar;
 };
 
-ChatTabBar::ChatTabBar(QWidget* parent)
-    : QTabBar(parent)
+ChatTabBar::ChatTabBar(PanelHeader* header)
+    : QTabBar(header), m_header(header)
 {
     setAttribute(Qt::WA_Hover);
     m_slide = new QVariantAnimation(this);
@@ -759,6 +771,8 @@ QSize ChatTabBar::tabSizeHint(int index) const
 
 bool ChatTabBar::event(QEvent* event)
 {
+    if (event->type() == QEvent::Move)
+        updateDivider();
     if (event->type() == QEvent::WindowDeactivate)
         endDrag();
     else if (event->type() == QEvent::HoverEnter || event->type() == QEvent::HoverMove)
@@ -875,9 +889,7 @@ void ChatTabBar::showOverflowMenu()
         QAction* item = menu.addItem(QString(), unread ? name + QStringLiteral("  •") : name);
         connect(item, &QAction::triggered, this, [this, index]() { setCurrentIndex(index); });
     }
-    // Under the button, its right edge in line with the button's.
-    const QSize size = menu.sizeHint();
-    menu.exec(m_overflow->mapToGlobal(QPoint(m_overflow->width() - size.width(), m_overflow->height())));
+    menu.execBelow(m_overflow, Qt::AlignRight);
 }
 
 ChatTabBar::HiddenUnread ChatTabBar::unreadOutOfRow() const
@@ -1188,8 +1200,22 @@ void ChatTabBar::refreshHand()
     m_hand = hand;
 }
 
+void ChatTabBar::updateDivider()
+{
+    const int index = currentIndex();
+    QRect gap;
+    if (index >= 0 && isTabVisible(index))
+    {
+        // Keep the tab's 1px sides and the 2px trailing margin on the divider.
+        gap = tabRect(index).translated(drawnShift(index), 0).adjusted(1, 0, -3, 0);
+        gap = gap.intersected(rect()).translated(pos());
+    }
+    m_header->setDividerGap(gap);
+}
+
 void ChatTabBar::positionBadges()
 {
+    updateDivider();
     int rowEnd = 0;
     int outOfRow = 0;
     for (int index = 0; index < count(); ++index)
