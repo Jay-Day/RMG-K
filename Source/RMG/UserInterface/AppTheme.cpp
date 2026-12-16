@@ -665,6 +665,13 @@ class AppProxyStyle final : public QProxyStyle
         {
             return 0;
         }
+        // Let Qt position the handle and continue dragging from the click.
+        if ((hint == SH_Slider_AbsoluteSetButtons || hint == SH_Slider_PageSetButtons) &&
+            widget && hasMark(widget, "clickToSet"))
+        {
+            const int buttons = QProxyStyle::styleHint(hint, option, widget, returnData);
+            return hint == SH_Slider_AbsoluteSetButtons ? buttons | Qt::LeftButton : buttons & ~int(Qt::LeftButton);
+        }
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
 
