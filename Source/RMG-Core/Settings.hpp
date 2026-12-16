@@ -589,6 +589,10 @@ enum class SettingsID
     Kaillera_ExportShowChat,
     GCAInput_TriggerModePromptShown,
     Input_AxisRange,
+    RaphnetRaw_Player2AdapterPort,
+    RaphnetRaw_Player3AdapterPort,
+    RaphnetRaw_Player4AdapterPort,
+    GUI_InputPlayerTypes,
 
     Invalid
 };
