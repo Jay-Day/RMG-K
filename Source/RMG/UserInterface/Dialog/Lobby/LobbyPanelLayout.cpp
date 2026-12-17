@@ -63,22 +63,18 @@ namespace
     struct Spacing
     {
         int outer;       // inside the window's edge
-        int stageInner;  // the stage's side of a divider beside it
         int stageHandle; // a divider beside the stage
         int sideGap;     // a divider between two other panels
-        int sideShare;   // each side of such a gap, where the divider is stageHandle wide
     };
-    // Cards: 14 px between the stage's cards and the next (stageInner and
-    // stageHandle), 12 between any other two, 14 inside the window's edge.
-    constexpr Spacing kCards = { 14, 8, 6, 12, 3 };
-    // Docked: the panels meet the window's edges and each other, with the
-    // divider's rule between them: 2 px beside the stage, 1 between others.
-    constexpr Spacing kDocked = { 0, 0, kDockedStructuralRule, 1, 0 };
+    // The handle occupies the whole gap so its hover and drag target align.
+    constexpr Spacing kCards = { 14, 14, 12 };
+    constexpr Spacing kDocked = { 0, kDockedStructuralRule, 1 };
     // How far a docked divider grabs either side of its rule: 7 px in all.
     // Beside a rule that runs down, the panel on the left has its scroll bar
     // along it, so all but a pixel of that goes to the right.
     constexpr QMargins kDockedGrabAcross(1, 0, 5, 0);
     constexpr QMargins kDockedGrabAlong(0, 3, 0, 3);
+    constexpr int kSnapReach    = 10; // a dragged divider holds this near where the room just fits
     constexpr int kDockedSlack  = 3;  // Live and Open rooms' drop targets reach this far past them
     constexpr int kSidebarWidth = 300;
     constexpr int kPlayersHeight = 256;
@@ -674,6 +670,7 @@ namespace
         if (qobject_cast<QAbstractButton*>(widget) || qobject_cast<QComboBox*>(widget) ||
             qobject_cast<QLineEdit*>(widget) || qobject_cast<QAbstractSpinBox*>(widget) ||
             qobject_cast<QAbstractSlider*>(widget) || qobject_cast<QAbstractScrollArea*>(widget) ||
+            qobject_cast<QSplitterHandle*>(widget) ||
             widget->property("lobbyNoPanelDrag").toBool())
             return true;
         if (auto* tabs = qobject_cast<QTabBar*>(widget))
@@ -927,7 +924,14 @@ protected:
     void mousePressEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton)
+        {
             m_pressed = true;
+            auto* owner = qobject_cast<PanelSplitter*>(splitter());
+            const int position = owner ? owner->snapPosition(owner->indexOf(this)) : -1;
+            // Only where the divider can go.
+            m_snap = position >= 0 && closestLegalPosition(position) == position ? position : -1;
+            m_grab = event->position().toPoint().y() - (isDocked() ? contentsMargins().top() : 0);
+        }
         if (!isDocked())
         {
             QSplitterHandle::mousePressEvent(event);
@@ -944,6 +948,23 @@ protected:
         update();
     }
 
+    // Near the snap position it holds there. By where the pointer is alone, so
+    // it lets go the same way it caught.
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        const int position = parentWidget()->mapFromGlobal(event->globalPosition().toPoint()).y() - m_grab;
+        if (m_snap < 0 || !m_pressed || std::abs(position - m_snap) > kSnapReach)
+        {
+            QSplitterHandle::mouseMoveEvent(event);
+            return;
+        }
+        const QPointF shift(0, m_snap - position);
+        QMouseEvent held(event->type(), event->position() + shift, event->scenePosition() + shift,
+                         event->globalPosition() + shift, event->button(), event->buttons(), event->modifiers(),
+                         event->pointingDevice());
+        QSplitterHandle::mouseMoveEvent(&held);
+    }
+
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton)
@@ -955,6 +976,8 @@ protected:
 
 private:
     bool m_pressed = false;
+    int m_snap = -1; // the position it holds at while dragged
+    int m_grab = 0;  // where in the divider the press was
 };
 
 } // namespace Dialog
@@ -984,6 +1007,31 @@ void PanelSplitter::setDocked(bool docked, int cardsGap, bool structural)
     // The handles' margins changed, even where their width didn't.
     if (changed)
         refresh();
+}
+
+void PanelSplitter::setStageSnap(QWidget* stage, std::function<int()> height)
+{
+    m_stage = stage;
+    m_stageSnap = std::move(height);
+}
+
+int PanelSplitter::snapPosition(int index) const
+{
+    if (orientation() != Qt::Vertical || !m_stage || !m_stageSnap)
+        return -1;
+    int holder = 0;
+    while (holder < count() && widget(holder) != m_stage && !widget(holder)->isAncestorOf(m_stage))
+        ++holder;
+    // The stage's own edges: the divider under it, or the one over it.
+    if (holder == count() || (index != holder && index != holder + 1))
+        return -1;
+    const int height = m_stageSnap();
+    if (height <= 0)
+        return -1;
+    // What's around the stage keeps its height: the stage takes up the rest.
+    const QRect box = widget(holder)->geometry();
+    const int boxHeight = box.height() + height - m_stage->height();
+    return index == holder ? box.bottom() + 1 - boxHeight - handleWidth() : box.top() + boxHeight;
 }
 
 QSplitterHandle* PanelSplitter::createHandle()
@@ -1209,16 +1257,13 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
         return cell;
     }
 
-    // Beside the stage a divider is narrow, the stage keeps its side of the
-    // gap and grows with the window. Elsewhere it's the whole gap, and chat
-    // takes what's left. Docked, a divider is a rule: 2 px beside the stage,
-    // where the panel groups meet, 1 px elsewhere.
-    const Spacing& spacing = spacingFor(m_docked);
     const bool stageHere = holds(node, Stage);
     auto* splitter = new PanelSplitter(node->orientation, this);
     splitter->setObjectName("PanelSplitter");
     splitter->setChildrenCollapsible(false);
     splitter->setDocked(m_docked, stageHere ? kCards.stageHandle : kCards.sideGap, stageHere);
+    if (stageHere)
+        splitter->setStageSnap(m_stage, [this]() { return m_stageSnap ? m_stageSnap() : 0; });
     node->splitter = splitter;
     const bool horizontal = node->orientation == Qt::Horizontal;
     const int count = int(node->children.size());
@@ -1228,25 +1273,10 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges)
         QMargins childEdges = stageHere ? edges : QMargins();
         if (stageHere)
         {
-            const auto gapShare = [&](int a, int b, bool firstSide) {
-                const bool stageA = holds(node->children[size_t(a)].get(), Stage);
-                const bool stageB = holds(node->children[size_t(b)].get(), Stage);
-                if (stageA)
-                    return firstSide ? spacing.stageInner : 0;
-                if (stageB)
-                    return firstSide ? 0 : spacing.stageInner;
-                return spacing.sideShare;
-            };
             if (i > 0)
-            {
-                const int share = gapShare(i - 1, i, false);
-                horizontal ? childEdges.setLeft(share) : childEdges.setTop(share);
-            }
+                horizontal ? childEdges.setLeft(0) : childEdges.setTop(0);
             if (i + 1 < count)
-            {
-                const int share = gapShare(i, i + 1, true);
-                horizontal ? childEdges.setRight(share) : childEdges.setBottom(share);
-            }
+                horizontal ? childEdges.setRight(0) : childEdges.setBottom(0);
         }
         splitter->addWidget(build(child, childEdges));
         const bool grows = stageHere ? holds(child, Stage) : holds(child, Chat);
@@ -1502,8 +1532,11 @@ void PanelLayout::showHeaderMenu(const QPoint& globalPos)
 
 QRect PanelLayout::headerRect(QWidget* card) const
 {
-    // A panel's header is the first thing in its layout: the title row, or
-    // the chat's tabs.
+    // A panel's header is the first thing in its layout (the title row), or
+    // what its "lobbyPanelHeader" property says (the chat's tabs): that high,
+    // the card's whole width.
+    if (auto* header = card->property("lobbyPanelHeader").value<QWidget*>())
+        return QRect(0, 0, card->width(), header->mapTo(card, QPoint(0, header->height())).y());
     QLayout* layout = card->layout();
     if (!layout || layout->count() == 0)
         return QRect();
@@ -1652,7 +1685,9 @@ bool PanelLayout::eventFilter(QObject* watched, QEvent* event)
         }
         // An open hand over the parts of a header that drag.
         if (mouse->buttons() == Qt::NoButton && widget == QApplication::widgetAt(global))
+        {
             setHover(headerPanelAt(widget, mouse->position().toPoint()) >= 0 ? widget : nullptr);
+        }
         return false;
     default:
         return false;
@@ -1784,18 +1819,11 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
     return tree;
 }
 
-// The room window opens over the stage, so a drop leaves the stage room for
-// all of it and the stage's padding wherever there's space.
+// Prefer enough space for the room controls when arranging the side panels.
 QSize PanelLayout::stageNeed() const
 {
-    QSize window(620, 470);
-    if (m_stage)
-    {
-        if (auto* room = m_stage->findChild<QWidget*>("RoomWindow", Qt::FindDirectChildrenOnly))
-            window = room->minimumSize();
-    }
     const Spacing& spacing = spacingFor(m_docked);
-    return window + QSize(spacing.outer + spacing.stageInner, spacing.outer + spacing.stageInner);
+    return QSize(620 + spacing.outer, 470 + spacing.outer);
 }
 
 bool PanelLayout::browseChangeFor(const Target& target, bool* stacked, bool* roomsFirst) const
@@ -1858,7 +1886,7 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
             target.indicator = target.outline;
         else if (panel == Stage)
             target.indicator = sideOf(target.outline, target.zone,
-                                      std::max(1, sizeAfter(next.get(), m_dragPanel) - spacing.stageInner), spacing.sideGap);
+                                      std::max(1, sizeAfter(next.get(), m_dragPanel)), spacing.sideGap);
         else
             target.indicator = sideOf(target.outline, target.zone, 0, spacing.sideGap);
         return target;

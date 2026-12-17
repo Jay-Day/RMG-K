@@ -2975,6 +2975,16 @@ m64p_error main_run(void)
     }
 
     rdram_size = (disable_extra_mem == 0) ? 0x800000 : 0x400000;
+    g_gfx_rdram_size = (unsigned int)rdram_size;
+    if (g_rom_extra_ram != 0)
+    {
+        if (rdram_size != RDRAM_MAX_SIZE || !mem_base_has_extra_rdram(g_mem_base))
+        {
+            DebugMessage(M64MSG_ERROR, "Can't add RAM past 8 MB: the expansion pak is off, or there isn't enough memory");
+            return M64ERR_INCOMPATIBLE;
+        }
+        rdram_size += g_rom_extra_ram;
+    }
 
     cheat_add_hacks(&g_cheat_ctx, ROM_PARAMS.cheats);
 
@@ -3300,6 +3310,9 @@ m64p_error main_run(void)
     emulation_diagnostic_open();
     run_device(&g_dev);
     emulation_diagnostic_close();
+    /* The RSP can read past 8 MB without it too: the next game has to find zeros. */
+    if (g_dev.rdram.dram_size > RDRAM_MAX_SIZE)
+        memset((uint8_t*)g_dev.rdram.dram + RDRAM_MAX_SIZE, 0, g_dev.rdram.dram_size - RDRAM_MAX_SIZE);
     rmgk_pacing_trace_flush();
 
     /* now begin to shut down */

@@ -12,6 +12,7 @@
 #include "Emulation.hpp"
 #include "Error.hpp"
 #include "Library.hpp"
+#include "Plugins.hpp"
 
 #include "m64p/Api.hpp"
 
@@ -47,6 +48,7 @@ CORE_EXPORT bool CoreRollbackSaveGameStateInto(CoreRollbackState& state, unsigne
     state.len = coreState.len;
     state.checksum = coreState.checksum;
     state.frame = frame;
+    CoreSmashVolumesStateSaved(state.buffer, frame);
     return true;
 }
 
@@ -135,6 +137,7 @@ CORE_EXPORT bool CoreRollbackSaveDeltaStateInto(CoreRollbackState& state, unsign
     state.len = coreState.len;
     state.checksum = coreState.checksum;
     state.frame = frame;
+    CoreSmashVolumesStateSaved(state.buffer, frame);
     return true;
 }
 
@@ -162,6 +165,7 @@ CORE_EXPORT bool CoreRollbackLoadGameState(const CoreRollbackState& state)
         return false;
     }
 
+    CoreSmashVolumesStateLoaded(state.buffer, state.frame);
     return true;
 }
 

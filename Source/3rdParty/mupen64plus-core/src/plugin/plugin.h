@@ -34,6 +34,10 @@ extern m64p_error plugin_check(void);
 enum { NUM_CONTROLLER = 4 };
 extern CONTROL Controls[NUM_CONTROLLER];
 
+/* The RDRAM size graphics plugins see. They mask addresses with it, so it never
+ * counts a game's extra RAM. */
+extern unsigned int g_gfx_rdram_size;
+
 /*** Version requirement information ***/
 #define RSP_API_VERSION   0x20000
 #define GFX_API_VERSION   0x20200

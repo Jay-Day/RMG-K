@@ -6,4 +6,5 @@ RomOpen;
 DoRspCycles;
 InitiateRSP;
 RomClosed;
+RmgkSetExtraRam;
 local: *; };

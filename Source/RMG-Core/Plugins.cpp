@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <mutex>
 
 //
 // Local Variables
@@ -834,6 +835,144 @@ CORE_EXPORT bool CoreApplyCameraSmoothSetting(bool romOpened)
     return true;
 }
 
+//
+// Smash 64 music volume and reverb
+//
+
+using SetGameVolumes    = void (CALL *)(unsigned int, int, int, int);
+using SetMusicReverb    = void (CALL *)(int);
+using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int, const void**, int*, int*);
+using SetSampleSource   = void (CALL *)(GetGameSamples);
+using DropGameSamples   = void (CALL *)(void);
+using GameSamplesState  = void (CALL *)(const void*, int);
+
+// gSYAudioCSPlayers of the ROM that was last started, 0 if it isn't one of these
+static std::atomic<uint32_t> l_SmashSequencePlayers{0};
+// the RSP plugin's for the emulation that was last started, or nullptr
+static std::atomic<DropGameSamples> l_SmashVolumesReset{nullptr};
+static GameSamplesState l_SmashVolumesStateSaved  = nullptr;
+static GameSamplesState l_SmashVolumesStateLoaded = nullptr;
+
+template<typename T>
+static T get_plugin_symbol(CorePluginType type, const char* symbol)
+{
+    auto& plugin = get_plugin(type);
+    return plugin.IsHooked() ? reinterpret_cast<T>(CoreGetLibrarySymbol(plugin.GetHandle(), symbol)) : nullptr;
+}
+
+static uint32_t get_smash_sequence_players(void)
+{
+    CoreRomHeader header;
+    if (CoreGetCurrentRomHeader(header))
+    {
+        if (header.GameID == "NALE")
+        {
+            return 0x8009d960;
+        }
+        if (header.GameID == "NALJ")
+        {
+            return 0x8009a950;
+        }
+    }
+    return 0;
+}
+
+CORE_EXPORT bool CoreHasSmashVolumes(void)
+{
+    return get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes") != nullptr &&
+        get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource") != nullptr;
+}
+
+CORE_EXPORT bool CorePluginsGetVolume(int& volume, bool& muted)
+{
+    typedef int (CALL *GetVolume)(int* muted);
+    const auto getVolume = get_plugin_symbol<GetVolume>(CorePluginType::Audio, "RmgkGetVolume");
+    if (getVolume == nullptr)
+    {
+        return false;
+    }
+
+    int mutedValue = 0;
+    volume = getVolume(&mutedValue);
+    muted  = mutedValue != 0;
+    return true;
+}
+
+CORE_EXPORT bool CoreCanSetSmashVolumes(void)
+{
+    return CoreHasSmashVolumes() &&
+        (l_SmashSequencePlayers != 0 || (!CoreIsEmulationRunning() && !CoreIsEmulationPaused()));
+}
+
+CORE_EXPORT bool CoreSetSmashVolumes(int music, CoreSmashReverb reverb)
+{
+    // one at a time, so that both plugins get the same
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+
+    if (!CoreHasSmashVolumes())
+    {
+        return false;
+    }
+    // the reverb first: the music's share of the sound is for it
+    const auto setMusicReverb = get_plugin_symbol<SetMusicReverb>(CorePluginType::Audio, "RmgkSetMusicReverb");
+    const bool studio = reverb == CoreSmashReverb::Studio && setMusicReverb != nullptr;
+    if (setMusicReverb != nullptr)
+    {
+        setMusicReverb(studio ? 1 : 0);
+    }
+    // players: 0 turns it off for a ROM that isn't one of these. 100: the game's
+    // own reverb stays as it is
+    get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes")(l_SmashSequencePlayers,
+        music, 100, studio ? 1 : 0);
+    return l_SmashSequencePlayers != 0;
+}
+
+CORE_EXPORT bool CoreApplySmashVolumeSettings(bool romOpened)
+{
+    if (romOpened)
+    {
+        // the ROM as it opened, before any game options patched it
+        l_SmashSequencePlayers = get_smash_sequence_players();
+        const bool on = CoreHasSmashVolumes() && l_SmashSequencePlayers != 0;
+        const auto setSampleSource = get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource");
+        if (setSampleSource != nullptr)
+        {
+            setSampleSource(on ? get_plugin_symbol<GetGameSamples>(CorePluginType::Rsp, "RmgkGetGameSamples") : nullptr);
+        }
+        l_SmashVolumesReset       = on ? get_plugin_symbol<DropGameSamples>(CorePluginType::Rsp, "RmgkDropGameSamples") : nullptr;
+        l_SmashVolumesStateSaved  = on ? get_plugin_symbol<GameSamplesState>(CorePluginType::Rsp, "RmgkGameSamplesStateSaved") : nullptr;
+        l_SmashVolumesStateLoaded = on ? get_plugin_symbol<GameSamplesState>(CorePluginType::Rsp, "RmgkGameSamplesStateLoaded") : nullptr;
+    }
+    return CoreSetSmashVolumes(CoreSettingsGetIntValue(SettingsID::Audio_SmashMusicVolume),
+        static_cast<CoreSmashReverb>(CoreSettingsGetIntValue(SettingsID::Audio_SmashReverb)));
+}
+
+void CoreSmashVolumesStateSaved(const void* buffer, int frame)
+{
+    if (l_SmashVolumesStateSaved != nullptr)
+    {
+        l_SmashVolumesStateSaved(buffer, frame);
+    }
+}
+
+void CoreSmashVolumesStateLoaded(const void* buffer, int frame)
+{
+    if (l_SmashVolumesStateLoaded != nullptr)
+    {
+        l_SmashVolumesStateLoaded(buffer, frame);
+    }
+}
+
+void CoreSmashVolumesReset(void)
+{
+    const DropGameSamples reset = l_SmashVolumesReset;
+    if (reset != nullptr)
+    {
+        reset();
+    }
+}
+
 CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
 {
     // GLideN64 writes RDRAM (frame buffer copies) with the CPU inside its plugin
@@ -956,6 +1095,29 @@ CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
     {
         setNetplayTiming(synced ? 1 : 0);
     }
+    return true;
+}
+
+CORE_EXPORT bool CorePluginsSetRspExtraRam(uint32_t size)
+{
+    // The HLE RSP reaches 16 MB as it is.
+    const std::string rspFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Rsp) - 1]).filename().string();
+    if (size == 0 || rspFile.find("rsp-hle") != std::string::npos)
+    {
+        return true;
+    }
+
+    auto& plugin = get_plugin(CorePluginType::Rsp);
+    using SetExtraRam = void (CALL *)(unsigned int);
+    const auto setExtraRam = plugin.IsHooked() ? reinterpret_cast<SetExtraRam>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetExtraRam")) : nullptr;
+    if (setExtraRam == nullptr)
+    {
+        CoreSetError("CorePluginsSetRspExtraRam Failed: " + rspFile + " can't use the extra RAM this match's game options need");
+        return false;
+    }
+    setExtraRam(size);
     return true;
 }
 

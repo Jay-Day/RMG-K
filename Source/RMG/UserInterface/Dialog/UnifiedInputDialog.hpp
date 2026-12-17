@@ -50,6 +50,8 @@ class ControllerImageWidget;
 
 namespace Dialog
 {
+class ProfileComboBox;
+
 class UnifiedInputDialog : public QDialog
 {
     Q_OBJECT
@@ -76,6 +78,9 @@ class UnifiedInputDialog : public QDialog
     UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame = false,
         ReadGameCubeControllerState readGameCubeState = nullptr);
     ~UnifiedInputDialog(void) override;
+
+    // Turns to a player's tab, 0 for Player 1's.
+    void ShowPlayer(int player);
 
     InputPluginType GetSelectedPlugin(void) const;
     bool ShouldRememberInputChoice(void) const { return this->result() == QDialog::Accepted && this->manualInputChoice; }
@@ -178,8 +183,7 @@ class UnifiedInputDialog : public QDialog
         QComboBox* backendComboBox = nullptr;
         QComboBox* deviceComboBox = nullptr;
         QWidget* profileControls = nullptr;
-        QComboBox* profileComboBox = nullptr;
-        QPushButton* removeProfileButton = nullptr;
+        ProfileComboBox* profileComboBox = nullptr;
         QPushButton* usbOptionsButton = nullptr;
         QPushButton* usbHotkeysButton = nullptr;
         // Options and Hotkeys, stacked beside the profile's frame
@@ -259,7 +263,10 @@ class UnifiedInputDialog : public QDialog
     void updateProfileChoices(int player);
     void selectProfile(int player);
     void addProfile(int player);
-    void removeProfile(int player);
+    // Why a new profile, or this one, can't have the name; empty when it can.
+    QString profileNameError(const QString& newName, const QString& name = QString()) const;
+    void renameProfile(const QString& name, const QString& newName);
+    void removeProfile(const QString& name);
     void openUsbOptions(int player);
     void openUsbHotkeys(int player);
     void assignUsbBinding(int player, int binding, const BindingValue& value);

@@ -182,6 +182,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // Hotkey exclusive QActions
     QAction* action_Audio_IncreaseVolume   = nullptr;
     QAction* action_Audio_DecreaseVolume   = nullptr;
+    QAction* action_Audio_IncreaseVolumeFine = nullptr;
+    QAction* action_Audio_DecreaseVolumeFine = nullptr;
     QAction* action_Audio_ToggleVolumeMute = nullptr;
 
     bool ui_SilentUpdateCheck = false;
@@ -192,6 +194,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     int ui_FullscreenTimerId = 0;
     int ui_GamesharkButtonTimerId = 0;
     int ui_UpdateSaveStateSlotTimerId = 0;
+    int ui_SaveVolumeTimerId = 0;
     int ui_CheckVideoSizeTimerId = 0;
     int ui_RollbackLivePumpTimerId = 0;
 
@@ -326,6 +329,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void applyAutomaticInputSelection(void);
     bool applyInputPluginSelection(Dialog::UnifiedInputDialog::InputPluginType plugin, bool rememberPreference = false);
     void rememberInputPluginPreference(void);
+    // The volume hotkeys: what they set is also what the audio settings show.
+    void changeVolume(int step);
+    void saveChangedVolume(void);
 
     void updateUI(bool inEmulation, bool isPaused);
 
@@ -423,7 +429,11 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_Settings_Audio(void);
     void on_Action_Settings_Rsp(void);
     void on_Action_Settings_Input(void);
+    // over: the window they open over (null: this one). player: the tab they
+    // open on, 0 for Player 1's.
+    void showInputSettings(QWidget* over, int player);
     void on_Action_Settings_Settings(void);
+    void showSettings(QWidget* over);
     void on_Action_Settings_Plugins(void);
 
     void on_Action_View_Toolbar(bool checked);
@@ -461,7 +471,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Lobby_SpectateData(QByteArray bytes, int liveFrame, qint64 offset);
     void on_Lobby_SpectateKeyframe(int frame, QByteArray savestate);
     void on_Lobby_SpectateClosed(QString reason);
-    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount, bool isSpectator);
+    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount);
     void on_RomBrowser_RomListRefreshFinished(bool canceled);
 #endif
 
@@ -473,6 +483,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void on_Action_Audio_IncreaseVolume(void);
     void on_Action_Audio_DecreaseVolume(void);
+    void on_Action_Audio_IncreaseVolumeFine(void);
+    void on_Action_Audio_DecreaseVolumeFine(void);
     void on_Action_Audio_ToggleVolumeMute(void);
 
     void on_Emulation_Started(void);

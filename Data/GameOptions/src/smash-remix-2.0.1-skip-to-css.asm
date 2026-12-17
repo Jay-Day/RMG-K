@@ -1,11 +1,8 @@
-// Smash Remix 2.0.1: "Skip to character select" game option
+// Smash Remix 2.0.1: "Boot to character select" game option
 //
 // The game boots from the N64 logo straight to the VS character select
 // screen (CSS), skipping Remix's splash, the title screen and the menus.
-// Holding B on the CSS no longer goes back to the VS mode menu, so nobody
-// leaves the CSS by accident when they hold B to put a character back; the
-// Back button at the top of the screen still works for a player who wants
-// the menus (VS options, Remix's modes, other modes).
+// Players can return to the menus as usual.
 //
 // After a match the game comes back to the CSS as usual (through the results
 // screen, unless Remix's Skip Results Screen toggle is on), so the room
@@ -18,8 +15,7 @@
 // assembled values (Time, 9 stocks), so the first match would have been a
 // time match even though the CSS shows 4 stocks. They are set to what the
 // menu would have saved (timed stock, 4 stocks). Players can still change the
-// rules through the Back button and the VS mode menu, unless the
-// tournament-rules option is on.
+// rules through the VS mode menu.
 //
 // Works with or without the other options; it touches no byte that
 // vanilla-css, tournament-rules, team-battle, tournament-profile,
@@ -52,7 +48,6 @@ endian msb
 
 constant r0(0)
 constant t1(9)
-constant ra(31)
 
 // Seeks to a RAM address in Remix's code/data.
 macro seek(variable ram) {
@@ -62,11 +57,6 @@ macro seek(variable ram) {
 // Seeks to a RAM address in the N64 logo overlay.
 macro seek_logo(variable ram) {
     origin ram - 0x7FFB2E40
-    base ram
-}
-// Seeks to a RAM address in the VS CSS overlay (ovl26).
-macro seek_css(variable ram) {
-    origin ram - 0x80001D80
     base ram
 }
 
@@ -95,14 +85,3 @@ seek(0x804F756C)                            // VsRemixMenu.global_game_mode
     dw 3                                    // was: 1 (Time); now timed stock
 seek(0x804F7574)                            // VsRemixMenu.global_stocks
     dw 3                                    // was: 8; now 4 stocks (0-based)
-
-// ---------------------------------------------------------------------------
-// 3. mnPlayersVSDetectBack (0x80138140): hold B to go back
-//
-// Called for each port every frame; after B is held for 40 frames it calls
-// mnPlayersVSBackToVSMode. Return right away. The Back button
-// (mnPlayersVSCheckBackInRange) also calls mnPlayersVSBackToVSMode and is
-// left alone.
-seek_css(0x80138140)
-    jr      ra                              // was: sll t6, a0, 2 (0x00047080)
-    nop                                     // was: subu t6, t6, a0 (0x01C47023)

@@ -27,6 +27,7 @@
 
 #include "n02_client.h"
 
+#include "UserInterface/Dialog/Lobby/GameSettingsDialog.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 #include "UserInterface/Widget/RomBrowser/RomBrowserItems.hpp"
@@ -86,6 +87,7 @@ namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 using UserInterface::Dialog::CartridgeTile;
 using UserInterface::Dialog::ElidedLabel;
 using UserInterface::Dialog::GameBadge;
+using UserInterface::Dialog::GameSettingsCatalog;
 using UserInterface::Dialog::IconButton;
 using UserInterface::Dialog::LobbyBand;
 using UserInterface::Dialog::LobbyButton;
@@ -776,7 +778,6 @@ void KailleraPlaybackDialog::setupUI()
 
     // The selected or playing recording's timeline: click or drag to jump
     m_timeline = new PlaybackTimeline(playerCard);
-    m_timeline->setToolTip(tr("Click or drag to jump"));
     connect(m_timeline, &PlaybackTimeline::seekRequested, this, &KailleraPlaybackDialog::seekTo);
     connect(m_timeline, &PlaybackTimeline::dragPreview, this, [this](int record) {
         m_frameLabel->setText(tr("Jump to %1").arg(PlaybackTimeText(record)));
@@ -803,10 +804,9 @@ void KailleraPlaybackDialog::setupUI()
     m_btnOpenFolder = makePlaybackButton(tr("Open Folder"), LobbyButton::Kind::Secondary,
                                          QStringLiteral(":/icons/white/svg/folder-open-line.svg"), this);
 
-    m_btnBack->setToolTip(tr("Jump back 10 seconds"));
-    m_btnForward->setToolTip(tr("Jump forward 10 seconds"));
-    m_btnStepForward->setToolTip(tr("Pause, then advance one frame"));
-    m_btnAddBookmark->setToolTip(tr("Mark this moment on the timeline, to jump back to it later"));
+    m_btnBack->setAccessibleName(tr("Jump back 10 seconds"));
+    m_btnForward->setAccessibleName(tr("Jump forward 10 seconds"));
+    m_btnStepForward->setToolTip(tr("Advance one frame"));
 
     m_speedLabel = makePlaybackCaption(tr("Speed"), kPlaybackFaceHeight + 3, 3, playerCard);
     m_speedCombo = new QComboBox(playerCard);
@@ -919,7 +919,7 @@ void KailleraPlaybackDialog::updateNowShowing()
         m_titleLabel->setText(tr("No replay selected"));
         m_titleLabel->setRole(LobbyTheme::Role::Muted);
         m_subtitleLabel->setText(m_playbackTable != nullptr && m_playbackTable->rowCount() > 0
-                                     ? tr("Pick one from the list, or double-click it to watch it now.")
+                                     ? tr("Double-click one to watch it.")
                                      : QString());
         m_subtitleLabel->setRole(LobbyTheme::Role::Faint);
         return;
@@ -1372,7 +1372,8 @@ void KailleraPlaybackDialog::populatePlaybackList()
                         CoreDeserializeNetplayGameOptions(std::string(scan, slen), gameOptions))
                     {
                         for (const CoreNetplayGameOption& option : gameOptions.Options)
-                            gameOptionLabels << QString::fromStdString(option.Label);
+                            gameOptionLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
+                                                                                QString::fromStdString(option.Label));
                     }
                     scan += slen;
                 }
@@ -1545,7 +1546,6 @@ bool KailleraPlaybackDialog::promptForExportSettings(const QString& defaultOutpu
 
     // the lobby's switches, as Create Room's Allow spectators
     auto* includeChatCheckBox = new ToggleSwitch(tr("Show chat"), &dialog);
-    includeChatCheckBox->setToolTip(tr("Show the recording's chat messages the way they appeared on screen"));
     includeChatCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Kaillera_ExportShowChat));
     body->addWidget(includeChatCheckBox);
 
@@ -2555,7 +2555,7 @@ void KailleraPlaybackDialog::refreshBookmarks()
     {
         // level with the small buttons (28 px, a 2 px lip)
         m_bookmarkLayout->addWidget(makePlaybackCaption(tr("Jump to:"), 28, 2, m_bookmarkRow));
-        addButton(tr("Start"), tr("Watch from the beginning"), 0);
+        addButton(tr("Start"), QString(), 0);
         for (const Bookmark& bookmark : m_bookmarks)
         {
             const QString time = PlaybackTimeText(bookmark.record);

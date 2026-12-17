@@ -131,7 +131,7 @@ private:
     void cancelPendingP2PAutoClaim();
     QString currentP2PStaticCode() const;
     QString currentP2PStaticCodeOwnerToken() const;
-    void fetchP2PWaitingGames(bool manualRefresh = false);
+    void fetchP2PWaitingGames();
     void handleP2PWaitingGamesReply(QNetworkReply* reply);
     void populateP2PWaitingGames(const QByteArray& data);
     void useP2PWaitingGameRow(int row, bool connectNow);
