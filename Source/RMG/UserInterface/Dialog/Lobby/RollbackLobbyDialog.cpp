@@ -1366,9 +1366,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     outer->setSpacing(0);
     m_playBarStack = new QStackedWidget(m_playBar);
     m_playBarStack->setMinimumWidth(1);
-    outer->addStretch();
     outer->addWidget(m_playBarStack, 1);
-    outer->addStretch();
 
     // ── Idle: pick a game, then Quick Match or Create Room ──
     auto* idle = new QWidget(m_playBarStack);
@@ -1414,8 +1412,10 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
                 s.endGroup();
                 refreshSameGameFilter();
             });
-    idleLay->addWidget(picker, 1);
+    // Once the picker reaches its maximum width, keep both actions beside it
+    // and share the extra space between the ends of the row.
     idleLay->addStretch();
+    idleLay->addWidget(picker, 1);
 
     // Creating a room is the main way in; Quick Match is the shortcut beside it.
     m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Secondary, idle);
@@ -1440,6 +1440,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
 
     idleLay->addWidget(m_quickMatchBtn, 0, Qt::AlignVCenter);
     idleLay->addWidget(m_createRoomBtn, 0, Qt::AlignVCenter);
+    idleLay->addStretch();
     m_playBarStack->addWidget(idle);
 
     // ── Ticket: searching, watching, or seated in a room ──
