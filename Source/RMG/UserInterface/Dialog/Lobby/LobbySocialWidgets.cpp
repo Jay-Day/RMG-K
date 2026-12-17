@@ -613,6 +613,11 @@ void ChatTabBar::showTab(int index, bool visible)
         return;
     endDrag();
     setTabVisible(index, visible);
+    // A restored panel starts hidden with no available tabs. QTabBar defers
+    // layout while hidden, so discard the header's cached zero-height hint
+    // before the panel is shown for the first time.
+    if (visible && !isVisible())
+        updateGeometry();
 }
 
 void ChatTabBar::setTabFace(int index, QWidget* face)
