@@ -1891,7 +1891,7 @@ void RollbackLobbyDialog::buildInRoomView()
     switches->addWidget(m_saveDataCheck, 1, 1);
     switches->setColumnStretch(2, 1);
     sessionLabel->setFixedHeight(m_recordCheck->sizeHint().height());
-    for (ToggleSwitch* box : { m_recordCheck, m_broadcastCheck, m_lateJoinCheck, m_saveDataCheck })
+    for (ToggleSwitch* box : { m_recordCheck, m_broadcastCheck, m_lateJoinCheck, m_saveDataCheck, m_rmgrRecordCheck })
         box->setMinimumWidth(box->sizeHint().width());
     sessionRow->addLayout(switches, 1);
     sessionCol->addLayout(sessionRow);
