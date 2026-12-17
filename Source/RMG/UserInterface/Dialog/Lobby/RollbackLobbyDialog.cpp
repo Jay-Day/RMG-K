@@ -1352,6 +1352,16 @@ void RollbackLobbyDialog::updateUserChip()
 // The browser shows game selection or a ticket for a search, spectator
 // session or room. The same controls can live in the app header.
 
+LobbyButton* RollbackLobbyDialog::makeDropButton(QWidget* parent)
+{
+    auto* button = new LobbyButton(tr("Drop Game"), LobbyButton::Kind::Alert, parent);
+    button->setButtonSize(LobbyButton::Size::Medium);
+    button->setIconName(QStringLiteral("stop-circle-line"));
+    button->hide();
+    connect(button, &QPushButton::clicked, this, &RollbackLobbyDialog::onDropGameClicked);
+    return button;
+}
+
 QWidget* RollbackLobbyDialog::buildPlayBar()
 {
     m_playBar = new QWidget(m_browseActions);
@@ -1509,6 +1519,9 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketLeave->hide();
     connect(m_ticketLeave, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
     ticketLay->addWidget(m_ticketLeave, 0, Qt::AlignVCenter);
+    m_ticketDrop = makeDropButton(ticket);
+    m_ticketDrop->setObjectName("PlayBarDropGame");
+    ticketLay->addWidget(m_ticketDrop, 0, Qt::AlignVCenter);
 
     m_ticketAction = new LobbyButton(tr("Return to room"), LobbyButton::Kind::Primary, ticket);
     m_ticketAction->setObjectName("PlayBarAction");
@@ -1645,9 +1658,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomSettingsButton->setAccessibleName(tr("Room settings"));
     m_roomWindow->titleRight()->addWidget(m_roomSettingsButton);
 
-    // ── Match banner: the match is on, said up top where it can't be missed,
-    // with the way back to the game window. Hidden unless the room is in game
-    // (refreshMatchBanner). Low, so the seats keep most of the height. ──
+    // ── Match status and clock when the header holds the room controls ──
     m_matchBanner = new LobbyCard(page);
     m_matchBanner->setObjectName("MatchBanner");
     m_matchBanner->setFixedHeight(46);
@@ -1680,13 +1691,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_matchSub->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     bannerWords->addWidget(m_matchSub);
     bannerLay->addLayout(bannerWords, 1);
-    m_backToGameBtn = new LobbyButton(tr("Back to Game"), LobbyButton::Kind::Primary, m_matchBanner);
-    m_backToGameBtn->setObjectName("BackToGameBtn");
-    m_backToGameBtn->setButtonSize(LobbyButton::Size::Medium);
-    m_backToGameBtn->setPixelLabel(true);
-    m_backToGameBtn->setIconName(QStringLiteral("gamepad-line"));
-    connect(m_backToGameBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::gameWindowRequested);
-    bannerLay->addWidget(m_backToGameBtn, 0, Qt::AlignVCenter);
     m_matchBanner->setVisible(false);
     auto* rosterBody = new QVBoxLayout;
     rosterBody->setContentsMargins(8, 6, 8, 6);
@@ -2119,15 +2123,17 @@ void RollbackLobbyDialog::buildInRoomView()
     connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
     actionRow->addWidget(m_leaveBtn);
 
-    m_dropBtn = new LobbyButton(tr("Drop Game"), LobbyButton::Kind::Danger, actions);
+    m_dropBtn = makeDropButton(actions);
     m_dropBtn->setObjectName("DropBtn");
-    m_dropBtn->setEnabled(false);
-    m_dropBtn->setVisible(false);
-    m_dropBtn->setButtonSize(LobbyButton::Size::Medium);
-    m_dropBtn->setIconName(QStringLiteral("stop-circle-line"));
-    m_dropBtn->setToolTip(tr("Stop playing the current match. If you're the host, the match ends for everyone."));
-    connect(m_dropBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onDropGameClicked);
     actionRow->addWidget(m_dropBtn);
+
+    m_backToGameBtn = new LobbyButton(tr("Back to Game"), LobbyButton::Kind::Primary, actions);
+    m_backToGameBtn->setObjectName("BackToGameBtn");
+    m_backToGameBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_backToGameBtn->setIconName(QStringLiteral("gamepad-line"));
+    m_backToGameBtn->hide();
+    connect(m_backToGameBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::gameWindowRequested);
+    actionRow->addWidget(m_backToGameBtn);
 
     m_startBtn = new LobbyButton(tr("Start alone"), LobbyButton::Kind::Primary, actions);
     m_startBtn->setObjectName("StartGameBtn");
@@ -2135,11 +2141,13 @@ void RollbackLobbyDialog::buildInRoomView()
     m_startBtn->setButtonSize(LobbyButton::Size::Medium);
     m_startBtn->setPixelLabel(true);
     m_startBtn->setIconName(QStringLiteral("play-fill"));
-    // Measure all three labels with their own fonts and icons before the
-    // ticket button is reused for other actions. Close Room stays put.
+    // Keep the rightmost action the same width when browsing and returning.
     const int aloneWidth = m_startBtn->sizeHint().width();
     m_startBtn->setText(tr("Start Game"));
-    m_startBtn->setMinimumWidth(std::max({aloneWidth, m_startBtn->sizeHint().width(), m_ticketAction->sizeHint().width()}));
+    const int actionWidth = std::max({aloneWidth, m_startBtn->sizeHint().width(),
+                                      m_ticketAction->sizeHint().width(), m_backToGameBtn->sizeHint().width()});
+    m_startBtn->setMinimumWidth(actionWidth);
+    m_backToGameBtn->setMinimumWidth(actionWidth);
     connect(m_startBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onStartGameClicked);
     actionRow->addWidget(m_startBtn);
 
@@ -4153,9 +4161,10 @@ void RollbackLobbyDialog::refreshPlayBar()
         return;
     }
     const MatchStatus status = match ? matchStatus() : MatchStatus();
-    m_ticketLeave->setVisible(inRoom && !showingRoom);
+    m_ticketLeave->setVisible(inRoom && !showingRoom && !inLiveMatch());
+    m_ticketDrop->setVisible(inRoom && !showingRoom && inLiveMatch());
     m_ticketLed->setVisible(match);
-    m_ticketAction->setVisible(!showingRoom || status.playing);
+    m_ticketAction->setVisible(!showingRoom);
     m_ticketAction->setAccessibleName(QString());
     m_ticketAction->setToolTip(QString());
     if (match)
@@ -4165,9 +4174,6 @@ void RollbackLobbyDialog::refreshPlayBar()
         m_ticketSpinner->setVisible(false);
         m_ticketBadge->setVisible(false);
         m_ticketLed->setColor(t.accentInk);
-        m_ticketAction->setText(tr("Back to Game"));
-        m_ticketAction->setKind(LobbyButton::Kind::Primary);
-        m_ticketAction->setIconName(QStringLiteral("gamepad-line"));
     }
     else if (inRoom)
     {
@@ -4262,17 +4268,18 @@ void RollbackLobbyDialog::refreshTicketFit()
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
     int words = m_matchInTopBar ? 90 : 150;
     int returnWidth = 0;
-    if (!m_ticketLeave->isHidden())
+    auto* exitButton = m_ticketDrop->isHidden() ? m_ticketLeave : m_ticketDrop;
+    if (!exitButton->isHidden())
     {
         words = QFontMetrics(m_ticketTitle->font()).horizontalAdvance(m_ticketTitleText);
         // When Return replaces Start, collapse the status to its badge
         // before resorting to the arrow-only button.
         const QString label = m_ticketAction->accessibleName();
         m_ticketAction->setText(label);
-        const bool replacesStart = m_startBtn && !m_startBtn->isHidden();
-        const int actionWidth = replacesStart ? m_startBtn->minimumWidth() : m_ticketAction->sizeHint().width();
-        const int free = m_ticketPage->width() - 30 - 3 * spacing - m_ticketLeave->sizeHint().width() - actionWidth;
-        const bool compact = free < (replacesStart ? 0 : words);
+        const bool paired = m_startBtn && (!m_startBtn->isHidden() || !m_backToGameBtn->isHidden());
+        const int actionWidth = paired ? m_startBtn->minimumWidth() : m_ticketAction->sizeHint().width();
+        const int free = m_ticketPage->width() - 30 - 3 * spacing - exitButton->sizeHint().width() - actionWidth;
+        const bool compact = free < (paired ? 0 : words);
         if (compact)
             m_ticketAction->setText(QString());
         else
@@ -4281,19 +4288,7 @@ void RollbackLobbyDialog::refreshTicketFit()
     }
     m_ticketAction->setMinimumWidth(returnWidth);
     int need = 30 + spacing + words;
-    // Shorter still, the button back to the game is only its icon.
-    if (m_matchInTopBar && !m_ticketAction->isHidden())
-    {
-        const QString text = tr("Back to Game");
-        m_ticketAction->setText(text);
-        const bool icon = need - words + 60 + spacing + m_ticketAction->sizeHint().width() > m_ticketPage->width();
-        if (icon)
-            m_ticketAction->setText(QString());
-        m_ticketAction->setAccessibleName(text);
-        m_ticketAction->setToolTip(icon ? text : QString());
-        m_ticketAction->updateGeometry();
-    }
-    for (const LobbyButton* button : { m_ticketLeave, m_ticketAction })
+    for (const LobbyButton* button : { exitButton, m_ticketAction })
     {
         if (!button->isHidden())
             need += spacing + std::max(button->minimumWidth(), button->sizeHint().width());
@@ -4308,7 +4303,7 @@ void RollbackLobbyDialog::refreshTicketFit()
             m_ticketValueBoxes[i]->setVisible(show);
     }
     const int width = m_ticketPage->width() - (need - words);
-    const bool badgeOnly = !m_ticketLeave->isHidden() && width < 60;
+    const bool badgeOnly = !exitButton->isHidden() && width < 60;
     m_ticketTitle->setVisible(!badgeOnly);
     m_ticketSub->setVisible(!badgeOnly);
     m_ticketBadge->parentWidget()->setToolTip(badgeOnly ? m_ticketTitleText : QString());
@@ -5311,8 +5306,6 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     if (m_chatViewRoom) m_chatViewRoom->clear();
     setRoomChatVisible(false);
     if (m_startBtn) m_startBtn->setEnabled(false);
-    if (m_dropBtn) m_dropBtn->setEnabled(false);
-    if (m_leaveBtn) m_leaveBtn->setEnabled(true);
     refreshMatchBanner();
 
     switchToRoomsView();
@@ -6158,17 +6151,6 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         appendChatSystemLine(CHANNEL_ROOM, tr("Host ended the match — stopping game."));
         emit closeMatchRequested();
     }
-
-    if (m_dropBtn)
-    {
-        m_dropBtn->setEnabled(state == "in_game" &&
-            (m_emulationActive || m_awaitingEmulationStart));
-        m_dropBtn->setToolTip(
-            iAmHost
-                ? tr("Stop the match for everyone in the room.")
-                : tr("Drop out of the match. Other players keep playing."));
-    }
-    if (m_leaveBtn) m_leaveBtn->setEnabled(true);
 
     // ── Title bar ──
     const QString title = name.isEmpty() ? romName
@@ -7707,12 +7689,18 @@ void RollbackLobbyDialog::refreshStartButton()
         : alone          ? tr("You can add anyone who joins the room.")
                          : QString());
 
-    // Once this client is in the match, Drop is the call to action and leaving
-    // steps back; before that, leaving is the only thing here that costs you.
-    m_dropBtn->setVisible(inGame && playing);
+    // Waiting to join a live game still leaves the room. Once playing, Drop
+    // ends local play without also sending a leave-room request.
+    const bool live = inLiveMatch();
+    m_leaveBtn->setVisible(!live);
+    m_dropBtn->setVisible(live);
+    m_backToGameBtn->setVisible(live);
+    const QString dropTip = iAmHost ? tr("Stop the match for everyone in the room.")
+                                    : tr("Drop out of the match. Other players keep playing.");
+    m_dropBtn->setToolTip(dropTip);
+    m_ticketDrop->setToolTip(dropTip);
     // Lag stats stay up after the match, for a look back at what happened.
-    m_lagStatsBtn->setVisible((inGame && playing) || (m_currentRoomId != 0 && m_lagStatsRoomId == m_currentRoomId));
-    m_leaveBtn->setKind(inGame && playing ? LobbyButton::Kind::Ghost : LobbyButton::Kind::Danger);
+    m_lagStatsBtn->setVisible(live || (m_currentRoomId != 0 && m_lagStatsRoomId == m_currentRoomId));
     labelLeaveRoomButton(m_leaveBtn, iAmHost && m_currentRoomId != 0, inGame);
     labelLeaveRoomButton(m_ticketLeave, iAmHost && m_currentRoomId != 0, inGame);
 
@@ -7851,7 +7839,6 @@ void RollbackLobbyDialog::refreshMatchBanner()
 
     // Its whole line shows as a tooltip only while it's cut off (ElidedLabel).
     const MatchStatus status = matchStatus();
-    m_backToGameBtn->setVisible(status.playing);
     m_matchTitle->setText(status.title);
     m_matchSub->setText(status.sub);
     m_matchClock->setVisible(!status.clock.isEmpty());
@@ -7887,7 +7874,7 @@ RollbackLobbyDialog::MatchStatus RollbackLobbyDialog::matchStatus() const
 
 void RollbackLobbyDialog::onDropGameClicked()
 {
-    if (m_currentRoomState != "in_game")
+    if (!inLiveMatch())
         return;
 
     // No local "you dropped" line — the server announces the drop as a chat from
@@ -7981,7 +7968,6 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_client->reportMatchFinished(matchId);
     m_currentMatchId = 0;
     emit liveReplayViewerCountCleared();
-    if (m_dropBtn) m_dropBtn->setEnabled(false);
     // A hand-off can't outlive our game. A joiner's game starts at launch;
     // before that, the game that closed is the one it replaces.
     if (m_lateJoin.role != LateJoinRole::None &&
@@ -8694,8 +8680,6 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     // Not left up for the next room to open with.
     refreshMatchBanner();
     if (m_startBtn) m_startBtn->setEnabled(false);
-    if (m_dropBtn)  m_dropBtn->setEnabled(false);
-    if (m_leaveBtn) m_leaveBtn->setEnabled(true);
 
     const bool connected = (m_client->state() == LobbyClient::ConnectionState::Connected);
     if (m_createRoomBtn) m_createRoomBtn->setEnabled(connected);
@@ -10494,7 +10478,6 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
         m_client->reportMatchFinished(matchId);
     updateRecordingControls();
 
-    if (m_dropBtn) m_dropBtn->setEnabled(false);
     refreshStartButton();
 }
 
@@ -10608,11 +10591,7 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     rmgk_gekko::set_live_prediction_window(m_currentRoomPrediction);
     updateRollbackSettingControls();
 
-    // Disable start; enable Drop now — MATCH_BEGIN arrives *after* the
-    // ROOM_STATE that flipped us to in_game, so onRoomStateChanged ran before
-    // the awaiting flag was set and left Drop disabled.
-    if (m_startBtn) m_startBtn->setEnabled(false);
-    if (m_dropBtn)  m_dropBtn->setEnabled(true);
+    // MATCH_BEGIN follows ROOM_STATE. The local player can now drop the game.
     refreshStartButton();
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
@@ -11204,7 +11183,6 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     updateRollbackSettingControls();
     CoreSettingsSetValue(SettingsID::Rollback_PacingMode, m_currentRoomPacing);
     rmgk_gekko::clear_external_socket();
-    if (m_dropBtn) m_dropBtn->setEnabled(true);
     refreshStartButton();
 
     emit overlayCenterMessage(tr("Joining the game..."));

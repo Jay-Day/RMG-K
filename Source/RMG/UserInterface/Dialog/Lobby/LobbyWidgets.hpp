@@ -102,7 +102,7 @@ class LobbyButton : public QPushButton
     Q_OBJECT
 
 public:
-    enum class Kind { Primary, Secondary, Ghost, Danger };
+    enum class Kind { Primary, Secondary, Ghost, Danger, Alert };
     enum class Size { Compact, Small, Medium, Large }; // 24, 28, 34 and 44 px tall
 
     explicit LobbyButton(const QString& text, Kind kind = Kind::Secondary, QWidget* parent = nullptr);

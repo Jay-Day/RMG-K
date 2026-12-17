@@ -447,6 +447,7 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     // In app chrome a secondary button takes the app windows' darker shade.
     const LobbyTheme::ButtonKind kind = m_kind == Kind::Primary  ? LobbyTheme::ButtonKind::Primary
+                                      : m_kind == Kind::Alert    ? LobbyTheme::ButtonKind::Alert
                                       : m_kind == Kind::Ghost    ? LobbyTheme::ButtonKind::Ghost
                                       : m_kind == Kind::Danger   ? LobbyTheme::ButtonKind::Danger
                                       : m_appChrome              ? LobbyTheme::ButtonKind::Chrome

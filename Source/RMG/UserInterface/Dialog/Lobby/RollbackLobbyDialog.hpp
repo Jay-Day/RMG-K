@@ -328,6 +328,7 @@ private:
     QWidget* buildLobbyView();
     QWidget* buildMarquee();
     QWidget* buildPlayBar();
+    LobbyButton* makeDropButton(QWidget* parent);
     LobbyCard* buildBrowseView();
     void buildInRoomView();
     QWidget* buildChatColumn();
@@ -1043,6 +1044,7 @@ private:
     LobbyButton*    m_ticketAction = nullptr;
     LobbyButton*    m_browseRoomsBtn = nullptr;
     LobbyButton*    m_ticketLeave  = nullptr;
+    LobbyButton*    m_ticketDrop   = nullptr;
 
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
@@ -1210,21 +1212,19 @@ private:
     LobbyButton* m_startBtn      = nullptr;
     LobbyButton* m_roomWatchBtn  = nullptr;
     LobbyButton* m_dropBtn       = nullptr;
+    LobbyButton* m_backToGameBtn = nullptr;
     LobbyButton* m_leaveBtn      = nullptr;
     Spinner*     m_whySpinner    = nullptr;
     IconBadge*   m_whyBadge      = nullptr;
     ElidedLabel* m_whyTitle      = nullptr;
     LobbyButton* m_lagStatsBtn   = nullptr;
 
-    // The banner over the seats while the room's match runs, so the start
-    // can't be missed: what's on, how long this client's game has been
-    // running, and the way back to it.
+    // The match status and clock above the seats.
     LobbyCard*   m_matchBanner   = nullptr;
     LedDot*      m_matchLed      = nullptr;
     ElidedLabel* m_matchTitle    = nullptr;
     ElidedLabel* m_matchClock    = nullptr;
     ElidedLabel* m_matchSub      = nullptr;
-    LobbyButton* m_backToGameBtn = nullptr;
     // When this client's game started (notifyEmulationStarted). The clock
     // only shows while m_emulationActive, so an old value is never read.
     qint64       m_matchClockStartMs = 0;
