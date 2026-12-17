@@ -184,8 +184,7 @@ signals:
     // They have closed when this returns.
     void inputSettingsRequested(int player);
 
-    // Back to Game in the room: MainWindow brings the running game's window
-    // to the front.
+    // Bring the game forward on match start and when Back to Game is clicked.
     void gameWindowRequested();
 
     // Non-modal in-game warning: lobby-backed services (including chat) are

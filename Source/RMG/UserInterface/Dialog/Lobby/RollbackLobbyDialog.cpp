@@ -7905,6 +7905,7 @@ void RollbackLobbyDialog::notifyEmulationStarted()
     m_matchClockStartMs = QDateTime::currentMSecsSinceEpoch();
     updateRollbackSettingControls();
     refreshStartButton();
+    emit gameWindowRequested();
 
     if (m_currentMatchId == 0) return;
 
