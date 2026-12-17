@@ -1506,7 +1506,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketLeave->setIconName(QStringLiteral("logout-box-r-line"));
     m_ticketLeave->hide();
     connect(m_ticketLeave, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
-    ticketLay->insertWidget(0, m_ticketLeave, 0, Qt::AlignVCenter);
+    ticketLay->addWidget(m_ticketLeave, 0, Qt::AlignVCenter);
 
     m_ticketAction = new LobbyButton(QString(), LobbyButton::Kind::Secondary, ticket);
     m_ticketAction->setObjectName("PlayBarAction");
@@ -2068,7 +2068,7 @@ void RollbackLobbyDialog::buildInRoomView()
         applyRoomPrediction(true);
     });
 
-    // ── Action bar: leave, why we're waiting, and the one thing to do next ──
+    // ── Action bar: status and navigation on the left, room actions on the right ──
     m_roomActions = new RoomActionBar(this);
     auto* actions = new QWidget(m_roomActions);
     m_roomCommands = actions;
@@ -2079,13 +2079,6 @@ void RollbackLobbyDialog::buildInRoomView()
     actionRow->setSpacing(8);
     m_roomActions->layout()->addWidget(actions);
 
-    m_leaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, actions);
-    m_leaveBtn->setObjectName("LeaveBtn");
-    m_leaveBtn->setButtonSize(LobbyButton::Size::Medium);
-    m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
-    connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
-    actionRow->addWidget(m_leaveBtn);
-
     m_whySpinner = new Spinner(18, actions);
     m_whySpinner->setVisible(false);
     actionRow->addWidget(m_whySpinner);
@@ -2095,8 +2088,8 @@ void RollbackLobbyDialog::buildInRoomView()
     // One line on why we're waiting; the rest of the story is in its tooltip.
     m_whyTitle = new ElidedLabel(Role::Ink2, actions);
     m_whyTitle->setFont(LobbyTheme::uiFont(12));
-    m_whyTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    actionRow->addWidget(m_whyTitle, 1);
+    m_whyTitle->hide();
+    actionRow->addWidget(m_whyTitle);
 
     m_browseRoomsBtn = new LobbyButton(tr("Browse rooms"), LobbyButton::Kind::Secondary, actions);
     m_browseRoomsBtn->setObjectName("PlayBarBrowseRooms");
@@ -2105,6 +2098,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_browseRoomsBtn->setIconName(QStringLiteral("arrow-left-s-line"));
     connect(m_browseRoomsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToRoomsView);
     actionRow->addWidget(m_browseRoomsBtn);
+    actionRow->addStretch(1);
 
     m_lagStatsBtn = new LobbyButton(tr("Lag Stats"), LobbyButton::Kind::Secondary, actions);
     m_lagStatsBtn->setObjectName("LagStatsBtn");
@@ -2114,6 +2108,13 @@ void RollbackLobbyDialog::buildInRoomView()
     m_lagStatsBtn->setToolTip(tr("See who is holding the match up: every player's frame rate, frame time, waits and ping. Or type /lagstat in the chat."));
     connect(m_lagStatsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::showLagStats);
     actionRow->addWidget(m_lagStatsBtn);
+
+    m_leaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, actions);
+    m_leaveBtn->setObjectName("LeaveBtn");
+    m_leaveBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
+    connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
+    actionRow->addWidget(m_leaveBtn);
 
     m_dropBtn = new LobbyButton(tr("Drop Game"), LobbyButton::Kind::Danger, actions);
     m_dropBtn->setObjectName("DropBtn");
@@ -7707,6 +7708,7 @@ void RollbackLobbyDialog::refreshStartButton()
         else
             m_whySpinner->setColors(fill, ink);
         m_whyTitle->setText(title);
+        m_whyTitle->show();
         // The title alone shows only while it's cut off (ElidedLabel); with a detail, always.
         m_whyTitle->setToolTip(detail.isEmpty() ? QString() : title + QStringLiteral("\n") + detail);
     };
@@ -7714,6 +7716,7 @@ void RollbackLobbyDialog::refreshStartButton()
     const auto clearWhy = [this]() {
         m_whySpinner->hide();
         m_whyBadge->hide();
+        m_whyTitle->hide();
         m_whyTitle->setText(QString());
         m_whyTitle->setToolTip(QString());
     };
