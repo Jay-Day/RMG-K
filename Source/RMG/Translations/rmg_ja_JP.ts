@@ -3291,10 +3291,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>サーバー</translation>
         </message>
         <message>
-            <source>Equal-width chat tabs</source>
-            <translation>チャットタブを同じ幅にする</translation>
-        </message>
-        <message>
             <source>Room controls</source>
             <translation>ルームの操作パネル</translation>
         </message>

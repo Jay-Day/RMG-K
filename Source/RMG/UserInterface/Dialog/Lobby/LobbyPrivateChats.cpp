@@ -24,9 +24,7 @@ using LobbyTheme::Role;
 
 namespace
 {
-    // How wide a name gets on its tab before it's elided. Past that, short of
-    // room, the tab shrinks like a browser's: the name elides, then goes,
-    // leaving the player's tile.
+    // Limit the initial size hint until the bar assigns the tab's width.
     constexpr int kMaxTabNameWidth = 112;
     constexpr int kFaceLeft = 8;    // the tile's left
     constexpr int kFaceTile = 16;
@@ -34,29 +32,22 @@ namespace
     constexpr int kFaceClose = 16;
     constexpr int kFaceRight = 3;   // after the close button
     constexpr int kFaceEnd = 6;     // after the tile, when it's all there is
-    constexpr int kLeastName = 22;  // a name with less room than this isn't shown
-    // Reserve space for a readable name alongside the selected tab's close button.
-    constexpr int kCurrentLeast = kFaceLeft + kFaceTile + kFaceGap + kLeastName + kFaceGap + kFaceClose + kFaceRight;
 } // namespace
 
 // ── The tab's face ───────────────────────────────────────────────────
 
-// What a conversation's tab shows: the other player's tile and name, the unread
-// count, and a close button. The tab bar sizes the tab from it and lays it over
-// the tab, so clicks off the close button fall through to the bar. As the bar
-// fills, the tab shrinks: its name elides and then goes, down to the tile
-// alone. Selecting a compact tab makes room for its close button on the right.
+// Hovering reveals the close button inside the tab. The name fades into the
+// available space, and clicks outside the button fall through to the tab bar.
 class PrivateChats::Face : public QWidget
 {
 public:
     Face()
     {
         setAttribute(Qt::WA_Hover);
-        // What ChatTabBar leaves it as the current tab.
-        setProperty("chatTabFaceCurrentMinimum", kCurrentLeast);
         m_tile = new PlayerTile(kFaceTile, this);
         m_tile->setAttribute(Qt::WA_TransparentForMouseEvents);
         m_name = new ElidedLabel(Role::Muted, this);
+        m_name->setFadeOverflow(true);
         m_name->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
         // The face's tooltip says more than the name alone would (event()).
         m_name->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -75,13 +66,6 @@ public:
     }
 
     IconButton* closeButton() const { return m_close; }
-
-    void setEqualWidthTabs(bool equal)
-    {
-        m_equalWidth = equal;
-        m_name->setFadeOverflow(equal);
-        placeParts();
-    }
 
     void setConversation(const PrivateConversation& c, const QString& tip)
     {
@@ -148,16 +132,14 @@ protected:
     {
         QWidget::enterEvent(event);
         refreshName();
-        if (m_equalWidth)
-            placeParts();
+        placeParts();
     }
 
     void leaveEvent(QEvent* event) override
     {
         QWidget::leaveEvent(event);
         refreshName();
-        if (m_equalWidth)
-            placeParts();
+        placeParts();
     }
 
 private:
@@ -192,9 +174,7 @@ private:
         const int h = height();
         const int y = (h - kFaceTile) / 2;
         const int closeRoom = kFaceGap + kFaceClose + kFaceRight;
-        const int leastName = std::min(kLeastName, m_name->sizeHint().width());
-        const int fullLeast = kFaceLeft + kFaceTile + kFaceGap + leastName + badgeRoom() + closeRoom;
-        const bool closeAtEnd = m_equalWidth ? underMouse() : m_selected || width() >= fullLeast;
+        const bool closeAtEnd = underMouse();
         m_tile->move(kFaceLeft, y);
         int right = width() - (closeAtEnd ? closeRoom : kFaceEnd);
         if (closeAtEnd)
@@ -213,8 +193,8 @@ private:
             m_badge->setGeometry(right, (h - badge.height()) / 2, badge.width(), badge.height());
             right -= kFaceGap;
         }
-        const int nameWidth = m_equalWidth ? right - nameLeft : std::min(right - nameLeft, kMaxTabNameWidth);
-        const bool showName = nameWidth >= (m_equalWidth ? 6 : leastName);
+        const int nameWidth = right - nameLeft;
+        const bool showName = nameWidth >= 6;
         m_name->setVisible(showName);
         if (showName)
             m_name->setGeometry(nameLeft, (h - m_name->sizeHint().height()) / 2, nameWidth, m_name->sizeHint().height());
@@ -234,7 +214,6 @@ private:
     QString m_tip;
     bool m_unread = false;
     bool m_selected = false;
-    bool m_equalWidth = false;
     bool m_gone = false;
 };
 
@@ -383,8 +362,6 @@ ChatView* PrivateChats::conversation(quint64 localId, const QString& localName,
     entry.conversation.remoteName = remoteName;
     entry.page = new Page(remoteName, m_stack);
     entry.face = new Face;
-    entry.face->setEqualWidthTabs(m_tabs->equalWidthTabs());
-    connect(m_tabs, &ChatTabBar::equalWidthTabsChanged, entry.face, &Face::setEqualWidthTabs);
 
     // Tab and page are both the newest: the tab's id is the page's index.
     entry.tab = m_stack->addWidget(entry.page);

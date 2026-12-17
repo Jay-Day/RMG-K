@@ -2873,8 +2873,6 @@ void RollbackLobbyDialog::createChatPanel(const QList<int>& group, int selected)
     header->setSpacing(0);
     auto* tabs = new ChatTabBar(row);
     tabs->setObjectName("ChatSplitTabs");
-    tabs->setEqualWidthTabs(m_chatTabs->equalWidthTabs());
-    connect(m_chatTabs, &ChatTabBar::equalWidthTabsChanged, tabs, &ChatTabBar::setEqualWidthTabs);
     tabs->setFont(m_chatTabs->font());
     tabs->setDocumentMode(true);
     tabs->setDrawBase(false);

@@ -66,9 +66,7 @@ namespace
     const char* const CHANNEL_ROOM  = "room";
     const char* const CHANNEL_SPECTATE = "spectate";
 
-    // The normal tab style requests a pixmap, while equal-width and lifted
-    // tabs paint directly. Render the SVG at the requested size in both paths
-    // so a move to another screen never stretches a previously rasterized icon.
+    // Render at the requested size even when moving between displays.
     class ChatTabIconEngine final : public QIconEngine
     {
     public:
@@ -104,7 +102,6 @@ namespace
     const char* const kNoChallengesSetting = "Lobby/NoChallenges";
     const char* const kNoPrivateMessagesSetting = "Lobby/NoPrivateMessages";
     const char* const kSpectatorOverlaySetting = "Lobby/SpectatorChatOverGame";
-    const char* const kEqualChatTabsSetting = "Lobby/EqualWidthChatTabs";
     // The Spectators tab's list of who's watching, open over the chat.
     const char* const kSpectatorListOpenSetting = "Lobby/SpectatorListOpen";
     // The most rows of that list over the chat; past it, it scrolls.
@@ -265,7 +262,6 @@ void RollbackLobbyDialog::connectSocialSignals()
     });
 
     QSettings settings("RMG-K", "n02");
-    m_chatTabs->setEqualWidthTabs(settings.value(kEqualChatTabsSetting, false).toBool());
     // Ignoring was one switch per player: those ignored then are ignored both
     // ways. An older version only keeps the one list, so whoever it ignored
     // since is ignored both ways too, and whoever it stopped ignoring isn't.
@@ -847,12 +843,6 @@ void RollbackLobbyDialog::showUserMenu()
     auto* barAtTop = addToggle("RoomBarAtTop", QStringLiteral("panels-docked"), tr("Room bar at top"),
                              tr("When off, the action bar sits at the bottom of the room panel."), m_roomBarAtTop, true);
     connect(barAtTop, &QCheckBox::toggled, this, &RollbackLobbyDialog::setRoomBarAtTop);
-    auto* equalTabs = addToggle("EqualWidthChatTabs", QStringLiteral("layout-column-line"), tr("Equal-width chat tabs"),
-                               QString(), m_chatTabs->equalWidthTabs(), true);
-    connect(equalTabs, &QCheckBox::toggled, this, [this](bool checked) {
-        m_chatTabs->setEqualWidthTabs(checked);
-        QSettings("RMG-K", "n02").setValue(kEqualChatTabsSetting, checked);
-    });
     menu.addHeading(QStringLiteral("header-sliders"), tr("Room controls"), false);
     auto* controls = new SegmentedChoice(&menu);
     controls->setObjectName("MenuRoomControls");
