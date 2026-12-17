@@ -36,6 +36,10 @@ bool CoreApi::Hook(m64p_dynlib_handle handle)
     HOOK_FUNC(handle, Core, GetRomSettings);
     HOOK_FUNC(handle, Core, GetAPIVersions);
     HOOK_FUNC(handle, Core, ErrorMessage);
+    // DebugMemGetPointer is exported unconditionally by mupen64plus-core
+    // (without DEBUGGER=1), but hooked optionally so an older core library
+    // without the symbol does not prevent RMG from starting.
+    HOOK_FUNC_OPT(handle, , DebugMemGetPointer);
 
     this->handle = handle;
     this->hooked = true;
@@ -55,6 +59,7 @@ bool CoreApi::Unhook(void)
     UNHOOK_FUNC(Core, GetRomSettings);
     UNHOOK_FUNC(Core, GetAPIVersions);
     UNHOOK_FUNC(Core, ErrorMessage);
+    UNHOOK_FUNC(, DebugMemGetPointer);
 
     this->handle = nullptr;
     this->hooked = false;

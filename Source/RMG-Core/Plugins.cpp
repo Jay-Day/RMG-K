@@ -984,6 +984,36 @@ CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
            gfxFile.find("angrylion") != std::string::npos;
 }
 
+using GetFrameBufferEmulation = int (CALL *)(void);
+
+CORE_EXPORT int CorePluginsGetGfxFrameBufferEmulation(void)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    if (!plugin.IsHooked())
+    {
+        return -1;
+    }
+
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    if (gfxFile.find("GLideN64") == std::string::npos)
+    {
+        return -1;
+    }
+
+    // RMG-K's GLideN64 reports what it runs with, per-game settings included
+    const auto get = reinterpret_cast<GetFrameBufferEmulation>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkGetFrameBufferEmulation"));
+    if (get != nullptr)
+    {
+        return get() != 0 ? 1 : 0;
+    }
+    // A GLideN64 without the export: RMG builds it with GLideNUI, which keeps
+    // its settings in its own ini rather than in mupen64plus.cfg, so the config
+    // key says nothing. Unknown.
+    return -1;
+}
+
 CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)
 {
     if (!get_plugin(CorePluginType::Gfx).IsHooked())

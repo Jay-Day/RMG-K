@@ -62,6 +62,11 @@ const CoreNetplaySaveData& CoreGetNetplaySaveData(void);
 bool CoreGetRunningSaveData(CoreNetplaySaveData& data, uint32_t& generation);
 bool CoreGetRunningSaveGeneration(uint32_t& generation);
 
+// Queries where the running core's cartridge save data came from:
+// 0 = own save files, 1 = blank, 2 = save supplied by the session,
+// or -1 if the core is not hooked or does not support the query.
+int CoreGetRunningSaveSource(void);
+
 // The latest copy of the game's saves that every peer agrees on: taken at a
 // confirmed frame once the game stopped writing for about a second. Returns
 // false when nothing new was published since the last take. UI thread.

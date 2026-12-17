@@ -213,6 +213,7 @@ private:
     QPushButton* m_btnRetryConnection = nullptr;
     QPushButton* m_btnLeave = nullptr;
     QCheckBox* m_recordCheck = nullptr;
+    QCheckBox* m_rmgrRecordCheck = nullptr;
     QCheckBox* m_enlistCheck = nullptr;
     QLabel* m_netcodeModeLabel = nullptr;
     QLabel* m_pingLabel = nullptr;
