@@ -171,6 +171,7 @@ namespace
     constexpr int MARQUEE_HEIGHT     = 52;
     constexpr int LAUNCHER_HEIGHT    = 36;
     constexpr int ROOM_BAR_HEIGHT    = 48;
+    constexpr int ROOM_ACTION_GAP    = 8;
     constexpr int PICKER_MIN_WIDTH   = 120;
 
     bool isDarkTheme()
@@ -1452,7 +1453,7 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     m_ticketPage = ticket;
     auto* ticketLay = new QHBoxLayout(ticket);
     ticketLay->setContentsMargins(0, 0, 0, 0);
-    ticketLay->setSpacing(10);
+    ticketLay->setSpacing(ROOM_ACTION_GAP);
 
     auto* ticketIdentity = new QWidget(ticket);
     auto* identity = new QHBoxLayout(ticketIdentity);
@@ -1509,9 +1510,10 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     connect(m_ticketLeave, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
     ticketLay->addWidget(m_ticketLeave, 0, Qt::AlignVCenter);
 
-    m_ticketAction = new LobbyButton(QString(), LobbyButton::Kind::Secondary, ticket);
+    m_ticketAction = new LobbyButton(tr("Return to room"), LobbyButton::Kind::Primary, ticket);
     m_ticketAction->setObjectName("PlayBarAction");
     m_ticketAction->setButtonSize(LobbyButton::Size::Medium);
+    m_ticketAction->setIconName(QStringLiteral("arrow-right-line"));
     connect(m_ticketAction, &QPushButton::clicked, this, &RollbackLobbyDialog::onPlayBarActionClicked);
     ticketLay->addWidget(m_ticketAction, 0, Qt::AlignVCenter);
     m_playBarStack->addWidget(ticket);
@@ -2077,7 +2079,7 @@ void RollbackLobbyDialog::buildInRoomView()
     actions->installEventFilter(this);
     auto* actionRow = new QHBoxLayout(actions);
     actionRow->setContentsMargins(0, 0, 0, 0);
-    actionRow->setSpacing(8);
+    actionRow->setSpacing(ROOM_ACTION_GAP);
     m_roomActions->layout()->addWidget(actions);
 
     m_whySpinner = new Spinner(18, actions);
@@ -2127,12 +2129,17 @@ void RollbackLobbyDialog::buildInRoomView()
     connect(m_dropBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onDropGameClicked);
     actionRow->addWidget(m_dropBtn);
 
-    m_startBtn = new LobbyButton(tr("Start Game"), LobbyButton::Kind::Primary, actions);
+    m_startBtn = new LobbyButton(tr("Start alone"), LobbyButton::Kind::Primary, actions);
     m_startBtn->setObjectName("StartGameBtn");
     m_startBtn->setEnabled(false);
     m_startBtn->setButtonSize(LobbyButton::Size::Medium);
     m_startBtn->setPixelLabel(true);
     m_startBtn->setIconName(QStringLiteral("play-fill"));
+    // Measure all three labels with their own fonts and icons before the
+    // ticket button is reused for other actions. Close Room stays put.
+    const int aloneWidth = m_startBtn->sizeHint().width();
+    m_startBtn->setText(tr("Start Game"));
+    m_startBtn->setMinimumWidth(std::max({aloneWidth, m_startBtn->sizeHint().width(), m_ticketAction->sizeHint().width()}));
     connect(m_startBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onStartGameClicked);
     actionRow->addWidget(m_startBtn);
 
@@ -4254,20 +4261,26 @@ void RollbackLobbyDialog::refreshTicketFit()
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
     int words = m_matchInTopBar ? 90 : 150;
-    if (!m_ticketLeave->isHidden())
-        words = QFontMetrics(m_ticketTitle->font()).horizontalAdvance(m_ticketTitleText);
-    int need = 30 + spacing + words;
+    int returnWidth = 0;
     if (!m_ticketLeave->isHidden())
     {
-        // Keep Close/Leave explicit. Return can shrink to its arrow.
+        words = QFontMetrics(m_ticketTitle->font()).horizontalAdvance(m_ticketTitleText);
+        // When Return replaces Start, collapse the status to its badge
+        // before resorting to the arrow-only button.
         const QString label = m_ticketAction->accessibleName();
         m_ticketAction->setText(label);
-        const bool compact = need + 2 * spacing + m_ticketLeave->sizeHint().width()
-                             + m_ticketAction->sizeHint().width() > m_ticketPage->width();
+        const bool replacesStart = m_startBtn && !m_startBtn->isHidden();
+        const int actionWidth = replacesStart ? m_startBtn->minimumWidth() : m_ticketAction->sizeHint().width();
+        const int free = m_ticketPage->width() - 30 - 3 * spacing - m_ticketLeave->sizeHint().width() - actionWidth;
+        const bool compact = free < (replacesStart ? 0 : words);
         if (compact)
             m_ticketAction->setText(QString());
+        else
+            returnWidth = actionWidth;
         m_ticketAction->setToolTip(compact ? label : QString());
     }
+    m_ticketAction->setMinimumWidth(returnWidth);
+    int need = 30 + spacing + words;
     // Shorter still, the button back to the game is only its icon.
     if (m_matchInTopBar && !m_ticketAction->isHidden())
     {
@@ -4283,7 +4296,7 @@ void RollbackLobbyDialog::refreshTicketFit()
     for (const LobbyButton* button : { m_ticketLeave, m_ticketAction })
     {
         if (!button->isHidden())
-            need += spacing + button->sizeHint().width();
+            need += spacing + std::max(button->minimumWidth(), button->sizeHint().width());
     }
     for (int i = 0; i < 2; ++i)
     {
@@ -4295,6 +4308,10 @@ void RollbackLobbyDialog::refreshTicketFit()
             m_ticketValueBoxes[i]->setVisible(show);
     }
     const int width = m_ticketPage->width() - (need - words);
+    const bool badgeOnly = !m_ticketLeave->isHidden() && width < 60;
+    m_ticketTitle->setVisible(!badgeOnly);
+    m_ticketSub->setVisible(!badgeOnly);
+    m_ticketBadge->parentWidget()->setToolTip(badgeOnly ? m_ticketTitleText : QString());
     m_ticketTitle->setText(QFontMetrics(m_ticketTitle->font()).elidedText(m_ticketTitleText, Qt::ElideRight, std::max(0, width)));
 }
 
