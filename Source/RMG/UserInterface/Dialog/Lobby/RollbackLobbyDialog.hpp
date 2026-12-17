@@ -658,7 +658,6 @@ private:
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
     };
-    void refreshRoomListButton();
     // Spaces the room's page for its size and look: one column when it's narrow.
     void arrangeRoomPage();
     void setRoomDelayValue(int frames);
@@ -1048,7 +1047,6 @@ private:
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
-    IconButton*  m_roomListButton = nullptr; // card view, or list view
     IconButton*  m_roomSettingsButton = nullptr;
     DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
 

@@ -20,6 +20,8 @@ namespace UserInterface
 namespace Dialog
 {
 
+ToggleSwitch* makeListViewSwitch(QWidget* parent);
+
 // What one running match looks like to this client. The dialog fills these in
 // from the room list; the gallery only draws them and reports clicks.
 struct LiveMatchView

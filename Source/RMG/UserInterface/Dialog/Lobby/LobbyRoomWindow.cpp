@@ -318,6 +318,10 @@ RoomWindow::RoomWindow(QWidget* parent)
     connect(m_popOut, &QToolButton::clicked, this, [this]() { emit popOutRequested(!m_poppedOut); });
     title->addWidget(m_popOut);
 
+    m_close = new IconButton(QStringLiteral("close-line"), kHeaderIconSide, m_header);
+    m_close->setObjectName("RoomCloseButton");
+    title->addWidget(m_close);
+
     m_root->addWidget(m_header);
 
     setPoppedOut(false);

@@ -1641,16 +1641,16 @@ void RollbackLobbyDialog::buildInRoomView()
         return m_roomTitle->isElided() || !m_roomTitle->text().contains(m_currentRoomGame);
     });
 
-    m_roomListButton = new IconButton(QStringLiteral("menu-line"), kHeaderIconSide, m_roomWindow);
-    m_roomListButton->setObjectName("RoomListButton");
-    m_roomListButton->setAccessibleName(tr("List view"));
-    connect(m_roomListButton, &QToolButton::clicked, this, [this]() {
-        const bool list = !m_roomWindow->isListMode();
+    auto* roomView = makeListViewSwitch(m_roomWindow);
+    roomView->setObjectName("RoomListButton");
+    roomView->setAccessibleName(tr("List view"));
+    roomView->setToolTip(tr("Card or list view"));
+    roomView->setChecked(QSettings("RMG-K", "n02").value(kRoomListSetting, false).toBool());
+    connect(roomView, &QCheckBox::toggled, this, [this](bool list) {
         QSettings("RMG-K", "n02").setValue(kRoomListSetting, list);
         m_roomWindow->setListMode(list);
-        refreshRoomListButton();
     });
-    m_roomWindow->titleRight()->addWidget(m_roomListButton);
+    m_roomWindow->titleRight()->addWidget(roomView);
 
     m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), kHeaderIconSide, m_roomWindow);
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
@@ -2121,6 +2121,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_leaveBtn->setButtonSize(LobbyButton::Size::Medium);
     m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
     connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
+    connect(m_roomWindow->closeButton(), &QToolButton::clicked, m_leaveBtn, &QPushButton::click);
     actionRow->addWidget(m_leaveBtn);
 
     m_dropBtn = makeDropButton(actions);
@@ -2165,15 +2166,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomWindow->setBody(page, seatsBox, m_roomActions);
     connect(m_roomWindow, &RoomWindow::widthClassChanged, this, &RollbackLobbyDialog::arrangeRoomPage);
     arrangeRoomPage();
-    m_roomWindow->setListMode(QSettings("RMG-K", "n02").value(kRoomListSetting, false).toBool());
-    refreshRoomListButton();
-}
-
-void RollbackLobbyDialog::refreshRoomListButton()
-{
-    const bool on = m_roomWindow->isListMode();
-    m_roomListButton->setIconColorOverride(on ? LobbyTheme::tokens().accentInk : QColor());
-    m_roomListButton->setToolTip(on ? tr("Card view") : tr("List view"));
+    m_roomWindow->setListMode(roomView->isChecked());
 }
 
 void RollbackLobbyDialog::arrangeRoomPage()
@@ -3354,9 +3347,6 @@ void RollbackLobbyDialog::refreshTheme()
     // The role line under the name is coloured as it's set.
     updateUserChip();
     onRoomListChanged();
-    // Refresh accent colors for the room list view and player filters.
-    if (m_roomListButton)
-        refreshRoomListButton();
     refreshPlayerGroups();
     // Live replay viewer windows are processes of their own: they hear of a
     // new color scheme over their pipe.
@@ -7703,6 +7693,10 @@ void RollbackLobbyDialog::refreshStartButton()
     m_lagStatsBtn->setVisible(live || (m_currentRoomId != 0 && m_lagStatsRoomId == m_currentRoomId));
     labelLeaveRoomButton(m_leaveBtn, iAmHost && m_currentRoomId != 0, inGame);
     labelLeaveRoomButton(m_ticketLeave, iAmHost && m_currentRoomId != 0, inGame);
+    auto* close = m_roomWindow->closeButton();
+    close->setVisible(!live);
+    close->setToolTip(m_leaveBtn->text());
+    close->setAccessibleName(m_leaveBtn->text());
 
     const Tokens& t = LobbyTheme::tokens();
     const auto showWhy = [&](const QString& icon, const QColor& ink, const QColor& fill,

@@ -81,6 +81,7 @@ public:
     QWidget* header() const { return m_header; }
     QHBoxLayout* titleLeft() const { return m_titleLeft; }
     QHBoxLayout* titleRight() const { return m_titleRight; }
+    IconButton* closeButton() const { return m_close; }
     // seatRow holds the seats' cards, somewhere in the body, which scrolls.
     // The action bar stays outside the scroller at either edge of the card.
     void setBody(QWidget* body, QWidget* seatRow, QWidget* actions);
@@ -127,6 +128,7 @@ private:
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;
     IconButton* m_popOut = nullptr;
+    IconButton* m_close = nullptr;
     IconButton* m_minimize = nullptr;
     QVBoxLayout* m_root = nullptr;
     QWidget* m_actions = nullptr;

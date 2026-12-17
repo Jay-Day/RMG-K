@@ -215,6 +215,11 @@ namespace
     }
 } // namespace
 
+ToggleSwitch* makeListViewSwitch(QWidget* parent)
+{
+    return new ListViewSwitch(parent);
+}
+
 // ── Live matches ─────────────────────────────────────────────────────
 
 namespace
@@ -1364,7 +1369,7 @@ LiveGallery::LiveGallery(QWidget* parent)
     m_minimal = savedMinimal(kMinimalLiveSetting);
 
     QHBoxLayout* icons = addHeaderIcons(head);
-    m_compactButton = new ListViewSwitch(header);
+    m_compactButton = makeListViewSwitch(header);
     m_compactButton->setObjectName("LiveCompactButton");
     m_compactButton->setAccessibleName(tr("Compact live list"));
     icons->addWidget(m_compactButton);
@@ -2317,7 +2322,7 @@ RoomsColumn::RoomsColumn(QWidget* parent)
     head->addWidget(m_countLabel);
     head->addStretch(1);
     QHBoxLayout* icons = addHeaderIcons(head);
-    m_compactButton = new ListViewSwitch(header);
+    m_compactButton = makeListViewSwitch(header);
     m_compactButton->setObjectName("RoomsCompactButton");
     m_compactButton->setAccessibleName(tr("Compact room list"));
     icons->addWidget(m_compactButton);
