@@ -840,9 +840,16 @@ void RollbackLobbyDialog::showUserMenu()
         setDockedLayout(key == QLatin1String("docked"));
     });
     menu.addLiveWidget(layout);
-    auto* barAtTop = addToggle("RoomBarAtTop", QStringLiteral("panels-docked"), tr("Room bar at top"),
-                             tr("When off, the action bar sits at the bottom of the room panel."), m_roomBarAtTop, true);
-    connect(barAtTop, &QCheckBox::toggled, this, &RollbackLobbyDialog::setRoomBarAtTop);
+    menu.addHeading(QStringLiteral("panels-docked"), tr("Room bar"), false);
+    auto* bar = new SegmentedChoice(&menu);
+    bar->setObjectName("MenuRoomBarPosition");
+    bar->setAccessibleDescription(tr("Room bar"));
+    bar->addChoice(QStringLiteral("bottom"), {}, tr("Bottom"));
+    bar->addChoice(QStringLiteral("top"), {}, tr("Top"));
+    bar->addChoice(QStringLiteral("header"), {}, tr("App header"));
+    bar->setCurrent(m_roomBarPosition);
+    connect(bar, &SegmentedChoice::picked, this, &RollbackLobbyDialog::setRoomBarPosition);
+    menu.addLiveWidget(bar);
     menu.addHeading(QStringLiteral("header-sliders"), tr("Room controls"), false);
     auto* controls = new SegmentedChoice(&menu);
     controls->setObjectName("MenuRoomControls");

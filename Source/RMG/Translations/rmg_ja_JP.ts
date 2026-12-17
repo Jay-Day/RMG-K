@@ -3291,6 +3291,22 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>サーバー</translation>
         </message>
         <message>
+            <source>Room bar</source>
+            <translation>ルームバー</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>下部</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>上部</translation>
+        </message>
+        <message>
+            <source>App header</source>
+            <translation>アプリのヘッダー</translation>
+        </message>
+        <message>
             <source>Room controls</source>
             <translation>ルームの操作パネル</translation>
         </message>

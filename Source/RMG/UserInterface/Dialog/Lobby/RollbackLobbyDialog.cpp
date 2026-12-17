@@ -190,7 +190,7 @@ namespace
     // Cards or Docked: "cards" or "docked". Absent (never picked) is Docked;
     // builds before Docked was the default read anything but "docked" as Cards.
     const char* const kPanelStyleSetting = "RollbackLobby/PanelStyle";
-    const char* const kRoomBarAtTopSetting = "RollbackLobby/RoomBarAtTop";
+    const char* const kRoomBarPositionSetting = "RollbackLobby/RoomBarPosition";
 
     // Follows the pointer for a seat drag, installed on the application so it
     // sees every mouse event: a room update can hide the handle that took the
@@ -980,7 +980,9 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     // Docked unless Cards was picked. Someone who never picked keeps the
     // panels' arrangement and sizes from Cards (PanelLayout fits them to it).
     m_docked = QSettings("RMG-K", "n02").value(kPanelStyleSetting).toString() != QLatin1String("cards");
-    m_roomBarAtTop = QSettings("RMG-K", "n02").value(kRoomBarAtTopSetting, false).toBool();
+    const QSettings layoutSettings("RMG-K", "n02");
+    const bool wasAtTop = layoutSettings.value("RollbackLobby/RoomBarAtTop", false).toBool();
+    m_roomBarPosition = layoutSettings.value(kRoomBarPositionSetting, wasAtTop ? "top" : "bottom").toString();
     buildUi();
     applyStylesheet();
     if (m_docked)
@@ -1206,7 +1208,7 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     m_marquee = new LobbyBand(this);
     m_marquee->setObjectName("LobbyMarquee");
     m_marquee->setFixedHeight(MARQUEE_HEIGHT);
-    // Only an active match uses the space between the brand and account.
+    // The center can host the room bar or the active match status.
     auto* h = new QHBoxLayout(m_marquee);
     h->setContentsMargins(MARGIN_STAGE, 0, MARGIN_STAGE, 0);
     h->setSpacing(MARGIN_STAGE);
@@ -1230,9 +1232,9 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     brand->addLayout(words);
     h->addLayout(brand);
 
-    m_matchArea = new QHBoxLayout;
-    m_matchArea->addStretch();
-    h->addLayout(m_matchArea, 1);
+    m_headerArea = new QHBoxLayout;
+    m_headerArea->addStretch();
+    h->addLayout(m_headerArea, 1);
 
     // The challenges corner opens from beside the account chip.
     auto* corner = new QHBoxLayout;
@@ -1347,7 +1349,7 @@ void RollbackLobbyDialog::updateUserChip()
 // ── The launcher ─────────────────────────────────────────────────────
 //
 // The browser shows game selection or a ticket for a search, spectator
-// session or room. Only the live match banner moves to the app's top bar.
+// session or room. The same controls can live in the app header.
 
 QWidget* RollbackLobbyDialog::buildPlayBar()
 {
@@ -2067,10 +2069,15 @@ void RollbackLobbyDialog::buildInRoomView()
     });
 
     // ── Action bar: leave, why we're waiting, and the one thing to do next ──
-    auto* actions = new RoomActionBar(this);
-    m_roomActions = actions;
+    m_roomActions = new RoomActionBar(this);
+    auto* actions = new QWidget(m_roomActions);
+    m_roomCommands = actions;
     actions->setObjectName("RoomActions");
-    auto* actionRow = static_cast<QHBoxLayout*>(actions->layout());
+    actions->installEventFilter(this);
+    auto* actionRow = new QHBoxLayout(actions);
+    actionRow->setContentsMargins(0, 0, 0, 0);
+    actionRow->setSpacing(8);
+    m_roomActions->layout()->addWidget(actions);
 
     m_leaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, actions);
     m_leaveBtn->setObjectName("LeaveBtn");
@@ -2093,6 +2100,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     m_browseRoomsBtn = new LobbyButton(tr("Browse rooms"), LobbyButton::Kind::Secondary, actions);
     m_browseRoomsBtn->setObjectName("PlayBarBrowseRooms");
+    m_browseRoomsBtn->setAccessibleName(m_browseRoomsBtn->text());
     m_browseRoomsBtn->setButtonSize(LobbyButton::Size::Medium);
     m_browseRoomsBtn->setIconName(QStringLiteral("arrow-left-s-line"));
     connect(m_browseRoomsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToRoomsView);
@@ -2100,6 +2108,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     m_lagStatsBtn = new LobbyButton(tr("Lag Stats"), LobbyButton::Kind::Secondary, actions);
     m_lagStatsBtn->setObjectName("LagStatsBtn");
+    m_lagStatsBtn->setAccessibleName(m_lagStatsBtn->text());
     m_lagStatsBtn->setButtonSize(LobbyButton::Size::Medium);
     m_lagStatsBtn->setIconName(QStringLiteral("pulse-line"));
     m_lagStatsBtn->setToolTip(tr("See who is holding the match up: every player's frame rate, frame time, waits and ping. Or type /lagstat in the chat."));
@@ -2136,7 +2145,7 @@ void RollbackLobbyDialog::buildInRoomView()
     });
     actionRow->addWidget(m_roomWatchBtn);
 
-    m_roomWindow->setBody(page, seatsBox, actions);
+    m_roomWindow->setBody(page, seatsBox, m_roomActions);
     connect(m_roomWindow, &RoomWindow::widthClassChanged, this, &RollbackLobbyDialog::arrangeRoomPage);
     arrangeRoomPage();
     m_roomWindow->setListMode(QSettings("RMG-K", "n02").value(kRoomListSetting, false).toBool());
@@ -2251,11 +2260,8 @@ void RollbackLobbyDialog::arrangeRoomPage()
     m_sessionControls->show();
     refreshSettingHints();
 
-    // Narrow panels keep the primary action and the exit fully labelled.
-    m_browseRoomsBtn->setToolTip(narrow ? tr("Browse rooms") : QString());
     const std::pair<LobbyButton*, QString> buttons[] = {
         { m_saveDataChangeBtn, tr("Change...") }, { m_saveDataSaveAsBtn, tr("Save As...") },
-        { m_lagStatsBtn, tr("Lag Stats") }, { m_browseRoomsBtn, tr("Browse rooms") },
     };
     for (const auto& [button, text] : buttons)
     {
@@ -2264,6 +2270,15 @@ void RollbackLobbyDialog::arrangeRoomPage()
         button->updateGeometry();
     }
     updateSaveDataControls();
+}
+
+void RollbackLobbyDialog::fitRoomActions()
+{
+    // The app header and the room panel can have very different widths.
+    const bool compact = m_roomCommands->width() < 596;
+    m_browseRoomsBtn->setToolTip(compact ? tr("Browse rooms") : QString());
+    for (auto* button : { m_lagStatsBtn, m_browseRoomsBtn })
+        button->setText(compact ? QString() : button->accessibleName());
 }
 
 // ── Port cards ───────────────────────────────────────────────────────
@@ -3518,6 +3533,8 @@ bool RollbackLobbyDialog::eventFilter(QObject* watched, QEvent* event)
 
     if (watched == m_playBar && event->type() == QEvent::Resize && !m_matchInTopBar)
         fitBrowseActions();
+    if (watched == m_roomCommands && event->type() == QEvent::Resize)
+        fitRoomActions();
     if (watched == m_ticketPage && event->type() == QEvent::Resize)
     {
         refreshTicketFit();
@@ -4100,15 +4117,24 @@ void RollbackLobbyDialog::refreshPlayBar()
     const bool inRoom = m_currentRoomId != 0;
     const bool inGame = inRoom && m_currentRoomState == QLatin1String("in_game");
     const bool showingRoom = inRoom && roomWindowOpen();
-    const bool match = showingRoom && inGame;
-    if (m_matchInTopBar != match)
+    const bool header = m_roomBarPosition == QLatin1String("header");
+    const bool match = showingRoom && inGame && !header;
+    m_matchInTopBar = match;
+    // Move only the controls. The card backgrounds and dividers stay in their
+    // panels. A popped-out room keeps its own controls beside its seats.
+    const auto place = [this](QWidget* controls, RoomActionBar* panel, bool inHeader) {
+        auto* target = inHeader ? m_headerArea : static_cast<QHBoxLayout*>(panel->layout());
+        if (controls->parentWidget() != target->parentWidget())
+        {
+            target->addWidget(controls, 1, Qt::AlignVCenter);
+            controls->show();
+        }
+    };
+    place(m_playBar, m_browseActions, match || (header && !showingRoom));
+    if (m_roomCommands)
     {
-        m_matchInTopBar = match;
-        auto* target = match ? m_matchArea : static_cast<QHBoxLayout*>(m_browseActions->layout());
-        target->addWidget(m_playBar, 1, Qt::AlignVCenter);
-        m_playBar->show();
-        if (!match)
-            fitBrowseActions();
+        place(m_roomCommands, m_roomActions, header && showingRoom);
+        m_roomActions->setVisible(!header || m_roomWindow->isPoppedOut());
     }
 
     // The waiting room has its own bar. The browser ticket stays offscreen.
@@ -5028,23 +5054,26 @@ void RollbackLobbyDialog::setRoomPoppedOut(bool out)
     }
 }
 
-void RollbackLobbyDialog::setRoomBarAtTop(bool atTop)
+void RollbackLobbyDialog::setRoomBarPosition(const QString& position)
 {
-    m_roomBarAtTop = atTop;
-    QSettings("RMG-K", "n02").setValue(kRoomBarAtTopSetting, atTop);
+    m_roomBarPosition = position;
+    QSettings("RMG-K", "n02").setValue(kRoomBarPositionSetting, position);
     applyRoomBarPosition();
+    refreshMatchBanner();
 }
 
 void RollbackLobbyDialog::applyRoomBarPosition()
 {
     m_browsePage->setDocked(m_docked);
+    const bool atTop = m_roomBarPosition == QLatin1String("top");
+    m_browseActions->setVisible(m_roomBarPosition != QLatin1String("header"));
     const int border = m_docked ? 0 : 1;
     auto* browser = static_cast<QVBoxLayout*>(m_browsePage->layout());
-    browser->setContentsMargins(border, m_roomBarAtTop ? border : 0, border, border);
-    browser->setDirection(m_roomBarAtTop ? QBoxLayout::BottomToTop : QBoxLayout::TopToBottom);
-    m_roomWindow->setActionsAtTop(m_roomBarAtTop);
-    m_browseActions->setPosition(m_roomBarAtTop, m_docked);
-    m_roomActions->setPosition(m_roomBarAtTop, m_docked);
+    browser->setContentsMargins(border, atTop ? border : 0, border, border);
+    browser->setDirection(atTop ? QBoxLayout::BottomToTop : QBoxLayout::TopToBottom);
+    m_roomWindow->setActionsAtTop(atTop);
+    m_browseActions->setPosition(atTop, m_docked);
+    m_roomActions->setPosition(atTop, m_docked);
 }
 
 void RollbackLobbyDialog::setDockedLayout(bool docked)
@@ -7789,7 +7818,7 @@ void RollbackLobbyDialog::refreshMatchBanner()
 
     refreshPlayBar();
     const bool inGame = m_currentRoomId != 0 && m_currentRoomState == QLatin1String("in_game");
-    const bool shown = inGame && m_roomWindow->isPoppedOut();
+    const bool shown = inGame && (m_roomWindow->isPoppedOut() || m_roomBarPosition == QLatin1String("header"));
     m_matchBanner->setVisible(shown);
     if (!shown)
         return;

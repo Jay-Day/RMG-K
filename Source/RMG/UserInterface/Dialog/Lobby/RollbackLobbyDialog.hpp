@@ -699,8 +699,8 @@ private:
     // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
     // since pings arrive asynchronously after seats populate.
     void refreshStartButton();
-    // The match's status: in the top bar's ticket while the room is the lobby's
-    // page, in the room's banner while it's popped out.
+    // Use the room's match banner when the app header holds the room controls
+    // or the room has its own window.
     struct MatchStatus
     {
         QString title;
@@ -827,7 +827,7 @@ private:
     // ── Top bar ──
     LobbyBand* m_marquee   = nullptr;
     QLabel*  m_brandLabel  = nullptr;
-    QHBoxLayout* m_matchArea = nullptr;
+    QHBoxLayout* m_headerArea = nullptr;
     QPushButton* m_userChip = nullptr;
     UserAvatar*  m_userAvatar = nullptr;
     QLabel*      m_userName = nullptr;
@@ -1004,9 +1004,11 @@ private:
     LobbyCard*   m_browsePage = nullptr;
     RoomActionBar* m_browseActions = nullptr;
     RoomActionBar* m_roomActions = nullptr;
-    bool         m_roomBarAtTop = false;
-    void setRoomBarAtTop(bool atTop);
+    QWidget*     m_roomCommands = nullptr;
+    QString      m_roomBarPosition;
+    void setRoomBarPosition(const QString& position);
     void applyRoomBarPosition();
+    void fitRoomActions();
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomPageRequested = true;
     RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
