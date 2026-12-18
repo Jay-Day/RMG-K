@@ -911,7 +911,7 @@ private:
     QFrame*      m_spectatorListRule = nullptr;   // between the list and the chat
     bool         m_spectatorListOpen = true;      // kept between sessions
     void refreshSpectatorList(const QList<quint64>& viewerIds, int viewerCount);
-    ChatTabBar*  m_chatTabs      = nullptr; // Server | Room | Spectators | a tab per private conversation
+    ChatTabBar*  m_chatTabs      = nullptr; // Global | Room | Spectators | a tab per private conversation
     QStackedWidget* m_chatStack  = nullptr; // one view per tab, at its tab's id
     QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
     QLineEdit*   m_chatInput     = nullptr; // the message box in use, in any chat panel

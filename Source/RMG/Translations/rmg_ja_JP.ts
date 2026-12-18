@@ -2857,8 +2857,8 @@ A local replay is saved only if Record locally is checked.</source>
             <translation>  （あなた）</translation>
         </message>
         <message>
-            <source>Message the server…</source>
-            <translation>サーバーにメッセージを送信…</translation>
+            <source>Message Global…</source>
+            <translation>グローバルチャットにメッセージを送信…</translation>
         </message>
         <message>
             <source>LOBBY CHAT</source>
@@ -3287,8 +3287,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>チャット</translation>
         </message>
         <message>
-            <source>Server</source>
-            <translation>サーバー</translation>
+            <source>Global</source>
+            <translation>グローバル</translation>
         </message>
         <message>
             <source>Room bar</source>
@@ -5547,8 +5547,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>配信なし</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>This room doesn't allow spectators.</source>
@@ -5767,8 +5767,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>自分のルームに戻ります。</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>You don't have the ROM this room is using.</source>
@@ -7948,8 +7948,8 @@ The save you picked comes back when it's off.</source>
             <translation>メインウィンドウで観戦</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>You're in this match</source>

@@ -2370,7 +2370,7 @@ void RollbackLobbyDialog::renderSeatFilled(SeatRow& s, const QString& username, 
 
 QWidget* RollbackLobbyDialog::buildChatColumn()
 {
-    // Server, Room while seated, Spectators for live replays and private chats.
+    // Global, Room while seated, Spectators for live replays and private chats.
     auto* card = new LobbyCard(this);
     card->setObjectName("ChatCard");
     card->setMinimumHeight(140);
@@ -2394,7 +2394,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     m_chatTabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_chatTabs->setFocusPolicy(Qt::NoFocus);
     m_chatTabs->setFont(LobbyTheme::pixelFont(10, 0.6));
-    m_chatTabs->addTab(tr("Server").toUpper());
+    m_chatTabs->addTab(tr("Global").toUpper());
     m_chatTabs->addTab(tr("Room").toUpper());
     m_chatTabs->addTab(tr("Spectators").toUpper());
     m_chatTabs->setAccessibleTabName(kChatTabSpectators, tr("Spectators"));
@@ -2574,7 +2574,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
         m_panelLayout->dragChatTab(tab, m_chatStack->widget(tab), chatTitle(tab), pos, visibleChatTabs() == 1);
     });
     connect(m_privateChats, &PrivateChats::tabOpening, this, [this](int tab, bool activate) {
-        // Follow the active DM, then the most recent open DM, then Server.
+        // Follow the active DM, then the most recent open DM, then Global.
         // The main bar also holds placeholders for tabs in split panels.
         int target = kChatTabLobby;
         qint64 latest = -1;
@@ -2740,7 +2740,7 @@ void RollbackLobbyDialog::refreshChannelCompose(QLineEdit* input, int tab, bool 
                : m_client && m_client->spectatorChatSupported() ? tr("Message the spectators and players…")
                                                                 : tr("Message the other spectators…"))
         : tab == kChatTabRoom ? tr("Message the room…")
-                              : tr("Message the server…"));
+                              : tr("Message Global…"));
     input->setEnabled(connected);
 }
 
@@ -2795,7 +2795,7 @@ void RollbackLobbyDialog::setChatUnread(int tab, int count)
 
 void RollbackLobbyDialog::setRoomChatVisible(bool visible)
 {
-    // Prefer Server when leaving the room.
+    // Prefer Global when leaving the room.
     if (!visible && m_chatTabs->currentTab() == kChatTabRoom && !m_chatPanels.contains(kChatTabLobby))
         m_chatTabs->setCurrentTab(kChatTabLobby);
     // Update the spectator icon before the tab bar lays out the room.
@@ -2813,7 +2813,7 @@ QString RollbackLobbyDialog::chatTitle(int tab) const
 {
     if (const auto* pm = m_privateChats->conversationAt(tab))
         return pm->remoteName;
-    return tab == kChatTabRoom ? tr("Room") : tab == kChatTabSpectators ? tr("Spectators") : tr("Server");
+    return tab == kChatTabRoom ? tr("Room") : tab == kChatTabSpectators ? tr("Spectators") : tr("Global");
 }
 
 QWidget* RollbackLobbyDialog::chatCardFor(int tab) const
@@ -5346,7 +5346,7 @@ void RollbackLobbyDialog::showAdminRoomMenu(quint64 roomId, const QPoint& global
     }
     else if (live)
     {
-        menu.addDisabledItem(QStringLiteral("eye-line"), tr("Watch"), tr("No ROM"));
+        menu.addDisabledItem(QStringLiteral("eye-line"), tr("Watch"), tr("Missing ROM"));
     }
     QAction* closeAction = nullptr;
     if (moderator)
@@ -9984,7 +9984,7 @@ void RollbackLobbyDialog::stopSpectating()
 
 void RollbackLobbyDialog::setSpectatorChatVisible(bool visible)
 {
-    // Prefer Server when closing the spectator chat.
+    // Prefer Global when closing the spectator chat.
     if (!visible && m_chatTabs->currentTab() == kChatTabSpectators && !m_chatPanels.contains(kChatTabLobby))
         m_chatTabs->setCurrentTab(kChatTabLobby);
     setChatTabAvailable(kChatTabSpectators, visible);

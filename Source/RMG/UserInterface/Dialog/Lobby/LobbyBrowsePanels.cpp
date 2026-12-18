@@ -559,7 +559,7 @@ protected:
         {
             const bool noReplay = m_view.matchId == 0;
             button->setVisible(!canJoin());
-            button->setText(noReplay ? tr("No replay") : tr("No ROM"));
+            button->setText(noReplay ? tr("No replay") : tr("Missing ROM"));
             button->setIconName(QString());
             button->setEnabled(false);
             button->setDashed(true);
@@ -608,7 +608,7 @@ protected:
     {
         const std::pair<QString, QString> faces[] = {
             {tr("Watch"), QStringLiteral("eye-line")}, {tr("Switch"), QStringLiteral("eye-line")},
-            {tr("Stop"), QStringLiteral("stop-fill")}, {tr("No replay"), QString()}, {tr("No ROM"), QString()},
+            {tr("Stop"), QStringLiteral("stop-fill")}, {tr("No replay"), QString()}, {tr("Missing ROM"), QString()},
         };
         int widest = 0;
         for (const auto& [text, icon] : faces)
@@ -2003,7 +2003,7 @@ public:
         }
         else if (!view.hasRom)
         {
-            m_join->setText(tr("No ROM"));
+            m_join->setText(tr("Missing ROM"));
             m_join->setToolTip(QString());
         }
         else if (full)

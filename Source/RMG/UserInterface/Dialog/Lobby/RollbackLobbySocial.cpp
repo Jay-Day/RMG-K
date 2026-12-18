@@ -2239,7 +2239,7 @@ void RollbackLobbyDialog::noteMention(const QString& channel, const LobbyClient:
 
 void RollbackLobbyDialog::startMention(const QString& name)
 {
-    // Mentions from a private conversation go to Room or Server.
+    // Mentions from a private conversation go to Room or Global.
     QLineEdit* input = m_chatInput;
     if (m_privateChats->conversationAt(activeChatTab()) || !input->isVisible())
     {
