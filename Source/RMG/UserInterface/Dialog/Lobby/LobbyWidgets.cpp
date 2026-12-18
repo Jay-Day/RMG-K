@@ -1784,7 +1784,7 @@ namespace
     constexpr int kSegmentFrameHeight = 30;
     constexpr int kSegmentInset = 3;
     constexpr qreal kFrameRadius = 8;
-    constexpr qreal kSegmentRadius = kFrameRadius - kSegmentInset;
+    constexpr qreal kSegmentRadius = kFrameRadius - kSegmentInset + 0.5; // frame has a 1px stroke
     constexpr int kSegmentIconSize = 14;
     constexpr int kSegmentRowMargin = 3; // above and below, in the menu
 } // namespace
@@ -1894,8 +1894,8 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
         const bool current = i == m_current;
         if (current)
         {
-            const QRectF box = QRectF(segment).adjusted(0.5, 0.5, -0.5, -0.5);
-            painter.setPen(QPen(isEnabled() ? t.accent : t.line2, 1.0));
+            const QRectF box(segment);
+            painter.setPen(Qt::NoPen);
             painter.setBrush(t.accentTint);
             painter.drawRoundedRect(box, kSegmentRadius, kSegmentRadius);
             if (hasFocus() && m_keyFocus)

@@ -1082,8 +1082,8 @@ QString buildStyleSheet(const Tokens& t)
         QPushButton[seg="true"]:hover { color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
         /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
-        QPushButton[seg="true"]:checked:disabled { color: @muted; border-color: @line2; }
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
+        QPushButton[seg="true"]:checked:disabled { color: @muted; }
 
         /* a value set by clicking (a key or button binding): an input's well,
            the way Settings shows shortcuts; listed after :default and kind so

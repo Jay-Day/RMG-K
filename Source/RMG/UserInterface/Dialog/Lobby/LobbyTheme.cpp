@@ -1324,8 +1324,8 @@ QString styleSheet()
         QPushButton[seg="true"]:hover { color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
         /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
-        QPushButton[seg="true"]:checked:disabled { color: @muted; border-color: @line2; }
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
+        QPushButton[seg="true"]:checked:disabled { color: @muted; }
         QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
 
         QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
