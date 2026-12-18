@@ -2610,7 +2610,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     // Private tabs have their own player menu.
     connect(m_chatTabs, &ChatTabBar::tabMenuRequested, this, [this](int index, const QPoint& globalPos) {
         const int tab = m_chatTabs->tabId(index);
-        if (tab < 0 || tab >= kChatTabCount || (visibleChatTabs() < 2 && m_chatSplitButton->isHidden()))
+        if (tab < 0 || tab >= kChatTabCount || visibleChatTabs() < 2)
             return;
         LobbyMenu menu(this);
         for (const bool beside : { false, true })
@@ -3073,7 +3073,7 @@ void RollbackLobbyDialog::restoreChatTabOrder()
 
 void RollbackLobbyDialog::refreshChatSplitButtons()
 {
-    m_chatSplitButton->setVisible(!m_pendingChatSplit && m_chatPanels.isEmpty());
+    m_chatSplitButton->setVisible(!m_pendingChatSplit && m_chatPanels.isEmpty() && visibleChatTabs() > 1);
     m_cancelChatSplit->setVisible(m_pendingChatSplit);
 }
 
