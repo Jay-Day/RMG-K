@@ -352,6 +352,18 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
     body->setAutoFillBackground(false);
     m_scroll->viewport()->setAutoFillBackground(false);
     m_root->addWidget(m_scroll, 1);
+    // In list view the seats can shrink to one slim player before settings
+    // and the rest of the page need to scroll.
+    m_listScroll = new QScrollArea(body);
+    m_listScroll->setObjectName("RoomSeatScroll");
+    m_listScroll->setFrameShape(QFrame::NoFrame);
+    m_listScroll->setWidgetResizable(true);
+    m_listScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listScroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    m_listScroll->setMinimumHeight(PortCard::stripHeight(PortCard::Mode::Slim));
+    m_listScroll->viewport()->setAutoFillBackground(false);
+    m_listScroll->installEventFilter(this);
+    m_listScroll->hide();
     m_actions = actions;
     m_root->addWidget(actions);
 
@@ -384,14 +396,30 @@ void RoomWindow::setListMode(bool list)
     if (list == m_list)
         return;
     m_list = list;
+    m_scroll->setMinimumHeight(list ? m_listScroll->minimumHeight() : kLeastHeight);
     auto* row = static_cast<QBoxLayout*>(m_seatRow->layout());
     row->setDirection(list ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     row->setSpacing(list ? kListGap : m_cardGap);
-    // The list's spare height goes under it.
+    // Keep the cards directly in the page layout in card view. Only the
+    // vertical list needs its own viewport.
+    QLayout* page = m_scroll->widget()->layout();
     if (list)
+    {
         row->addStretch(1);
+        delete page->replaceWidget(m_seatRow, m_listScroll);
+        m_listScroll->setWidget(m_seatRow);
+        m_seatRow->setAutoFillBackground(false);
+        m_listScroll->show();
+        m_scroll->verticalScrollBar()->setValue(0);
+    }
     else
+    {
+        m_listScroll->hide();
+        m_listScroll->takeWidget();
+        delete page->replaceWidget(m_listScroll, m_seatRow);
         delete row->takeAt(row->count() - 1);
+        m_seatRow->show();
+    }
     fitSeats();
 }
 
@@ -460,7 +488,8 @@ void RoomWindow::fitSeats()
 
     const int wrapped = page->heightForWidth(view.width());
     const int pageHeight = wrapped >= 0 ? wrapped : page->sizeHint().height();
-    const int height = view.height() - (pageHeight - m_seatRow->sizeHint().height());
+    const int height = m_list ? m_listScroll->height()
+                              : view.height() - (pageHeight - m_seatRow->sizeHint().height());
 
     const int gap = m_seatRow->layout()->spacing();
     const int least = m_list ? kLeastWidth : std::max(kLeastWidth, shown * (kLeastCard + gap) - gap + kCardMargins);
@@ -552,16 +581,22 @@ int RoomWindow::fitHeight(int width)
         }
     };
     const int gap = m_seatRow->layout()->spacing();
-    const int cardWidth = m_list ? viewWidth - kCardMargins : (viewWidth - kCardMargins + gap) / shown - gap;
+    if (m_list)
+    {
+        // The viewport reserves one slim row. Snap to the smallest height
+        // that shows the whole list without changing the cards to measure it.
+        refresh();
+        const int least = std::max(page->heightForWidth(viewWidth), page->minimumSizeHint().height());
+        return around + least + (shown - 1) * (m_listScroll->minimumHeight() + gap);
+    }
+    const int cardWidth = (viewWidth - kCardMargins + gap) / shown - gap;
     struct Need
     {
         int page;   // to not scroll
         int beside; // of what's shown, for what isn't seats (as fitSeats has it)
     };
     QMap<PortCard::Mode, Need> needs;
-    const QList<PortCard::Mode> modes = m_list
-        ? QList{ PortCard::Mode::Strip, PortCard::Mode::Slim }
-        : QList{ PortCard::Mode::Tall, PortCard::Mode::Wide, PortCard::Mode::Tight };
+    const QList modes{ PortCard::Mode::Tall, PortCard::Mode::Wide, PortCard::Mode::Tight };
     const PortCard::Mode before = cards.first()->mode();
     for (const PortCard::Mode mode : modes)
     {

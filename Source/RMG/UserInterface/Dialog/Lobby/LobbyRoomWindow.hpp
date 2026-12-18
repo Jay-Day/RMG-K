@@ -124,6 +124,7 @@ private:
     QScrollArea* m_scroll = nullptr;
     // Drawn over the page, so nothing on it moves when it shows.
     QScrollBar* m_scrollBar = nullptr;
+    QScrollArea* m_listScroll = nullptr;
     QWidget* m_seatRow = nullptr;
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;

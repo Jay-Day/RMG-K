@@ -3716,6 +3716,9 @@ void RollbackLobbyDialog::endSeatDrag(const QPoint& globalPos, bool drop)
 
 int RollbackLobbyDialog::seatSlotAtPos(const QPoint& pos) const
 {
+    // A scrolled-off seat can be behind the settings or banner.
+    if (m_roomWindow->isListMode() && !m_seatsBox->parentWidget()->rect().contains(m_seatsBox->mapToParent(pos)))
+        return 0;
     // pos is in m_seatsBox coordinates (the drop target). Seat cards are its
     // direct children, so their geometry() is in the same space.
     for (const auto& s : m_seats)
