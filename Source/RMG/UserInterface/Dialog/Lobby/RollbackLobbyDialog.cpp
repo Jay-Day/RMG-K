@@ -2084,7 +2084,7 @@ void RollbackLobbyDialog::buildInRoomView()
         applyRoomPrediction(true);
     });
 
-    // ── Action bar: status and navigation on the left, room actions on the right ──
+    // Keep navigation anchored when the room status appears or changes.
     m_roomActions = new RoomActionBar(this);
     auto* actions = new QWidget(m_roomActions);
     m_roomCommands = actions;
@@ -2094,6 +2094,14 @@ void RollbackLobbyDialog::buildInRoomView()
     actionRow->setContentsMargins(0, 0, 0, 0);
     actionRow->setSpacing(ROOM_ACTION_GAP);
     m_roomActions->layout()->addWidget(actions);
+
+    m_browseRoomsBtn = new LobbyButton(tr("Browse rooms"), LobbyButton::Kind::Secondary, actions);
+    m_browseRoomsBtn->setObjectName("PlayBarBrowseRooms");
+    m_browseRoomsBtn->setAccessibleName(m_browseRoomsBtn->text());
+    m_browseRoomsBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_browseRoomsBtn->setIconName(QStringLiteral("arrow-left-s-line"));
+    connect(m_browseRoomsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToRoomsView);
+    actionRow->addWidget(m_browseRoomsBtn);
 
     m_whySpinner = new Spinner(18, actions);
     m_whySpinner->setVisible(false);
@@ -2106,14 +2114,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_whyTitle->setFont(LobbyTheme::uiFont(12));
     m_whyTitle->hide();
     actionRow->addWidget(m_whyTitle);
-
-    m_browseRoomsBtn = new LobbyButton(tr("Browse rooms"), LobbyButton::Kind::Secondary, actions);
-    m_browseRoomsBtn->setObjectName("PlayBarBrowseRooms");
-    m_browseRoomsBtn->setAccessibleName(m_browseRoomsBtn->text());
-    m_browseRoomsBtn->setButtonSize(LobbyButton::Size::Medium);
-    m_browseRoomsBtn->setIconName(QStringLiteral("arrow-left-s-line"));
-    connect(m_browseRoomsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToRoomsView);
-    actionRow->addWidget(m_browseRoomsBtn);
     actionRow->addStretch(1);
 
     m_lagStatsBtn = new LobbyButton(tr("Lag Stats"), LobbyButton::Kind::Secondary, actions);
