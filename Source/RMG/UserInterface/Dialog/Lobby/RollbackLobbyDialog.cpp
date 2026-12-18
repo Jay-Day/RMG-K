@@ -7086,7 +7086,8 @@ QString RollbackLobbyDialog::gameOptionsTip(const QString& romMd5,
         const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(romMd5);
         const CoreGameOptionPresetInfo* own = !preset.id.isEmpty() ? catalog.preset(preset.id)
                                                                    : catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
-        if (own && !own->Description.empty())
+        // An older host may advertise the same preset ID with a different stage list.
+        if (own && !own->Description.empty() && GameSettingsCatalog::presetLists(*own) == gameOptionLists(options))
             lines << QStringLiteral("%1: %2").arg(presetName, QString::fromStdString(own->Description));
         else if (!own && SavedGameSettings::isPresetId(preset.id))
             lines << tr("%1: the host's own saved settings").arg(presetName);
