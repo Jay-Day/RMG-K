@@ -1307,18 +1307,28 @@ QWidget* RollbackLobbyDialog::buildMarquee()
 // In a narrow stack keep the game readable and fold the secondary action first.
 void RollbackLobbyDialog::fitBrowseActions()
 {
-    const auto pickerWidth = [this]() {
-        return m_playBar->width() - 2 * 8 - m_quickMatchBtn->sizeHint().width() - m_createRoomBtn->sizeHint().width();
+    auto* row = m_browseRomCombo->parentWidget()->layout();
+    const auto pickerWidth = [this, row]() {
+        return m_playBar->width() - 2 * row->spacing() - m_quickMatchBtn->sizeHint().width()
+               - std::max(m_createRoomBtn->minimumWidth(), m_createRoomBtn->sizeHint().width());
     };
     m_quickMatchBtn->setText(m_quickMatchBtn->accessibleName());
     m_createRoomBtn->setText(m_createRoomBtn->accessibleName());
+    m_createRoomBtn->setMinimumWidth(m_startBtn ? m_startBtn->minimumWidth() : 0);
     if (pickerWidth() < PICKER_MIN_WIDTH)
         m_quickMatchBtn->setText(QString());
     const bool compact = pickerWidth() < PICKER_MIN_WIDTH;
     if (compact)
+    {
+        m_createRoomBtn->setMinimumWidth(0);
         m_createRoomBtn->setText(QString());
+    }
     m_createRoomBtn->setToolTip(compact ? m_createRoomBtn->accessibleName() : QString());
     m_pickerTile->setVisible(pickerWidth() >= PICKER_MIN_WIDTH + m_pickerTile->width() + 10);
+    // Only the app header centers the group. Panel actions share the room's right edge.
+    const int inset = m_roomBarPosition == QLatin1String("header")
+                          ? std::max(0, pickerWidth() - m_browseRomCombo->maximumWidth()) / 2 : 0;
+    row->setContentsMargins(inset, 0, inset, 0);
 }
 
 void RollbackLobbyDialog::updateUserChip()
@@ -1425,10 +1435,8 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
                 s.endGroup();
                 refreshSameGameFilter();
             });
-    // Once the picker reaches its maximum width, keep both actions beside it
-    // and share the extra space between the ends of the row.
-    idleLay->addStretch();
     idleLay->addWidget(picker, 1);
+    idleLay->addStretch();
 
     // Creating a room is the main way in; Quick Match is the shortcut beside it.
     m_quickMatchBtn = new LobbyButton(tr("Quick Match"), LobbyButton::Kind::Secondary, idle);
@@ -1453,7 +1461,6 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
 
     idleLay->addWidget(m_quickMatchBtn, 0, Qt::AlignVCenter);
     idleLay->addWidget(m_createRoomBtn, 0, Qt::AlignVCenter);
-    idleLay->addStretch();
     m_playBarStack->addWidget(idle);
 
     // ── Ticket: searching, watching, or seated in a room ──
@@ -2147,7 +2154,7 @@ void RollbackLobbyDialog::buildInRoomView()
     // Keep the rightmost action the same width when browsing and returning.
     const int aloneWidth = m_startBtn->sizeHint().width();
     m_startBtn->setText(tr("Start Game"));
-    const int actionWidth = std::max({aloneWidth, m_startBtn->sizeHint().width(),
+    const int actionWidth = std::max({aloneWidth, m_startBtn->sizeHint().width(), m_createRoomBtn->sizeHint().width(),
                                       m_ticketAction->sizeHint().width(), m_backToGameBtn->sizeHint().width()});
     m_startBtn->setMinimumWidth(actionWidth);
     m_backToGameBtn->setMinimumWidth(actionWidth);
@@ -5087,6 +5094,7 @@ void RollbackLobbyDialog::applyRoomBarPosition()
     m_roomWindow->setActionsAtTop(atTop);
     m_browseActions->setPosition(atTop, m_docked);
     m_roomActions->setPosition(atTop, m_docked);
+    fitBrowseActions();
 }
 
 void RollbackLobbyDialog::setDockedLayout(bool docked)
