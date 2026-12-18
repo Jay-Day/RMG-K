@@ -22,6 +22,20 @@ namespace Dialog
 
 ToggleSwitch* makeListViewSwitch(QWidget* parent);
 
+// In priority order. Smash puts the roster first, even when it's the only tag.
+struct BrowseGameSettings
+{
+    struct Tag
+    {
+        QString text;
+        StatusTag::Kind color;
+        QString icon;
+    };
+    QList<Tag> tags;
+    bool hasRoster = false;
+    QString tip;
+};
+
 // What one running match looks like to this client. The dialog fills these in
 // from the room list; the gallery only draws them and reports clicks.
 struct LiveMatchView
@@ -52,10 +66,7 @@ struct LiveMatchView
     bool canSwitchRooms = false;
     bool mine = false;        // playing or joining this match
     QList<Player> players;
-    // The host's game settings, named for this client (the preset, the one
-    // option, or "Custom (n)"; empty for none), and what they do.
-    QString gameOptions;
-    QString gameOptionsTip;
+    BrowseGameSettings settings;
 };
 
 // What one joinable room looks like to this client.
@@ -85,10 +96,7 @@ struct RoomRowView
     enum class Refusal { None, WiredOnly, PingTooHigh };
     Refusal refusal = Refusal::None;
     bool measuring = false;   // joining waits on a ping check to the host
-    // The host's game settings, named for this client (the preset, the one
-    // option, or "Custom (n)"; empty for none), and what they do.
-    QString gameOptions;
-    QString gameOptionsTip;
+    BrowseGameSettings settings;
 };
 
 // What Watch does, everywhere a match can be watched from (its button, a

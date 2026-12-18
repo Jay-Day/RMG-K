@@ -432,10 +432,10 @@ class StatusTag : public QWidget
     Q_OBJECT
 
 public:
-    enum class Kind { Neutral, Red, Green, Amber, Purple, Live, Accent };
+    enum class Kind { Neutral, Red, Green, Amber, Purple, Live, Accent, Gold, Blue, Teal, Japan };
 
     explicit StatusTag(Kind kind = Kind::Neutral, QWidget* parent = nullptr);
-    void setTag(Kind kind, const QString& text);
+    void setTag(Kind kind, const QString& text, const QString& icon = {});
 
     QSize sizeHint() const override;
 
@@ -447,6 +447,7 @@ private:
 
     Kind m_kind;
     QString m_text;
+    QString m_icon;
 };
 
 // "P1" in the port's colour.

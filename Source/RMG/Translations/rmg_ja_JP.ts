@@ -4659,6 +4659,46 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>既定</translation>
         </message>
         <message>
+            <source>Vanilla</source>
+            <translation>初代</translation>
+        </message>
+        <message>
+            <source>Remix</source>
+            <translation>Remix</translation>
+        </message>
+        <message>
+            <source>North America</source>
+            <translation>北米</translation>
+        </message>
+        <message>
+            <source>Japan</source>
+            <translation>日本</translation>
+        </message>
+        <message>
+            <source>J version</source>
+            <translation>日本版</translation>
+        </message>
+        <message>
+            <source>Dream Land</source>
+            <translation>プププランド</translation>
+        </message>
+        <message>
+            <source>Competitive</source>
+            <translation>大会向け</translation>
+        </message>
+        <message>
+            <source>Remix Comp</source>
+            <translation>Remix大会向け</translation>
+        </message>
+        <message>
+            <source>DL variants</source>
+            <translation>プププ地形</translation>
+        </message>
+        <message>
+            <source>%1 characters · %2 · %3 stages</source>
+            <translation>キャラ %1 · %2 · ステージ %3</translation>
+        </message>
+        <message>
             <source>Custom</source>
             <translation>カスタム</translation>
         </message>

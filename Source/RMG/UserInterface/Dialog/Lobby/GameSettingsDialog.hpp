@@ -154,6 +154,7 @@ struct GameSettingsCatalog
     static QString markedName(const QString& id, const QString& name);
 
     bool isEmpty() const { return Options.empty(); }
+    bool isSmashRemix() const;
     const CoreGameOptionInfo* option(const QString& id) const;
     const CoreGameOptionPresetInfo* preset(const QString& id) const;
     // preset(), or the preset that had this id before (its aliases). Only for

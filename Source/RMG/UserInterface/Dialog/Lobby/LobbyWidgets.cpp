@@ -1060,10 +1060,11 @@ StatusTag::StatusTag(Kind kind, QWidget* parent)
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 }
 
-void StatusTag::setTag(Kind kind, const QString& text)
+void StatusTag::setTag(Kind kind, const QString& text, const QString& icon)
 {
     m_kind = kind;
-    m_text = text;
+    m_text = kind == Kind::Japan ? text : text.toUpper();
+    m_icon = icon;
     updateGeometry();
     update();
 }
@@ -1078,8 +1079,8 @@ QFont StatusTag::tagFont() const
 QSize StatusTag::sizeHint() const
 {
     const QFontMetrics fm(tagFont());
-    const int dot = m_kind == Kind::Live ? 7 : 0;
-    return QSize(fm.horizontalAdvance(m_text.toUpper()) + 10 + dot, fm.height() + 3);
+    const int mark = m_kind == Kind::Japan ? 18 : !m_icon.isEmpty() ? 15 : m_kind == Kind::Live ? 7 : 0;
+    return QSize(fm.horizontalAdvance(m_text) + 10 + mark, fm.height() + 3);
 }
 
 void StatusTag::paintEvent(QPaintEvent*)
@@ -1098,13 +1099,27 @@ void StatusTag::paintEvent(QPaintEvent*)
         case Kind::Purple:  fill = t.watchTint;  ink = t.stateWatch; break;
         case Kind::Live:    fill = t.liveBg;     ink = Qt::white;    break;
         case Kind::Accent:  fill = t.accentTint; ink = t.accentInk;  break;
+        case Kind::Gold:    fill = QColor(255, 195, 20, 60); ink = t.dark ? QColor("#ffdc68") : QColor("#785000"); break;
+        case Kind::Blue:    fill = QColor(53, 130, 242, 40); ink = t.dark ? QColor("#96c5ff") : QColor("#1d5295"); break;
+        case Kind::Teal:    fill = QColor(0, 173, 175, 40);  ink = t.dark ? QColor("#69ded8") : QColor("#006563"); break;
+        case Kind::Japan:   fill = t.raise;      ink = t.ink;        break;
     }
     painter.setPen(Qt::NoPen);
     painter.setBrush(fill);
     painter.drawRoundedRect(QRectF(rect()), 4, 4);
 
     int x = 5;
-    if (m_kind == Kind::Live)
+    if (m_kind == Kind::Japan)
+    {
+        painter.drawPixmap(QPointF(x, (height() - 10) / 2.0), LobbyTheme::flag(QStringLiteral("JP"), devicePixelRatioF()));
+        x += 18;
+    }
+    else if (!m_icon.isEmpty())
+    {
+        painter.drawPixmap(QPointF(x, (height() - 12) / 2.0), LobbyTheme::icon(m_icon, ink, 12, devicePixelRatioF()));
+        x += 15;
+    }
+    else if (m_kind == Kind::Live)
     {
         painter.setBrush(Qt::white);
         painter.drawEllipse(QPointF(x + 2, height() / 2.0), 2, 2);
@@ -1112,7 +1127,7 @@ void StatusTag::paintEvent(QPaintEvent*)
     }
     painter.setFont(tagFont());
     painter.setPen(ink);
-    painter.drawText(QRect(x, 0, width() - x, height()), Qt::AlignLeft | Qt::AlignVCenter, m_text.toUpper());
+    painter.drawText(QRect(x, 0, width() - x, height()), Qt::AlignLeft | Qt::AlignVCenter, m_text);
 }
 
 PortChip::PortChip(int slot, QWidget* parent)

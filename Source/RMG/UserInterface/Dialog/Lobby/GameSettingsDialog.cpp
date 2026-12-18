@@ -178,6 +178,11 @@ QString GameSettingsCatalog::markedName(const QString& id, const QString& name)
     return tr("%1 (custom pack)", "a game option or preset from a game options pack a player made").arg(name);
 }
 
+bool GameSettingsCatalog::isSmashRemix() const
+{
+    return remixOption(option("vanilla-css"));
+}
+
 const CoreGameOptionInfo* GameSettingsCatalog::option(const QString& id) const
 {
     const std::string key = id.toStdString();

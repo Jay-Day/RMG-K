@@ -86,6 +86,8 @@ class PanelLayout;
 class PortCard;
 class PrivateChats;
 class RoomsColumn;
+struct BrowseGameSettings;
+struct GameSettingsCatalog;
 class RoomPopout;
 class RoomWindow;
 class RoomActionBar;
@@ -793,6 +795,8 @@ private:
     // An option's name in this client's language when its own pack for the
     // game knows the id, else the host's label. Tips add the pack's description.
     QStringList gameOptionLabels(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options) const;
+    BrowseGameSettings browseGameSettings(const LobbyClient::LobbyRoomSummary& room,
+                                          const GameSettingsCatalog& catalog) const;
     QString gameOptionsTip(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
                            const LobbyClient::LobbyGameOption& preset) const;
     // The preset a set of options makes up, in this client's language when its

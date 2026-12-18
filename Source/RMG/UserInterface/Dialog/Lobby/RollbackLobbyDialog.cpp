@@ -4864,9 +4864,18 @@ void RollbackLobbyDialog::onRoomListChanged()
 
     QList<LiveMatchView> matches;
     QList<RoomRowView> rooms;
+    QHash<QString, GameSettingsCatalog> catalogs;
     for (auto it = m_client->rooms().constBegin(); connected && it != m_client->rooms().constEnd(); ++it)
     {
         const LobbyClient::LobbyRoomSummary& r = it.value();
+
+        BrowseGameSettings settings;
+        if (!r.gameOptions.isEmpty())
+        {
+            if (!catalogs.contains(r.romMd5))
+                catalogs.insert(r.romMd5, GameSettingsCatalog::forRom(r.romMd5));
+            settings = browseGameSettings(r, *catalogs.constFind(r.romMd5));
+        }
 
         const bool sameMd5 =
             !selectedMd5.isEmpty() && !r.romMd5.isEmpty() &&
@@ -4909,8 +4918,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             match.mine = isOwnMatch(r);
             for (const QString& name : r.playerNames)
                 match.players.append({ name, countries.value(name), connections.value(name) });
-            match.gameOptions = gameOptionsTag(r.romMd5, r.gameOptions, r.gameOptionsPreset);
-            match.gameOptionsTip = gameOptionsTip(r.romMd5, r.gameOptions, r.gameOptionsPreset);
+            match.settings = settings;
             matches.append(match);
             if (!r.lateJoin)
                 continue;
@@ -4944,8 +4952,7 @@ void RollbackLobbyDialog::onRoomListChanged()
                 [&connections](const QString& name) { return isWireless(connections.value(name)); });
         room.maxPing = r.maxPing;
         room.wiredOnly = r.wiredOnly;
-        room.gameOptions = gameOptionsTag(r.romMd5, r.gameOptions, r.gameOptionsPreset);
-        room.gameOptionsTip = gameOptionsTip(r.romMd5, r.gameOptions, r.gameOptionsPreset);
+        room.settings = settings;
 
         // Your ping to the host — the real measurement once one exists, the
         // region estimate until then — so a room can be judged before joining.
@@ -7134,6 +7141,60 @@ QString RollbackLobbyDialog::gameOptionsPresetName(const QString& romMd5,
     }
     const CoreGameOptionPresetInfo* own = catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
     return own ? QString::fromStdString(own->Label) : QString();
+}
+
+BrowseGameSettings RollbackLobbyDialog::browseGameSettings(const LobbyClient::LobbyRoomSummary& room,
+                                                           const GameSettingsCatalog& catalog) const
+{
+    using Kind = StatusTag::Kind;
+    BrowseGameSettings result;
+    if (!catalog.isSmashRemix())
+    {
+        const QString text = gameOptionsTag(room.romMd5, room.gameOptions, room.gameOptionsPreset);
+        if (text.isEmpty())
+            return result;
+        result.tags.append({text, Kind::Accent, {}});
+    }
+    else
+    {
+        // Read the actual settings, including older option IDs and their lists.
+        GameOptionLists lists = gameOptionLists(room.gameOptions);
+        const QStringList ids = catalog.fromStored(gameOptionIds(room.gameOptions), &lists);
+        const bool vanilla = ids.contains("vanilla-css");
+        const bool japan = ids.contains("j-gameplay");
+        const QString roster = vanilla ? tr("Vanilla") : tr("Remix");
+        result.hasRoster = true;
+        result.tags.append({roster, vanilla ? Kind::Gold : Kind::Red, QStringLiteral("roster")});
+        if (japan)
+            result.tags.append({tr("J version"), Kind::Japan, {}});
+
+        // Only a Remix roster with the default Remix stage select leaves
+        // the stages implied. Vanilla characters and stages get separate tags.
+        const bool originalStages = ids.contains("vanilla-sss");
+        const QString stageIcon = QStringLiteral("stage-badge");
+        BrowseGameSettings::Tag stages{tr("Remix"), Kind::Red, stageIcon};
+        if (ids.contains("stage-list"))
+        {
+            const QString list = catalog.stageListChoiceFor("stage-list", lists.value("stage-list"), {}).Id;
+            if (list == "dream-land")
+                stages = {tr("Dream Land"), Kind::Green, stageIcon};
+            else if (list == "competitive")
+                stages = {vanilla ? tr("Remix Comp") : tr("Competitive"), Kind::Blue, stageIcon};
+            else if (list == "dream-land-variants")
+                stages = {tr("DL variants"), Kind::Teal, stageIcon};
+            else
+                stages = {tr("Custom"), Kind::Purple, stageIcon};
+        }
+        else if (originalStages)
+            stages = {tr("Vanilla"), Kind::Gold, stageIcon};
+        if (ids.contains("stage-list") || originalStages || vanilla)
+            result.tags.append(stages);
+        result.tip = tr("%1 characters · %2 · %3 stages").arg(roster, japan ? tr("Japan") : tr("North America"), stages.text);
+    }
+    const QString details = gameOptionsTip(room.romMd5, room.gameOptions, room.gameOptionsPreset);
+    if (!details.isEmpty())
+        result.tip += (result.tip.isEmpty() ? QString() : QStringLiteral("\n")) + details;
+    return result;
 }
 
 QString RollbackLobbyDialog::gameOptionsTag(const QString& romMd5,
