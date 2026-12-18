@@ -246,6 +246,7 @@ class LobbyCard : public QFrame
     Q_OBJECT
 
 public:
+    static constexpr qreal kRadius = 12;
     explicit LobbyCard(QWidget* parent = nullptr, bool scanlines = false);
 
     void setBorderColor(const QColor& color);

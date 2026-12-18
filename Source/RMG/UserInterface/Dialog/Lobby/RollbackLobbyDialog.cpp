@@ -359,7 +359,7 @@ namespace
             {
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(option.state & QStyle::State_Selected ? t.raise : t.tint);
-                painter->drawRoundedRect(box, 6, 6);
+                painter->drawRoundedRect(box, 7, 7);
             }
 
             const bool quickButtons = showsQuickButtons(option, index);
@@ -923,8 +923,10 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
         painter.setBrush(LobbyTheme::tokens().panel2);
-        const int radius = m_rounded ? 11 : 0;
-        const QRect fill = m_atTop ? rect().adjusted(0, 0, 0, radius) : rect().adjusted(0, -radius, 0, 0);
+        // The fill starts at the inside edge of the card's 1px stroke.
+        const qreal radius = m_rounded ? LobbyCard::kRadius - 0.5 : 0;
+        QRectF fill(rect());
+        fill.adjust(0, m_atTop ? 0 : -radius, 0, m_atTop ? radius : 0);
         painter.drawRoundedRect(fill, radius, radius);
         painter.fillRect(0, m_atTop ? height() - 1 : 0, width(), 1, LobbyTheme::tokens().line);
     }
@@ -5077,6 +5079,10 @@ void RollbackLobbyDialog::applyRoomBarPosition()
     const int border = m_docked ? 0 : 1;
     auto* browser = static_cast<QVBoxLayout*>(m_browsePage->layout());
     browser->setContentsMargins(border, atTop ? border : 0, border, border);
+    // Keep scrolling highlights clear of exposed card corners without moving the splitter.
+    const int inset = !m_docked && m_roomBarPosition != QLatin1String("bottom") ? 4 : 0;
+    m_liveGallery->layout()->setContentsMargins(0, 0, 0, inset);
+    m_roomsColumn->layout()->setContentsMargins(0, 0, 0, inset);
     browser->setDirection(atTop ? QBoxLayout::BottomToTop : QBoxLayout::TopToBottom);
     m_roomWindow->setActionsAtTop(atTop);
     m_browseActions->setPosition(atTop, m_docked);

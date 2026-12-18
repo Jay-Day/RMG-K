@@ -41,6 +41,48 @@ namespace
     constexpr int kListMargin = 12;        // where rows start their content, and the featured match its panel
     constexpr int kFeaturedMinWidth = 460; // narrower, the most watched match is just the first row
 
+    enum class RowState { Normal, Expanded, Selected, Watching };
+
+    void paintBrowseRow(QWidget* row, RowState state)
+    {
+        QPainter painter(row);
+        const Tokens& t = LobbyTheme::tokens();
+        if (state == RowState::Normal && !row->underMouse())
+        {
+            painter.fillRect(QRect(kListMargin, row->height() - 1, row->width() - 2 * kListMargin, 1), t.line);
+            return;
+        }
+
+        painter.setRenderHint(QPainter::Antialiasing);
+        constexpr qreal radius = LobbyCard::kRadius - 5;
+        const QRectF box = QRectF(row->rect()).adjusted(5.5, 1.5, -5.5, -1.5);
+        QPainterPath path;
+        path.addRoundedRect(box, radius, radius);
+        if (state == RowState::Selected || state == RowState::Watching)
+        {
+            if (state == RowState::Selected)
+            {
+                QColor clear = t.accentTint;
+                clear.setAlpha(0);
+                QLinearGradient fill(box.topLeft(), box.topRight());
+                fill.setColorAt(0, t.accentTint);
+                fill.setColorAt(1, clear);
+                painter.fillPath(path, fill);
+            }
+            else
+                painter.fillPath(path, t.watchTint);
+            painter.setClipPath(path);
+            painter.fillRect(QRectF(box.left(), box.top(), 3, box.height()),
+                             state == RowState::Selected ? t.accent : t.stateWatch);
+        }
+        else
+        {
+            painter.fillPath(path, t.tint);
+            if (state == RowState::Expanded)
+                painter.strokePath(path, QPen(t.line, 1.0));
+        }
+    }
+
     QString formatDuration(qint64 startedAtMs)
     {
         if (startedAtMs <= 0)
@@ -1050,34 +1092,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        const Tokens& t = LobbyTheme::tokens();
-        const QRectF box = QRectF(rect()).adjusted(5.5, 1.5, -5.5, -1.5);
-        QPainterPath path;
-        path.addRoundedRect(box, 8, 8);
-
-        if (m_view.watching)
-        {
-            painter.fillPath(path, t.watchTint);
-            painter.save();
-            painter.setClipPath(path);
-            painter.fillRect(QRectF(box.left(), box.top(), 3, box.height()), t.stateWatch);
-            painter.restore();
-        }
-        else if (m_expanded)
-        {
-            painter.fillPath(path, t.tint);
-            painter.strokePath(path, QPen(t.line, 1.0));
-        }
-        else if (underMouse())
-        {
-            painter.fillPath(path, t.tint);
-        }
-        else
-        {
-            painter.fillRect(QRectF(kListMargin, height() - 1, width() - 2 * kListMargin, 1), t.line);
-        }
+        paintBrowseRow(this, m_view.watching ? RowState::Watching : m_expanded ? RowState::Expanded : RowState::Normal);
     }
 
     // The minimal list opens a row only from its chevron.
@@ -2083,23 +2098,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        QPainter painter(this);
-        const Tokens& t = LobbyTheme::tokens();
-        if (m_selected)
-        {
-            QColor clear = t.accentTint;
-            clear.setAlpha(0);
-            QLinearGradient fill(0, 0, width(), 0);
-            fill.setColorAt(0, t.accentTint);
-            fill.setColorAt(1, clear);
-            painter.fillRect(rect(), fill);
-            painter.fillRect(QRect(0, 0, 3, height()), t.accent);
-        }
-        else if (underMouse())
-        {
-            painter.fillRect(rect(), t.tint);
-        }
-        painter.fillRect(QRect(0, height() - 1, width(), 1), t.line);
+        paintBrowseRow(this, m_selected ? RowState::Selected : RowState::Normal);
     }
 
     void mousePressEvent(QMouseEvent* event) override

@@ -386,9 +386,8 @@ class DefaultButtonWatcher final : public QObject
 // sheet's 2px top border meeting the tab's 1px sides around the corners came
 // out as jagged hooks on Linux. The sheets that style tabs (this file's, the
 // lobby's chat tabs, Settings' shortcut tabs) give the selected tab no accent
-// border, kTabRadius top corners and a kTabMargin right margin, which this
-// follows.
-constexpr qreal kTabRadius = 7;
+// border and a kTabMargin right margin. Chat paints its own accent with
+// a smaller radius to match its inset tabs.
 constexpr int kTabMargin = 2;
 constexpr qreal kTabAccentHeight = 2;
 
@@ -1568,14 +1567,14 @@ QString AppTheme::styleSheet()
     return buildStyleSheet(tokens());
 }
 
-void AppTheme::paintTabAccent(QPainter& painter, const QRectF& tab)
+void AppTheme::paintTabAccent(QPainter& painter, const QRectF& tab, qreal radius)
 {
     // the tab's border box: its rect but the right margin
     const QRectF box = tab.adjusted(0, 0, -kTabMargin, 0);
     QPainterPath shape; // square at the bottom: those corners fall below the tab
-    shape.addRoundedRect(box.adjusted(0, 0, 0, kTabRadius), kTabRadius, kTabRadius);
+    shape.addRoundedRect(box.adjusted(0, 0, 0, radius), radius, radius);
     QPainterPath band;
-    band.addRoundedRect(box.adjusted(0, kTabAccentHeight, 0, kTabRadius + kTabAccentHeight), kTabRadius, kTabRadius);
+    band.addRoundedRect(box.adjusted(0, kTabAccentHeight, 0, radius + kTabAccentHeight), radius, radius);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.fillPath(shape.subtracted(band), tokens().accent);
 }

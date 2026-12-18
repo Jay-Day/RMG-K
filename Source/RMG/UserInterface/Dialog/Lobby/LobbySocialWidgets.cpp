@@ -452,7 +452,6 @@ protected:
         QPainter painter(this);
         painter.setFont(m_bar->font());
         m_bar->paintTab(painter, index, -m_bar->tabRect(index).left());
-        UserInterface::AppTheme::paintTabAccent(painter, QRectF(rect()));
     }
 
 private:
@@ -462,6 +461,7 @@ private:
 ChatTabBar::ChatTabBar(PanelHeader* header)
     : QTabBar(header), m_header(header)
 {
+    setProperty("tabAccentElsewhere", true); // paintTab handles both stationary and lifted tabs.
     setAttribute(Qt::WA_Hover);
     m_slide = new QVariantAnimation(this);
     m_slide->setStartValue(1.0);
@@ -723,6 +723,8 @@ void ChatTabBar::paintTab(QPainter& painter, int index, int shift)
         option.text.clear();
     }
     style()->drawControl(QStyle::CE_TabBarTab, &option, &painter, this);
+    if (index == currentIndex())
+        UserInterface::AppTheme::paintTabAccent(painter, QRectF(option.rect), LobbyCard::kRadius - 8);
     if (channel)
     {
         const auto& theme = LobbyTheme::tokens();
@@ -911,7 +913,6 @@ void ChatTabBar::beginDrag()
     m_dragOrder = tabOrder();
 
     m_liftedTab = id;
-    setProperty("tabAccentElsewhere", true); // m_lifted paints it
     m_lifted->show();
     m_lifted->raise();
     for (const QTabBar::ButtonPosition side : { QTabBar::LeftSide, QTabBar::RightSide })
@@ -1052,7 +1053,6 @@ void ChatTabBar::endSlide()
     {
         m_liftedTab = -1;
         m_lifted->hide();
-        setProperty("tabAccentElsewhere", false);
     }
     positionBadges();
     update();

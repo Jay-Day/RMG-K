@@ -442,7 +442,7 @@ void LobbyButton::paintEvent(QPaintEvent*)
     const bool hover = enabled && underMouse();
     const bool down = isDown() || isChecked();
     const int lip = lipHeight();
-    const qreal radius = m_size == Size::Compact ? 4.0 : m_size == Size::Small ? 7.0 : m_size == Size::Medium ? 8.0 : 10.0;
+    const qreal radius = m_size == Size::Compact ? 4.0 : LobbyTheme::kButtonRadius;
 
     const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     // In app chrome a secondary button takes the app windows' darker shade.
@@ -736,7 +736,7 @@ void LobbyCard::paintEvent(QPaintEvent*)
 
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    const QPainterPath path = roundedPath(box, 12);
+    const QPainterPath path = roundedPath(box, kRadius);
 
     // panel to panelB is a few color steps down a whole card: dithered, not banded
     painter.fillPath(path, LobbyTheme::verticalGradientBrush(t.panel, t.panelB, box.top(), box.height(), devicePixelRatioF()));
@@ -977,7 +977,8 @@ void UserAvatar::paintEvent(QPaintEvent*)
     fill.setColorAt(1, t.accentLo);
     painter.setPen(Qt::NoPen);
     painter.setBrush(fill);
-    painter.drawRoundedRect(QRectF(rect()), 7, 7);
+    // The avatar sits 3px inside the account button's 9px corners.
+    painter.drawRoundedRect(QRectF(rect()), 6, 6);
     painter.setFont(LobbyTheme::pixelFont(13));
     painter.setPen(t.onAccent);
     painter.drawText(QRectF(rect()).translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, m_initial);
@@ -1782,6 +1783,8 @@ namespace
 {
     constexpr int kSegmentFrameHeight = 30;
     constexpr int kSegmentInset = 3;
+    constexpr qreal kFrameRadius = 8;
+    constexpr qreal kSegmentRadius = kFrameRadius - kSegmentInset;
     constexpr int kSegmentIconSize = 14;
     constexpr int kSegmentRowMargin = 3; // above and below, in the menu
 } // namespace
@@ -1879,7 +1882,7 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
                              .adjusted(0.5, 0.5, -0.5, -0.5);
     painter.setPen(QPen(t.line2, 1.0));
     painter.setBrush(t.well);
-    painter.drawRoundedRect(frame, 8, 8);
+    painter.drawRoundedRect(frame, kFrameRadius, kFrameRadius);
 
     const QFont font = LobbyTheme::uiFont(12);
     const QFontMetrics fm(font);
@@ -1894,12 +1897,12 @@ void SegmentedChoice::paintEvent(QPaintEvent*)
             const QRectF box = QRectF(segment).adjusted(0.5, 0.5, -0.5, -0.5);
             painter.setPen(QPen(isEnabled() ? t.accent : t.line2, 1.0));
             painter.setBrush(t.accentTint);
-            painter.drawRoundedRect(box, 5.5, 5.5);
+            painter.drawRoundedRect(box, kSegmentRadius, kSegmentRadius);
             if (hasFocus() && m_keyFocus)
             {
                 painter.setPen(QPen(t.accentInk, 1.0, Qt::DotLine));
                 painter.setBrush(Qt::NoBrush);
-                painter.drawRoundedRect(box.adjusted(3, 3, -3, -3), 3, 3);
+                painter.drawRoundedRect(box.adjusted(3, 3, -3, -3), kSegmentRadius - 3, kSegmentRadius - 3);
             }
         }
         const QColor ink = !isEnabled() ? (current ? t.muted : t.faint) : current || i == m_hover ? t.ink : t.muted;
@@ -2148,7 +2151,8 @@ protected:
         const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         painter.setPen(QPen(t.tint, 1.0));
         painter.setBrush(t.stat);
-        painter.drawRoundedRect(box, 7, 7);
+        const qreal radius = m_slim ? 5 : 3;
+        painter.drawRoundedRect(box, radius, radius);
 
         const Qt::Alignment horizontal = m_centered ? Qt::AlignHCenter : Qt::AlignLeft;
         if (m_slim)
@@ -3025,21 +3029,24 @@ void PortCard::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    const QRectF ring = QRectF(rect()).adjusted(1, 1, -1, -1);
     const qreal radius = m_mode == Mode::Slim ? 10 : 12;
+    // Keep the same outside edge with the thicker dashed and drop-target pens.
+    const auto outline = [&](const QPen& pen) {
+        const qreal inset = (pen.widthF() - 1) / 2;
+        painter.setPen(pen);
+        painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), radius - inset, radius - inset);
+    };
 
     if (m_open)
     {
         if (m_dropTarget)
         {
-            painter.setPen(QPen(t.ink, 2.0));
             painter.setBrush(t.tint);
-            painter.drawRoundedRect(ring, radius, radius);
+            outline(QPen(t.ink, 2.0));
             return;
         }
-        painter.setPen(QPen(t.line2, 1.5, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
-        painter.drawRoundedRect(box, radius, radius);
+        outline(QPen(t.line2, 1.5, Qt::DashLine));
         return;
     }
 
@@ -3072,8 +3079,5 @@ void PortCard::paintEvent(QPaintEvent*)
     painter.setPen(QPen(m_self ? port : LobbyTheme::mix(port, t.line, 0.35), 1.0));
     painter.drawPath(path);
     if (m_dropTarget)
-    {
-        painter.setPen(QPen(t.ink, 2.0));
-        painter.drawRoundedRect(ring, radius, radius);
-    }
+        outline(QPen(t.ink, 2.0));
 }

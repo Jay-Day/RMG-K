@@ -1234,7 +1234,8 @@ QString styleSheet()
         QLineEdit[state="error"] { border-color: @bad; }
 
         QLineEdit#ComposeInput { background: transparent; border: none; padding: 0; }
-        QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
+        /* Composer and tabs sit 8px inside the chat card's 12px corners. */
+        QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 4px; }
 
         QTextEdit { background: transparent; border: none; color: @ink2;
             selection-background-color: @accent; selection-color: @onAccent; }
@@ -1252,7 +1253,7 @@ QString styleSheet()
         /* 2px of the height on top: the display font's capitals sit high in their line. */
         QTabBar#ChatTabs::tab, QTabBar#ChatSplitTabs::tab {
             height: 27px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
-            border: 1px solid transparent; border-top-left-radius: 7px; border-top-right-radius: 7px;
+            border: 1px solid transparent; border-top-left-radius: 4px; border-top-right-radius: 4px;
         }
         /* The app's one way of marking where you are (tabs, the Settings list):
            a faint tint and ink on hover; selected, the surface of what it shows,
