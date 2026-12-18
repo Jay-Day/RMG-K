@@ -5215,8 +5215,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1は対戦中です</translation>
         </message>
         <message>
-            <source>They've just started a match. You can watch it from Live now.</source>
-            <translation>対戦が始まったところです。進行中の対戦から観戦できます。</translation>
+            <source>They've just started a match. You can watch it from the Playing panel.</source>
+            <translation>対戦が始まったところです。「対戦中」パネルから観戦できます。</translation>
         </message>
         <message>
             <source>%1 doesn't have that game</source>
@@ -5656,8 +5656,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
     <context>
         <name>UserInterface::Dialog::LiveGallery</name>
         <message>
-            <source>Live now</source>
-            <translation>進行中の対戦</translation>
+            <source>Playing</source>
+            <translation>対戦中</translation>
         </message>
         <message>
             <source>Only show matches of the game selected in the picker.</source>
@@ -6988,8 +6988,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <translation>チャット</translation>
     </message>
     <message>
-        <source>Live now</source>
-        <translation>進行中の対戦</translation>
+        <source>Playing</source>
+        <translation>対戦中</translation>
     </message>
     <message>
         <source>Open rooms</source>

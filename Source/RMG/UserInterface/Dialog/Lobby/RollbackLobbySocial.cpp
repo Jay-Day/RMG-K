@@ -1440,7 +1440,7 @@ void RollbackLobbyDialog::onChallengeEnded(quint64 challengeId, quint64 toUserId
     else if (result == QLatin1String("busy"))
     {
         title = tr("%1 is busy").arg(name);
-        detail = tr("They've just started a match. You can watch it from Live now.");
+        detail = tr("They've just started a match. You can watch it from the Playing panel.");
         role = Role::Warn;
         icon = QStringLiteral("gamepad-line");
         outcome = ChallengeLogOutcome::InAMatch;

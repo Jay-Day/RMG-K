@@ -1347,7 +1347,7 @@ QString PanelLayout::panelTitle(int panel) const
     case Chat:
         return tr("Chat");
     case Live:
-        return tr("Live now");
+        return tr("Playing");
     case Rooms:
         return tr("Open rooms");
     default:

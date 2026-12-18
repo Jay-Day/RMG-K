@@ -1371,7 +1371,7 @@ LiveGallery::LiveGallery(QWidget* parent)
     head->setContentsMargins(12, 0, 0, 0);
     head->setSpacing(6);
     head->addWidget(new SectionMarker(SectionMarker::Kind::OnAir, header));
-    head->addWidget(makeSectionLabel(tr("Live now"), header));
+    head->addWidget(makeSectionLabel(tr("Playing"), header));
     m_countLabel = new QLabel(header);
     m_countLabel->setFont(LobbyTheme::uiFont(11, QFont::Bold));
     m_countLabel->setProperty("role", "muted");
