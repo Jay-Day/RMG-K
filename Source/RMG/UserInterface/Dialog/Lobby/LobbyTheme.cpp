@@ -111,45 +111,16 @@ namespace
     }
 
     // A preset's or a custom color's part of the tokens (see ColorScheme).
-    void deriveAccent(Tokens& t, const QColor& base)
+    void deriveAccent(Tokens& t, const QColor& fill)
     {
+        // Keep the chosen RGB in both modes. Adapt the label to the fill,
+        // and separately adapt accent-colored text to its background below.
         const QColor white(Qt::white);
-        // Near-black for a label on a pale fill: dark's panel, as Cream's
-        // label is; on light a step under the ink, which leaves the fill room
-        // to be both dark enough for the window and light enough for it.
         const QColor dark = t.dark ? t.panel : QColor("#16140f");
-
-        // A fill that stands 3:1 off the window: on light, off its darkest
-        // surface (bg); on dark, off its lightest panel.
-        const auto standsOut = [&t](const QColor& color) {
-            return contrast(color, t.dark ? t.panel2 : t.bg) >= 3.0;
-        };
-        QColor fill = t.dark ? lightenTo(base, t.panel2, 3.0) : darkenTo(base, t.bg, 3.0);
-        // Its label, white or near-black, whichever reads better, at 4.5:1:
-        // the fill moves until it does. Where lighter for a dark label would
-        // fade it into the window (only on light), white it is, a step darker.
-        bool whiteLabel = contrast(white, fill) >= contrast(dark, fill);
-        if (!whiteLabel)
-        {
-            const QColor lighter = lightenTo(fill, dark, 4.5);
-            if (standsOut(lighter))
-                fill = lighter;
-            else
-                whiteLabel = true;
-        }
-        // A white label gets Green's margins: the fill a little past 4.5:1,
-        // the face's lighter top no lower than Green's 4.2:1, so the label's
-        // middle stays about 4.5:1.
-        if (whiteLabel)
-            fill = darkenTo(fill, white, 4.8);
-
         t.accent = fill;
         t.primaryFill = fill;
-        t.onAccent = whiteLabel ? white : dark;
-        // the face's top, border and lip, as Green's are to its fill
+        t.onAccent = contrast(white, fill) >= contrast(dark, fill) ? white : dark;
         t.accentHi = fill.lighter(t.dark ? 113 : 111);
-        if (whiteLabel)
-            t.accentHi = darkenTo(t.accentHi, white, 4.2);
         t.accentLo = fill.darker(t.dark ? 133 : 122);
         t.accentLip = fill.darker(t.dark ? 187 : 156);
         // The tint is the fill at this strength. Text in the accent reads at

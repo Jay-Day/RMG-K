@@ -8784,14 +8784,6 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>カスタムのアクセントカラー</translation>
         </message>
         <message>
-            <source>This mode shows it a little lighter, so it stays readable.</source>
-            <translation>このモードでは、読みやすさを保つため少し明るく表示されます。</translation>
-        </message>
-        <message>
-            <source>This mode shows it a little darker, so it stays readable.</source>
-            <translation>このモードでは、読みやすさを保つため少し暗く表示されます。</translation>
-        </message>
-        <message>
             <source>Replays in this folder use %1.</source>
             <translation>このフォルダーのリプレイは%1を使用しています。</translation>
         </message>
