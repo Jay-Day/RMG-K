@@ -46,7 +46,6 @@ class QTextEdit;
 class QLineEdit;
 class QVBoxLayout;
 class QHBoxLayout;
-class QGridLayout;
 class QPushButton;
 class QSplitter;
 class QStackedWidget;
@@ -700,8 +699,8 @@ private:
     // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
     // since pings arrive asynchronously after seats populate.
     void refreshStartButton();
-    // Use the room's match banner when the app header holds the room controls
-    // or the room has its own window.
+    // The match's status: in the app header's ticket, and over the seats of
+    // a popped-out room.
     struct MatchStatus
     {
         QString title;
@@ -1007,14 +1006,14 @@ private:
     LobbyCard*   m_browsePage = nullptr;
     RoomActionBar* m_roomActions = nullptr;
     QWidget*     m_roomCommands = nullptr;
-    void applyBrowseFrame();
+    void applyRoomPanelStyle();
     void fitRoomActions();
     // The room's chat, in the room beside its seats (PanelLayout decides
     // where): its card, put there or taken out by PanelLayout's rebuild.
     QPointer<QWidget> m_roomChatHosted;
     void hostRoomChat(QWidget* card, int side);
     bool roomChatInRoom() const;
-    // Where the room's chat can go, from its header, its tab or the account menu.
+    // Where the room's chat can go, from its header or its tab.
     void addRoomChatPlaces(LobbyMenu& menu);
     void moveRoomChat(const QString& place);
     QString roomChatPlace() const;
@@ -1027,8 +1026,7 @@ private:
     QWidget*     m_roomPanelHost = nullptr;
     bool         m_roomApart = false;
     void placeRoom(bool apart);
-    // over or panel: from the room's title bar (its button and its menu) and
-    // the account menu.
+    // over or panel: from the room's title bar (its button and its menu).
     void addRoomPlaces(LobbyMenu& menu);
     void moveRoom(const QString& place);
     QString roomPlace() const;
@@ -1078,7 +1076,6 @@ private:
     // host-editable. Both stay editable during this client's own match.
     FrameStepper* m_delayStepper      = nullptr;
     RoomToggle*   m_delayAutoCheck    = nullptr;
-    QLabel*       m_delaySuggestion   = nullptr;
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
     IconLabel*    m_roomSettingsLock  = nullptr;
@@ -1143,12 +1140,9 @@ private:
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
-    QString              m_roomControlStyle;
     QWidget*             m_roomControls = nullptr;
     QWidget*             m_sessionControls = nullptr;
     QLabel*              m_delayLabel = nullptr;
-    QWidget*             m_settingsSeparator = nullptr;
-    QLabel*              m_sessionLabel = nullptr;
 
     // When checked, the room host streams replay bytes so others can spectate,
     // independently of whether a local .krec file is saved. On the emulation thread,

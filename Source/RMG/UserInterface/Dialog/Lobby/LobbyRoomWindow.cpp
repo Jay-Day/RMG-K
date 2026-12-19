@@ -31,7 +31,8 @@ namespace
     constexpr int kListGap = 5; // between the list view's strips
     constexpr int kStripWidth = 480; // narrower, they're slim
     constexpr int kScrollBarWidth = 8;
-    // Narrower than this, the body's columns go one under the other.
+    // Narrower than this, the controls shorten their words; from kWideWidth
+    // the game settings join the controls' line.
     constexpr int kNarrowWidth = 620;
     constexpr int kWideWidth = 850;
     // The least the page is shown of.
@@ -48,35 +49,24 @@ namespace
     constexpr int kChatHeight = 190;
 }
 
-RoomToggle::RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent)
-    : ToggleSwitch(title, parent), m_icon(icon), m_shortTitle(shortTitle)
+RoomToggle::RoomToggle(const QString& title, const QString& icon, QWidget* parent)
+    : ToggleSwitch(title, parent), m_icon(icon)
 {
     setAccessibleName(title);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 }
 
-void RoomToggle::setDisplay(Display display)
-{
-    if (m_display == display)
-        return;
-    m_display = display;
-    updateGeometry();
-    update();
-}
-
 QSize RoomToggle::sizeHint() const
 {
-    if (m_display == Display::Switch)
-        return ToggleSwitch::sizeHint();
-    if (m_display == Display::Icon)
+    if (!m_icon.isEmpty())
         return QSize(30, 30);
     const QFontMetrics fm(LobbyTheme::uiFont(12, QFont::DemiBold));
-    return QSize(18 + (m_icon.isEmpty() ? 0 : 21) + fm.horizontalAdvance(m_shortTitle), 30);
+    return QSize(18 + fm.horizontalAdvance(text()), 30);
 }
 
 bool RoomToggle::event(QEvent* event)
 {
-    if (event->type() == QEvent::ToolTip && m_display != Display::Switch)
+    if (event->type() == QEvent::ToolTip)
     {
         QString tip = text();
         if (!toolTip().isEmpty())
@@ -87,17 +77,11 @@ bool RoomToggle::event(QEvent* event)
     return ToggleSwitch::event(event);
 }
 
-void RoomToggle::paintEvent(QPaintEvent* event)
+void RoomToggle::paintEvent(QPaintEvent*)
 {
-    if (m_display == Display::Switch)
-    {
-        ToggleSwitch::paintEvent(event);
-        return;
-    }
     const Tokens& t = LobbyTheme::tokens();
     const bool hover = isEnabled() && underMouse();
     const bool on = isChecked();
-    const bool label = m_display == Display::Label;
     const QColor ink = on ? t.accentInk : hover ? t.ink : t.muted;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
@@ -117,15 +101,15 @@ void RoomToggle::paintEvent(QPaintEvent* event)
         p.translate(0, 1);
     if (!m_icon.isEmpty())
     {
-        const int side = label ? 16 : 18;
-        p.drawPixmap(label ? 9 : (width() - side) / 2, (height() - side) / 2,
+        constexpr int side = 18;
+        p.drawPixmap((width() - side) / 2, (height() - side) / 2,
                      LobbyTheme::icon(m_icon, ink, side, devicePixelRatioF()));
     }
-    if (label)
+    else
     {
         p.setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
         p.setPen(ink);
-        p.drawText(rect().adjusted(m_icon.isEmpty() ? 0 : 21, 0, 0, 0), Qt::AlignCenter, m_shortTitle);
+        p.drawText(rect(), Qt::AlignCenter, text());
     }
     // A second cue for the checked state, independent of the color scheme.
     if (on)
@@ -350,7 +334,6 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* controls, QWi
     // action bar: they never scroll away with the seats.
     m_controls = controls;
     m_root->addWidget(controls);
-    m_actions = actions;
     m_root->addWidget(actions);
 
     m_scrollBar = new QScrollBar(Qt::Vertical, m_card);

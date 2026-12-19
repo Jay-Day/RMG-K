@@ -840,48 +840,6 @@ void RollbackLobbyDialog::showUserMenu()
         setDockedLayout(key == QLatin1String("docked"));
     });
     menu.addLiveWidget(layout);
-    // The room: over the room lists, or a panel of its own beside them
-    // (dragging it out by its title bar does the same).
-    menu.addHeading(QStringLiteral("home-4-line"), tr("Room"), false);
-    auto* room = new SegmentedChoice(&menu);
-    room->setObjectName("MenuRoomPlace");
-    room->setAccessibleDescription(tr("Room"));
-    room->addChoice(QStringLiteral("over"), {}, tr("Over the lists"));
-    room->addChoice(QStringLiteral("panel"), {}, tr("Own panel"));
-    room->setCurrent(roomPlace());
-    room->setToolTip(tr("Where your room goes: over the room lists, or in a panel of its own beside them."));
-    // Queued: the panels are rebuilt after the click is done with.
-    connect(room, &SegmentedChoice::picked, this, &RollbackLobbyDialog::moveRoom, Qt::QueuedConnection);
-    menu.addLiveWidget(room);
-    // The room's chat: in the room on a side of its seats (dragging it there
-    // by its tab does the same), or out among the other chats.
-    menu.addHeading(QStringLiteral("layout-column-line"), tr("Room chat"), false);
-    auto* roomChat = new SegmentedChoice(&menu);
-    roomChat->setObjectName("MenuRoomChatPlace");
-    roomChat->setAccessibleDescription(tr("Room chat"));
-    roomChat->addChoice(QStringLiteral("left"), {}, tr("Left"));
-    roomChat->addChoice(QStringLiteral("right"), {}, tr("Right"));
-    roomChat->addChoice(QStringLiteral("top"), {}, tr("Top"));
-    roomChat->addChoice(QStringLiteral("bottom"), {}, tr("Bottom"));
-    roomChat->addChoice(QStringLiteral("outside"), {}, tr("Outside"));
-    roomChat->setCurrent(roomChatPlace());
-    roomChat->setToolTip(tr("Where the room's chat goes: beside the seats in the room, or outside it with the other chats."));
-    // Queued: the panels are rebuilt after the click is done with.
-    connect(roomChat, &SegmentedChoice::picked, this, &RollbackLobbyDialog::moveRoomChat, Qt::QueuedConnection);
-    menu.addLiveWidget(roomChat);
-    menu.addHeading(QStringLiteral("header-sliders"), tr("Room controls"), false);
-    auto* controls = new SegmentedChoice(&menu);
-    controls->setObjectName("MenuRoomControls");
-    controls->setAccessibleDescription(tr("Room controls"));
-    controls->addChoice(QStringLiteral("compact"), {}, tr("Compact"));
-    controls->addChoice(QStringLiteral("full"), {}, tr("Full"));
-    controls->setCurrent(m_roomControlStyle);
-    connect(controls, &SegmentedChoice::picked, this, [this](const QString& style) {
-        m_roomControlStyle = style;
-        QSettings("RMG-K", "n02").setValue("Lobby/RoomControls", style);
-        arrangeRoomPage();
-    });
-    menu.addLiveWidget(controls);
     menu.addSeparator();
     QAction* rejoin = menu.addItem(QStringLiteral("refresh-line"), tr("Rejoin lobby"));
     const QString rejoinBlock = rejoinBlocked();

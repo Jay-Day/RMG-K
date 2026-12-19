@@ -58,7 +58,13 @@ struct Tokens
     QColor stateWaiting;
     // The grey a port colour fades toward on a seat that's out of the match.
     QColor portDim;
-    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip;
+    // A secondary button is secondaryA over secondaryB, bordered
+    // secondaryBorder, on a secondaryLip lip: on dark, a lighter grey than any
+    // surface it sits on, so the button reads as tall as a primary beside it.
+    // flatLip is the lip under a face that isn't raised (a disabled button, a
+    // field lined up with buttons, a flat button's hover): the face's outline
+    // carried down on dark, so the box keeps the buttons' height.
+    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip, flatLip;
     // The app's own windows' buttons (the main window's header, the Replays
     // window): a darker step than the lobby's secondary, close to a disabled
     // button's shade, so a row of them reads as one. Same in every scheme.

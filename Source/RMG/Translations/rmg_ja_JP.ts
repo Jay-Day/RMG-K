@@ -3291,34 +3291,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>グローバル</translation>
         </message>
         <message>
-            <source>Room chat</source>
-            <translation>ルームチャット</translation>
-        </message>
-        <message>
-            <source>Left</source>
-            <translation>左</translation>
-        </message>
-        <message>
-            <source>Right</source>
-            <translation>右</translation>
-        </message>
-        <message>
-            <source>Top</source>
-            <translation>上</translation>
-        </message>
-        <message>
-            <source>Bottom</source>
-            <translation>下</translation>
-        </message>
-        <message>
-            <source>Outside</source>
-            <translation>ルーム外</translation>
-        </message>
-        <message>
-            <source>Where the room's chat goes: beside the seats in the room, or outside it with the other chats.</source>
-            <translation>ルームチャットの場所：ルーム内の席の横か、ルームの外で他のチャットと一緒に表示します。</translation>
-        </message>
-        <message>
             <source>Move room chat</source>
             <translation>ルームチャットを移動</translation>
         </message>
@@ -3347,18 +3319,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ルーム一覧に重ねて表示</translation>
         </message>
         <message>
-            <source>Over the lists</source>
-            <translation>一覧に重ねる</translation>
-        </message>
-        <message>
-            <source>Own panel</source>
-            <translation>独立パネル</translation>
-        </message>
-        <message>
-            <source>Where your room goes: over the room lists, or in a panel of its own beside them.</source>
-            <translation>ルームの場所：ルーム一覧に重ねて表示するか、一覧の横の独立したパネルに表示します。</translation>
-        </message>
-        <message>
             <source>Go to room</source>
             <translation>ルームへ移動</translation>
         </message>
@@ -3367,36 +3327,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>未読</translation>
         </message>
         <message>
-            <source>Room controls</source>
-            <translation>ルームの操作パネル</translation>
-        </message>
-        <message>
-            <source>Compact</source>
-            <translation>コンパクト</translation>
-        </message>
-        <message>
-            <source>Full</source>
-            <translation>フル</translation>
-        </message>
-        <message>
             <source>Input delay</source>
             <translation>入力遅延</translation>
         </message>
         <message>
             <source>Delay</source>
             <translation>遅延</translation>
-        </message>
-        <message>
-            <source>Replay</source>
-            <translation>リプレイ</translation>
-        </message>
-        <message>
-            <source>Late join</source>
-            <translation>途中参加</translation>
-        </message>
-        <message>
-            <source>Sync save</source>
-            <translation>セーブ同期</translation>
         </message>
         <message>
             <source>Return to chat tabs</source>
@@ -4753,10 +4689,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Custom</source>
             <translation>カスタム</translation>
-        </message>
-        <message>
-            <source>Session</source>
-            <translation>セッション</translation>
         </message>
         <message>
             <source>Save replay</source>

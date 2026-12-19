@@ -253,7 +253,10 @@ namespace
         t.secondaryA = QColor("#5c5861");
         t.secondaryB = QColor("#4e4a53");
         t.secondaryBorder = QColor("#706b76");
-        t.secondaryLip = QColor("#0e0d0f");
+        // About the green lip's luminance: as plain against the dark surfaces
+        // (1.3:1 to 1.6:1), and a clear step down from the face.
+        t.secondaryLip = QColor("#3a373d");
+        t.flatLip = t.line;
         t.chromeA = QColor("#322f35");
         t.chromeB = QColor("#28262b");
         t.chromeBorder = QColor("#423f46");
@@ -309,6 +312,7 @@ namespace
         t.secondaryB = QColor("#d3cbb6");
         t.secondaryBorder = QColor("#a79d86");
         t.secondaryLip = QColor("#c7beaa");
+        t.flatLip = t.secondaryLip;
         t.chromeA = QColor("#fffdf7");
         t.chromeB = QColor("#efeadc");
         t.chromeBorder = QColor("#c7beaa");
@@ -871,14 +875,14 @@ QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, Butt
     {
         top = bottom = QColor(Qt::transparent);
         border = t.line2;
-        lipColor = t.secondaryLip;
+        lipColor = t.flatLip;
         text = t.muted;
     }
     else if (!enabled)
     {
         top = bottom = t.panel2;
         border = t.line;
-        lipColor = t.secondaryLip;
+        lipColor = t.flatLip;
         text = t.faint;
     }
     else

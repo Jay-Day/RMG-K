@@ -21,13 +21,11 @@ namespace Dialog
 
 class PanelSplitter;
 
-// The same checkbox keeps the room's state and permissions in each layout.
+// Session actions show their icon, and Auto shows its label.
 class RoomToggle : public ToggleSwitch
 {
 public:
-    enum class Display { Switch, Icon, Label };
-    RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent);
-    void setDisplay(Display display);
+    RoomToggle(const QString& title, const QString& icon, QWidget* parent);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override { return sizeHint(); }
 
@@ -37,8 +35,6 @@ protected:
 
 private:
     QString m_icon;
-    QString m_shortTitle;
-    Display m_display = Display::Switch;
 };
 
 // The room page is shared by the main lobby and the optional native window.
@@ -60,7 +56,8 @@ public:
     IconButton* placeButton() const { return m_place; }
     // seatRow holds the seats' cards, somewhere in the body, which scrolls.
     // The controls (delay, session switches, game settings) and then the
-    // action bar stay outside the scroller, under the body and the chat.
+    // action bar stay outside the scroller, under the body and the chat, at
+    // the bottom of the card.
     void setBody(QWidget* body, QWidget* seatRow, QWidget* controls, QWidget* actions);
 
     // The room's chat, on a side of the body (the seats and the settings
@@ -80,8 +77,9 @@ public:
     // otherwise. After setBody.
     bool isListMode() const { return m_list; }
     void setListMode(bool list);
-    // Too narrow for the controls' columns side by side. Goes by the room's
-    // whole width alone, as the controls run across it under the chat too.
+    // Narrow: the controls shorten their words. Wide: the game settings fit
+    // on the controls' line. Goes by the room's whole width alone, as the
+    // controls run across it under the chat too.
     bool isNarrow() const { return m_narrow; }
     bool isWide() const { return m_wide; }
     // The least height at which the page doesn't scroll at this width, with the
@@ -141,7 +139,6 @@ private:
     IconButton* m_place = nullptr;
     QVBoxLayout* m_root = nullptr;
     QWidget* m_controls = nullptr;
-    QWidget* m_actions = nullptr;
     bool m_docked = false;
     bool m_poppedOut = false;
     bool m_apart = false;
