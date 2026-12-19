@@ -202,7 +202,6 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
     m_listScroll->viewport()->setAutoFillBackground(false);
     m_listScroll->installEventFilter(this);
     m_listScroll->hide();
-    m_actions = actions;
     m_root->addWidget(actions);
 
     m_scrollBar = new QScrollBar(Qt::Vertical, m_card);
@@ -217,16 +216,6 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* actions)
     body->installEventFilter(this);
     m_seatRow->installEventFilter(this);
     m_cardGap = m_seatRow->layout()->spacing();
-}
-
-void RoomWindow::setActionsAtTop(bool atTop)
-{
-    if (atTop == m_actionsAtTop)
-        return;
-    m_actionsAtTop = atTop;
-    m_root->removeWidget(m_actions);
-    m_root->insertWidget(atTop ? 0 : -1, m_actions);
-    updatePageMargins();
 }
 
 void RoomWindow::setListMode(bool list)
@@ -491,7 +480,7 @@ void RoomWindow::updatePageMargins()
     const int margin = !m_poppedOut || m_docked ? 0 : 8;
     layout()->setContentsMargins(margin, margin, margin, margin);
     const int border = m_docked ? 0 : 1;
-    m_root->setContentsMargins(border, m_actionsAtTop ? border : 0, border, border);
+    m_root->setContentsMargins(border, 0, border, border);
 }
 
 void RoomWindow::paintEvent(QPaintEvent*)

@@ -698,8 +698,7 @@ private:
     // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
     // since pings arrive asynchronously after seats populate.
     void refreshStartButton();
-    // Use the room's match banner when the app header holds the room controls
-    // or the room has its own window.
+    // A popped-out room shows the match status in its own window.
     struct MatchStatus
     {
         QString title;
@@ -1006,9 +1005,7 @@ private:
     RoomActionBar* m_browseActions = nullptr;
     RoomActionBar* m_roomActions = nullptr;
     QWidget*     m_roomCommands = nullptr;
-    QString      m_roomBarPosition;
-    void setRoomBarPosition(const QString& position);
-    void applyRoomBarPosition();
+    void applyRoomPanelStyle();
     void fitRoomActions();
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomPageRequested = true;

@@ -840,16 +840,6 @@ void RollbackLobbyDialog::showUserMenu()
         setDockedLayout(key == QLatin1String("docked"));
     });
     menu.addLiveWidget(layout);
-    menu.addHeading(QStringLiteral("panels-docked"), tr("Room bar"), false);
-    auto* bar = new SegmentedChoice(&menu);
-    bar->setObjectName("MenuRoomBarPosition");
-    bar->setAccessibleDescription(tr("Room bar"));
-    bar->addChoice(QStringLiteral("bottom"), {}, tr("Bottom"));
-    bar->addChoice(QStringLiteral("top"), {}, tr("Top"));
-    bar->addChoice(QStringLiteral("header"), {}, tr("App header"));
-    bar->setCurrent(m_roomBarPosition);
-    connect(bar, &SegmentedChoice::picked, this, &RollbackLobbyDialog::setRoomBarPosition);
-    menu.addLiveWidget(bar);
     menu.addSeparator();
     QAction* rejoin = menu.addItem(QStringLiteral("refresh-line"), tr("Rejoin lobby"));
     const QString rejoinBlock = rejoinBlocked();

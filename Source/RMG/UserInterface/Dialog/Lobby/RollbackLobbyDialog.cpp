@@ -190,7 +190,6 @@ namespace
     // Cards or Docked: "cards" or "docked". Absent (never picked) is Docked;
     // builds before Docked was the default read anything but "docked" as Cards.
     const char* const kPanelStyleSetting = "RollbackLobby/PanelStyle";
-    const char* const kRoomBarPositionSetting = "RollbackLobby/RoomBarPosition";
 
     // Follows the pointer for a seat drag, installed on the application so it
     // sees every mouse event: a room update can hide the handle that took the
@@ -902,16 +901,13 @@ public:
     {
         auto* row = new QHBoxLayout(this);
         row->setSpacing(8);
+        row->setContentsMargins(12, 6, 12, 5); // one extra pixel for the top rule
         setFixedHeight(ROOM_BAR_HEIGHT + 1);
-        setPosition(false, false);
     }
 
-    void setPosition(bool atTop, bool docked)
+    void setDocked(bool docked)
     {
-        m_atTop = atTop;
         m_rounded = !docked;
-        // Reserve a pixel for the rule facing the contents of the card.
-        layout()->setContentsMargins(12, atTop ? 5 : 6, 12, atTop ? 6 : 5);
         update();
     }
 
@@ -925,13 +921,12 @@ protected:
         // The fill starts at the inside edge of the card's 1px stroke.
         const qreal radius = m_rounded ? LobbyCard::kRadius - 0.5 : 0;
         QRectF fill(rect());
-        fill.adjust(0, m_atTop ? 0 : -radius, 0, m_atTop ? radius : 0);
+        fill.adjust(0, -radius, 0, 0);
         painter.drawRoundedRect(fill, radius, radius);
-        painter.fillRect(0, m_atTop ? height() - 1 : 0, width(), 1, LobbyTheme::tokens().line);
+        painter.fillRect(0, 0, width(), 1, LobbyTheme::tokens().line);
     }
 
 private:
-    bool m_atTop = false;
     bool m_rounded = false;
 };
 
@@ -982,15 +977,12 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     // Docked unless Cards was picked. Someone who never picked keeps the
     // panels' arrangement and sizes from Cards (PanelLayout fits them to it).
     m_docked = QSettings("RMG-K", "n02").value(kPanelStyleSetting).toString() != QLatin1String("cards");
-    const QSettings layoutSettings("RMG-K", "n02");
-    const bool wasAtTop = layoutSettings.value("RollbackLobby/RoomBarAtTop", false).toBool();
-    m_roomBarPosition = layoutSettings.value(kRoomBarPositionSetting, wasAtTop ? "top" : "bottom").toString();
     buildUi();
     applyStylesheet();
     if (m_docked)
         applyDockedLayout();
     else
-        applyRoomBarPosition();
+        applyRoomPanelStyle();
 
     connect(m_client, &LobbyClient::stateChanged,         this, &RollbackLobbyDialog::onClientStateChanged);
     connect(m_client, &LobbyClient::helloFailed,          this, &RollbackLobbyDialog::onHelloFailed);
@@ -1210,7 +1202,7 @@ QWidget* RollbackLobbyDialog::buildMarquee()
     m_marquee = new LobbyBand(this);
     m_marquee->setObjectName("LobbyMarquee");
     m_marquee->setFixedHeight(MARQUEE_HEIGHT);
-    // The center can host the room bar or the active match status.
+    // The center shows the active match status.
     auto* h = new QHBoxLayout(m_marquee);
     h->setContentsMargins(MARGIN_STAGE, 0, MARGIN_STAGE, 0);
     h->setSpacing(MARGIN_STAGE);
@@ -1324,10 +1316,6 @@ void RollbackLobbyDialog::fitBrowseActions()
     }
     m_createRoomBtn->setToolTip(compact ? m_createRoomBtn->accessibleName() : QString());
     m_pickerTile->setVisible(pickerWidth() >= PICKER_MIN_WIDTH + m_pickerTile->width() + 10);
-    // Only the app header centers the group. Panel actions share the room's right edge.
-    const int inset = m_roomBarPosition == QLatin1String("header")
-                          ? std::max(0, pickerWidth() - m_browseRomCombo->maximumWidth()) / 2 : 0;
-    row->setContentsMargins(inset, 0, inset, 0);
 }
 
 void RollbackLobbyDialog::updateUserChip()
@@ -1361,7 +1349,7 @@ void RollbackLobbyDialog::updateUserChip()
 // ── The launcher ─────────────────────────────────────────────────────
 //
 // The browser shows game selection or a ticket for a search, spectator
-// session or room. The same controls can live in the app header.
+// session or room.
 
 LobbyButton* RollbackLobbyDialog::makeDropButton(QWidget* parent)
 {
@@ -1666,7 +1654,7 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomSettingsButton->setAccessibleName(tr("Room settings"));
     m_roomWindow->titleRight()->addWidget(m_roomSettingsButton);
 
-    // ── Match status and clock when the header holds the room controls ──
+    // ── Match status and clock in the popped-out room ──
     m_matchBanner = new LobbyCard(page);
     m_matchBanner->setObjectName("MatchBanner");
     m_matchBanner->setFixedHeight(46);
@@ -2211,7 +2199,6 @@ void RollbackLobbyDialog::arrangeRoomPage()
 
 void RollbackLobbyDialog::fitRoomActions()
 {
-    // The app header and the room panel can have very different widths.
     const bool compact = m_roomCommands->width() < 596;
     m_browseRoomsBtn->setToolTip(compact ? tr("Browse rooms") : QString());
     for (auto* button : { m_lagStatsBtn, m_browseRoomsBtn })
@@ -4054,24 +4041,15 @@ void RollbackLobbyDialog::refreshPlayBar()
     const bool inRoom = m_currentRoomId != 0;
     const bool inGame = inRoom && m_currentRoomState == QLatin1String("in_game");
     const bool showingRoom = inRoom && roomWindowOpen();
-    const bool header = m_roomBarPosition == QLatin1String("header");
-    const bool match = showingRoom && inGame && !header;
+    const bool match = showingRoom && inGame;
     m_matchInTopBar = match;
-    // Move only the controls. The card backgrounds and dividers stay in their
-    // panels. A popped-out room keeps its own controls beside its seats.
-    const auto place = [this](QWidget* controls, RoomActionBar* panel, bool inHeader) {
-        auto* target = inHeader ? m_headerArea : static_cast<QHBoxLayout*>(panel->layout());
-        if (controls->parentWidget() != target->parentWidget())
-        {
-            target->addWidget(controls, 1, Qt::AlignVCenter);
-            controls->show();
-        }
-    };
-    place(m_playBar, m_browseActions, match || (header && !showingRoom));
-    if (m_roomCommands)
+    // While the browser is hidden, reuse its ticket for the live match
+    // status in the header. The room actions stay below the seats.
+    auto* target = match ? m_headerArea : static_cast<QHBoxLayout*>(m_browseActions->layout());
+    if (m_playBar->parentWidget() != target->parentWidget())
     {
-        place(m_roomCommands, m_roomActions, header && showingRoom);
-        m_roomActions->setVisible(!header || m_roomWindow->isPoppedOut());
+        target->addWidget(m_playBar, 1, Qt::AlignVCenter);
+        m_playBar->show();
     }
 
     // The waiting room has its own bar. The browser ticket stays offscreen.
@@ -4995,30 +4973,13 @@ void RollbackLobbyDialog::setRoomPoppedOut(bool out)
     }
 }
 
-void RollbackLobbyDialog::setRoomBarPosition(const QString& position)
-{
-    m_roomBarPosition = position;
-    QSettings("RMG-K", "n02").setValue(kRoomBarPositionSetting, position);
-    applyRoomBarPosition();
-    refreshMatchBanner();
-}
-
-void RollbackLobbyDialog::applyRoomBarPosition()
+void RollbackLobbyDialog::applyRoomPanelStyle()
 {
     m_browsePage->setDocked(m_docked);
-    const bool atTop = m_roomBarPosition == QLatin1String("top");
-    m_browseActions->setVisible(m_roomBarPosition != QLatin1String("header"));
     const int border = m_docked ? 0 : 1;
-    auto* browser = static_cast<QVBoxLayout*>(m_browsePage->layout());
-    browser->setContentsMargins(border, atTop ? border : 0, border, border);
-    // Keep scrolling highlights clear of exposed card corners without moving the splitter.
-    const int inset = !m_docked && m_roomBarPosition != QLatin1String("bottom") ? 4 : 0;
-    m_liveGallery->layout()->setContentsMargins(0, 0, 0, inset);
-    m_roomsColumn->layout()->setContentsMargins(0, 0, 0, inset);
-    browser->setDirection(atTop ? QBoxLayout::BottomToTop : QBoxLayout::TopToBottom);
-    m_roomWindow->setActionsAtTop(atTop);
-    m_browseActions->setPosition(atTop, m_docked);
-    m_roomActions->setPosition(atTop, m_docked);
+    m_browsePage->layout()->setContentsMargins(border, 0, border, border);
+    m_browseActions->setDocked(m_docked);
+    m_roomActions->setDocked(m_docked);
     fitBrowseActions();
 }
 
@@ -5045,7 +5006,7 @@ void RollbackLobbyDialog::applyDockedLayout()
     }
 
     m_roomWindow->setDocked(docked);
-    applyRoomBarPosition();
+    applyRoomPanelStyle();
     for (const auto& chat : std::as_const(m_chatPanels))
         chat.card->setDocked(docked);
     arrangeRoomPage();
@@ -7815,7 +7776,7 @@ void RollbackLobbyDialog::refreshMatchBanner()
 
     refreshPlayBar();
     const bool inGame = m_currentRoomId != 0 && m_currentRoomState == QLatin1String("in_game");
-    const bool shown = inGame && (m_roomWindow->isPoppedOut() || m_roomBarPosition == QLatin1String("header"));
+    const bool shown = inGame && m_roomWindow->isPoppedOut();
     m_matchBanner->setVisible(shown);
     if (!shown)
         return;
