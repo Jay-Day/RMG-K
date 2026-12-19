@@ -46,7 +46,6 @@ class QTextEdit;
 class QLineEdit;
 class QVBoxLayout;
 class QHBoxLayout;
-class QGridLayout;
 class QPushButton;
 class QSplitter;
 class QStackedWidget;
@@ -92,7 +91,6 @@ class RoomPopout;
 class RoomWindow;
 class RoomActionBar;
 class RoomToggle;
-class RoomDelayPicker;
 class SignalBars;
 class Spinner;
 class StatusTag;
@@ -1058,8 +1056,6 @@ private:
     // host-editable. Both stay editable during this client's own match.
     FrameStepper* m_delayStepper      = nullptr;
     RoomToggle*   m_delayAutoCheck    = nullptr;
-    RoomDelayPicker* m_delayPicker    = nullptr;
-    QLabel*       m_delaySuggestion   = nullptr;
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
     IconLabel*    m_roomSettingsLock  = nullptr;
@@ -1124,12 +1120,9 @@ private:
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
-    QString              m_roomControlStyle;
     QWidget*             m_roomControls = nullptr;
     QWidget*             m_sessionControls = nullptr;
     QLabel*              m_delayLabel = nullptr;
-    QWidget*             m_settingsSeparator = nullptr;
-    QLabel*              m_sessionLabel = nullptr;
 
     // When checked, the room host streams replay bytes so others can spectate,
     // independently of whether a local .krec file is saved. On the emulation thread,

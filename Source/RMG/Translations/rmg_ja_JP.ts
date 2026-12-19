@@ -3307,44 +3307,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>アプリのヘッダー</translation>
         </message>
         <message>
-            <source>Room controls</source>
-            <translation>ルームの操作パネル</translation>
-        </message>
-        <message>
-            <source>Classic</source>
-            <translation>従来</translation>
-        </message>
-        <message>
-            <source>Compact</source>
-            <translation>コンパクト</translation>
-        </message>
-        <message>
-            <source>Keys</source>
-            <translation>数字キー</translation>
-        </message>
-        <message>
-            <source>Slider</source>
-            <translation>スライダー</translation>
-        </message>
-        <message>
             <source>Input delay</source>
             <translation>入力遅延</translation>
         </message>
         <message>
             <source>Delay</source>
             <translation>遅延</translation>
-        </message>
-        <message>
-            <source>Replay</source>
-            <translation>リプレイ</translation>
-        </message>
-        <message>
-            <source>Late join</source>
-            <translation>途中参加</translation>
-        </message>
-        <message>
-            <source>Sync save</source>
-            <translation>セーブ同期</translation>
         </message>
         <message>
             <source>Return to chat tabs</source>
@@ -4701,10 +4669,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Custom</source>
             <translation>カスタム</translation>
-        </message>
-        <message>
-            <source>Session</source>
-            <translation>セッション</translation>
         </message>
         <message>
             <source>Save replay</source>

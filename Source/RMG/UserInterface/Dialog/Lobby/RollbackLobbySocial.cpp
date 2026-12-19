@@ -850,21 +850,6 @@ void RollbackLobbyDialog::showUserMenu()
     bar->setCurrent(m_roomBarPosition);
     connect(bar, &SegmentedChoice::picked, this, &RollbackLobbyDialog::setRoomBarPosition);
     menu.addLiveWidget(bar);
-    menu.addHeading(QStringLiteral("header-sliders"), tr("Room controls"), false);
-    auto* controls = new SegmentedChoice(&menu);
-    controls->setObjectName("MenuRoomControls");
-    controls->setAccessibleDescription(tr("Room controls"));
-    controls->addChoice(QStringLiteral("classic"), {}, tr("Classic"));
-    controls->addChoice(QStringLiteral("compact"), {}, tr("Compact"));
-    controls->addChoice(QStringLiteral("keys"), {}, tr("Keys"));
-    controls->addChoice(QStringLiteral("slider"), {}, tr("Slider"));
-    controls->setCurrent(m_roomControlStyle);
-    connect(controls, &SegmentedChoice::picked, this, [this](const QString& style) {
-        m_roomControlStyle = style;
-        QSettings("RMG-K", "n02").setValue("Lobby/RoomControls", style);
-        arrangeRoomPage();
-    });
-    menu.addLiveWidget(controls);
     menu.addSeparator();
     QAction* rejoin = menu.addItem(QStringLiteral("refresh-line"), tr("Rejoin lobby"));
     const QString rejoinBlock = rejoinBlocked();

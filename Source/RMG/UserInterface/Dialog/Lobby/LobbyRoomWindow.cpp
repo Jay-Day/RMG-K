@@ -14,13 +14,11 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStyle>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
 #include <QToolTip>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 
 #include <algorithm>
 #include <functional>
@@ -46,35 +44,24 @@ namespace
     constexpr int kWideHeight = 170;
 }
 
-RoomToggle::RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent)
-    : ToggleSwitch(title, parent), m_icon(icon), m_shortTitle(shortTitle)
+RoomToggle::RoomToggle(const QString& title, const QString& icon, QWidget* parent)
+    : ToggleSwitch(title, parent), m_icon(icon)
 {
     setAccessibleName(title);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 }
 
-void RoomToggle::setDisplay(Display display)
-{
-    if (m_display == display)
-        return;
-    m_display = display;
-    updateGeometry();
-    update();
-}
-
 QSize RoomToggle::sizeHint() const
 {
-    if (m_display == Display::Switch)
-        return ToggleSwitch::sizeHint();
-    if (m_display == Display::Icon)
+    if (!m_icon.isEmpty())
         return QSize(30, 30);
     const QFontMetrics fm(LobbyTheme::uiFont(12, QFont::DemiBold));
-    return QSize(18 + (m_icon.isEmpty() ? 0 : 21) + fm.horizontalAdvance(m_shortTitle), 30);
+    return QSize(18 + fm.horizontalAdvance(text()), 30);
 }
 
 bool RoomToggle::event(QEvent* event)
 {
-    if (event->type() == QEvent::ToolTip && m_display != Display::Switch)
+    if (event->type() == QEvent::ToolTip)
     {
         QString tip = text();
         if (!toolTip().isEmpty())
@@ -85,17 +72,11 @@ bool RoomToggle::event(QEvent* event)
     return ToggleSwitch::event(event);
 }
 
-void RoomToggle::paintEvent(QPaintEvent* event)
+void RoomToggle::paintEvent(QPaintEvent*)
 {
-    if (m_display == Display::Switch)
-    {
-        ToggleSwitch::paintEvent(event);
-        return;
-    }
     const Tokens& t = LobbyTheme::tokens();
     const bool hover = isEnabled() && underMouse();
     const bool on = isChecked();
-    const bool label = m_display == Display::Label;
     const QColor ink = on ? t.accentInk : hover ? t.ink : t.muted;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
@@ -115,15 +96,15 @@ void RoomToggle::paintEvent(QPaintEvent* event)
         p.translate(0, 1);
     if (!m_icon.isEmpty())
     {
-        const int side = label ? 16 : 18;
-        p.drawPixmap(label ? 9 : (width() - side) / 2, (height() - side) / 2,
+        constexpr int side = 18;
+        p.drawPixmap((width() - side) / 2, (height() - side) / 2,
                      LobbyTheme::icon(m_icon, ink, side, devicePixelRatioF()));
     }
-    if (label)
+    else
     {
         p.setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
         p.setPen(ink);
-        p.drawText(rect().adjusted(m_icon.isEmpty() ? 0 : 21, 0, 0, 0), Qt::AlignCenter, m_shortTitle);
+        p.drawText(rect(), Qt::AlignCenter, text());
     }
     // A second cue for the checked state, independent of the color scheme.
     if (on)
@@ -131,149 +112,6 @@ void RoomToggle::paintEvent(QPaintEvent* event)
         p.setPen(Qt::NoPen);
         p.setBrush(ink);
         p.drawRoundedRect(QRectF(width() / 2.0 - 5, height() - 4, 10, 2), 1, 1);
-    }
-}
-
-RoomDelayPicker::RoomDelayPicker(QWidget* parent) : QSlider(Qt::Horizontal, parent)
-{
-    setObjectName("RoomDelayPicker");
-    setRange(0, 9);
-    setPageStep(1);
-    setFocusPolicy(Qt::StrongFocus);
-    setMouseTracking(true);
-    setCursor(Qt::PointingHandCursor);
-    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    connect(this, &QSlider::valueChanged, this, [this](int frames) {
-        if (!isSliderDown())
-            emit picked(frames); // keyboard
-    });
-}
-
-void RoomDelayPicker::setKeys(bool keys)
-{
-    m_keys = keys;
-    updateGeometry();
-    update();
-}
-
-QSize RoomDelayPicker::sizeHint() const
-{
-    return QSize(m_keys ? 300 : 226, 30);
-}
-
-QSize RoomDelayPicker::minimumSizeHint() const
-{
-    return QSize(m_keys ? 220 : 122, 30);
-}
-
-namespace
-{
-    constexpr int kTrackInset = 9;
-    constexpr int kReadout = 44;
-}
-
-int RoomDelayPicker::frameAt(int x) const
-{
-    if (m_keys)
-        return std::clamp(10 * x / width(), 0, 9);
-    const int span = std::max(1, width() - kReadout - 2 * kTrackInset);
-    return QStyle::sliderValueFromPosition(0, 9, x - kTrackInset, span);
-}
-
-void RoomDelayPicker::mousePressEvent(QMouseEvent* event)
-{
-    if (event->button() != Qt::LeftButton || (!m_keys && event->position().x() >= width() - kReadout))
-    {
-        event->ignore();
-        return;
-    }
-    setSliderDown(true);
-    setValue(frameAt(event->pos().x()));
-}
-
-void RoomDelayPicker::mouseMoveEvent(QMouseEvent* event)
-{
-    m_hover = frameAt(event->pos().x());
-    if (isSliderDown())
-        setValue(m_hover);
-    update();
-}
-
-void RoomDelayPicker::mouseReleaseEvent(QMouseEvent* event)
-{
-    if (event->button() != Qt::LeftButton || !isSliderDown())
-        return;
-    setValue(frameAt(event->pos().x()));
-    setSliderDown(false);
-    // Even the currently suggested frame is a valid explicit manual pick.
-    emit picked(value());
-}
-
-void RoomDelayPicker::wheelEvent(QWheelEvent* event)
-{
-    // Scrolling the room past this control should leave the player's delay alone.
-    if (hasFocus())
-        QSlider::wheelEvent(event);
-    else
-        event->ignore();
-}
-
-void RoomDelayPicker::leaveEvent(QEvent* event)
-{
-    m_hover = -1;
-    update();
-    QSlider::leaveEvent(event);
-}
-
-void RoomDelayPicker::paintEvent(QPaintEvent*)
-{
-    const Tokens& t = LobbyTheme::tokens();
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setOpacity(isEnabled() ? 1 : 0.5);
-    if (m_keys)
-    {
-        p.setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
-        for (int i = 0; i <= 9; ++i)
-        {
-            const int left = i * width() / 10;
-            const QRectF key(left + 1.5, 0.5, (i + 1) * width() / 10 - left - 3, height() - 1);
-            const bool selected = i == value();
-            p.setPen(QPen(selected ? t.accent : i == m_hover ? t.muted : t.line2, 1));
-            p.setBrush(selected ? t.primaryFill : i == m_hover ? t.raise : t.well);
-            p.drawRoundedRect(key, 6, 6);
-            p.setPen(selected ? t.onAccent : t.ink2);
-            p.drawText(key, Qt::AlignCenter, QString::number(i));
-        }
-    }
-    else
-    {
-        const int y = height() / 2;
-        const int span = width() - kReadout - 2 * kTrackInset;
-        const int x = kTrackInset + QStyle::sliderPositionFromValue(0, 9, value(), span);
-        p.setPen(QPen(t.line2, 4, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(kTrackInset, y, kTrackInset + span, y);
-        p.setPen(QPen(t.accent, 4, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(kTrackInset, y, x, y);
-        p.setPen(Qt::NoPen);
-        for (int i = 0; i <= 9; ++i)
-        {
-            const QPoint tick(kTrackInset + QStyle::sliderPositionFromValue(0, 9, i, span), y);
-            p.setBrush(i <= value() ? t.onAccent : t.muted);
-            p.drawEllipse(tick, 1, 1);
-        }
-        p.setBrush(t.well);
-        p.setPen(QPen(t.accent, isSliderDown() || underMouse() ? 3 : 2));
-        p.drawEllipse(QPoint(x, y), 7, 7);
-        p.setPen(t.ink);
-        p.setFont(LobbyTheme::pixelFont(16));
-        p.drawText(QRect(width() - kReadout, 0, kReadout, height()), Qt::AlignCenter, QString::number(value()) + "F");
-    }
-    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
-    {
-        p.setPen(QPen(t.ink, 1, Qt::DotLine));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(rect().adjusted(1, 1, -2, -2), 6, 6);
     }
 }
 

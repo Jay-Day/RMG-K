@@ -8,7 +8,6 @@
 #include <QFrame>
 #include <QPointer>
 #include <QRect>
-#include <QSlider>
 
 class QHBoxLayout;
 class QScrollArea;
@@ -20,13 +19,11 @@ namespace UserInterface
 namespace Dialog
 {
 
-// The same checkbox keeps the room's state and permissions in each layout.
+// Session actions show their icon, and Auto shows its label.
 class RoomToggle : public ToggleSwitch
 {
 public:
-    enum class Display { Switch, Icon, Label };
-    RoomToggle(const QString& title, const QString& icon, const QString& shortTitle, QWidget* parent);
-    void setDisplay(Display display);
+    RoomToggle(const QString& title, const QString& icon, QWidget* parent);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override { return sizeHint(); }
 
@@ -36,36 +33,6 @@ protected:
 
 private:
     QString m_icon;
-    QString m_shortTitle;
-    Display m_display = Display::Switch;
-};
-
-// Both direct frame pickers preview locally and commit once on release.
-class RoomDelayPicker : public QSlider
-{
-    Q_OBJECT
-
-public:
-    explicit RoomDelayPicker(QWidget* parent);
-    void setKeys(bool keys);
-    QSize sizeHint() const override;
-    QSize minimumSizeHint() const override;
-
-signals:
-    void picked(int frames);
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mousePressEvent(QMouseEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
-    void wheelEvent(QWheelEvent* event) override;
-    void leaveEvent(QEvent* event) override;
-
-private:
-    int frameAt(int x) const;
-    bool m_keys = false;
-    int m_hover = -1;
 };
 
 // The room page is shared by the main lobby and the optional native window.
