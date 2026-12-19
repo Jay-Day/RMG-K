@@ -73,6 +73,10 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     bool Init(QApplication* app, bool showUI, bool launchROM);
     void OpenROM(QString file, QString disk, bool fullscreen, bool quitAfterEmulation, int stateSlot);
+    // Where System > Open ROM...'s file dialog starts: the ROM browser's
+    // directory when it's set and still there, else nothing (the dialog's
+    // own choice, as before).
+    static QString OpenRomStartDirectory(void);
 #ifdef NETPLAY
     QString ResolveKailleraRomByName(QString gameName);
     // Makes this a live replay viewer window (--stream-viewer): it plays the
@@ -123,6 +127,16 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // nor a live replay), recorded once it runs and again when it ends.
     bool    ui_PlayHistoryPending = false;
     QString ui_PlayHistoryMd5;
+    // the files it started from, for System > Recent (recorded with it)
+    QString ui_PlayHistoryRomFile;
+    QString ui_PlayHistoryDiskFile;
+
+    // System > Recent, below Open ROM...: built each time it opens, usable
+    // when Open ROM... is
+    QMenu* ui_RecentRomsMenu = nullptr;
+    void configureRecentRomsMenu(void);
+    void fillRecentRomsMenu(void);
+    void openRecentRom(const QString& file, const QString& disk);
 
     QByteArray ui_Geometry;
     bool ui_Geometry_Maximized = false;

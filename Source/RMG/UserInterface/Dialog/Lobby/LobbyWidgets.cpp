@@ -562,11 +562,13 @@ void IconButton::paintEvent(QPaintEvent*)
     const Tokens& t = LobbyTheme::tokens();
     const bool hover = isEnabled() && underMouse();
 
+    // A small boxed one (a port's delay stepper) is less rounded.
+    const qreal boxRadius = width() < 24 ? 5 : 7;
     if (m_boxed)
     {
         painter.setPen(QPen(m_dropdown && isDown() ? t.accent : t.line2, 1.0));
         painter.setBrush(m_dropdown && isDown() ? t.accentTint : hover ? t.raise : t.panel2);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), boxRadius, boxRadius);
     }
     else if (isChecked() || hover || isDown())
     {
@@ -591,7 +593,7 @@ void IconButton::paintEvent(QPaintEvent*)
         painter.drawPixmap(24, 6, LobbyTheme::icon(QStringLiteral("arrow-down-s-line"), color, 14, devicePixelRatioF()));
         return;
     }
-    const int side = m_boxed ? 15 : std::max(10, width() - 10);
+    const int side = m_boxed ? std::min(15, width() - 8) : std::max(10, width() - 10);
     const QPixmap pixmap = LobbyTheme::icon(m_iconName, color, side, devicePixelRatioF());
     painter.drawPixmap(QPointF((width() - side) / 2.0, (height() - side) / 2.0), pixmap);
 }
@@ -1533,6 +1535,25 @@ void FrameStepper::setChipLabels(const QString& automaticLabel, const QString& m
     refresh();
 }
 
+void FrameStepper::setCompact(int side)
+{
+    m_compact = true;
+    for (IconButton* button : { m_minus, m_plus })
+        button->setFixedSize(side, side);
+    m_valueLabel->setFont(LobbyTheme::pixelFont(side >= 20 ? 16 : 14));
+    centerDisplayCaps(m_valueLabel);
+    m_valueLabel->setMinimumWidth(20);
+    // The chip, the gap before it and the stretch after it go: the number
+    // takes the room between the buttons.
+    m_chip->hide();
+    auto* row = static_cast<QHBoxLayout*>(layout());
+    while (row->count() > 3)
+        delete row->takeAt(3);
+    row->setSpacing(2);
+    row->setStretchFactor(m_valueLabel, 1);
+    refresh();
+}
+
 void FrameStepper::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
@@ -1547,13 +1568,213 @@ void FrameStepper::refresh()
     const QColor ink = isEnabled() ? t.ink : t.faint;
     const QColor unit = isEnabled() ? t.muted : t.faint;
     m_valueLabel->setText(QString("<span style='color:%1;'>%2</span>"
-                                  "<span style='font-size:12px; color:%3;'>F</span>")
-                              .arg(ink.name()).arg(m_value).arg(unit.name()));
+                                  "<span style='font-size:%4px; color:%3;'>F</span>")
+                              .arg(ink.name()).arg(m_value).arg(unit.name()).arg(m_compact ? 10 : 12));
     m_chip->setText((m_automatic ? m_automaticLabel : m_manualLabel).toUpper());
     m_chip->setStyleSheet(QString(
         "QPushButton#StepperChip { min-height: 20px; max-height: 20px; padding: 0 7px; border-radius: 5px;"
         " background-color: transparent; color: %1; border: 1px solid %2; }")
         .arg(LobbyTheme::css(isEnabled() ? t.muted : t.faint), LobbyTheme::css(t.line2)));
+}
+
+// ── ChipToggle ───────────────────────────────────────────────────────
+
+ChipToggle::ChipToggle(const QString& text, QWidget* parent)
+    : QCheckBox(text, parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setAccessibleName(text);
+}
+
+void ChipToggle::setChipHeight(int height)
+{
+    if (height == m_height)
+        return;
+    m_height = height;
+    updateGeometry();
+    update();
+}
+
+QFont ChipToggle::chipFont() const
+{
+    QFont font = LobbyTheme::uiFont(m_height >= 16 ? 9 : 8, QFont::Bold);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, 0.5);
+    return font;
+}
+
+QSize ChipToggle::sizeHint() const
+{
+    return QSize(QFontMetrics(chipFont()).horizontalAdvance(text().toUpper()) + 10, m_height);
+}
+
+void ChipToggle::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const Tokens& t = LobbyTheme::tokens();
+    const bool on = isChecked();
+    const bool hover = isEnabled() && underMouse();
+    const bool focusRing = hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange);
+    painter.setOpacity(isEnabled() ? 1.0 : 0.55);
+    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(QPen(focusRing ? t.ink : on ? t.accent : hover ? t.muted : t.line2, focusRing ? 1.5 : 1.0));
+    painter.setBrush(on ? t.accentTint : hover ? t.raise : QColor(Qt::transparent));
+    painter.drawRoundedRect(box, 4, 4);
+    painter.setFont(chipFont());
+    painter.setPen(on ? t.accentInk : hover ? t.ink : t.muted);
+    painter.drawText(rect(), Qt::AlignCenter, text().toUpper());
+}
+
+// ── DelayControl ─────────────────────────────────────────────────────
+
+namespace
+{
+    // Inside the box: the label's left, and the controls' room from the edges.
+    constexpr int kDelayTitleLeft = 7;
+    constexpr int kDelayInset = 5;
+    constexpr int kDelayGap = 4;
+}
+
+DelayControl::DelayControl(const QString& title, const QString& autoText, QWidget* parent)
+    : QWidget(parent), m_title(title)
+{
+    setObjectName("DelayControl");
+    // As wide as its seat gives it, and never narrower than its controls.
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_stepper = new FrameStepper(0, 9, this);
+    m_auto = new ChipToggle(autoText, this);
+    m_slim = -1;
+    setSlim(0);
+}
+
+QFont DelayControl::titleFont()
+{
+    QFont font = LobbyTheme::uiFont(9, QFont::DemiBold);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
+    return font;
+}
+
+int DelayControl::titleWidth() const
+{
+    return QFontMetrics(titleFont()).horizontalAdvance(m_title.toUpper());
+}
+
+int DelayControl::stepperWidth() const
+{
+    return m_stepper->minimumSizeHint().width();
+}
+
+void DelayControl::setSlim(int height)
+{
+    if (height == m_slim && !m_stacked)
+        return;
+    m_slim = height;
+    m_stacked = false;
+    m_auto->setChipHeight(height > 0 ? 16 : 14);
+    m_stepper->setCompact(height > 0 ? std::min(20, height - 6) : 20);
+    m_stepper->adjustSize();
+    refit();
+}
+
+void DelayControl::setStacked(bool stacked)
+{
+    stacked = stacked && m_slim > 0;
+    if (stacked == m_stacked)
+        return;
+    m_stacked = stacked;
+    refit();
+}
+
+void DelayControl::refit()
+{
+    setFixedHeight(oneLine() ? m_slim : 44);
+    setMinimumWidth(minimumSizeHint().width());
+    updateGeometry();
+    place();
+    update();
+}
+
+int DelayControl::lineWidth() const
+{
+    return kDelayInset + m_auto->sizeHint().width() + kDelayGap + stepperWidth() + kDelayInset;
+}
+
+int DelayControl::stackedWidth() const
+{
+    const int top = kDelayTitleLeft + titleWidth() + kDelayGap + m_auto->sizeHint().width() + kDelayInset;
+    return std::max(top, 2 * kDelayInset + stepperWidth());
+}
+
+QSize DelayControl::minimumSizeHint() const
+{
+    return QSize(oneLine() ? lineWidth() : stackedWidth(), height());
+}
+
+QSize DelayControl::sizeHint() const
+{
+    const QSize least = minimumSizeHint();
+    return oneLine() ? QSize(least.width() + titleWidth() + kDelayGap + 2, least.height()) : least;
+}
+
+bool DelayControl::titleShown() const
+{
+    return !oneLine() || width() >= sizeHint().width();
+}
+
+void DelayControl::place()
+{
+    const QSize chip = m_auto->sizeHint();
+    if (oneLine())
+    {
+        // Right to left: the stepper, the chip, then the label if there's room.
+        const int stepper = stepperWidth();
+        const int side = m_stepper->minimumSizeHint().height();
+        const int stepperLeft = width() - kDelayInset - stepper;
+        m_stepper->setGeometry(stepperLeft, (height() - side) / 2, stepper, side);
+        m_auto->setGeometry(stepperLeft - kDelayGap - chip.width(), (height() - chip.height()) / 2,
+                            chip.width(), chip.height());
+        return;
+    }
+    // The chip by the label, the stepper across the box under them.
+    m_auto->setGeometry(width() - kDelayInset - chip.width(), 4, chip.width(), chip.height());
+    m_stepper->setGeometry(kDelayInset, 21, width() - 2 * kDelayInset, 20);
+}
+
+void DelayControl::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    place();
+}
+
+void DelayControl::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::EnabledChange)
+        update();
+}
+
+void DelayControl::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const Tokens& t = LobbyTheme::tokens();
+    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    // A stat box like the others, in the accent's tint while it can be set:
+    // the one on the card that's yours to change.
+    const bool live = isEnabled();
+    painter.setPen(QPen(live ? LobbyTheme::mix(t.accent, t.tint, 0.55) : t.tint, 1.0));
+    painter.setBrush(live ? LobbyTheme::mix(t.accentTint, t.stat, 0.6) : t.stat);
+    const qreal radius = m_slim > 0 ? 5 : 3;
+    painter.drawRoundedRect(box, radius, radius);
+    if (!titleShown())
+        return;
+    painter.setFont(titleFont());
+    painter.setPen(t.muted);
+    const QRect area = oneLine() ? QRect(kDelayTitleLeft, 0, titleWidth() + 2, height())
+                                  : QRect(kDelayTitleLeft, 5, m_auto->x() - kDelayTitleLeft - 2, 13);
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, m_title.toUpper());
 }
 
 // ── ToggleSwitch ─────────────────────────────────────────────────────
@@ -2150,6 +2371,15 @@ public:
         m_centeredAlone = centered;
     }
 
+    // A small icon after the label (two lines only); empty for none.
+    void setTitleIcon(const QString& icon)
+    {
+        if (icon == m_titleIcon)
+            return;
+        m_titleIcon = icon;
+        update();
+    }
+
     // A value with no unit that's wider than the box: drawn elided.
     bool valueElided() const
     {
@@ -2180,6 +2410,13 @@ protected:
         painter.setFont(titleFont());
         painter.setPen(t.muted);
         painter.drawText(QRect(7, 5, width() - 14, 13), horizontal | Qt::AlignVCenter, m_title.toUpper());
+        if (!m_titleIcon.isEmpty() && !m_centered)
+        {
+            constexpr int side = 11;
+            const int left = 7 + QFontMetrics(titleFont()).horizontalAdvance(m_title.toUpper()) + 4;
+            if (left + side <= width() - 5)
+                painter.drawPixmap(left, 6, LobbyTheme::icon(m_titleIcon, t.muted, side, devicePixelRatioF()));
+        }
         if (m_ping >= -1)
             LobbyTheme::paintPingBars(painter, QPointF(width() - 20, 17), m_ping, false);
 
@@ -2255,6 +2492,7 @@ private:
     }
 
     QString m_title;
+    QString m_titleIcon;
     QString m_value;
     QString m_unit;
     Role m_role = Role::Ink;
@@ -2533,6 +2771,13 @@ void PortCard::arrange()
     m_portrait->setSide(slim ? 24 : tight ? 40 : isStrip() ? 42 : 56);
     for (StatBox* box : { m_linkStat, m_delayStat, m_waitingStat })
         box->setSlim(slim ? 24 : tight ? 28 : 0);
+    if (m_delayControl)
+    {
+        // Its least width back (a strip fixes it).
+        m_delayControl->setSlim(slim ? 24 : tight ? 28 : 0);
+        m_delayControl->setMinimumWidth(m_delayControl->minimumSizeHint().width());
+        m_delayControl->setMaximumWidth(QWIDGETSIZE_MAX);
+    }
     m_statsLayout->setDirection(isWide() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     m_admit->setButtonSize(slim ? LobbyButton::Size::Compact : tight ? LobbyButton::Size::Small : LobbyButton::Size::Medium);
     m_admit->setIconName(tight ? QString() : QStringLiteral("add-line"));
@@ -2861,10 +3106,21 @@ void PortCard::refreshNameLayout()
         const QString widest = QStringLiteral("88");
         const QString unit = QStringLiteral("F");
         const bool label = !slim || stat >= m_delayStat->slimWidth(widest, unit, true);
-        const int delay = label ? stat : m_delayStat->slimWidth(widest, unit, false);
+        int delay = label ? stat : m_delayStat->slimWidth(widest, unit, false);
         m_delayStat->setLabelShown(label);
         m_delayStat->setFixedWidth(delay);
-        const int stats = stat + kStatGap + delay;
+        // Yours is as wide as its controls need: your strip's name gives way,
+        // and before it's cut your link does (on your own strip it only ever
+        // says LOCAL).
+        bool linkGives = false;
+        if (m_delayControl)
+        {
+            delay = std::max(delay, m_delayControl->minimumSizeHint().width());
+            m_delayControl->setFixedWidth(delay);
+            linkGives = !m_waiting && width - (stat + kStatGap + delay) - badges < m_name->naturalWidth();
+        }
+        m_linkStat->setVisible(!m_waiting && !linkGives);
+        const int stats = (linkGives ? 0 : stat + kStatGap) + delay;
         m_stats->setFixedWidth(stats);
         m_admit->setFixedWidth(std::max(stats, m_admit->sizeHint().width()));
         int line = width - (m_admit->isHidden() ? stats : m_admit->maximumWidth());
@@ -2886,6 +3142,12 @@ void PortCard::refreshNameLayout()
     refreshTags(QWIDGETSIZE_MAX);
     const bool tight = m_mode == Mode::Tight;
     int width = std::max(1, this->width() - 2 * (tight ? kTightMargin : kSeatMargin));
+    // Tall and too narrow for your delay's controls beside your link, the
+    // link gives way (on your own card it only ever says LOCAL), so your card
+    // stays as tall as the others.
+    const bool ownDelay = m_delayControl && !m_delayControl->isHidden();
+    bool linkGives = !isWide() && ownDelay && (width - kStatGap) / 2 < m_delayControl->minimumSizeHint().width();
+    m_statsLayout->setDirection(isWide() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     if (isWide())
     {
         // The stats narrow before the name wraps, but still fit the Add to
@@ -2899,8 +3161,18 @@ void PortCard::refreshNameLayout()
         const int gap = tight ? std::clamp(width - name - kTightStatsWidth, kTightColumnGap, kSeatColumnGap) : kSeatColumnGap;
         m_playerPage->layout()->setSpacing(gap);
         width -= gap;
-        const int least = !tight ? m_admit->sizeHint().width()
-                        : std::max(kTightStatsLeast, m_admit->isHidden() ? 0 : m_admit->sizeHint().width());
+        int least = !tight ? m_admit->sizeHint().width()
+                  : std::max(kTightStatsLeast, m_admit->isHidden() ? 0 : m_admit->sizeHint().width());
+        // Your own delay's controls fit, before the name has the rest. Tight,
+        // where on one line they'd push your name's badges under it, they
+        // take two, in the room of both stat boxes, and your link gives way.
+        if (ownDelay)
+        {
+            const bool stacked = tight && width - name < m_delayControl->lineWidth();
+            m_delayControl->setStacked(stacked);
+            linkGives = stacked;
+            least = std::max(least, m_delayControl->minimumSizeHint().width());
+        }
         const int side = std::clamp(width - name, least, std::max(least, kSeatStatsWidth));
         width = std::max(1, width - side);
         if (tight)
@@ -2908,6 +3180,7 @@ void PortCard::refreshNameLayout()
         m_stats->setFixedWidth(side);
         m_admit->setFixedWidth(side);
     }
+    m_linkStat->setVisible(!m_waiting && !linkGives);
     const bool besideName = m_name->naturalWidth() + badges <= width;
     QHBoxLayout* row = besideName ? m_nameRow : m_badgeRow;
     if (row->indexOf(m_flag) < 0)
@@ -2996,9 +3269,38 @@ void PortCard::refreshBottom()
     m_admit->setVisible(add);
     m_stats->setVisible(!add || m_mode == Mode::Tight);
     m_linkStat->setVisible(!m_waiting);
-    m_delayStat->setVisible(!m_waiting);
+    m_delayStat->setVisible(!m_waiting && !m_delayControl);
+    if (m_delayControl)
+        m_delayControl->setVisible(!m_waiting);
     m_waitingStat->setVisible(m_waiting);
     refreshNameLayout();
+}
+
+void PortCard::setDelayControl(DelayControl* control)
+{
+    if (control == m_delayControl)
+        return;
+    if (m_delayControl)
+    {
+        m_statsLayout->removeWidget(m_delayControl);
+        m_delayControl->hide();
+    }
+    m_delayControl = control;
+    if (control)
+    {
+        control->setParent(m_stats);
+        m_statsLayout->insertWidget(m_statsLayout->indexOf(m_delayStat) + 1, control, 1);
+        control->setSlim(m_mode == Mode::Slim ? 24 : m_mode == Mode::Tight ? 28 : 0);
+        control->setMinimumWidth(control->minimumSizeHint().width());
+        control->setMaximumWidth(QWIDGETSIZE_MAX);
+    }
+    refreshBottom();
+}
+
+void PortCard::setDelayShared(const QString& tip)
+{
+    m_delayStat->setTitleIcon(tip.isEmpty() ? QString() : QStringLiteral("computer-line"));
+    m_delayStat->setToolTip(tip);
 }
 
 void PortCard::setHostTools(bool dragHandle, bool kick)

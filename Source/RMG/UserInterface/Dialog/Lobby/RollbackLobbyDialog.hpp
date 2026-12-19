@@ -52,6 +52,7 @@ class QStackedWidget;
 class QTabBar;
 class QComboBox;
 class QButtonGroup;
+class QCheckBox;
 
 namespace UserInterface
 {
@@ -63,7 +64,9 @@ namespace Dialog
 class CartridgeTile;
 class ChatTabBar;
 class ChatView;
+class ChipToggle;
 class CountryFlag;
+class DelayControl;
 class DropPanel;
 class ElidedLabel;
 class FrameStepper;
@@ -90,7 +93,7 @@ struct GameSettingsCatalog;
 class RoomPopout;
 class RoomWindow;
 class RoomActionBar;
-class RoomToggle;
+class RoomSummary;
 class SignalBars;
 class Spinner;
 class StatusTag;
@@ -659,11 +662,14 @@ private:
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
     };
-    // Spaces the room's page for its size and look: one column when it's narrow.
-    void arrangeRoomPage();
+    // The save data row's buttons: only their icons while the room is narrow.
+    void fitSaveDataButtons();
     void setRoomDelayValue(int frames);
     void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
     void renderSeatEmpty(SeatRow& row);
+    // Your delay's controls onto your own seat, and the mark on the other
+    // seats on this PC that share it. After the seats change.
+    void placeDelayControl();
     void renderSeatFilled(SeatRow& row, const QString& username, bool isHost,
                           bool isSelf, int pingMs, int frameDelay, bool canKick,
                           const QString& connectionType);
@@ -717,6 +723,9 @@ private:
     // while it's popped out. With no room joined, for one with four seats.
     int roomFitHeight();
     void updateRecordingControls();
+    // The line under the room's name: its game settings, then the session's
+    // switches that are on. Hidden when there's nothing to name.
+    void refreshRoomSummary();
 
     // Join limits (host-only room option): the highest ping to the host a
     // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
@@ -1069,22 +1078,28 @@ private:
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
+    RoomSummary* m_roomSummary   = nullptr;   // the rules that are on, under the name
     IconButton*  m_roomSettingsButton = nullptr;
-    DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
+    // Game settings, the session's switches, prediction, seats and join limits.
+    DropPanel*   m_roomSettingsPanel  = nullptr;
 
-    // Delay is locally editable for every player; prediction is room-wide and
-    // host-editable. Both stay editable during this client's own match.
-    FrameStepper* m_delayStepper      = nullptr;
-    RoomToggle*   m_delayAutoCheck    = nullptr;
+    // Delay is locally editable for every player, on their own port;
+    // prediction is room-wide and host-editable. Both stay editable during
+    // this client's own match.
+    DelayControl* m_delayControl      = nullptr;
+    FrameStepper* m_delayStepper      = nullptr;   // m_delayControl's
+    ChipToggle*   m_delayAutoCheck    = nullptr;   // m_delayControl's
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
     IconLabel*    m_roomSettingsLock  = nullptr;
+    // In the room settings, while a match is on: why the switches are greyed out.
+    QLabel*       m_sessionLockNote   = nullptr;
     bool       m_suppressSettingsSignal = false;  // guard against ROOM_STATE → setChecked echo
 
     // Per-player local toggle: when checked, this client writes a .krec of the
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
-    RoomToggle* m_recordCheck  = nullptr;
+    QCheckBox* m_recordCheck  = nullptr;
     // The player's own choice. While they wait to join a running game, the
     // switch shows off and this keeps what to restore.
     bool          m_recordLocallyChoice = false;
@@ -1092,11 +1107,11 @@ private:
     // Host-only room option: the next match can take players mid-game. Those
     // who join it mid-game don't record it (see updateRecordingControls).
     // Hidden on servers without the option.
-    RoomToggle* m_lateJoinCheck = nullptr;
+    QCheckBox* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
-    ToggleSwitch* m_wiredOnlyCheck  = nullptr;
+    QCheckBox*    m_wiredOnlyCheck  = nullptr;
     bool          m_roomHasJoinLimits = false;
     int           m_roomMaxPing = 0;
     bool          m_roomWiredOnly = false;
@@ -1112,14 +1127,17 @@ private:
 
     // Host-only room option: the next match starts from the host's pick of
     // save data instead of a blank save. Hidden on servers without it.
-    RoomToggle*   m_saveDataCheck     = nullptr;
+    QCheckBox*    m_saveDataCheck     = nullptr;
+    // Under it: why it's off while the game settings need a blank save.
+    QLabel*       m_saveDataLockNote  = nullptr;
+    // At the room's foot, over the action bar.
     QWidget*      m_saveDataRow       = nullptr;
     QLabel*       m_saveDataNote      = nullptr;   // which save, and how the match's stands
     LobbyButton*  m_saveDataChangeBtn = nullptr;   // host, waiting room
     LobbyButton*  m_saveDataSaveAsBtn = nullptr;   // everyone, from match start
     ToggleSwitch* m_saveDataKeepCheck = nullptr;   // keep the Save As file updated
 
-    // Host-only room option: game settings, under the session switches. The
+    // Host-only room option: game settings, first in the room settings. The
     // list holds Default, the packs' presets, the host's saved sets and, while
     // the room has one, its custom set; the button opens the options one by
     // one (Customize for the host, View for everyone else).
@@ -1140,15 +1158,12 @@ private:
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
-    QWidget*             m_roomControls = nullptr;
-    QWidget*             m_sessionControls = nullptr;
-    QLabel*              m_delayLabel = nullptr;
 
     // When checked, the room host streams replay bytes so others can spectate,
     // independently of whether a local .krec file is saved. On the emulation thread,
     // bytes are staged into m_broadcastBuf (under m_broadcastMutex) by the n02 sink
     // and drained to the WebSocket by m_broadcastDrainTimer on the UI thread.
-    RoomToggle*   m_broadcastCheck    = nullptr;
+    QCheckBox*    m_broadcastCheck    = nullptr;
     QTimer*    m_broadcastDrainTimer  = nullptr;
     QMutex     m_broadcastMutex;
     QByteArray m_broadcastBuf;

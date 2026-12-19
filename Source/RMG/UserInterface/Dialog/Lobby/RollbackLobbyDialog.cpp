@@ -1674,13 +1674,25 @@ void RollbackLobbyDialog::buildInRoomView()
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
 
-    // ── Title bar: the room's game and name, and settings ──
+    // ── Title bar: the room's game and name, the rules that are on under
+    //    them, and settings ──
     m_roomBadge = new GameBadge(26, m_roomWindow);
     m_roomWindow->titleLeft()->addWidget(m_roomBadge);
+    auto* titleLines = new QVBoxLayout;
+    titleLines->setContentsMargins(0, 0, 0, 0);
+    titleLines->setSpacing(0);
+    titleLines->addStretch(1);
     m_roomTitle = new ElidedLabel(Role::Ink, m_roomWindow);
     m_roomTitle->setFont(LobbyTheme::uiFont(17, QFont::Bold));
     m_roomTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_roomWindow->titleLeft()->addWidget(m_roomTitle, 1);
+    titleLines->addWidget(m_roomTitle);
+    // Opens the room settings too (refreshRoomSummary fills it).
+    m_roomSummary = new RoomSummary(m_roomWindow);
+    m_roomSummary->setAccessibleName(tr("Room settings"));
+    m_roomSummary->setVisible(false);
+    titleLines->addWidget(m_roomSummary);
+    titleLines->addStretch(1);
+    m_roomWindow->titleLeft()->addLayout(titleLines, 1);
     setToolTipWhenElided(m_roomBadge, [this]() {
         return m_roomTitle->isElided() || !m_roomTitle->text().contains(m_currentRoomGame);
     });
@@ -1700,6 +1712,8 @@ void RollbackLobbyDialog::buildInRoomView()
     m_roomSettingsButton->setObjectName("RoomSettingsButton");
     m_roomSettingsButton->setToolTip(tr("Room settings"));
     m_roomSettingsButton->setAccessibleName(tr("Room settings"));
+    // The way in from the keyboard to everything the room's settings hold.
+    m_roomSettingsButton->setFocusPolicy(Qt::TabFocus);
     m_roomWindow->titleRight()->addWidget(m_roomSettingsButton);
 
     // ── Match status and clock in a popped-out room, away from the app header ──
@@ -1756,49 +1770,120 @@ void RollbackLobbyDialog::buildInRoomView()
     }
     rosterBody->addWidget(seatsBox, 1);
 
-    // ── Your delay, and this session's switches: under the seats and the
-    //    room's chat, wherever that is, above the action bar ──
-    auto* controlsSection = new QWidget(m_roomWindow);
-    controlsSection->setObjectName("RoomControlsSection");
-    // Its width never holds the room open: the room's width picks how it's
-    // laid out (arrangeRoomPage), and a panel the room has just been put in
-    // would otherwise be held to the width it had wherever it was before.
-    controlsSection->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    auto* controlsLay = new QVBoxLayout(controlsSection);
-    controlsLay->setContentsMargins(0, 0, 0, 0);
-    controlsLay->setSpacing(0);
-    auto* settingsRule = new QFrame(controlsSection);
-    settingsRule->setObjectName("FieldRule");
-    controlsLay->addWidget(settingsRule);
-    auto* net = new QWidget(controlsSection);
-    net->setObjectName("RoomSettings");
-    m_roomControls = net;
-    m_delayLabel = makeFieldLabel(tr("Input delay"), net);
-    m_delayAutoCheck = new RoomToggle(tr("Auto"), QString(), net);
-    m_delayAutoCheck->setObjectName("DelayAutoSwitch");
-    m_delayAutoCheck->setChecked(m_delayAuto);
-    // [-] frames [+]
-    m_delayStepper = new FrameStepper(0, 9, net);
+    // ── Your delay: on your own port, in place of the delay it shows
+    //    (placeDelayControl puts it there) ──
+    m_delayControl = new DelayControl(tr("Delay"), tr("Auto"), seatsBox);
+    m_delayControl->hide();
+    m_delayStepper = m_delayControl->stepper();
     m_delayStepper->setObjectName("DelayStepper");
     m_delayStepper->setAccessibleName(tr("Your input delay"));
-    m_sessionControls = new QWidget(net);
+    m_delayAutoCheck = m_delayControl->autoChip();
+    m_delayAutoCheck->setObjectName("DelayAutoSwitch");
+    m_delayAutoCheck->setChecked(m_delayAuto);
+    m_delayStepper->setProperty("originalTip", tr("Higher delay means fewer rollbacks but more input latency.\n"
+        "Recommended: 2 for ~80ms RTT, 3-4 for ~150ms RTT.\n"
+        "Each player sets their own."));
+
+    // ── Room settings, behind the gear and the line under the room's name:
+    //    the game settings, this session's switches, prediction, seats and
+    //    who can join ──
+    m_roomSettingsPanel = new DropPanel(m_roomWindow);
+    m_roomSettingsPanel->setObjectName("RoomSettingsPanel");
+    m_roomSettingsPanel->setFixedWidth(344);
+    QWidget* panelBody = m_roomSettingsPanel->body();
+    auto* panelLay = new QVBoxLayout(panelBody);
+    panelLay->setContentsMargins(14, 7, 14, 9);
+    panelLay->setSpacing(6);
+    // For anyone but the host: who sets what's here.
+    auto* hostSetRow = new QHBoxLayout;
+    hostSetRow->setSpacing(5);
+    m_roomSettingsLock = new IconLabel(QStringLiteral("lock-line"), Role::Muted, 12, panelBody);
+    m_roomSettingsLock->setVisible(false);
+    hostSetRow->addWidget(m_roomSettingsLock, 0, Qt::AlignTop);
+    m_roomSettingsHint = new QLabel(panelBody);
+    m_roomSettingsHint->setFont(LobbyTheme::uiFont(11));
+    m_roomSettingsHint->setProperty("role", "muted");
+    m_roomSettingsHint->setWordWrap(true);
+    hostSetRow->addWidget(m_roomSettingsHint, 1);
+    panelLay->addLayout(hostSetRow);
+
+    // Game settings: a preset of the game's options packs, or the host's own
+    // set. Shown once the room's game is known to have some.
+    m_gameSettingsRow = new QWidget(panelBody);
+    m_gameSettingsRow->setObjectName("GameSettingsRow");
+    auto* gameSettingsLay = new QVBoxLayout(m_gameSettingsRow);
+    gameSettingsLay->setContentsMargins(0, 0, 0, 4);
+    gameSettingsLay->setSpacing(6);
+    gameSettingsLay->addWidget(makeFieldLabel(tr("Game settings"), m_gameSettingsRow));
+    auto* gameSettingsPick = new QHBoxLayout;
+    gameSettingsPick->setSpacing(8);
+    m_gameSettingsCombo = new GameSettingsCombo(m_gameSettingsRow);
+    connect(m_gameSettingsCombo, &GameSettingsCombo::entriesChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
+    m_gameSettingsCombo->setObjectName("GameSettingsCombo");
+    m_gameSettingsCombo->setMinimumHeight(28);
+    m_gameSettingsCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_gameSettingsCombo->setMinimumContentsLength(10);
+    m_gameSettingsCombo->setAccessibleName(tr("Game settings"));
+    gameSettingsPick->addWidget(m_gameSettingsCombo, 1);
+    m_gameSettingsButton = new LobbyButton(tr("Customize..."), LobbyButton::Kind::Secondary, m_gameSettingsRow);
+    m_gameSettingsButton->setObjectName("GameSettingsButton");
+    m_gameSettingsButton->setButtonSize(LobbyButton::Size::Small);
+    gameSettingsPick->addWidget(m_gameSettingsButton);
+    gameSettingsLay->addLayout(gameSettingsPick);
+    m_gameSettingsRow->setVisible(false);
+    panelLay->addWidget(m_gameSettingsRow);
+    // Arrow keys on the closed list pick each entry on the way, so only the
+    // one the host stops on goes to the server.
+    m_gameSettingsPick = new QTimer(this);
+    m_gameSettingsPick->setSingleShot(true);
+    m_gameSettingsPick->setInterval(400);
+    connect(m_gameSettingsPick, &QTimer::timeout, this, [this]() {
+        onGameSettingsPicked(m_gameSettingsCombo->currentIndex());
+    });
+    connect(m_gameSettingsCombo, QOverload<int>::of(&QComboBox::activated), m_gameSettingsPick, QOverload<>::of(&QTimer::start));
+    connect(m_gameSettingsButton, &QPushButton::clicked, this, &RollbackLobbyDialog::openGameSettings);
+    m_gameOptionsResync = new QTimer(this);
+    m_gameOptionsResync->setSingleShot(true);
+    m_gameOptionsResync->setInterval(3000);
+    connect(m_gameOptionsResync, &QTimer::timeout, this, &RollbackLobbyDialog::onGameOptionsResyncTimeout);
+
+    // This session's switches, as check boxes with their words: your own
+    // replay, then the host's room options.
+    const auto makeRuleBox = [panelBody](const QString& text, const char* name) {
+        auto* box = new QCheckBox(text, panelBody);
+        box->setObjectName(QString::fromLatin1(name));
+        box->setProperty("roomRule", true);
+        box->setFont(LobbyTheme::uiFont(12));
+        box->setCursor(Qt::PointingHandCursor);
+        return box;
+    };
+    // Under a box, lined up with its words.
+    const auto makeRuleNote = [panelBody]() {
+        auto* note = new QLabel(panelBody);
+        note->setFont(LobbyTheme::uiFont(11));
+        note->setProperty("role", "muted");
+        note->setWordWrap(true);
+        note->setContentsMargins(22, 0, 0, 0);
+        note->setVisible(false);
+        return note;
+    };
 
     // Per-player local saving, independent of the host's Live Replay choice.
     // Editable before the match and initialized from the cap-aware default.
-    m_recordCheck = new RoomToggle(tr("Save replay"), "replay", m_sessionControls);
-    m_recordCheck->setObjectName("RecordSwitch");
+    m_recordCheck = makeRuleBox(tr("Save replay"), "RecordBox");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
     m_recordLocallyChoice = recordingDefault;
     m_recordCheck->setChecked(recordingDefault);
     connect(m_recordCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        refreshRoomSummary();
         m_recordLocallyChoice = checked;
         n02_kaillera_recording_enabled = checked;
     });
+    panelLay->addWidget(m_recordCheck);
 
     // Broadcast replay bytes to the server without requiring a local file.
-    m_broadcastCheck = new RoomToggle(tr("Allow spectators"), "eye-line", m_sessionControls);
-    m_broadcastCheck->setObjectName("LiveReplaySwitch");
+    m_broadcastCheck = makeRuleBox(tr("Allow spectators"), "LiveReplayBox");
     m_broadcastCheck->setChecked(liveReplayPreference());
     connect(m_broadcastCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (m_suppressSettingsSignal) return;
@@ -1810,27 +1895,29 @@ void RollbackLobbyDialog::buildInRoomView()
             m_client->updateRoomLiveReplay(checked);
         }
     });
+    panelLay->addWidget(m_broadcastCheck);
 
     // Off in a new room, unless the last room made for its game had it on.
     // The server repeats the host and waiting checks.
-    m_lateJoinCheck = new RoomToggle(tr("Allow joins after start"), "user-add-line", m_sessionControls);
-    m_lateJoinCheck->setObjectName("LateJoinSwitch");
+    m_lateJoinCheck = makeRuleBox(tr("Allow joins after start"), "LateJoinBox");
     m_lateJoinCheck->setVisible(false);
     connect(m_lateJoinCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        refreshRoomSummary();
         if (m_suppressSettingsSignal) return;
         if (m_currentRoomId == 0 || !m_client || m_currentRoomHostId != m_client->selfUserId())
             return;
         m_client->updateRoomLateJoin(checked);
         rememberRoomChoices({ { QStringLiteral("LateJoin"), checked } });
     });
+    panelLay->addWidget(m_lateJoinCheck);
 
     // Off in a new room, so the match starts from a blank save, unless the last
     // room made for its game used a save that can still be picked. The server
     // repeats the host and waiting checks.
-    m_saveDataCheck = new RoomToggle(tr("Sync save data"), "save-data", m_sessionControls);
-    m_saveDataCheck->setObjectName("SaveDataSwitch");
+    m_saveDataCheck = makeRuleBox(tr("Sync save data"), "SaveDataBox");
     m_saveDataCheck->setVisible(false);
     connect(m_saveDataCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        refreshRoomSummary();
         if (m_suppressSettingsSignal) return;
         if (m_currentRoomId == 0 || !m_client || m_currentRoomHostId != m_client->selfUserId())
             return;
@@ -1851,93 +1938,53 @@ void RollbackLobbyDialog::buildInRoomView()
             m_client->updateRoomSaveData(false);
         rememberRoomChoices({ { QStringLiteral("SaveData"), checked } });
     });
+    panelLay->addWidget(m_saveDataCheck);
+    // Why it's off while the game settings need a blank save.
+    m_saveDataLockNote = makeRuleNote();
+    panelLay->addWidget(m_saveDataLockNote);
+    // During a match, why none of them can be changed.
+    m_sessionLockNote = makeRuleNote();
+    m_sessionLockNote->setContentsMargins(0, 0, 0, 0);
+    m_sessionLockNote->setText(tr("Can't be changed during a match."));
+    panelLay->addWidget(m_sessionLockNote);
 
-    auto* switches = new QHBoxLayout(m_sessionControls);
-    switches->setContentsMargins(0, 0, 0, 0);
-    switches->setSpacing(5);
-    for (RoomToggle* toggle : { m_recordCheck, m_broadcastCheck, m_lateJoinCheck, m_saveDataCheck })
-        switches->addWidget(toggle);
+    // The room's own settings, each word beside what it sets.
+    auto* formRule = new QFrame(panelBody);
+    formRule->setObjectName("FieldRule");
+    panelLay->addSpacing(4);
+    panelLay->addWidget(formRule);
+    panelLay->addSpacing(4);
+    QLabel* predictionLabel = makeFieldLabel(tr("Prediction"), panelBody);
+    m_roomSizeBox = new QWidget(panelBody);
+    QLabel* sizeLabel = makeFieldLabel(tr("Players", "how many seats the room has"), m_roomSizeBox);
+    m_joinLimitsBox = new QWidget(panelBody);
+    QLabel* joinLabel = makeFieldLabel(tr("Who can join"), m_joinLimitsBox);
+    constexpr int formGap = 12;
+    const int labelWidth = std::max({ predictionLabel->sizeHint().width(), sizeLabel->sizeHint().width(),
+                                      joinLabel->sizeHint().width() });
+    for (QLabel* label : { predictionLabel, sizeLabel, joinLabel })
+        label->setFixedWidth(labelWidth);
 
-    // Game settings: a preset of the game's options packs, or the host's own
-    // set. Shown once the room's game is known to have some.
-    m_gameSettingsRow = new QWidget(net);
-    m_gameSettingsRow->setObjectName("GameSettingsRow");
-    auto* gameSettingsLay = new QHBoxLayout(m_gameSettingsRow);
-    gameSettingsLay->setContentsMargins(0, 2, 0, 0);
-    gameSettingsLay->setSpacing(8);
-    gameSettingsLay->addWidget(makeFieldLabel(tr("Game settings"), m_gameSettingsRow));
-    m_gameSettingsCombo = new GameSettingsCombo(m_gameSettingsRow);
-    connect(m_gameSettingsCombo, &GameSettingsCombo::entriesChanged, this, &RollbackLobbyDialog::onSavedGameSettingsChanged);
-    m_gameSettingsCombo->setObjectName("GameSettingsCombo");
-    m_gameSettingsCombo->setMinimumHeight(28);
-    m_gameSettingsCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_gameSettingsCombo->setMinimumContentsLength(10);
-    m_gameSettingsCombo->setAccessibleName(tr("Game settings"));
-    gameSettingsLay->addWidget(m_gameSettingsCombo, 1);
-    m_gameSettingsButton = new LobbyButton(tr("Customize..."), LobbyButton::Kind::Secondary, m_gameSettingsRow);
-    m_gameSettingsButton->setObjectName("GameSettingsButton");
-    m_gameSettingsButton->setButtonSize(LobbyButton::Size::Small);
-    gameSettingsLay->addWidget(m_gameSettingsButton);
-    m_gameSettingsRow->setVisible(false);
-    // Arrow keys on the closed list pick each entry on the way, so only the
-    // one the host stops on goes to the server.
-    m_gameSettingsPick = new QTimer(this);
-    m_gameSettingsPick->setSingleShot(true);
-    m_gameSettingsPick->setInterval(400);
-    connect(m_gameSettingsPick, &QTimer::timeout, this, [this]() {
-        onGameSettingsPicked(m_gameSettingsCombo->currentIndex());
-    });
-    connect(m_gameSettingsCombo, QOverload<int>::of(&QComboBox::activated), m_gameSettingsPick, QOverload<>::of(&QTimer::start));
-    connect(m_gameSettingsButton, &QPushButton::clicked, this, &RollbackLobbyDialog::openGameSettings);
-    m_gameOptionsResync = new QTimer(this);
-    m_gameOptionsResync->setSingleShot(true);
-    m_gameOptionsResync->setInterval(3000);
-    connect(m_gameOptionsResync, &QTimer::timeout, this, &RollbackLobbyDialog::onGameOptionsResyncTimeout);
-
-    controlsLay->addWidget(net);
-
-    m_delayStepper->setProperty("originalTip", tr("Higher delay means fewer rollbacks but more input latency.\n"
-        "Recommended: 2 for ~80ms RTT, 3-4 for ~150ms RTT.\n"
-        "Each player sets their own."));
-
-    // ── Room settings, behind the gear: prediction, and who can join ──
-    m_roomSettingsPanel = new DropPanel(m_roomWindow);
-    m_roomSettingsPanel->setObjectName("RoomSettingsPanel");
-    m_roomSettingsPanel->setFixedWidth(312);
-    auto* panelLay = new QVBoxLayout(m_roomSettingsPanel);
-    panelLay->setContentsMargins(14, 12, 14, 14);
-    panelLay->setSpacing(6);
-    // For anyone but the host: who sets what's here.
-    auto* hostSetRow = new QHBoxLayout;
-    hostSetRow->setSpacing(5);
-    m_roomSettingsLock = new IconLabel(QStringLiteral("lock-line"), Role::Muted, 12, m_roomSettingsPanel);
-    m_roomSettingsLock->setVisible(false);
-    hostSetRow->addWidget(m_roomSettingsLock, 0, Qt::AlignTop);
-    m_roomSettingsHint = new QLabel(m_roomSettingsPanel);
-    m_roomSettingsHint->setFont(LobbyTheme::uiFont(11));
-    m_roomSettingsHint->setProperty("role", "muted");
-    m_roomSettingsHint->setWordWrap(true);
-    hostSetRow->addWidget(m_roomSettingsHint, 1);
-    panelLay->addLayout(hostSetRow);
-    panelLay->addWidget(makeFieldLabel(tr("Rollback prediction"), m_roomSettingsPanel));
-    m_predictionStepper = new FrameStepper(1, 9, m_roomSettingsPanel);
+    auto* predictionRow = new QHBoxLayout;
+    predictionRow->setSpacing(formGap);
+    predictionRow->addWidget(predictionLabel);
+    m_predictionStepper = new FrameStepper(1, 9, panelBody);
     m_predictionStepper->setObjectName("PredictionStepper");
+    m_predictionStepper->setAccessibleName(tr("Rollback prediction"));
     m_predictionStepper->setChipLabels(tr("Default"), tr("Custom"));
     m_predictionStepper->setValue(kDefaultPredictionWindow);
-    panelLay->addWidget(m_predictionStepper);
+    predictionRow->addWidget(m_predictionStepper, 1);
+    panelLay->addLayout(predictionRow);
     m_predictionStepper->setProperty("originalTip", tr("Maximum frames the rollback engine may predict ahead.\n"
         "Higher prediction tolerates longer network stalls but can produce larger rollbacks."));
 
     // Seats: the host adds or takes some away while the room waits.
-    m_roomSizeBox = new QWidget(m_roomSettingsPanel);
     auto* sizeLay = new QVBoxLayout(m_roomSizeBox);
-    sizeLay->setContentsMargins(0, 8, 0, 0);
-    sizeLay->setSpacing(6);
-    auto* sizeRule = new QFrame(m_roomSizeBox);
-    sizeRule->setObjectName("FieldRule");
-    sizeLay->addWidget(sizeRule);
-    sizeLay->addSpacing(4);
-    sizeLay->addWidget(makeFieldLabel(tr("Players", "how many seats the room has"), m_roomSizeBox));
+    sizeLay->setContentsMargins(0, 2, 0, 0);
+    sizeLay->setSpacing(4);
+    auto* sizeRow = new QHBoxLayout;
+    sizeRow->setSpacing(formGap);
+    sizeRow->addWidget(sizeLabel);
     auto* sizeSeg = new QFrame(m_roomSizeBox);
     sizeSeg->setObjectName("Seg");
     auto* sizeSegLay = new QHBoxLayout(sizeSeg);
@@ -1956,11 +2003,14 @@ void RollbackLobbyDialog::buildInRoomView()
         m_roomSizeGroup->addButton(button, seats);
         sizeSegLay->addWidget(button);
     }
-    sizeLay->addWidget(sizeSeg);
+    sizeRow->addWidget(sizeSeg);
+    sizeRow->addStretch(1);
+    sizeLay->addLayout(sizeRow);
     m_roomSizeHint = new QLabel(m_roomSizeBox);
     m_roomSizeHint->setFont(LobbyTheme::uiFont(11));
     m_roomSizeHint->setProperty("role", "muted");
     m_roomSizeHint->setWordWrap(true);
+    m_roomSizeHint->setContentsMargins(labelWidth + formGap, 0, 0, 0);
     sizeLay->addWidget(m_roomSizeHint);
     m_roomSizeBox->setVisible(false);
     panelLay->addWidget(m_roomSizeBox);
@@ -1970,30 +2020,36 @@ void RollbackLobbyDialog::buildInRoomView()
         m_client->updateRoomMaxPlayers(seats);
     });
 
-    m_joinLimitsBox = new QWidget(m_roomSettingsPanel);
     auto* limitsLay = new QVBoxLayout(m_joinLimitsBox);
-    limitsLay->setContentsMargins(0, 8, 0, 0);
+    limitsLay->setContentsMargins(0, 2, 0, 0);
     limitsLay->setSpacing(6);
-    auto* limitsRule = new QFrame(m_joinLimitsBox);
-    limitsRule->setObjectName("FieldRule");
-    limitsLay->addWidget(limitsRule);
-    limitsLay->addSpacing(4);
-    limitsLay->addWidget(makeFieldLabel(tr("Who can join"), m_joinLimitsBox));
     auto* limitsRow = new QHBoxLayout;
-    limitsRow->setSpacing(12);
+    limitsRow->setSpacing(formGap);
+    limitsRow->addWidget(joinLabel);
     m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
     m_joinPingCombo->setObjectName("JoinPingCombo");
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
     m_joinPingCombo->setAccessibleName(tr("Who can join"));
     limitsRow->addWidget(m_joinPingCombo, 1);
-    m_wiredOnlyCheck = new ToggleSwitch(tr("Wired only"), m_joinLimitsBox);
-    m_wiredOnlyCheck->setObjectName("WiredOnlySwitch");
-    limitsRow->addWidget(m_wiredOnlyCheck);
     limitsLay->addLayout(limitsRow);
+    auto* wiredRow = new QHBoxLayout;
+    wiredRow->setContentsMargins(labelWidth + formGap, 0, 0, 0);
+    m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_joinLimitsBox);
+    m_wiredOnlyCheck->setObjectName("WiredOnlyBox");
+    m_wiredOnlyCheck->setProperty("roomRule", true);
+    m_wiredOnlyCheck->setFont(LobbyTheme::uiFont(12));
+    m_wiredOnlyCheck->setCursor(Qt::PointingHandCursor);
+    wiredRow->addWidget(m_wiredOnlyCheck);
+    wiredRow->addStretch(1);
+    limitsLay->addLayout(wiredRow);
     m_joinLimitsBox->setVisible(false);
     panelLay->addWidget(m_joinLimitsBox);
 
     connect(m_roomSettingsButton, &QToolButton::clicked, this, [this]() {
+        m_roomSettingsPanel->toggleBelow(m_roomSettingsButton);
+    });
+    m_roomSettingsPanel->addTrigger(m_roomSummary);
+    connect(m_roomSummary, &QAbstractButton::clicked, this, [this]() {
         m_roomSettingsPanel->toggleBelow(m_roomSettingsButton);
     });
     const auto publishJoinLimits = [this]() {
@@ -2006,8 +2062,13 @@ void RollbackLobbyDialog::buildInRoomView()
     connect(m_wiredOnlyCheck, &QCheckBox::toggled, this, publishJoinLimits);
 
     // Which save the match starts from; during and after a match, how the
-    // game's save stands and the buttons to keep a copy.
-    m_saveDataRow = new QWidget(controlsSection);
+    // game's save stands and the buttons to keep a copy. At the foot of the
+    // room, over the action bar, under the seats and the chat.
+    m_saveDataRow = new QWidget(m_roomWindow);
+    m_saveDataRow->setObjectName("RoomSaveDataRow");
+    // Its width never holds the room open: a panel the room has just been
+    // put in would otherwise be held to the width it had wherever it was.
+    m_saveDataRow->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* saveSection = new QVBoxLayout(m_saveDataRow);
     saveSection->setContentsMargins(0, 0, 0, 0);
     saveSection->setSpacing(0);
@@ -2085,7 +2146,6 @@ void RollbackLobbyDialog::buildInRoomView()
     });
     saveRow->addWidget(m_saveDataKeepCheck);
     m_saveDataRow->setVisible(false);
-    controlsLay->addWidget(m_saveDataRow);
     updateRecordingControls();
 
     // Delay is local to each player and is published for the seat display.
@@ -2208,46 +2268,16 @@ void RollbackLobbyDialog::buildInRoomView()
     });
     actionRow->addWidget(m_roomWatchBtn);
 
-    m_roomWindow->setBody(page, seatsBox, controlsSection, m_roomActions);
-    connect(m_roomWindow, &RoomWindow::widthClassChanged, this, &RollbackLobbyDialog::arrangeRoomPage);
-    arrangeRoomPage();
+    m_roomWindow->setBody(page, seatsBox, m_saveDataRow, m_roomActions);
+    connect(m_roomWindow, &RoomWindow::widthClassChanged, this, &RollbackLobbyDialog::fitSaveDataButtons);
+    fitSaveDataButtons();
     m_roomWindow->setListMode(roomView->isChecked());
 }
 
-void RollbackLobbyDialog::arrangeRoomPage()
+void RollbackLobbyDialog::fitSaveDataButtons()
 {
+    // By the room's whole width: the save data row runs under the chat too.
     const bool narrow = m_roomWindow->isNarrow();
-    const bool wide = m_roomWindow->isWide();
-
-    // Keep delay and session controls on one line. Only game settings
-    // move to a second line when the room gets narrower. Narrow and wide go
-    // by the room's whole width: the controls run under the chat too.
-    delete m_roomControls->layout();
-    m_delayLabel->setText((narrow ? tr("Delay") : tr("Input delay")).toUpper());
-    m_gameSettingsRow->layout()->setContentsMargins(wide ? 10 : 0, 0, 0, 0);
-    auto* net = new QVBoxLayout(m_roomControls);
-    net->setContentsMargins(12, 7, 12, 7);
-    net->setSpacing(6);
-    auto* row = new QHBoxLayout;
-    row->setSpacing(narrow ? 6 : 10);
-    row->addWidget(m_delayLabel);
-    // The stepper would grow too (its buttons keep left), take half the
-    // slack and leave Auto adrift: it keeps to its size, and the stretch (or
-    // the game settings) takes the rest.
-    row->addWidget(m_delayStepper, 0, Qt::AlignLeft);
-    row->addWidget(m_delayAutoCheck);
-    row->addStretch();
-    if (wide)
-    {
-        row->addWidget(m_gameSettingsRow, 10);
-        row->addSpacing(2);
-    }
-    row->addWidget(m_sessionControls);
-    net->addLayout(row);
-    if (!wide)
-        net->addWidget(m_gameSettingsRow);
-    refreshSettingHints();
-
     const std::pair<LobbyButton*, QString> buttons[] = {
         { m_saveDataChangeBtn, tr("Change...") }, { m_saveDataSaveAsBtn, tr("Save As...") },
     };
@@ -2319,7 +2349,44 @@ void RollbackLobbyDialog::renderSeatEmpty(SeatRow& s)
     if (s.row)
     {
         s.row->showOpen(QString());
+        s.row->setDelayControl(nullptr);
+        s.row->setDelayShared(QString());
     }
+}
+
+void RollbackLobbyDialog::placeDelayControl()
+{
+    if (!m_delayControl || !m_client)
+        return;
+    // Your delay is set on your own port. Every seat on this PC plays with it,
+    // so another player's seat here only shows it, and says so.
+    const quint64 selfId = m_client->selfUserId();
+    PortCard* own = nullptr;
+    // Named as the room shows you.
+    QString selfName = m_username;
+    for (const SeatRow& seat : m_seats)
+    {
+        if (seat.row && m_currentRoomId != 0 && selfId != 0 && seat.userId == selfId)
+        {
+            own = seat.row;
+            selfName = seat.username;
+        }
+    }
+    for (SeatRow& seat : m_seats)
+    {
+        if (!seat.row)
+            continue;
+        const bool shared = seat.row != own && seat.userId != 0 && seat.peerId == selfId;
+        seat.row->setDelayShared(shared ? tr("Shares %1's input delay: one for every player on this PC.").arg(selfName)
+                                        : QString());
+    }
+    for (SeatRow& seat : m_seats)
+    {
+        if (seat.row && seat.row != own)
+            seat.row->setDelayControl(nullptr);
+    }
+    if (own)
+        own->setDelayControl(m_delayControl);
 }
 
 void RollbackLobbyDialog::renderSeatFilled(SeatRow& s, const QString& username, bool isHost,
@@ -5310,7 +5377,6 @@ void RollbackLobbyDialog::applyDockedLayout()
     applyRoomPanelStyle();
     for (const auto& chat : std::as_const(m_chatPanels))
         chat.card->setDocked(docked);
-    arrangeRoomPage();
 
     // Rebuild the splitters while preserving the current page.
     m_panelLayout->setDocked(docked);
@@ -5372,12 +5438,10 @@ int RollbackLobbyDialog::roomFitHeight()
     }
 
     // No room yet: the page, as it would be for a room with every seat taken,
-    // and the rows the picked game's room would have.
-    const QString md5 = m_browseRomCombo->currentData().toMap().value("md5").toString();
+    // your delay on yours.
     const std::pair<QWidget*, bool> rows[] = {
         { m_seats[0].row, true }, { m_seats[1].row, true }, { m_seats[2].row, true }, { m_seats[3].row, true },
-        { m_lateJoinCheck, true }, { m_saveDataCheck, true },
-        { m_gameSettingsRow, !GameSettingsCatalog::forRom(md5).isEmpty() }, { m_saveDataRow, false },
+        { m_saveDataRow, false },
     };
     QList<bool> wereShown;
     for (const auto& [row, shown] : rows)
@@ -5386,6 +5450,8 @@ int RollbackLobbyDialog::roomFitHeight()
         row->setVisible(shown);
     }
     const LobbyClient::LobbyUser self = m_client->users().value(m_client->selfUserId());
+    for (SeatRow& seat : m_seats)
+        seat.row->setDelayControl(nullptr);
     for (int i = 0; i < 4; ++i)
     {
         PortCard* seat = m_seats[i].row;
@@ -5393,7 +5459,10 @@ int RollbackLobbyDialog::roomFitHeight()
         seat->setCountry(self.country, QString());
         seat->setConnection(self.connection);
         if (i == 0)
+        {
+            seat->setDelayControl(m_delayControl);
             seat->setLinkLocal();
+        }
         else
             seat->setLinkPing(50);
     }
@@ -5402,6 +5471,7 @@ int RollbackLobbyDialog::roomFitHeight()
     {
         seat.row->setCountry(QString(), QString());
         seat.row->setConnection(QString());
+        seat.row->setDelayControl(nullptr);
         seat.row->showOpen(QString());
     }
     for (qsizetype i = 0; i < wereShown.size(); ++i)
@@ -6474,6 +6544,9 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             renderSeatEmpty(m_seats[i]);
         m_seats[i].row->setVisible(i < maxPlayers);
     }
+    placeDelayControl();
+    // Whether you're seated, for your replay.
+    refreshRoomSummary();
 
     // Seat reorder is host-only and pre-match. Show the drag grip on occupied,
     // visible seats so the host can drag one onto another to swap them.
@@ -6772,8 +6845,6 @@ void RollbackLobbyDialog::updateRecordingControls()
         m_broadcastCheck->setToolTip(QString());
     }
 
-    if (!m_lateJoinCheck)
-        return;
     m_lateJoinCheck->setEnabled(iAmHost && editable);
     if (!iAmHost)
     {
@@ -6789,6 +6860,49 @@ void RollbackLobbyDialog::updateRecordingControls()
         m_lateJoinCheck->setToolTip(
             tr("Let players join while a game is running. You add them with Add to Game."));
     }
+    // The room settings say why their switches are greyed out mid-match.
+    m_sessionLockNote->setVisible(m_currentRoomId != 0 && !editable);
+    refreshRoomSummary();
+}
+
+void RollbackLobbyDialog::refreshRoomSummary()
+{
+    if (!m_roomSummary || !m_recordCheck || !m_broadcastCheck || !m_lateJoinCheck || !m_saveDataCheck)
+        return;
+    QString lead;
+    QStringList items;
+    if (m_currentRoomId != 0)
+    {
+        // The game settings as their list shows them, a pick on its way to the
+        // server included. The game played unchanged has none to name.
+        const bool iAmHost = m_client && m_currentRoomHostId == m_client->selfUserId();
+        const bool pending = iAmHost && m_currentRoomState == "waiting" && !matchTransportInProgress() &&
+                             m_gameOptionsResync->isActive();
+        if (m_roomGameOptionsOffered)
+            lead = gameOptionsTag(m_currentRoomMd5, pending ? m_sentGameOptions : m_roomGameOptions,
+                                  pending ? m_sentGameOptionsPreset : m_roomGameOptionsPreset);
+        // Then the switches, only the ones that are on.
+        if (m_broadcastCheck->isChecked())
+            items << tr("Spectators", "room summary: spectators are allowed");
+        if (!m_lateJoinCheck->isHidden() && m_lateJoinCheck->isChecked())
+            items << tr("Late joins", "room summary: players can join after the match starts");
+        if (!m_saveDataCheck->isHidden() && m_saveDataCheck->isChecked())
+            items << tr("Synced save", "room summary: the match starts from the host's save data");
+        // Only a player in a seat records the match.
+        const quint64 selfId = m_client ? m_client->selfUserId() : 0;
+        const bool seated = std::any_of(std::begin(m_seats), std::end(m_seats),
+                                        [selfId](const SeatRow& seat) { return selfId != 0 && seat.userId == selfId; });
+        if (seated && m_recordCheck->isChecked())
+            items << tr("Your replay saved", "room summary: this player saves a replay file");
+    }
+    m_roomSummary->setSummary(lead, items);
+    const bool shown = !m_roomSummary->isEmpty();
+    m_roomSummary->setToolTip(m_roomSummary->summaryText());
+    m_roomSummary->setVisible(shown);
+    // With the line under it, the name is a size smaller so both fit the bar.
+    const QFont titleFont = LobbyTheme::uiFont(shown ? 16 : 17, QFont::Bold);
+    if (m_roomTitle->font() != titleFont)
+        m_roomTitle->setFont(titleFont);
 }
 
 void RollbackLobbyDialog::updateJoinLimitControls()
@@ -6886,6 +7000,12 @@ void RollbackLobbyDialog::updateSaveDataControls()
         : !editable ? tr("Save data can't be changed during a match.")
                     : tr("Start the match from a save you pick.\n"
                          "Nobody's own save files are touched."));
+    // Under the box in the room settings: why it's off.
+    m_saveDataLockNote->setText(syncLocked
+        ? tr("%1 needs a blank save").arg(gameOptionsTag(m_currentRoomMd5, m_roomGameOptions, m_roomGameOptionsPreset))
+        : QString());
+    m_saveDataLockNote->setVisible(syncLocked && m_roomHasSaveDataOption);
+    refreshRoomSummary();
 
     const bool haveMatchSave = m_matchSave.has_value() && (m_matchSaveActive || m_matchSaveChanged || m_keepCopyEnabled);
     const bool showRow = (inRoom && m_roomSaveDataEnabled) || haveMatchSave;
@@ -7447,6 +7567,8 @@ void RollbackLobbyDialog::updateGameOptionControls()
 {
     if (!m_gameSettingsRow)
         return;
+    // The line under the room's name leads with them.
+    refreshRoomSummary();
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     const bool editable = iAmHost && m_currentRoomState == "waiting" && !matchTransportInProgress();
 
@@ -7789,6 +7911,8 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
     // Keep the host's choice until the matching ROOM_STATE. A server can
     // refuse a change silently, so fall back to its settings on timeout.
     m_gameOptionsResync->start();
+    // The line under the room's name shows the pick on its way.
+    refreshRoomSummary();
     return true;
 }
 
@@ -8777,8 +8901,7 @@ void RollbackLobbyDialog::updateRollbackSettingControls()
     const bool liveMatch = inLiveMatch();
     const bool delayEditable = waiting || liveMatch;
     const bool predictionOpen = waiting || (liveMatch && m_serverAcceptsInGameSettings);
-    m_delayStepper->setEnabled(delayEditable);
-    m_delayAutoCheck->setEnabled(delayEditable);
+    m_delayControl->setEnabled(delayEditable);
     m_predictionStepper->setEnabled(predictionOpen && iAmHost);
 
     m_delayStepper->setProperty("baseTip", delayEditable
@@ -8825,6 +8948,8 @@ void RollbackLobbyDialog::refreshSettingHints()
     if (!delayHint.isEmpty())
         delayTip += QStringLiteral("\n\n") + delayHint;
     m_delayStepper->setToolTip(delayTip);
+    // Its label too, on the port.
+    m_delayControl->setToolTip(delayTip);
     refreshDelaySuggestions();
 
     const bool iAmHost = m_currentRoomId != 0 && m_currentRoomHostId == selfId;

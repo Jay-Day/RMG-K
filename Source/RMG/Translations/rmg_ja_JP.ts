@@ -1030,6 +1030,18 @@
             <translation>N64 ROMおよびディスク (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)</translation>
         </message>
         <message>
+            <source>Recen&amp;t</source>
+            <translation>最近遊んだゲーム(&amp;T)</translation>
+        </message>
+        <message>
+            <source>No recently played games</source>
+            <translation>最近遊んだゲームはありません</translation>
+        </message>
+        <message>
+            <source>&amp;Clear List</source>
+            <translation>一覧を消去(&amp;C)</translation>
+        </message>
+        <message>
             <source>Open N64 ROM</source>
             <translation>N64 ROM を開く</translation>
         </message>
@@ -3325,10 +3337,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>unread</source>
             <translation>未読</translation>
-        </message>
-        <message>
-            <source>Input delay</source>
-            <translation>入力遅延</translation>
         </message>
         <message>
             <source>Delay</source>
@@ -8701,6 +8709,34 @@ Undo it in Ignored players… in your account menu.</source>
         <message>
             <source>System</source>
             <translation>システム</translation>
+        </message>
+        <message>
+            <source>Prediction</source>
+            <translation>予測</translation>
+        </message>
+        <message>
+            <source>Shares %1&apos;s input delay: one for every player on this PC.</source>
+            <translation>%1の入力遅延を共有します。このPCのプレイヤー全員で同じ値です。</translation>
+        </message>
+        <message>
+            <source>Spectators</source>
+            <comment>room summary: spectators are allowed</comment>
+            <translation>観戦可</translation>
+        </message>
+        <message>
+            <source>Late joins</source>
+            <comment>room summary: players can join after the match starts</comment>
+            <translation>途中参加可</translation>
+        </message>
+        <message>
+            <source>Synced save</source>
+            <comment>room summary: the match starts from the host&apos;s save data</comment>
+            <translation>セーブ同期</translation>
+        </message>
+        <message>
+            <source>Your replay saved</source>
+            <comment>room summary: this player saves a replay file</comment>
+            <translation>リプレイを保存</translation>
         </message>
     </context>
     <context>

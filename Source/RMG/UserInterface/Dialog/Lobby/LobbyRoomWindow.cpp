@@ -12,6 +12,7 @@
 #include <QIcon>
 #include <QKeyEvent>
 #include <QMap>
+#include <QMouseEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QPainter>
@@ -31,10 +32,8 @@ namespace
     constexpr int kListGap = 5; // between the list view's strips
     constexpr int kStripWidth = 480; // narrower, they're slim
     constexpr int kScrollBarWidth = 8;
-    // Narrower than this, the controls shorten their words; from kWideWidth
-    // the game settings join the controls' line.
+    // Narrower than this, the footer's buttons show only their icons.
     constexpr int kNarrowWidth = 620;
-    constexpr int kWideWidth = 850;
     // The least the page is shown of.
     constexpr int kLeastWidth = 420;
     constexpr int kLeastHeight = 96;
@@ -49,75 +48,98 @@ namespace
     constexpr int kChatHeight = 190;
 }
 
-RoomToggle::RoomToggle(const QString& title, const QString& icon, QWidget* parent)
-    : ToggleSwitch(title, parent), m_icon(icon)
-{
-    setAccessibleName(title);
-    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-}
+// ── RoomSummary ──────────────────────────────────────────────────────
 
-QSize RoomToggle::sizeHint() const
+namespace
 {
-    if (!m_icon.isEmpty())
-        return QSize(30, 30);
-    const QFontMetrics fm(LobbyTheme::uiFont(12, QFont::DemiBold));
-    return QSize(18 + fm.horizontalAdvance(text()), 30);
-}
+    constexpr int kSummaryIcon = 11;
+    constexpr int kSummaryIconGap = 5;
 
-bool RoomToggle::event(QEvent* event)
-{
-    if (event->type() == QEvent::ToolTip)
+    QFont summaryFont(bool lead)
     {
-        QString tip = text();
-        if (!toolTip().isEmpty())
-            tip += QLatin1Char('\n') + toolTip();
-        QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), tip, this);
-        return true;
+        return LobbyTheme::uiFont(11, lead ? QFont::DemiBold : QFont::Normal);
     }
-    return ToggleSwitch::event(event);
 }
 
-void RoomToggle::paintEvent(QPaintEvent*)
+RoomSummary::RoomSummary(QWidget* parent)
+    : QAbstractButton(parent)
 {
+    setObjectName("RoomSummary");
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    // The settings button beside it is the one the keyboard reaches.
+    setFocusPolicy(Qt::NoFocus);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+}
+
+void RoomSummary::setSummary(const QString& lead, const QStringList& items)
+{
+    if (lead == m_lead && items == m_items)
+        return;
+    m_lead = lead;
+    m_items = items;
+    setAccessibleDescription(summaryText());
+    updateGeometry();
+    update();
+}
+
+QString RoomSummary::restText() const
+{
+    const QString separator = QStringLiteral(" · ");
+    if (m_items.isEmpty())
+        return QString();
+    return (m_lead.isEmpty() ? QString() : separator) + m_items.join(separator);
+}
+
+QString RoomSummary::summaryText() const
+{
+    return m_lead + restText();
+}
+
+QSize RoomSummary::sizeHint() const
+{
+    const int text = QFontMetrics(summaryFont(true)).horizontalAdvance(m_lead) +
+                     QFontMetrics(summaryFont(false)).horizontalAdvance(restText());
+    return QSize(kSummaryIcon + kSummaryIconGap + text + 1, QFontMetrics(summaryFont(false)).height());
+}
+
+QSize RoomSummary::minimumSizeHint() const
+{
+    return QSize(kSummaryIcon + kSummaryIconGap + 12, sizeHint().height());
+}
+
+bool RoomSummary::isElided() const
+{
+    return sizeHint().width() > width();
+}
+
+void RoomSummary::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
     const Tokens& t = LobbyTheme::tokens();
     const bool hover = isEnabled() && underMouse();
-    const bool on = isChecked();
-    const QColor ink = on ? t.accentInk : hover ? t.ink : t.muted;
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setOpacity(isEnabled() ? 1 : 0.55);
-    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    p.setPen(QPen(on ? t.accent : hover ? t.muted : t.line2, 1));
-    p.setBrush(on ? (hover ? LobbyTheme::mix(t.accent, t.accentTint, 0.15) : t.accentTint)
-                  : (hover ? t.raise : t.well));
-    p.drawRoundedRect(box, 7, 7);
-    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    painter.drawPixmap(0, (height() - kSummaryIcon) / 2,
+                       LobbyTheme::icon(QStringLiteral("header-sliders"), hover ? t.ink2 : t.muted, kSummaryIcon,
+                                        devicePixelRatioF()));
+    QRect area = rect().adjusted(kSummaryIcon + kSummaryIconGap, 0, 0, 0);
+    if (!m_lead.isEmpty())
     {
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(ink, 1, Qt::DotLine));
-        p.drawRoundedRect(box.adjusted(3, 3, -3, -3), 4, 4);
+        const QFont font = summaryFont(true);
+        const QFontMetrics fm(font);
+        const QString lead = fm.elidedText(m_lead, Qt::ElideRight, area.width());
+        painter.setFont(font);
+        painter.setPen(hover ? t.ink : t.ink2);
+        painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, lead);
+        area.setLeft(area.left() + fm.horizontalAdvance(lead));
     }
-    if (isDown())
-        p.translate(0, 1);
-    if (!m_icon.isEmpty())
-    {
-        constexpr int side = 18;
-        p.drawPixmap((width() - side) / 2, (height() - side) / 2,
-                     LobbyTheme::icon(m_icon, ink, side, devicePixelRatioF()));
-    }
-    else
-    {
-        p.setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        p.setPen(ink);
-        p.drawText(rect(), Qt::AlignCenter, text());
-    }
-    // A second cue for the checked state, independent of the color scheme.
-    if (on)
-    {
-        p.setPen(Qt::NoPen);
-        p.setBrush(ink);
-        p.drawRoundedRect(QRectF(width() / 2.0 - 5, height() - 4, 10, 2), 1, 1);
-    }
+    const QString rest = restText();
+    if (rest.isEmpty() || area.width() <= 0)
+        return;
+    const QFont font = summaryFont(false);
+    painter.setFont(font);
+    painter.setPen(hover ? t.ink2 : t.muted);
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+                     QFontMetrics(font).elidedText(rest, Qt::ElideRight, area.width()));
 }
 
 RoomWindow::RoomWindow(QWidget* parent)
@@ -302,7 +324,7 @@ void RoomWindow::setPoppedOut(bool poppedOut)
     m_popOut->setAccessibleName(poppedOut ? tr("Put room back") : tr("Pop out room"));
 }
 
-void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* controls, QWidget* actions)
+void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* footer, QWidget* actions)
 {
     m_seatRow = seatRow;
     m_scroll = new QScrollArea(m_bodySplit);
@@ -318,8 +340,8 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* controls, QWi
     m_bodySplit->insertWidget(0, m_scroll);
     m_bodySplit->setStretchFactor(m_bodySplit->indexOf(m_scroll), 1);
     m_bodySplit->setCollapsible(m_bodySplit->indexOf(m_scroll), false);
-    // In list view the seats can shrink to one slim player before settings
-    // and the rest of the page need to scroll.
+    // In list view the seats can shrink to one slim player before the rest
+    // of the page needs to scroll.
     m_listScroll = new QScrollArea(body);
     m_listScroll->setObjectName("RoomSeatScroll");
     m_listScroll->setFrameShape(QFrame::NoFrame);
@@ -331,9 +353,9 @@ void RoomWindow::setBody(QWidget* body, QWidget* seatRow, QWidget* controls, QWi
     m_listScroll->installEventFilter(this);
     m_listScroll->hide();
     // Under the seats and the chat, wherever the chat is, and above the
-    // action bar: they never scroll away with the seats.
-    m_controls = controls;
-    m_root->addWidget(controls);
+    // action bar: it never scrolls away with the seats.
+    m_footer = footer;
+    m_root->addWidget(footer);
     m_root->addWidget(actions);
 
     m_scrollBar = new QScrollBar(Qt::Vertical, m_card);
@@ -385,18 +407,16 @@ void RoomWindow::setListMode(bool list)
 void RoomWindow::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    // The controls under the seats and the chat go by the room's whole width.
+    // The footer under the seats and the chat goes by the room's whole width.
     setLayoutWidth(width());
 }
 
 void RoomWindow::setLayoutWidth(int width)
 {
     const bool narrow = width < kNarrowWidth;
-    const bool wide = width >= kWideWidth;
-    if (narrow == m_narrow && wide == m_wide)
+    if (narrow == m_narrow)
         return;
     m_narrow = narrow;
-    m_wide = wide;
     emit widthClassChanged();
 }
 
@@ -544,10 +564,10 @@ int RoomWindow::fitHeight(int width)
         }
     };
 
-    // Around the part that scrolls: the title, the controls and the action
-    // bar under it all, and the chat above or below it.
-    if (m_controls)
-        refresh(m_controls);
+    // Around the part that scrolls: the title, the footer and the action bar
+    // under it all, and the chat above or below it.
+    if (m_footer)
+        refresh(m_footer);
     const int across = width - margins.left() - margins.right();
     int around = margins.top() + margins.bottom() + chatAbove();
     for (int i = 0; i < m_root->count(); ++i)
@@ -675,7 +695,38 @@ DropPanel::DropPanel(QWidget* parent)
     : QFrame(parent)
 {
     setObjectName("DropPanel");
+    // Inside the rounded border; the body has its own margins.
+    auto* frame = new QVBoxLayout(this);
+    frame->setContentsMargins(1, 5, 1, 5);
+    frame->setSpacing(0);
+    m_scroll = new QScrollArea(this);
+    m_scroll->setObjectName("DropPanelScroll");
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->viewport()->setAutoFillBackground(false);
+    m_body = new QWidget(m_scroll);
+    m_body->setObjectName("DropPanelBody");
+    m_body->setAutoFillBackground(false);
+    m_scroll->setWidget(m_body);
+    frame->addWidget(m_scroll);
+    // What it holds can change while it's open: it fits it again.
+    m_body->installEventFilter(this);
     setVisible(false);
+}
+
+void DropPanel::addTrigger(QWidget* trigger)
+{
+    m_triggers.append(trigger);
+}
+
+bool DropPanel::isTrigger(QWidget* widget) const
+{
+    if (m_anchor && (widget == m_anchor || m_anchor->isAncestorOf(widget)))
+        return true;
+    return std::any_of(m_triggers.begin(), m_triggers.end(), [widget](const QPointer<QWidget>& trigger) {
+        return trigger && (widget == trigger || trigger->isAncestorOf(widget));
+    });
 }
 
 void DropPanel::toggleBelow(QWidget* anchor)
@@ -686,20 +737,53 @@ void DropPanel::toggleBelow(QWidget* anchor)
         return;
     }
     m_anchor = anchor;
+    const bool fromKeys = anchor->hasFocus();
+    place();
+    raise();
+    show();
+    // Opened from the keyboard: on to its first control.
+    if (fromKeys)
+    {
+        for (QWidget* next = m_body->nextInFocusChain(); next && next != m_body; next = next->nextInFocusChain())
+        {
+            if (!m_body->isAncestorOf(next))
+                break;
+            if ((next->focusPolicy() & Qt::TabFocus) && next->isVisibleTo(m_body) && next->isEnabled())
+            {
+                next->setFocus(Qt::TabFocusReason);
+                break;
+            }
+        }
+    }
+    emit opened();
+}
+
+void DropPanel::place()
+{
+    QWidget* host = parentWidget();
+    if (!host || !m_anchor || m_placing)
+        return;
+    m_placing = true;
     // Sized before it's first shown, the stylesheet hasn't reached its labels
     // yet and the wrapped ones measure too tall.
     ensurePolished();
-    if (layout())
-        layout()->activate();
-    adjustSize();
-    QWidget* host = parentWidget();
-    const QPoint corner = anchor->mapTo(host, QPoint(anchor->width(), anchor->height() + 4));
+    const QList<QWidget*> inside = m_body->findChildren<QWidget*>();
+    for (QWidget* widget : inside)
+        widget->ensurePolished();
+    if (m_body->layout())
+        m_body->layout()->activate();
+    const QMargins frame = layout()->contentsMargins();
+    const int bodyWidth = width() - frame.left() - frame.right();
+    const int wrapped = m_body->heightForWidth(bodyWidth);
+    const int want = (wrapped >= 0 ? wrapped : m_body->sizeHint().height()) + frame.top() + frame.bottom();
+    // Down to the parent's foot; past that, it scrolls.
+    const QPoint corner = m_anchor->mapTo(host, QPoint(m_anchor->width(), m_anchor->height() + 4));
+    const int room = std::max(80, host->height() - corner.y() - 4);
+    resize(width(), std::min(want, room));
     const int x = std::clamp(corner.x() - width(), 4, std::max(4, host->width() - width() - 4));
     const int y = std::clamp(corner.y(), 4, std::max(4, host->height() - height() - 4));
     move(x, y);
-    raise();
-    show();
-    emit opened();
+    m_placing = false;
 }
 
 void DropPanel::showEvent(QShowEvent* event)
@@ -711,13 +795,32 @@ void DropPanel::showEvent(QShowEvent* event)
 void DropPanel::hideEvent(QHideEvent* event)
 {
     qApp->removeEventFilter(this);
+    // The keyboard goes back to where it came from.
+    QWidget* focus = QApplication::focusWidget();
+    if (focus && isAncestorOf(focus) && m_anchor && m_anchor->focusPolicy() != Qt::NoFocus)
+        m_anchor->setFocus(Qt::OtherFocusReason);
     QFrame::hideEvent(event);
 }
 
 bool DropPanel::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_body)
+    {
+        if (event->type() == QEvent::LayoutRequest && isVisible() && !m_placing)
+            QTimer::singleShot(0, this, [this]() { place(); });
+        return false;
+    }
+    if (event->type() == QEvent::Resize && watched == parentWidget() && isVisible())
+    {
+        place();
+        return false;
+    }
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
     {
+        // A dialog or a list its controls opened takes its own Escape.
+        auto* target = qobject_cast<QWidget*>(watched);
+        if (QApplication::activePopupWidget() || (target && target->window() != window()))
+            return false;
         hide();
         return true;
     }
@@ -726,17 +829,23 @@ bool DropPanel::eventFilter(QObject* watched, QEvent* event)
     auto* target = qobject_cast<QWidget*>(watched);
     if (target == nullptr)
         return false;
-    // The panel's own popups (a combo box's list) count as inside it.
+    // The panel's own popups (a combo box's list) count as inside it, and so
+    // do the dialogs its controls open (Customize..., a warning).
     QWidget* top = target->window();
-    if (top != window() && (top->windowFlags() & Qt::Popup) == Qt::Popup)
+    if (top != window() && ((top->windowFlags() & Qt::Popup) == Qt::Popup || top->isModal()))
         return false;
     if (target == this || isAncestorOf(target))
         return false;
-    // The button that opened it closes it itself.
-    if (m_anchor && (target == m_anchor || m_anchor->isAncestorOf(target)))
+    // The buttons that open it close it themselves.
+    if (isTrigger(target))
         return false;
     hide();
     return false;
+}
+
+void DropPanel::mousePressEvent(QMouseEvent* event)
+{
+    event->accept();
 }
 
 void DropPanel::paintEvent(QPaintEvent*)

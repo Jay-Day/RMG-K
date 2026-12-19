@@ -1336,6 +1336,11 @@ QString styleSheet()
         /* a game option that can't go on (the limit), or is on because another is */
         QCheckBox#GameOptionBox:disabled { color: @faint; }
         QCheckBox#GameOptionBox:checked:disabled { color: @muted; }
+        /* the room settings' switches: one the host sets, or that's locked for
+           the match, still reads which way it is */
+        QCheckBox[roomRule="true"] { color: @ink2; spacing: 8px; }
+        QCheckBox[roomRule="true"]:disabled { color: @faint; }
+        QCheckBox[roomRule="true"]:checked:disabled { color: @muted; }
 
         QFrame#FieldSeparator, QFrame#PlayBarDivider { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }

@@ -22,6 +22,21 @@ QString normalized(const QString& md5)
 {
     return md5.trimmed().toUpper();
 }
+
+// a recent game's file, whole, so one launched by a relative path matches
+QString absolutePath(const QString& path)
+{
+    return path.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+}
+
+bool samePath(const QString& a, const QString& b)
+{
+#ifdef _WIN32
+    return a.compare(b, Qt::CaseInsensitive) == 0;
+#else
+    return a == b;
+#endif // _WIN32
+}
 } // namespace
 
 RomLibrary* RomLibrary::Instance(void)
@@ -123,6 +138,62 @@ QString RomLibrary::LastPlayedToolTip(qint64 secondsSinceEpoch)
     return QLocale().toString(QDateTime::fromSecsSinceEpoch(secondsSinceEpoch), QLocale::LongFormat);
 }
 
+QList<RomLibrary::RecentRom> RomLibrary::RecentRoms(void)
+{
+    this->load();
+    const qsizetype count = this->recentRoms.size();
+    this->recentRoms.removeIf([](const RecentRom& rom)
+    {
+        return !QFileInfo::exists(rom.file) || (!rom.disk.isEmpty() && !QFileInfo::exists(rom.disk));
+    });
+    if (this->recentRoms.size() != count)
+    {
+        this->save();
+    }
+    return this->recentRoms;
+}
+
+void RomLibrary::AddRecentRom(const QString& file, const QString& disk, const QString& goodName)
+{
+    this->load();
+    RecentRom rom;
+    rom.file = absolutePath(file);
+    rom.disk = absolutePath(disk);
+    if (rom.file.isEmpty())
+    {
+        return;
+    }
+
+    // as the ROM browser names it
+    rom.name = goodName;
+    if (rom.name.isEmpty() || rom.name.endsWith("(unknown rom)") || rom.name.endsWith("(unknown disk)"))
+    {
+        rom.name = QFileInfo(rom.file).fileName();
+    }
+
+    this->recentRoms.removeIf([&rom](const RecentRom& other)
+    {
+        return samePath(other.file, rom.file) && samePath(other.disk, rom.disk);
+    });
+    this->recentRoms.prepend(rom);
+    while (this->recentRoms.size() > RecentRomLimit)
+    {
+        this->recentRoms.removeLast();
+    }
+    this->save();
+}
+
+void RomLibrary::ClearRecentRoms(void)
+{
+    this->load();
+    if (this->recentRoms.isEmpty())
+    {
+        return;
+    }
+    this->recentRoms.clear();
+    this->save();
+}
+
 QString RomLibrary::filePath(void) const
 {
     QString path = QString::fromStdString(CoreGetUserDataDirectory().string());
@@ -164,6 +235,24 @@ void RomLibrary::load(void)
             this->lastPlayed.insert(normalized(it.key()), seconds);
         }
     }
+
+    for (const QJsonValue& value : root.value("recent").toArray())
+    {
+        const QJsonObject object = value.toObject();
+        RecentRom rom;
+        rom.file = object.value("file").toString();
+        rom.disk = object.value("disk").toString();
+        rom.name = object.value("name").toString();
+        if (rom.file.isEmpty() || this->recentRoms.size() >= RecentRomLimit)
+        {
+            continue;
+        }
+        if (rom.name.isEmpty())
+        {
+            rom.name = QFileInfo(rom.file).fileName();
+        }
+        this->recentRoms.append(rom);
+    }
 }
 
 void RomLibrary::save(void)
@@ -187,10 +276,24 @@ void RomLibrary::save(void)
         played.insert(it.key(), static_cast<double>(it.value()));
     }
 
+    QJsonArray recentList;
+    for (const RecentRom& rom : this->recentRoms)
+    {
+        QJsonObject object;
+        object.insert("file", rom.file);
+        if (!rom.disk.isEmpty())
+        {
+            object.insert("disk", rom.disk);
+        }
+        object.insert("name", rom.name);
+        recentList.append(object);
+    }
+
     QJsonObject root;
     root.insert("version", 1);
     root.insert("favorites", favoriteList);
     root.insert("lastPlayed", played);
+    root.insert("recent", recentList);
 
     const QString path = this->filePath();
     QDir().mkpath(QFileInfo(path).absolutePath());

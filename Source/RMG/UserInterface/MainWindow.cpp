@@ -1612,6 +1612,7 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
 
     this->connectActionSignals();
     this->configureActions();
+    this->configureRecentRomsMenu();
 #ifdef NETPLAY
     if (this->isStreamViewer())
         this->configureStreamViewerUI();
@@ -2731,6 +2732,8 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
     // isn't playing it. (Set here, after any previous game has ended.)
     this->ui_PlayHistoryMd5.clear();
     this->ui_PlayHistoryPending = !this->isStreamViewer();
+    this->ui_PlayHistoryRomFile = cartRom;
+    this->ui_PlayHistoryDiskFile = diskRom;
 #ifdef NETPLAY
     if (this->ui_SpectateActive || CoreIsKailleraPlaybackMode())
     {
@@ -4010,7 +4013,7 @@ void MainWindow::on_Action_System_OpenRom(void)
         this->on_Action_System_Pause();
     }
 
-    QString romFile = QFileDialog::getOpenFileName(this, tr("Open N64 ROM or 64DD Disk"), "", tr("N64 ROMs & Disks (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)"));
+    QString romFile = QFileDialog::getOpenFileName(this, tr("Open N64 ROM or 64DD Disk"), OpenRomStartDirectory(), tr("N64 ROMs & Disks (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)"));
     if (romFile.isEmpty())
     {
         if (isRunning && !isPaused)
@@ -4026,6 +4029,101 @@ void MainWindow::on_Action_System_OpenRom(void)
     }
 
     this->launchEmulationThread(romFile);
+}
+
+QString MainWindow::OpenRomStartDirectory(void)
+{
+    // (an empty path would be the working directory to QDir)
+    const QString romDirectory = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::RomBrowser_Directory));
+    if (romDirectory.isEmpty() || !QDir(romDirectory).exists())
+    {
+        return QString();
+    }
+    return romDirectory;
+}
+
+void MainWindow::configureRecentRomsMenu(void)
+{
+    this->ui_RecentRomsMenu = new QMenu(tr("Recen&t"), this->menuSystem);
+    this->ui_RecentRomsMenu->setObjectName("menuRecent");
+    this->ui_RecentRomsMenu->setIcon(QIcon::fromTheme("history-line"));
+    // a game's tooltip is where its file is
+    this->ui_RecentRomsMenu->setToolTipsVisible(true);
+
+    const QList<QAction*> systemActions = this->menuSystem->actions();
+    const qsizetype openRom = systemActions.indexOf(this->action_System_StartRom);
+    QAction* below = openRom >= 0 && openRom + 1 < systemActions.size() ? systemActions.at(openRom + 1) : nullptr;
+    this->menuSystem->insertMenu(below, this->ui_RecentRomsMenu);
+
+    connect(this->ui_RecentRomsMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentRomsMenu);
+
+    const auto followOpenRom = [this]()
+    {
+        this->ui_RecentRomsMenu->menuAction()->setEnabled(this->action_System_StartRom->isEnabled());
+    };
+    connect(this->action_System_StartRom, &QAction::changed, this, followOpenRom);
+    followOpenRom();
+}
+
+void MainWindow::fillRecentRomsMenu(void)
+{
+    QMenu* menu = this->ui_RecentRomsMenu;
+    menu->clear();
+
+    const QList<Widget::RomLibrary::RecentRom> roms = Widget::RomLibrary::Instance()->RecentRoms();
+    if (roms.isEmpty())
+    {
+        menu->addAction(tr("No recently played games"))->setEnabled(false);
+        return;
+    }
+
+    int number = 0;
+    for (const Widget::RomLibrary::RecentRom& rom : roms)
+    {
+        number++;
+        // numbered for the keyboard (the tenth by its 0); the name's own
+        // ampersands stay ampersands
+        QString name = rom.name;
+        name.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        if (!rom.disk.isEmpty())
+        {
+            name += QStringLiteral(" + ") + QFileInfo(rom.disk).fileName().replace(QLatin1Char('&'), QStringLiteral("&&"));
+        }
+        const QString key = number < 10 ? QStringLiteral("&%1").arg(number) : QStringLiteral("1&0");
+        QAction* action = menu->addAction(key + QLatin1Char(' ') + name);
+
+        QString where = QDir::toNativeSeparators(rom.file);
+        if (!rom.disk.isEmpty())
+        {
+            where += QLatin1Char('\n') + QDir::toNativeSeparators(rom.disk);
+        }
+        action->setToolTip(where);
+
+        const QString file = rom.file;
+        const QString disk = rom.disk;
+        connect(action, &QAction::triggered, this, [this, file, disk]()
+        {
+            this->openRecentRom(file, disk);
+        });
+    }
+
+    menu->addSeparator();
+    QAction* clear = menu->addAction(tr("&Clear List"));
+    connect(clear, &QAction::triggered, this, []()
+    {
+        Widget::RomLibrary::Instance()->ClearRecentRoms();
+    });
+}
+
+void MainWindow::openRecentRom(const QString& file, const QString& disk)
+{
+    // as Open ROM... does with the file it's given
+    if (this->ui_Widgets->currentIndex() != 0)
+    {
+        this->ui_NoSwitchToRomBrowser = true;
+    }
+
+    this->launchEmulationThread(file, disk);
 }
 
 void MainWindow::on_Action_System_OpenCombo(void)
@@ -6941,6 +7039,9 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
                         this->ui_PlayHistoryMd5 = QString::fromStdString(romSettings.MD5);
                         Widget::RomLibrary::Instance()->MarkPlayed(this->ui_PlayHistoryMd5);
                     }
+                    // and System > Recent has its file at the top
+                    Widget::RomLibrary::Instance()->AddRecentRom(this->ui_PlayHistoryRomFile, this->ui_PlayHistoryDiskFile,
+                                                                 QString::fromStdString(romSettings.GoodName));
                 }
 #ifdef NETPLAY
                 // The audio plugin is up now: a viewer window that opened
