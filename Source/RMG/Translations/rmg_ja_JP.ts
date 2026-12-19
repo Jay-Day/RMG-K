@@ -3291,40 +3291,92 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>グローバル</translation>
         </message>
         <message>
-            <source>Room bar</source>
-            <translation>ルームバー</translation>
+            <source>Room chat</source>
+            <translation>ルームチャット</translation>
         </message>
         <message>
-            <source>Bottom</source>
-            <translation>下部</translation>
+            <source>Left</source>
+            <translation>左</translation>
+        </message>
+        <message>
+            <source>Right</source>
+            <translation>右</translation>
         </message>
         <message>
             <source>Top</source>
-            <translation>上部</translation>
+            <translation>上</translation>
         </message>
         <message>
-            <source>App header</source>
-            <translation>アプリのヘッダー</translation>
+            <source>Bottom</source>
+            <translation>下</translation>
+        </message>
+        <message>
+            <source>Outside</source>
+            <translation>ルーム外</translation>
+        </message>
+        <message>
+            <source>Where the room's chat goes: beside the seats in the room, or outside it with the other chats.</source>
+            <translation>ルームチャットの場所：ルーム内の席の横か、ルームの外で他のチャットと一緒に表示します。</translation>
+        </message>
+        <message>
+            <source>Move room chat</source>
+            <translation>ルームチャットを移動</translation>
+        </message>
+        <message>
+            <source>Left of the seats</source>
+            <translation>席の左</translation>
+        </message>
+        <message>
+            <source>Right of the seats</source>
+            <translation>席の右</translation>
+        </message>
+        <message>
+            <source>Above the seats</source>
+            <translation>席の上</translation>
+        </message>
+        <message>
+            <source>Below the seats</source>
+            <translation>席の下</translation>
+        </message>
+        <message>
+            <source>In a panel of its own</source>
+            <translation>独立したパネルに表示</translation>
+        </message>
+        <message>
+            <source>Over the room lists</source>
+            <translation>ルーム一覧に重ねて表示</translation>
+        </message>
+        <message>
+            <source>Over the lists</source>
+            <translation>一覧に重ねる</translation>
+        </message>
+        <message>
+            <source>Own panel</source>
+            <translation>独立パネル</translation>
+        </message>
+        <message>
+            <source>Where your room goes: over the room lists, or in a panel of its own beside them.</source>
+            <translation>ルームの場所：ルーム一覧に重ねて表示するか、一覧の横の独立したパネルに表示します。</translation>
+        </message>
+        <message>
+            <source>Go to room</source>
+            <translation>ルームへ移動</translation>
+        </message>
+        <message>
+            <source>unread</source>
+            <translation>未読</translation>
         </message>
         <message>
             <source>Room controls</source>
             <translation>ルームの操作パネル</translation>
         </message>
         <message>
-            <source>Classic</source>
-            <translation>従来</translation>
-        </message>
-        <message>
             <source>Compact</source>
             <translation>コンパクト</translation>
         </message>
         <message>
-            <source>Keys</source>
-            <translation>数字キー</translation>
-        </message>
-        <message>
-            <source>Slider</source>
-            <translation>スライダー</translation>
+            <source>Full</source>
+            <translation>フル</translation>
         </message>
         <message>
             <source>Input delay</source>
@@ -4749,10 +4801,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>In rooms</source>
             <translation>ルーム内</translation>
-        </message>
-        <message>
-            <source> · %1 of %2 seats</source>
-            <translation> · %2席中%1席</translation>
         </message>
         <message>
             <source>Return to room</source>
@@ -8740,6 +8788,10 @@ Undo it in Ignored players… in your account menu.</source>
         <message>
             <source>Pop out room</source>
             <translation>ルームを別ウィンドウに</translation>
+        </message>
+        <message>
+            <source>Move room</source>
+            <translation>ルームを移動</translation>
         </message>
     </context>
     <context>

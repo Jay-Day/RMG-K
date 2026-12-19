@@ -1259,8 +1259,10 @@ QString styleSheet()
         }
         QComboBox:focus { border-color: @accent; }
         QComboBox:disabled { color: @faint; }
-        QComboBox::drop-down { border: none; width: 16px; }
-        QComboBox::down-arrow { image: url(@chevron); width: 12px; height: 12px; }
+        /* 16 px: at 12 the chevron's 24 px drawing lands its right arm
+           between pixels, which reads as cut off. */
+        QComboBox::drop-down { border: none; width: 22px; }
+        QComboBox::down-arrow { image: url(@chevron); width: 16px; height: 16px; }
 
         /* Guests (and the host mid-match) read the room's game settings here:
            a choice only the host can change, not a faded control. */
@@ -1327,8 +1329,11 @@ QString styleSheet()
         QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
         QPushButton[seg="true"]:checked:disabled { color: @muted; }
         QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
+        /* a game option that can't go on (the limit), or is on because another is */
+        QCheckBox#GameOptionBox:disabled { color: @faint; }
+        QCheckBox#GameOptionBox:checked:disabled { color: @muted; }
 
-        QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
+        QFrame#FieldSeparator, QFrame#PlayBarDivider { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }
         QFrame#BrandSeparator { background-color: @line2; max-width: 1px; min-width: 1px; border: none; }
 

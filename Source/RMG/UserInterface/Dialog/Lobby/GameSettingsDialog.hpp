@@ -32,7 +32,10 @@ class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
 class QLineEdit;
+class QScrollArea;
 class QSettings;
+class QShowEvent;
+class QVBoxLayout;
 
 namespace UserInterface
 {
@@ -307,13 +310,16 @@ private:
     QString m_romMd5;
 };
 
-// The host's list of a game's options, a box each under the pack's group
-// headings, with what the one hovered or focused does on a line at the
-// bottom. Smash Remix's character select, stage select and region are choices
-// of one above them, and an option that takes a stage list has a list of
-// named lists and an Edit... button. Hidden options aren't shown, and the view
-// leaves those that are on as they are (the room's rule, a preset's or an
-// alias's), unless an option turned on here can't be on with one.
+// The host's list of a game's options: a small form, a row's name on the left
+// and its controls on the right, as tall as what it holds (it scrolls past a
+// limit), with what the one hovered or focused does on a line at the bottom.
+// Smash Remix's character select, stage select and region are the first rows,
+// each a choice of one, with the stage list under Stage select while it's
+// Custom; then a row per pack group, its check boxes one under the other. An
+// option that takes a stage list has a list of named lists and an Edit...
+// button. Hidden options aren't shown, and the view leaves those that are on
+// as they are (the room's rule, a preset's or an alias's), unless an option
+// turned on here can't be on with one.
 // Read-only, it shows a guest (or the host during a match) what's on, and
 // lets them save it as their own.
 class GameSettingsDialog : public QDialog
@@ -361,6 +367,7 @@ class GameSettingsDialog : public QDialog
   protected:
     void keyPressEvent(QKeyEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
   private:
     struct Row
@@ -379,15 +386,37 @@ class GameSettingsDialog : public QDialog
         LobbyButton* Button = nullptr;
     };
 
+    // Smash Remix's rows at the top, in this order whatever the pack's.
+    enum Selector { CharacterSelect, StageSelect, StageListRow, RegionProfile, SelectorCount };
+    struct SelectorRow
+    {
+        QString Label;
+        QWidget* Field = nullptr;
+    };
+
     // An option that's a choice of one at the top rather than a box: false
-    // for any other.
+    // for any other. Its row goes in m_selectors.
     bool addSelector(QWidget* parent, const CoreGameOptionInfo& option);
-    // choices: each one's label and help.
-    QButtonGroup* addSelectMode(QWidget* parent, int column, const QString& heading,
+    // choices: each one's label and help. The segmented control, as wide as
+    // the form's field column, is the row's field.
+    QButtonGroup* addSelectMode(QWidget* parent, Selector row, const QString& label,
                                 const QList<std::pair<QString, QString>>& choices);
-    // A group's options, when it has any.
+    // A group's options, when it has any: a row with the group's name (none:
+    // across both columns) and its boxes.
     void addSection(QWidget* parent, const std::string& group, const QString& heading,
                     const std::vector<const CoreGameOptionInfo*>& options);
+    // A row of the form: its name on the left (top: lined up with the first
+    // of several boxes, else with the middle of the field), the field right.
+    QLabel* addFormRow(QWidget* parent, const QString& label, QWidget* field, bool top);
+    // The left column as wide as its longest name up to a limit, longer ones
+    // on more lines.
+    void fitFormLabels();
+    // The dialog as tall as the form (up to where it scrolls) when it's shown
+    // and when a row comes or goes. Once the player sized it themselves, it
+    // only grows by a row that came, as far as the form needs. Later: after
+    // the layouts caught up.
+    void fitToContent();
+    void queueFit();
     QWidget* buildOptionBox(QWidget* parent, const CoreGameOptionInfo& option);
     QWidget* buildStageListRow(QWidget* parent, const CoreGameOptionInfo& option);
     StageRow& addStageRow(QWidget* parent, const CoreGameOptionInfo& option);
@@ -450,14 +479,29 @@ class GameSettingsDialog : public QDialog
     QHash<QString, QStringList> m_neededBy;
     std::function<bool(const QStringList&, const GameOptionLists&, QString&)> m_check;
 
-    QGridLayout* m_grid = nullptr;
+    // Names on the left, fields on the right; m_formRows rows so far.
+    QGridLayout* m_form = nullptr;
+    int m_formRows = 0;
+    // The left column's names, sized together by fitFormLabels.
+    QList<QLabel*> m_formLabels;
+    QScrollArea* m_scroll = nullptr;
+    SelectorRow m_selectors[SelectorCount];
+    // The stage list's row under Stage select, shown while it's Custom.
+    QLabel* m_stageListLabel = nullptr;
     QButtonGroup* m_characterMode = nullptr;
     QButtonGroup* m_regionMode = nullptr;
     QButtonGroup* m_stageMode = nullptr;
     QString m_gameName;
-    QGridLayout* m_otherSection = nullptr;
+    // Read-only: the row of options this client's packs don't have.
+    QLabel* m_otherLabel = nullptr;
     QWidget* m_otherBox = nullptr;
+    QVBoxLayout* m_otherList = nullptr;
     QWidget* m_strip = nullptr;
+    // The height fitToContent gave the dialog last (0 before it's shown), and
+    // the height it wanted then.
+    int m_fittedHeight = 0;
+    int m_fittedWanted = 0;
+    bool m_fitQueued = false;
     QLabel* m_help = nullptr;
     QPointer<QWidget> m_hovered;
     QPointer<QWidget> m_focused;

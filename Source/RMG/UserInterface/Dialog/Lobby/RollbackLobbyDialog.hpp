@@ -92,7 +92,6 @@ class RoomPopout;
 class RoomWindow;
 class RoomActionBar;
 class RoomToggle;
-class RoomDelayPicker;
 class SignalBars;
 class Spinner;
 class StatusTag;
@@ -544,7 +543,8 @@ private:
     // a new player takes a seat while we're in the room. No-ops the flash if the
     // lobby is already the active window (Qt handles that).
     void    notifyPlayerJoined();
-    // Browse the lobby while keeping your seat, or return to the room.
+    // Browse the lobby while keeping your seat, or return to the room. With
+    // the room in a panel of its own, it's never away: returning shows where.
     void    switchToRoomsView();
     void    switchToInRoomView();
     bool    roomWindowOpen() const;
@@ -1005,16 +1005,33 @@ private:
     // ── The stage: the browser and room pages ──
     QWidget*     m_stage      = nullptr;
     LobbyCard*   m_browsePage = nullptr;
-    RoomActionBar* m_browseActions = nullptr;
     RoomActionBar* m_roomActions = nullptr;
     QWidget*     m_roomCommands = nullptr;
-    QString      m_roomBarPosition;
-    void setRoomBarPosition(const QString& position);
-    void applyRoomBarPosition();
+    void applyBrowseFrame();
     void fitRoomActions();
+    // The room's chat, in the room beside its seats (PanelLayout decides
+    // where): its card, put there or taken out by PanelLayout's rebuild.
+    QPointer<QWidget> m_roomChatHosted;
+    void hostRoomChat(QWidget* card, int side);
+    bool roomChatInRoom() const;
+    // Where the room's chat can go, from its header, its tab or the account menu.
+    void addRoomChatPlaces(LobbyMenu& menu);
+    void moveRoomChat(const QString& place);
+    QString roomChatPlace() const;
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomPageRequested = true;
     RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
+    // The room over the room lists, or in a panel of its own beside them
+    // (PanelLayout decides where, and calls placeRoom on each rebuild). The
+    // panel shows only while there's a room in it, in the lobby window.
+    QWidget*     m_roomPanelHost = nullptr;
+    bool         m_roomApart = false;
+    void placeRoom(bool apart);
+    // over or panel: from the room's title bar (its button and its menu) and
+    // the account menu.
+    void addRoomPlaces(LobbyMenu& menu);
+    void moveRoom(const QString& place);
+    QString roomPlace() const;
 
     // ── Cards or Docked (setDockedLayout): what changes between them ──
     bool         m_docked = false;
@@ -1024,7 +1041,8 @@ private:
     bool         m_rejoining = false;       // reconnect under the same name once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
-    // ── The launcher, shared by the browser and the live match banner ──
+    // ── The launcher in the app header: a game to play, or the ticket for a
+    //    search, a stream being watched or the room this PC is in ──
     QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
@@ -1034,9 +1052,11 @@ private:
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
     ElidedLabel*    m_pickerName   = nullptr;
+    // The badge and words, as wide as they are; then a rule, then the numbers.
+    QWidget*        m_ticketIdentity = nullptr;
+    QWidget*        m_ticketDivider  = nullptr;
     IconBadge*      m_ticketBadge  = nullptr;
     LedDot*         m_ticketLed    = nullptr;
-    bool            m_matchInTopBar = false;
     Spinner*        m_ticketSpinner = nullptr;
     QLabel*         m_ticketTitle  = nullptr;
     ElidedLabel*    m_ticketSub    = nullptr;
@@ -1058,7 +1078,6 @@ private:
     // host-editable. Both stay editable during this client's own match.
     FrameStepper* m_delayStepper      = nullptr;
     RoomToggle*   m_delayAutoCheck    = nullptr;
-    RoomDelayPicker* m_delayPicker    = nullptr;
     QLabel*       m_delaySuggestion   = nullptr;
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
@@ -1297,6 +1316,7 @@ private:
     void     refreshPingViews(quint64 userId);
 
     QString m_currentRoomGame;
+    QString m_currentRoomName; // as the host named it, for the app header
     QString m_currentRoomMd5;
     QString m_currentRoomRegion;
     QString m_currentRoomState;

@@ -1469,6 +1469,8 @@ FrameStepper::FrameStepper(int minimum, int maximum, QWidget* parent)
 
     m_valueLabel = new QLabel(this);
     m_valueLabel->setFont(LobbyTheme::pixelFont(20));
+    // The digits on the buttons' middle, not the line box's.
+    centerDisplayCaps(m_valueLabel);
     m_valueLabel->setAlignment(Qt::AlignCenter);
     m_valueLabel->setMinimumWidth(42);
     m_valueLabel->setTextFormat(Qt::RichText);
