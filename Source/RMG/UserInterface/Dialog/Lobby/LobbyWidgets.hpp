@@ -157,6 +157,25 @@ public:
     QSize minimumSizeHint() const override;
 };
 
+// One choice of a segmented control drawn by the style sheet
+// (QPushButton[seg="true"]), holding an icon and a word: the icon as far from
+// the word as on the lobby's other buttons. The sheet's own label puts them
+// 4 px apart, edge of icon box to text, a gap Qt hard-codes. Without an icon
+// or a word it's drawn as any push button.
+class SegmentButton : public QPushButton
+{
+    Q_OBJECT
+
+public:
+    using QPushButton::QPushButton;
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+};
+
 // A small flat button holding one icon: the search and filter toggles, the
 // kick cross on a port card, the chat send button.
 class IconButton : public QToolButton

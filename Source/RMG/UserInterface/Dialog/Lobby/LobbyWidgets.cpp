@@ -17,6 +17,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QSignalBlocker>
+#include <QStyleOption>
+#include <QStylePainter>
 #include <QSvgRenderer>
 #include <QTextLayout>
 #include <QTimer>
@@ -517,6 +519,92 @@ QSize LayoutButton::sizeHint() const
 QSize LayoutButton::minimumSizeHint() const
 {
     return sizeHint();
+}
+
+// ── SegmentButton ────────────────────────────────────────────────────
+
+namespace
+{
+// Icon to word, ink to ink: the gap of the lobby's buttons (LobbyButton's
+// Medium, Customize...) and of the app's push buttons.
+constexpr qreal kSegmentIconGap = 7.0;
+// What QPushButton::sizeHint() and the style's label put between the icon's
+// box and the text.
+constexpr int kQtIconSpacing = 4;
+} // namespace
+
+QSize SegmentButton::sizeHint() const
+{
+    QSize size = QPushButton::sizeHint();
+    // The icon's box and the text with the wider gap: never less than the ink
+    // of both and the gap.
+    if (!icon().isNull() && !text().isEmpty())
+        size.rwidth() += static_cast<int>(std::ceil(kSegmentIconGap)) - kQtIconSpacing;
+    return size;
+}
+
+QSize SegmentButton::minimumSizeHint() const
+{
+    return sizeHint();
+}
+
+void SegmentButton::paintEvent(QPaintEvent* event)
+{
+    if (icon().isNull() || text().isEmpty())
+    {
+        QPushButton::paintEvent(event);
+        return;
+    }
+
+    // As QCommonStyle draws a push button (the face, the label, the focus
+    // frame), only the icon and the word are placed here; the style sheet
+    // still draws the face and the word in each state's colors.
+    QStylePainter painter(this);
+    QStyleOptionButton option;
+    initStyleOption(&option);
+    painter.drawControl(QStyle::CE_PushButtonBevel, option);
+
+    const QRect contents = style()->subElementRect(QStyle::SE_PushButtonContents, &option, this);
+    QIcon::Mode mode = (option.state & QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled;
+    if (mode == QIcon::Normal && (option.state & QStyle::State_HasFocus))
+        mode = QIcon::Active;
+    const QIcon::State state = (option.state & QStyle::State_On) ? QIcon::On : QIcon::Off;
+    const QPixmap pixmap = option.icon.pixmap(option.iconSize, painter.device()->devicePixelRatio(), mode, state);
+    const QSizeF pixmapSize = pixmap.deviceIndependentSize();
+
+    // Ink to ink, the pair centered in the contents.
+    const QRectF iconInk = LobbyTheme::inkBounds(pixmap);
+    const QFontMetricsF metrics(font());
+    const QRectF textInk = metrics.tightBoundingRect(option.text);
+    if (iconInk.isEmpty() || textInk.isEmpty())
+    {
+        QPushButton::paintEvent(event);
+        return;
+    }
+    const qreal width = iconInk.width() + kSegmentIconGap + textInk.width();
+    const qreal left = QRectF(contents).center().x() - width / 2.0;
+
+    const QPointF iconAt(std::round(left - iconInk.left()),
+                         contents.top() + std::floor((contents.height() - pixmapSize.height()) / 2.0));
+    painter.drawPixmap(iconAt, pixmap);
+
+    // The word by the style, in a box as wide as it, starting where its ink
+    // should.
+    const qreal textLeft = left + iconInk.width() + kSegmentIconGap - textInk.left();
+    QStyleOptionButton label = option;
+    label.icon = QIcon();
+    label.iconSize = QSize();
+    label.rect = QRect(static_cast<int>(std::round(textLeft)), contents.top(),
+                       static_cast<int>(std::ceil(metrics.horizontalAdvance(option.text))), contents.height());
+    painter.drawControl(QStyle::CE_PushButtonLabel, label);
+
+    if (option.state & QStyle::State_HasFocus)
+    {
+        QStyleOptionFocusRect focus;
+        focus.QStyleOption::operator=(option);
+        focus.rect = style()->subElementRect(QStyle::SE_PushButtonFocusRect, &option, this);
+        painter.drawPrimitive(QStyle::PE_FrameFocusRect, focus);
+    }
 }
 
 // ── IconButton ───────────────────────────────────────────────────────

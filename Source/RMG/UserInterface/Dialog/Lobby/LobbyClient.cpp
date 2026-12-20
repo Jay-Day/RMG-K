@@ -4608,6 +4608,13 @@ void LobbyClient::updateRoomMaxPlayers(int maxPlayers)
     sendEnvelope("ROOM_UPDATE_MAX_PLAYERS", d);
 }
 
+void LobbyClient::updateRoomName(const QString& name)
+{
+    QJsonObject d;
+    d["name"] = name;
+    sendEnvelope("ROOM_UPDATE_NAME", d);
+}
+
 void LobbyClient::updateRoomSaveData(bool enabled, const QString& label, const QStringList& kinds,
                                      int bytes, const QString& hash)
 {

@@ -1955,14 +1955,16 @@ void RollbackLobbyDialog::buildInRoomView()
     panelLay->addWidget(formRule);
     panelLay->addSpacing(4);
     QLabel* predictionLabel = makeFieldLabel(tr("Prediction"), panelBody);
+    m_roomNameBox = new QWidget(panelBody);
+    QLabel* nameLabel = makeFieldLabel(tr("Room name"), m_roomNameBox);
     m_roomSizeBox = new QWidget(panelBody);
     QLabel* sizeLabel = makeFieldLabel(tr("Players", "how many seats the room has"), m_roomSizeBox);
     m_joinLimitsBox = new QWidget(panelBody);
     QLabel* joinLabel = makeFieldLabel(tr("Who can join"), m_joinLimitsBox);
     constexpr int formGap = 12;
-    const int labelWidth = std::max({ predictionLabel->sizeHint().width(), sizeLabel->sizeHint().width(),
-                                      joinLabel->sizeHint().width() });
-    for (QLabel* label : { predictionLabel, sizeLabel, joinLabel })
+    const int labelWidth = std::max({ predictionLabel->sizeHint().width(), nameLabel->sizeHint().width(),
+                                      sizeLabel->sizeHint().width(), joinLabel->sizeHint().width() });
+    for (QLabel* label : { predictionLabel, nameLabel, sizeLabel, joinLabel })
         label->setFixedWidth(labelWidth);
 
     auto* predictionRow = new QHBoxLayout;
@@ -1977,6 +1979,32 @@ void RollbackLobbyDialog::buildInRoomView()
     panelLay->addLayout(predictionRow);
     m_predictionStepper->setProperty("originalTip", tr("Maximum frames the rollback engine may predict ahead.\n"
         "Higher prediction tolerates longer network stalls but can produce larger rollbacks."));
+
+    // The room's name: the host renames it, sent once the edit is finished
+    // (Enter, or leaving the field), never per keystroke.
+    auto* nameRow = new QHBoxLayout(m_roomNameBox);
+    nameRow->setContentsMargins(0, 2, 0, 0);
+    nameRow->setSpacing(formGap);
+    nameRow->addWidget(nameLabel);
+    m_roomNameEdit = new QLineEdit(m_roomNameBox);
+    m_roomNameEdit->setObjectName("RoomNameEdit");
+    m_roomNameEdit->setMaxLength(48); // as in Create Room
+    m_roomNameEdit->setFont(LobbyTheme::uiFont(12));
+    m_roomNameEdit->setAccessibleName(tr("Room name"));
+    m_roomNameEdit->installEventFilter(this);
+    nameRow->addWidget(m_roomNameEdit, 1);
+    m_roomNameBox->setVisible(false);
+    panelLay->addWidget(m_roomNameBox);
+    connect(m_roomNameEdit, &QLineEdit::editingFinished, this, &RollbackLobbyDialog::commitRoomName);
+    // No room state since the name was sent (the server dropped it, or the
+    // connection did): show the room's name again.
+    m_roomNameResync = new QTimer(this);
+    m_roomNameResync->setSingleShot(true);
+    m_roomNameResync->setInterval(3000);
+    connect(m_roomNameResync, &QTimer::timeout, this, [this]() {
+        m_sentRoomName.clear();
+        updateRoomNameControls();
+    });
 
     // Seats: the host adds or takes some away while the room waits.
     auto* sizeLay = new QVBoxLayout(m_roomSizeBox);
@@ -3819,6 +3847,30 @@ bool RollbackLobbyDialog::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
+    // The room's name: Enter sends it (the dialog would otherwise press its
+    // default button). Escape puts the room's name back first, before the
+    // settings popup closes on it and the edit finishes with the typed text.
+    if (m_roomNameEdit && watched == m_roomNameEdit &&
+        (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride))
+    {
+        const int key = static_cast<QKeyEvent*>(event)->key();
+        if (key == Qt::Key_Escape)
+        {
+            m_roomNameEdit->setText(m_roomNameResync->isActive() ? m_sentRoomName : m_currentRoomName);
+            if (event->type() == QEvent::KeyPress)
+            {
+                if (m_roomSettingsPanel)
+                    m_roomSettingsPanel->hide();
+                return true;
+            }
+        }
+        else if (event->type() == QEvent::KeyPress && (key == Qt::Key_Return || key == Qt::Key_Enter))
+        {
+            commitRoomName();
+            return true;
+        }
+    }
+
     if (m_playersTree && watched == m_playersTree->viewport())
     {
         // A click in the players-list viewport that doesn't land on a row clears
@@ -5580,6 +5632,9 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     m_roomResizable = false;
     m_roomMaxPlayers = 0;
     m_roomSeatedCount = 0;
+    m_roomRenamable = false;
+    if (m_roomNameResync) m_roomNameResync->stop();
+    m_sentRoomName.clear();
     if (m_chatViewRoom) m_chatViewRoom->clear();
     setRoomChatVisible(false);
     if (m_startBtn) m_startBtn->setEnabled(false);
@@ -5862,6 +5917,10 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     updateJoinLimitControls();
     m_roomResizable = false;
     updateRoomSizeControls();
+    m_roomRenamable = false;
+    if (m_roomNameResync) m_roomNameResync->stop();
+    m_sentRoomName.clear();
+    updateRoomNameControls();
     switchToInRoomView();
 
     if (m_createRoomBtn) m_createRoomBtn->setEnabled(false);
@@ -6416,10 +6475,16 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     m_roomMaxPlayers = maxPlayers;
     m_roomSeatedCount = int(roomState.value("players").toArray().size());
     m_currentRoomName = name;
+    // Any room state answers a name we sent, taken or refused: the server's
+    // name is the room's name. Older servers send no "renamable".
+    m_roomRenamable = roomState.value("renamable").toBool();
+    if (m_roomNameResync) m_roomNameResync->stop();
+    m_sentRoomName.clear();
     // The app header: the room's name, its seats and its state.
     refreshPlayBar();
     refreshRosterAdd();
     updateRoomSizeControls();
+    updateRoomNameControls();
     // A match that ended while it waited for our open game to close.
     if (state != "in_game")
         m_gameClosingMatchId = 0;
@@ -6435,6 +6500,9 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         : romName.isEmpty() || name == romName ? name
         : QStringLiteral("%1 — %2").arg(name, romName);
     m_roomTitle->setText(title);
+    // A room in its own window carries its name there too (a rename).
+    if (m_roomPopout && m_roomWindow && m_roomWindow->isPoppedOut())
+        m_roomPopout->setWindowTitle(title.isEmpty() ? tr("Room") : title);
     m_roomBadge->setGame(romName, coverPathForMd5(romMd5));
 
     const QJsonArray players = roomState.value("players").toArray();
@@ -6958,6 +7026,44 @@ void RollbackLobbyDialog::updateRoomSizeControls()
     else
         m_roomSizeHint->clear();
     m_roomSizeHint->setVisible(!m_roomSizeHint->text().isEmpty());
+}
+
+void RollbackLobbyDialog::updateRoomNameControls()
+{
+    if (!m_roomNameBox)
+        return;
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    m_roomNameBox->setVisible(m_roomRenamable);
+    m_roomNameEdit->setEnabled(iAmHost);
+    // What the host is typing stays; otherwise the room's name, or the one
+    // just sent while the server has yet to answer.
+    if (m_roomNameEdit->hasFocus() && m_roomNameEdit->isModified())
+        return;
+    const QString shown = m_roomNameResync->isActive() ? m_sentRoomName : m_currentRoomName;
+    if (m_roomNameEdit->text() != shown)
+    {
+        m_roomNameEdit->setText(shown);
+        m_roomNameEdit->setCursorPosition(0);
+    }
+}
+
+void RollbackLobbyDialog::commitRoomName()
+{
+    if (!m_roomNameEdit)
+        return;
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    const QString current = m_roomNameResync->isActive() ? m_sentRoomName : m_currentRoomName;
+    // Trimmed as in Create Room; left empty, the room keeps its name.
+    const QString name = m_roomNameEdit->text().trimmed();
+    if (!iAmHost || !m_roomRenamable || name.isEmpty() || name == current)
+    {
+        m_roomNameEdit->setText(current);
+        return;
+    }
+    m_sentRoomName = name;
+    m_roomNameResync->start();
+    m_roomNameEdit->setText(name);
+    m_client->updateRoomName(name);
 }
 
 // ── Save data ─────────────────────────────────────────────────────────
@@ -9007,6 +9113,9 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_sentGameOptionsPreset = {};
     m_sentSavedListNames.clear();
     m_gameSettingsPick->stop();
+    m_roomRenamable = false;
+    m_roomNameResync->stop();
+    m_sentRoomName.clear();
     // Nothing left to show or change.
     if (m_gameSettingsDialog)
         m_gameSettingsDialog->reject();

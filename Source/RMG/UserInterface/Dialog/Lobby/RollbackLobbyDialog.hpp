@@ -732,6 +732,11 @@ private:
     // without it.
     void updateJoinLimitControls();
     void updateRoomSizeControls();
+    // Room name (host-only, in any state, like the join limits): shown on
+    // servers whose ROOM_STATE says "renamable". commitRoomName sends an edit
+    // when it's finished, not per keystroke.
+    void updateRoomNameControls();
+    void commitRoomName();
 
     // Save data (host-only room option): the match starts from a save the
     // host picked, the game saves to memory, and any player can keep a copy.
@@ -1115,6 +1120,16 @@ private:
     bool          m_roomHasJoinLimits = false;
     int           m_roomMaxPing = 0;
     bool          m_roomWiredOnly = false;
+
+    // The room's name, editable by the host. Hidden on servers that can't
+    // rename rooms. Shown while it's sent, a new name gives way to the
+    // room's at the server's next room state (a refusal sends one at once),
+    // or after a few seconds without one.
+    QWidget*      m_roomNameBox     = nullptr;
+    QLineEdit*    m_roomNameEdit    = nullptr;
+    QTimer*       m_roomNameResync  = nullptr;
+    QString       m_sentRoomName;
+    bool          m_roomRenamable   = false;
 
     // Host-only, while the room waits: how many seats it has. Hidden on
     // servers that can't change it, and in quick match and challenge rooms.

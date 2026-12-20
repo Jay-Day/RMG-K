@@ -321,6 +321,10 @@ public:
     // Host-only, waiting room: how many seats it has. The server won't go
     // below the players seated, and moves anyone in a seat that goes away.
     void updateRoomMaxPlayers(int maxPlayers);
+    // Host-only, on servers whose ROOM_STATE says "renamable": the room's
+    // name. The server cleans and filters it as at create; one it refuses
+    // leaves the room as it was.
+    void updateRoomName(const QString& name);
     // Host-only, waiting room: the save the next match starts from, as shown
     // to the room. The bytes themselves go to the players in the pre-match
     // manifest (setPrematchSaveData), never through the server.

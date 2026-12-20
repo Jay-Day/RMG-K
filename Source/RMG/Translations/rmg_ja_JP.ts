@@ -8715,6 +8715,10 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>予測</translation>
         </message>
         <message>
+            <source>Room name</source>
+            <translation>ルーム名</translation>
+        </message>
+        <message>
             <source>Shares %1&apos;s input delay: one for every player on this PC.</source>
             <translation>%1の入力遅延を共有します。このPCのプレイヤー全員で同じ値です。</translation>
         </message>
