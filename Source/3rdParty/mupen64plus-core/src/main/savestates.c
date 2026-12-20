@@ -1114,14 +1114,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
      * Invalidation also rebuilds dynarec address mappings from the restored TLB. */
     int invalidate_cached_code = 1;
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
+    /* Compiled code depends on RAM, on the TLB that maps it and on using_tlb
+     * (whether code is compiled with TLB lookups). When the TLB entries are
+     * identical across the load (so the lookup tables were kept) and using_tlb
+     * is unchanged, only the code on the RAM pages the load changed needs
+     * dropping, as in a game that never uses the TLB. */
     if (rollback_buffer_load && rollback_tlb_lut_skipped && main_rollback_execute_active() &&
-        dev->r4300.emumode == EMUMODE_DYNAREC && version == savestate_latest_version && using_tlb == 0)
+        dev->r4300.emumode == EMUMODE_DYNAREC && version == savestate_latest_version)
     {
         uint32_t restored_using_tlb;
         memcpy(&restored_using_tlb, using_tlb_data, sizeof(restored_using_tlb));
-        if (restored_using_tlb == 0)
+        if (restored_using_tlb == (uint32_t)using_tlb)
         {
             new_dynarec_rollback_invalidate_changed_code(rollback_changed_rdram_pages);
+            if (using_tlb != 0)
+                new_dynarec_rollback_remap_tlb();
             invalidate_cached_code = 0;
         }
     }
