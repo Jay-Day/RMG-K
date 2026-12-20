@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "EventModule.hpp"
+#include "ScriptManager.hpp"
 #include "ScriptEngine.hpp"
 #include "../RMG-Core/Emulation.hpp"
 #include "../RMG-Core/Library.hpp"
@@ -221,6 +222,8 @@ static JSValue Emu_Input(JSContext* ctx, JSValue, int argc, JSValue* argv)
         return JS_ThrowInternalError(ctx, "script engine unavailable");
 
     std::string result = engine->DoInputPrompt(message);
+    if (result == kScriptInputCancelled)
+        return JS_ThrowInternalError(ctx, "input cancelled");
     return JS_NewStringLen(ctx, result.c_str(), result.size());
 }
 
