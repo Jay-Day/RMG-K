@@ -694,8 +694,8 @@ void romdatabase_open(void)
         case INI_SECTION:
         {
             md5_byte_t md5[16];
-            /* "[name:HEADER NAME]" sections have no MD5, they're only found by internal name */
-            const int by_name = strncmp(l.name, "name:", 5) == 0 && l.name[5] != '\0';
+            /* "[internal_name:HEADER NAME]" sections have no MD5, they're only found by internal name */
+            const int by_name = strncmp(l.name, "internal_name:", 14) == 0 && l.name[14] != '\0';
             if (by_name)
                 memset(md5, 0, sizeof(md5));
             else if (!parse_hex(l.name, md5, 16))
@@ -736,7 +736,7 @@ void romdatabase_open(void)
             search->next_name = NULL;
             if (by_name)
             {
-                search->entry.internalname = strdup(l.name + 5);
+                search->entry.internalname = strdup(l.name + 14);
                 if (search->entry.internalname)
                 {
                     search->next_name = g_romdatabase.name_list;
@@ -766,23 +766,6 @@ void romdatabase_open(void)
             {
                 search->entry.goodname = strdup(l.value);
                 search->entry.set_flags |= ROMDATABASE_ENTRY_GOODNAME;
-            }
-            else if(!strcmp(l.name, "InternalName"))
-            {
-                /* The ROM header's name, as a fallback for ROMs whose MD5
-                 * and CRC aren't listed (e.g. new builds of a ROM hack). */
-                if (search->entry.internalname == NULL && l.value[0] != '\0')
-                {
-                    search->entry.internalname = strdup(l.value);
-                    if (search->entry.internalname)
-                    {
-                        search->next_name = g_romdatabase.name_list;
-                        g_romdatabase.name_list = search;
-                        search->entry.set_flags |= ROMDATABASE_ENTRY_INTERNALNAME;
-                    }
-                }
-                else
-                    DebugMessage(M64MSG_WARNING, "ROM Database: Invalid InternalName on line %i", lineno);
             }
             else if(!strcmp(l.name, "CRC"))
             {
