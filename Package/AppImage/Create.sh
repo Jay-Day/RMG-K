@@ -78,6 +78,12 @@ then
 fi
 mkdir -p "$bin_dir/usr/share/RMG/Translations"
 cp "$qtbase_translation" "$bin_dir/usr/share/RMG/Translations/"
+# the scripting console copies these into the user's Scripts folder
+if ! ls "$bin_dir"/usr/share/RMG/Scripts/*.js >/dev/null 2>&1
+then
+	echo "the default scripts are missing from the install, is SCRIPTING enabled?" >&2
+	exit 1
+fi
 ln -s com.github.Rosalie241.RMG.png "$bin_dir"/.DirIcon
 mv "$bin_dir/usr/share" "$bin_dir/share"
 mv "$bin_dir/usr" "$bin_dir/shared"
@@ -121,3 +127,5 @@ cp "$script_dir/AppRun" "$bin_dir"
 "$script_dir/appimagetool" --runtime-file "$script_dir/runtime" --comp zstd \
 	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
 	-n "$bin_dir" "$OUTPUT"
+
+chmod +x "$OUTPUT"

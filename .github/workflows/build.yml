@@ -249,6 +249,8 @@ jobs:
           mkdir -p release
 
           cp artifacts/RMG-K-Portable-Linux64-*/*.AppImage release/RMG-K-Test-Linux64.AppImage
+          # artifact upload/download drops the executable bit
+          chmod +x release/RMG-K-Test-Linux64.AppImage
 
           cd artifacts/RMG-K-Portable-Windows64-*
           zip -r ../../release/RMG-K-Test-Windows64.zip .
@@ -291,6 +293,8 @@ jobs:
 
           # Find and move Linux AppImage
           find artifacts -name "*.AppImage" -exec cp {} release/ \;
+          # artifact upload/download drops the executable bit
+          chmod +x release/*.AppImage
 
           # Zip Windows portable build
           if [ -d "artifacts/RMG-K-Portable-Windows64-${{ env.VERSION }}" ]; then
