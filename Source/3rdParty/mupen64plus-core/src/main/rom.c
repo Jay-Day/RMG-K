@@ -694,7 +694,11 @@ void romdatabase_open(void)
         case INI_SECTION:
         {
             md5_byte_t md5[16];
-            if (!parse_hex(l.name, md5, 16))
+            /* "[name:HEADER NAME]" sections have no MD5, they're only found by internal name */
+            const int by_name = strncmp(l.name, "name:", 5) == 0 && l.name[5] != '\0';
+            if (by_name)
+                memset(md5, 0, sizeof(md5));
+            else if (!parse_hex(l.name, md5, 16))
             {
                 DebugMessage(M64MSG_WARNING, "ROM Database: Invalid MD5 on line %i", lineno);
                 search = NULL;
@@ -730,10 +734,23 @@ void romdatabase_open(void)
             search->next_entry = NULL;
             search->next_crc = NULL;
             search->next_name = NULL;
-            /* Index MD5s by first 8 bits. */
-            index = search->entry.md5[0];
-            search->next_md5 = g_romdatabase.md5_lists[index];
-            g_romdatabase.md5_lists[index] = search;
+            if (by_name)
+            {
+                search->entry.internalname = strdup(l.name + 5);
+                if (search->entry.internalname)
+                {
+                    search->next_name = g_romdatabase.name_list;
+                    g_romdatabase.name_list = search;
+                    search->entry.set_flags |= ROMDATABASE_ENTRY_INTERNALNAME;
+                }
+            }
+            else
+            {
+                /* Index MD5s by first 8 bits. */
+                index = search->entry.md5[0];
+                search->next_md5 = g_romdatabase.md5_lists[index];
+                g_romdatabase.md5_lists[index] = search;
+            }
 
             break;
         }
