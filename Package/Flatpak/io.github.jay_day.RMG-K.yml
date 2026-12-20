@@ -8,7 +8,7 @@ finish-args:
   - --share=ipc
   - --share=network
   - --socket=wayland
-  - --socket=fallback-x11
+  - --socket=x11 # RMG-K forces the xcb Qt platform (see Source/RMG/main.cpp), fallback-x11 would hide X11 on Wayland sessions
   - --socket=pulseaudio
   - --device=all # gamepads/adapters (hidraw, usb) and GPU
   - --filesystem=host # ROMs can live anywhere
