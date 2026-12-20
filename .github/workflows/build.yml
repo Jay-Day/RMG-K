@@ -124,6 +124,45 @@ jobs:
           name: RMG-K-Portable-Linux64-${{ env.GIT_REVISION }}
           path: Bin/*.AppImage
 
+  build-flatpak:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-24.04, architecture: x86_64}
+          - {os: ubuntu-24.04-arm, architecture: aarch64}
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Prepare Environment
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "GIT_REVISION=$(git describe --tags --always --match "v*")" >> $GITHUB_ENV
+          # the sandboxed build has no .git, so the version comes from this file,
+          # in the same format CMake derives from git (vdev-* marks a test build)
+          if ! git describe --tags --exact-match --match "v*" > VERSION 2>/dev/null; then
+            echo "vdev-$(git rev-list --count HEAD)-$(git rev-parse --short=8 HEAD)" > VERSION
+          fi
+          cat VERSION
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: RMG-K.flatpak
+          arch: ${{ matrix.architecture }}
+          manifest-path: Package/Flatpak/io.github.jay_day.RMG-K.yml
+          cache-key: flatpak-builder-${{ matrix.architecture }}-${{ github.sha }}
+          restore-cache: true
+      - name: Rename bundle
+        run: mv RMG-K.flatpak "RMG-K-Linux-${{ matrix.architecture }}-${{ env.GIT_REVISION }}.flatpak"
+      - name: Upload RMG (Flatpak)
+        uses: actions/upload-artifact@v6
+        with:
+          name: RMG-K-Flatpak-Linux-${{ matrix.architecture }}-${{ env.GIT_REVISION }}
+          path: "*.flatpak"
+
   build-windows:
     runs-on: windows-2025
     strategy:
@@ -234,7 +273,7 @@ jobs:
 
   test-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-flatpak, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -249,6 +288,8 @@ jobs:
           mkdir -p release
 
           cp artifacts/RMG-K-Portable-Linux64-*/*.AppImage release/RMG-K-Test-Linux64.AppImage
+          cp artifacts/RMG-K-Flatpak-Linux-x86_64-*/*.flatpak release/RMG-K-Test-Linux-x86_64.flatpak
+          cp artifacts/RMG-K-Flatpak-Linux-aarch64-*/*.flatpak release/RMG-K-Test-Linux-aarch64.flatpak
 
           cd artifacts/RMG-K-Portable-Windows64-*
           zip -r ../../release/RMG-K-Test-Windows64.zip .
@@ -270,7 +311,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-flatpak, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -291,6 +332,7 @@ jobs:
 
           # Find and move Linux AppImage
           find artifacts -name "*.AppImage" -exec cp {} release/ \;
+          find artifacts -name "*.flatpak" -exec cp {} release/ \;
 
           # Zip Windows portable build
           if [ -d "artifacts/RMG-K-Portable-Windows64-${{ env.VERSION }}" ]; then
