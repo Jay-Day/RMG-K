@@ -91,6 +91,10 @@ static const int rollback_state_flag_has_save_generation = 1 << 5;
 static const int rollback_state_flag_rdram_delta = 1 << 6;
 /* RAM past 8 MB (M64CMD_ROM_EXTRA_RAM): u32 length, then bytes, after FlashRAM. */
 static const int rollback_state_flag_has_extra_ram = 1 << 7;
+/* The RSP plugin's HLE state (rsp-hle: audio list buffer and audio ucode
+ * state, see plugin.h): u32 length, then bytes, after the extra RAM. Only a
+ * plugin with the exports writes it; older loaders skip it. */
+static const int rollback_state_flag_has_rsp_hle_state = 1 << 8;
 /* Bytes of an m64p state before RDRAM: magic, version, MD5 and the device registers. */
 enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
@@ -381,6 +385,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_save_generation = 0;
     int rollback_rdram_delta = 0;
     int rollback_has_extra_ram = 0;
+    int rollback_has_rsp_hle_state = 0;
+    const unsigned char *rollback_rsp_hle_data = NULL;
+    uint32_t rollback_rsp_hle_size = 0;
     unsigned int rollback_save_generation = 0;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
@@ -456,6 +463,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_has_save_generation = (rollback_header[4] & rollback_state_flag_has_save_generation) != 0;
                 rollback_rdram_delta = (rollback_header[4] & rollback_state_flag_rdram_delta) != 0;
                 rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
+                rollback_has_rsp_hle_state = (rollback_header[4] & rollback_state_flag_has_rsp_hle_state) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
             }
         }
@@ -735,6 +743,21 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             rollback_extra_ram_data = memory_data + memory_offset;
             memory_offset += rollback_extra_ram_size;
         }
+        if (rollback_has_rsp_hle_state)
+        {
+            if (memory_size - memory_offset >= sizeof(rollback_rsp_hle_size))
+                memcpy(&rollback_rsp_hle_size, memory_data + memory_offset, sizeof(rollback_rsp_hle_size));
+            if (rollback_rsp_hle_size == 0 ||
+                memory_size - memory_offset < sizeof(rollback_rsp_hle_size) + (size_t)rollback_rsp_hle_size)
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback RSP state is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memory_offset += sizeof(rollback_rsp_hle_size);
+            rollback_rsp_hle_data = memory_data + memory_offset;
+            memory_offset += rollback_rsp_hle_size;
+        }
     }
     else if (version == 0x00010000) /* original savestate version */
     {
@@ -944,6 +967,16 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     if (rollback_extra_ram_size != 0)
     {
         COPYARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, rollback_extra_ram_data, uint32_t, rollback_extra_ram_size/4);
+    }
+    /* A state without it (an older build's, or a file) leaves the plugin's
+     * state as it is, as before. One the plugin can't take (another RSP
+     * plugin or build) does too, with a warning. */
+    if (rollback_rsp_hle_data != NULL &&
+        (rsp_hle_state_load == NULL ||
+         !rsp_hle_state_load(rollback_rsp_hle_data, (int)rollback_rsp_hle_size)))
+    {
+        DebugMessage(M64MSG_WARNING, "Rollback state's RSP HLE state (%u bytes) doesn't fit this RSP plugin; kept the plugin's own",
+                     (unsigned int)rollback_rsp_hle_size);
     }
     /* Only delta loads follow the delta history. */
     if (!rollback_rdram_delta)
@@ -2257,6 +2290,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     size_t rollback_eeprom_size = 0;
     const uint8_t *rollback_flashram_data = NULL;
     size_t rollback_extra_ram_size = 0;
+    int rollback_rsp_hle_size = 0;
     uint64_t rollback_save_start = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
@@ -2325,6 +2359,12 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     }
     if (rollback_buffer_save)
         rollback_extra_ram_size = extra_ram_size(dev);
+    if (rollback_buffer_save && rsp_hle_state_size != NULL && rsp_hle_state_save != NULL)
+    {
+        rollback_rsp_hle_size = rsp_hle_state_size();
+        if (rollback_rsp_hle_size < 0)
+            rollback_rsp_hle_size = 0;
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_start = SDL_GetPerformanceCounter();
 
@@ -2351,6 +2391,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += AI_DMA_FIFO_SIZE * sizeof(uint32_t);
     if (rollback_extra_ram_size != 0)
         save->size += sizeof(uint32_t) + rollback_extra_ram_size;
+    if (rollback_rsp_hle_size != 0)
+        save->size += sizeof(uint32_t) + (size_t)rollback_rsp_hle_size;
     allocation_size = save->size;
     if (rollback_buffer_save)
     {
@@ -2834,6 +2876,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         PUTDATA(curr, uint32_t, (uint32_t)rollback_extra_ram_size);
         PUTARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, curr, uint32_t, rollback_extra_ram_size/4);
     }
+    if (rollback_rsp_hle_size != 0)
+    {
+        PUTDATA(curr, uint32_t, (uint32_t)rollback_rsp_hle_size);
+        if (rsp_hle_state_save(curr, rollback_rsp_hle_size) != rollback_rsp_hle_size)
+            memset(curr, 0, (size_t)rollback_rsp_hle_size);   /* the plugin's load refuses it */
+        curr += rollback_rsp_hle_size;
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
 
@@ -2859,6 +2908,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             rollback_header[4] |= rollback_state_flag_rdram_delta;
         if (rollback_extra_ram_size != 0)
             rollback_header[4] |= rollback_state_flag_has_extra_ram;
+        if (rollback_rsp_hle_size != 0)
+            rollback_header[4] |= rollback_state_flag_has_rsp_hle_state;
         rollback_header[5] = (int)main_get_save_generation();
 
         if (rollback_save_buffer_checksum != NULL)
