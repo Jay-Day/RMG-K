@@ -2112,6 +2112,9 @@ void RollbackLobbyDialog::buildInRoomView()
             // Turned on during the match: this match's saves go to the file.
             if (m_matchSaveActive)
                 m_keepCopyThisMatch = checked;
+            // Between matches: the host's next match starts from it.
+            if (checked)
+                followKeptFile();
         }
         updateSaveDataControls();
     });
@@ -6690,20 +6693,59 @@ void RollbackLobbyDialog::finishMatchSave()
     // Only two picks move on with the match: where the last match left off,
     // and a kept file this match wrote to. Every other pick starts the next
     // match from the same save again.
-    if (iAmHost && m_hostSaveChoice && m_matchSave && m_roomSaveDataEnabled)
+    if (iAmHost && m_hostSaveChoice && m_matchSave && m_roomSaveDataEnabled && m_hostSaveChoice->FromLastMatch)
     {
-        const bool fileMovedOn = m_hostSaveChoice->KeepFileUpdated && kept && m_keepCopyFromPick &&
-            m_keepCopyFile == m_hostSaveChoice->File;
-        if (m_hostSaveChoice->FromLastMatch || fileMovedOn)
-        {
-            m_hostSaveChoice->Data = *m_matchSave;
-            // The room may already be waiting again (our game can close after
-            // the server's ROOM_STATE says so); otherwise that ROOM_STATE syncs it.
-            syncHostSaveChoice();
-        }
+        m_hostSaveChoice->Data = *m_matchSave;
+        // The room may already be waiting again (our game can close after
+        // the server's ROOM_STATE says so); otherwise that ROOM_STATE syncs it.
+        syncHostSaveChoice();
     }
+    // And the file Keep updated wrote to, however it was chosen: picked with
+    // its keep box, Save As, or the switch.
     m_keepCopyThisMatch = false;
+    followKeptFile();
     updateSaveDataControls();
+}
+
+void RollbackLobbyDialog::followKeptFile()
+{
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    // The file has to hold the save as the last match left it: one picked
+    // before any match holds nothing yet, and one a later match didn't start
+    // from was left behind. Where the last match left off already carries on,
+    // and game settings that need a blank save keep the pick for after.
+    if (!iAmHost || !m_hostSaveChoice || !m_roomSaveDataEnabled || m_matchSaveActive ||
+        m_hostSaveChoice->FromLastMatch || !blankSaveGameOptions().isEmpty() ||
+        !m_keepCopyEnabled || m_keepCopyFile.isEmpty() || !m_matchSave || !m_keepCopyHolds ||
+        !(*m_keepCopyHolds == *m_matchSave))
+        return;
+
+    const bool sameFile = m_hostSaveChoice->Source == QLatin1String("file") &&
+        QFileInfo(m_hostSaveChoice->File) == QFileInfo(m_keepCopyFile);
+    const bool wasKept = sameFile && m_hostSaveChoice->KeepFileUpdated;
+    m_hostSaveChoice->Data = *m_matchSave;
+    if (!sameFile)
+    {
+        // Its name, as writeMatchSave put it in the file.
+        m_hostSaveChoice->Label = QFileInfo(m_keepCopyFile).completeBaseName();
+        m_hostSaveChoice->File = m_keepCopyFile;
+        m_hostSaveChoice->Source = QStringLiteral("file");
+    }
+    m_hostSaveChoice->KeepFileUpdated = true;
+    m_keepCopyFromPick = true;
+    if (!wasKept)
+    {
+        // The next room made for the game goes on in the file too.
+        rememberRoomChoices({ { QStringLiteral("SaveSource"), m_hostSaveChoice->Source },
+                              { QStringLiteral("SaveFile"), m_hostSaveChoice->File },
+                              { QStringLiteral("SaveKeepFile"), true } });
+    }
+    // A new name goes to the room even when the bytes are the same; the
+    // room may already be waiting again, or its next ROOM_STATE syncs it.
+    if (!sameFile && m_currentRoomState == QLatin1String("waiting"))
+        publishHostSaveChoice();
+    else
+        syncHostSaveChoice();
 }
 
 void RollbackLobbyDialog::saveMatchSaveAs()
@@ -6731,6 +6773,8 @@ void RollbackLobbyDialog::saveMatchSaveAs()
     m_keepCopyEnabled = dialog.keepUpdated();
     if (m_matchSaveActive)
         m_keepCopyThisMatch = m_keepCopyEnabled;
+    // The host's next match starts from it, so it goes on being kept.
+    followKeptFile();
     appendChatSystemLine(CHANNEL_ROOM, m_keepCopyEnabled
         ? tr("Saved to %1. It's kept updated while you play.").arg(QDir::toNativeSeparators(file))
         : tr("Saved to %1.").arg(QDir::toNativeSeparators(file)));

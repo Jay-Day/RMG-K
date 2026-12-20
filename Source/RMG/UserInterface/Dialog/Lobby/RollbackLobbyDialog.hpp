@@ -724,6 +724,10 @@ private:
     void onSaveDataTick();
     // Match over: take the last agreed save and offer to keep it.
     void finishMatchSave();
+    // Host, between matches: Keep updated is on for a file that holds where
+    // the last match left off, so the next match starts from that file, as
+    // if it had been picked with "Keep this save file updated".
+    void followKeptFile();
     void saveMatchSaveAs();
     bool writeMatchSave(const QString& file, QString* error = nullptr);
 
