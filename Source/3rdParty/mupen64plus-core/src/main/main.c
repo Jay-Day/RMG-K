@@ -2977,6 +2977,8 @@ m64p_error main_run(void)
     }
 
     cheat_add_hacks(&g_cheat_ctx, ROM_PARAMS.cheats);
+    /* every game starts its boot cheats from VI 0 (the counter is in rollback saves) */
+    g_gs_vi_counter = 0;
 
     /* do byte-swapping if it hasn't been done yet */
 #if !defined(M64P_BIG_ENDIAN)

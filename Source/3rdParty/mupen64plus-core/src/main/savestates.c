@@ -95,6 +95,11 @@ static const int rollback_state_flag_has_extra_ram = 1 << 7;
  * state, see plugin.h): u32 length, then bytes, after the extra RAM. Only a
  * plugin with the exports writes it; older loaders skip it. */
 static const int rollback_state_flag_has_rsp_hle_state = 1 << 8;
+/* The cheat engine's VI counter (main.c, boot cheats for the first 60 VIs):
+ * u32, after the RSP HLE state. Older loaders skip it. Each cheat's saved
+ * old values (cheat.c) are not saved here: they are only written back when a
+ * cheat is turned off, and a synced match can't change its cheats. */
+static const int rollback_state_flag_has_cheat_vi_counter = 1 << 9;
 /* Bytes of an m64p state before RDRAM: magic, version, MD5 and the device registers. */
 enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
@@ -388,6 +393,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_rsp_hle_state = 0;
     const unsigned char *rollback_rsp_hle_data = NULL;
     uint32_t rollback_rsp_hle_size = 0;
+    int rollback_has_cheat_vi_counter = 0;
+    uint32_t rollback_cheat_vi_counter = 0;
     unsigned int rollback_save_generation = 0;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
@@ -464,6 +471,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_rdram_delta = (rollback_header[4] & rollback_state_flag_rdram_delta) != 0;
                 rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
                 rollback_has_rsp_hle_state = (rollback_header[4] & rollback_state_flag_has_rsp_hle_state) != 0;
+                rollback_has_cheat_vi_counter = (rollback_header[4] & rollback_state_flag_has_cheat_vi_counter) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
             }
         }
@@ -758,6 +766,17 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             rollback_rsp_hle_data = memory_data + memory_offset;
             memory_offset += rollback_rsp_hle_size;
         }
+        if (rollback_has_cheat_vi_counter)
+        {
+            if (memory_size - memory_offset < sizeof(rollback_cheat_vi_counter))
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback cheat state is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memcpy(&rollback_cheat_vi_counter, memory_data + memory_offset, sizeof(rollback_cheat_vi_counter));
+            memory_offset += sizeof(rollback_cheat_vi_counter);
+        }
     }
     else if (version == 0x00010000) /* original savestate version */
     {
@@ -978,6 +997,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         DebugMessage(M64MSG_WARNING, "Rollback state's RSP HLE state (%u bytes) doesn't fit this RSP plugin; kept the plugin's own",
                      (unsigned int)rollback_rsp_hle_size);
     }
+    /* Without it (an older build's state, or a file) the counter runs on. */
+    if (rollback_has_cheat_vi_counter)
+        g_gs_vi_counter = rollback_cheat_vi_counter < 60 ? (int)rollback_cheat_vi_counter : 60;
     /* Only delta loads follow the delta history. */
     if (!rollback_rdram_delta)
         rollback_delta_forget();
@@ -2393,6 +2415,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += sizeof(uint32_t) + rollback_extra_ram_size;
     if (rollback_rsp_hle_size != 0)
         save->size += sizeof(uint32_t) + (size_t)rollback_rsp_hle_size;
+    if (rollback_buffer_save)
+        save->size += sizeof(uint32_t);
     allocation_size = save->size;
     if (rollback_buffer_save)
     {
@@ -2883,6 +2907,11 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             memset(curr, 0, (size_t)rollback_rsp_hle_size);   /* the plugin's load refuses it */
         curr += rollback_rsp_hle_size;
     }
+    if (rollback_buffer_save)
+    {
+        const uint32_t cheat_vi_counter = g_gs_vi_counter > 0 ? (uint32_t)g_gs_vi_counter : 0;
+        PUTDATA(curr, uint32_t, cheat_vi_counter);
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
 
@@ -2910,6 +2939,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             rollback_header[4] |= rollback_state_flag_has_extra_ram;
         if (rollback_rsp_hle_size != 0)
             rollback_header[4] |= rollback_state_flag_has_rsp_hle_state;
+        rollback_header[4] |= rollback_state_flag_has_cheat_vi_counter;
         rollback_header[5] = (int)main_get_save_generation();
 
         if (rollback_save_buffer_checksum != NULL)
