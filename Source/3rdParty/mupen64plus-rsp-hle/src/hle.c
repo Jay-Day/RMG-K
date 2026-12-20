@@ -108,45 +108,14 @@ void hle_init(struct hle_t* hle,
 
 void hle_execute(struct hle_t* hle)
 {
-    uint32_t uc_start = *dmem_u32(hle, TASK_UCODE);
-    uint32_t uc_dstart = *dmem_u32(hle, TASK_UCODE_DATA);
-    uint32_t uc_dsize = *dmem_u32(hle, TASK_UCODE_DATA_SIZE);
+    /* RMG-K: detect the ucode on every task instead of caching it by task
+     * address. Detection reads only save-state data; an address-keyed cache
+     * depends on earlier tasks, so after a rollback load or on a late joiner
+     * a ucode at the same addresses could get a different handler. */
+    ucode_func_t uc_pfunc = task_detection(hle);
 
-    bool match = false;
-    struct cached_ucodes_t * cached_ucodes = &hle->cached_ucodes;
-    struct ucode_info_t *info = NULL;
-    if (cached_ucodes->count > 0)
-        info = &cached_ucodes->infos[cached_ucodes->count-1];
-    for (int i = 0; i < cached_ucodes->count; i++)
-    {
-        if (info->uc_start == uc_start && info->uc_dstart == uc_dstart && info->uc_dsize == uc_dsize)
-        {
-            match = true;
-            break;
-        }
-        info--;
-    }
-
-    if (!match)
-    {
-        /* wrap around when needed */
-        if (cached_ucodes->count >= CACHED_UCODES_MAX_SIZE)
-            cached_ucodes->count = 0;
-
-        info = &cached_ucodes->infos[cached_ucodes->count];
-        info->uc_start = uc_start;
-        info->uc_dstart = uc_dstart;
-        info->uc_dsize = uc_dsize;
-        info->uc_pfunc = task_detection(hle);
-
-        /* ensure we stay within bounds */
-        if (cached_ucodes->count < CACHED_UCODES_MAX_SIZE)
-            cached_ucodes->count++;
-
-        assert(info->uc_pfunc != NULL);
-    }
-
-    info->uc_pfunc(hle);
+    assert(uc_pfunc != NULL);
+    uc_pfunc(hle);
 }
 
 /* local functions */
