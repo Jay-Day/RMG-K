@@ -44,6 +44,9 @@ void DisplayWindow::stop()
 	m_drawer._destroyData();
 	gfxContext.destroy();
 	_stop();
+	// a toggle asked while paused and not applied before the ROM closed is not the next game's (not reset in
+	// start(): the automatic fullscreen request can arrive before RomOpen)
+	m_toggleRequests.store(0, std::memory_order_release);
 }
 
 void DisplayWindow::restart()
@@ -101,7 +104,12 @@ void DisplayWindow::saveBufferContent(graphics::ObjectHandle _fbo, CachedTexture
 
 bool DisplayWindow::changeWindow()
 {
-	if (!m_bToggleFullscreen)
+	if (m_toggleRequests.load(std::memory_order_acquire) == 0)
+		return false;
+	// take every request before applying them: a toggle asked from here on is applied at the next VI. Presses made
+	// while no VI ran (a pause, a netplay stall, a held key's auto-repeat) are one net toggle: an even count leaves
+	// the window as it is, as pressing the key that often would, without a display mode switch per press
+	if ((m_toggleRequests.exchange(0, std::memory_order_acq_rel) & 1) == 0)
 		return false;
 	// Toggling fullscreen keeps the GL context, so the compiled combiners stay valid.
 	// Reloading them from the shader storage would stall emulation for seconds.
@@ -109,17 +117,19 @@ bool DisplayWindow::changeWindow()
 	_changeWindow();
 	updateScale();
 	m_drawer._initData(true);
-	m_bToggleFullscreen = false;
 	return true;
 }
 
 void DisplayWindow::closeWindow()
 {
-	if (!m_bToggleFullscreen || !m_bFullscreen)
+	// the ROM is closed: leave fullscreen if the pending toggles come to one, and drop them. Not fullscreen: they
+	// stay pending (the frontend's automatic fullscreen asks before RomOpen; stop() drops what a closed ROM left)
+	if (m_toggleRequests.load(std::memory_order_acquire) == 0 || !m_bFullscreen)
+		return;
+	if ((m_toggleRequests.exchange(0, std::memory_order_acq_rel) & 1) == 0)
 		return;
 	m_drawer._destroyData();
 	_changeWindow();
-	m_bToggleFullscreen = false;
 }
 
 

@@ -21,7 +21,8 @@ public:
 	void closeWindow();
 	void setWindowSize(u32 _width, u32 _height);
 	void setCaptureScreen(const char * const _strDirectory);
-	void setToggleFullscreen() { m_bToggleFullscreen = true; }
+	// UI thread (the core's ChangeWindow): one request per toggle; changeWindow takes all of them at a VI (their parity)
+	void setToggleFullscreen() { m_toggleRequests.fetch_add(1, std::memory_order_release); }
 	void readScreen(void **_pDest, long *_pWidth, long *_pHeight);
 	void readScreen2(void * _dest, int * _width, int * _height, int _front);
 	u32 maxMSAALevel() const;
@@ -58,7 +59,9 @@ protected:
 	void _setBufferSize();
 
 	bool m_bCaptureScreen = false;
-	bool m_bToggleFullscreen = false;
+	// RMG-K: fullscreen toggles asked and not yet applied. changeWindow takes the requests before it applies the
+	// toggle, so one asked meanwhile is applied at the next VI
+	std::atomic<u32> m_toggleRequests{ 0 };
 	// RMG-K: the frontend reports sizes (setWindowSize) and the settings dialog asks for a restart (restart) on the
 	// UI thread, while resizeWindow applies them on the emulation thread. The request is written under
 	// m_resizeMutex, and m_bResizeWindow is set and cleared only under it, so a size that arrives while a resize
