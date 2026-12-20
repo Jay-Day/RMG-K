@@ -48,9 +48,10 @@ void DisplayWindow::stop()
 
 void DisplayWindow::restart()
 {
-	_restart();
-	m_bResizeWindow = true;
-	m_bRestart = true;
+	// UI thread (settings dialog); resizeWindow takes it up on the emulation thread at the next VI
+	std::lock_guard<std::mutex> lock(m_resizeMutex);
+	m_pendingRestart = true;
+	m_bResizeWindow.store(true, std::memory_order_release);
 }
 
 void DisplayWindow::swapBuffers()
@@ -124,17 +125,53 @@ void DisplayWindow::closeWindow()
 
 void DisplayWindow::setWindowSize(u32 _width, u32 _height)
 {
-	if (m_width != _width || m_height != _height) {
-		m_resizeWidth = _width;
-		m_resizeHeight = _height;
-		m_bResizeWindow = true;
+	// UI thread (the frontend's resize): the latest size wins; the emulation thread compares it with the current
+	// one (_settlePendingResize) and applies it at the next VI (resizeWindow)
+	std::lock_guard<std::mutex> lock(m_resizeMutex);
+	m_pendingWidth = _width;
+	m_pendingHeight = _height;
+	m_pendingSize = true;
+	m_bResizeWindow.store(true, std::memory_order_release);
+}
+
+bool DisplayWindow::_settlePendingResize()
+{
+	// emulation thread, a request seen: a size equal to the window's current size, with no restart, needs no
+	// rebuild (compared with the screen size, which the drawing is sized from, not the drawing size m_width)
+	std::lock_guard<std::mutex> lock(m_resizeMutex);
+	if (m_pendingSize && !m_pendingRestart && m_pendingWidth == m_screenWidth && m_pendingHeight == m_screenHeight) {
+		m_pendingSize = false;
+		m_bResizeWindow.store(false, std::memory_order_relaxed);
+		return false;
 	}
+	return m_bResizeWindow.load(std::memory_order_relaxed);
 }
 
 bool DisplayWindow::resizeWindow()
 {
-	if (!m_bResizeWindow)
+	if (!isResizeWindow())
 		return false;
+	// take the request: a size or restart asked from here on sets the flag again and is applied at the next VI
+	bool restartAsked = false, sizeAsked = false;
+	u32 askedWidth = 0, askedHeight = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_resizeMutex);
+		restartAsked = m_pendingRestart;
+		sizeAsked = m_pendingSize;
+		askedWidth = m_pendingWidth;
+		askedHeight = m_pendingHeight;
+		m_pendingRestart = false;
+		m_pendingSize = false;
+		m_bResizeWindow.store(false, std::memory_order_relaxed);
+	}
+	if (restartAsked) {
+		_restart();		// mupen64plus: 0 x 0, keep the size, unless a size was asked too (below)
+		m_bRestart = true;
+	}
+	if (sizeAsked) {
+		m_resizeWidth = askedWidth;
+		m_resizeHeight = askedHeight;
+	}
 	// A resize keeps the GL context, so keep the compiled combiners as in changeWindow().
 	// restart() applies new settings, which may change the combiners, so rebuild them then.
 	m_drawer._destroyData(!m_bRestart);
@@ -143,12 +180,16 @@ bool DisplayWindow::resizeWindow()
 		if (!m_bRestart)
 			Combiner_Destroy();
 		m_bRestart = true;
-		if(!_start())
+		if(!_start()) {
+			// try again at the next VI, as when the flag stayed set until the end of a resize
+			std::lock_guard<std::mutex> lock(m_resizeMutex);
+			m_pendingRestart = true;
+			m_bResizeWindow.store(true, std::memory_order_relaxed);
 			return false;
+		}
 	}
 	updateScale();
 	m_drawer._initData(!m_bRestart);
-	m_bResizeWindow = false;
 	m_bRestart = false;
 	return true;
 }
