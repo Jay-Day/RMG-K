@@ -423,6 +423,9 @@ static int   l_RollbackVisibleStepCompleted = 0;
  * for the current visible rollback frame. If it does not, the ordinary core
  * limiter remains active as a safety fallback. */
 static int   l_RollbackPresentPacedThisFrame = 0;
+/* Set once the video plugin's pre-present hook has paced a visible frame in
+ * this session: visible frames without a present are then paced too. */
+static int   l_RollbackPresentHookSeen = 0;
 static int   l_RollbackHiddenStepActive = 0;
 static int   l_RollbackHiddenStepCompleted = 0;
 static int   l_RollbackVerboseStatsEnabled = 0;
@@ -1202,6 +1205,7 @@ void main_set_rollback_execute_callbacks(m64p_rollback_execute_callbacks* callba
         l_RollbackVisibleStepActive = 0;
         l_RollbackVisibleStepCompleted = 0;
         l_RollbackPresentPacedThisFrame = 0;
+        l_RollbackPresentHookSeen = 0;
         l_RollbackHiddenStepActive = 0;
         l_RollbackHiddenStepCompleted = 0;
         l_RollbackVisibleFrameBeginUs = 0;
@@ -1216,6 +1220,7 @@ void main_set_rollback_execute_callbacks(m64p_rollback_execute_callbacks* callba
     }
 
     l_RollbackExecuteCallbacks = *callbacks;
+    l_RollbackPresentHookSeen = 0;
     l_RollbackExecuteActive =
         (l_RollbackExecuteCallbacks.begin_frame != NULL &&
          l_RollbackExecuteCallbacks.end_frame != NULL);
@@ -1927,6 +1932,7 @@ static void video_plugin_render_callback(int bScreenRedrawn)
         l_RollbackExecuteCallbacks.pace_before_present != NULL)
     {
         l_RollbackPresentPacedThisFrame = 1;
+        l_RollbackPresentHookSeen = 1;
         l_RollbackExecuteCallbacks.pace_before_present(
             l_RollbackExecuteCallbacks.user_data);
     }
@@ -2041,7 +2047,27 @@ static void apply_speed_limiter(void)
      * Reset the cumulative limiter state on every bypassed visible rollback
      * frame so stale wall-clock debt cannot leak back in when rollback
      * execution ends.
+     *
+     * Games that present only every second VI (GLideN64 bufferSwapMode=1) or
+     * skip presents run visible VIs with no present. Pace those through the
+     * same present pacer, here at the end of the VI, so every visible VI takes
+     * one period; otherwise the just-reset core limiter lets them through
+     * unpaced and such games run up to twice as fast. Frames that presented
+     * were already paced and are unaffected.
      */
+    if (rmgk_rollback_present_pacer_enabled() &&
+        l_RollbackExecuteActive &&
+        l_RollbackVisibleStepActive &&
+        l_FrameOutputPacing &&
+        l_RollbackPresentHookSeen &&
+        !l_RollbackPresentPacedThisFrame &&
+        l_RollbackExecuteCallbacks.pace_before_present != NULL)
+    {
+        l_RollbackPresentPacedThisFrame = 1;
+        l_RollbackExecuteCallbacks.pace_before_present(
+            l_RollbackExecuteCallbacks.user_data);
+    }
+
     if (rmgk_rollback_present_pacer_enabled() &&
         l_RollbackExecuteActive &&
         l_RollbackVisibleStepActive &&
