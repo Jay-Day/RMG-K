@@ -313,9 +313,10 @@ static int lobby_total_seats(int player, int seats, const std::vector<LobbyRemot
 
 // The controllers a session emulates in place of the input plugin's
 // (NetplayControllers.hpp), or none for the input plugin's as always:
-//  - local rollback testing: this PC's own paks, controller N on port N
-//  - a lobby match or late join: the ones its manifest staged; none from a
-//    host before them
+//  - local rollback testing: this PC's own paks, controller N on port N,
+//    less those the ROM database rules out
+//  - a lobby match or late join: the ones its manifest staged, as given;
+//    none from a host before them
 //  - a direct (GEKKO) session: two ports without paks
 //  - a live replay: the ones its match's manifest staged
 //  - a replay file: its record, or no paks when the file only says it was
@@ -336,6 +337,11 @@ static bool session_controllers_for(const std::string& address, int player, bool
         for (int i = 0; i < 4; i++)
         {
             local.Paks[static_cast<size_t>(i)] = CoreGetLocalNetplayPak(i, romMd5);
+        }
+        // as a lobby host leaves them out (NetplayControllers.hpp)
+        if (!CoreApplyRomDatabaseToOpenRomControllers(local))
+        {
+            local.Paks.fill(CoreNetplayPak::None);
         }
         controllers = local;
         return true;
@@ -1427,19 +1433,6 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         return false;
     }
 
-    // The match's game options patch the ROM now, before the first
-    // instruction runs. The ROM was identified (MD5, settings, save names)
-    // when it opened, so that's all done on the unpatched game, and the next
-    // CoreOpenRom reads the file again, so the patches end with this session.
-    if (!CoreApplyNetplayGameOptions(gameOptionsSession))
-    {
-        CoreClearCheats();
-        CoreDetachPlugins();
-        CoreApplyPluginSettings();
-        CoreCloseRom();
-        return false;
-    }
-
     // The session's own controllers and paks, the same on every PC, or the
     // input plugin's (always set, so none from an earlier start lingers).
     // Before the session starts: its rollback states make room for the
@@ -1458,6 +1451,19 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     {
         CoreAddCallbackMessage(CoreDebugMessageType::Warning, CoreGetError());
         CoreApplySessionControllers(std::nullopt);
+    }
+
+    // The match's game options patch the ROM now, before the first
+    // instruction runs. The ROM was identified (MD5, settings, save names)
+    // when it opened, so that's all done on the unpatched game, and the next
+    // CoreOpenRom reads the file again, so the patches end with this session.
+    if (!CoreApplyNetplayGameOptions(gameOptionsSession))
+    {
+        CoreClearCheats();
+        CoreDetachPlugins();
+        CoreApplyPluginSettings();
+        CoreCloseRom();
+        return false;
     }
 
 #ifdef NETPLAY

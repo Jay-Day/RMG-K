@@ -4829,10 +4829,10 @@ void MainWindow::cleanupLobbySpectateSession()
     }
     this->ui_SpectateCleanupPending = false;
     CoreSetNetplayCheats({}); // also clear a manifest staged before the ROM opened
+    CoreClearNetplayControllers();
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
-    CoreClearNetplayControllers();
 
     if (this->kailleraSessionManager != nullptr)
     {
@@ -5674,12 +5674,9 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         if (!CoreGetNetplayGameOptions().IsEmpty())
             CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
         n02::recordingSetGameOptions(gameOptions);
-        // And one that runs on its host's own per-game ROM settings.
-        CoreNetplayRomSettings romSettings;
-        n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
-            ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
         // And whether it emulates its own controllers, with their paks when
-        // a port has one (on the ports the header counts).
+        // a port has one (on the ports the header counts), as its manifest
+        // gave them.
         CoreNetplayControllers controllers;
         const bool sessionControllers = CoreGetNetplayControllers(controllers);
         controllers.Ports = std::clamp(seatCount, 1, 4);
@@ -5689,6 +5686,10 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
             [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
         n02::recordingSetControllers(sessionControllers,
             sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
+        // And one that runs on its host's own per-game ROM settings.
+        CoreNetplayRomSettings romSettings;
+        n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
+            ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
         const std::string recAppName = "RMG-K " + CoreGetVersion();
         n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
                            localPlayer, seatCount);

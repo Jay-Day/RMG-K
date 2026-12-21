@@ -114,24 +114,25 @@ constexpr int KREC_HEADER_FLAGS_OFFSET = 131;
 constexpr unsigned char KREC_HEADER_FLAG_ROM_SETTINGS = 0x01;
 void recordingSetRomSettings(const std::string& romSettings);
 
+// Register a sink for replay bytes (header + every flushed record), independent
+// of local file saving. Pass nullptr to clear. Set/clear only while emulation
+// is stopped; the sink is invoked on the emulation thread during play.
+void setRecordingStreamSink(std::function<void(const void*, int)> sink);
+
 // Whether the next lobby capture's match emulates the same controllers on
 // every PC (RMG-Core's CoreNetplayControllers) rather than each PC's input
 // plugin's, and when any of its ports has a pak, those controllers
 // (serialized, 8 bytes; empty when none has). With them, recordingOpen() sets
 // KREC_HEADER_FLAG_CONTROLLERS in the header's flags byte, and writes the
 // controllers as a 0x1A record (u32 length + section) after the header and
-// any 0x16-0x18 records, in the local file only: a live replay viewer gets
-// them from the match's manifest. Readers before the record stop at it,
-// which beats replaying a match with paks without them; a match without
-// paks gets the flag alone, so they read it as they always did.
+// the other records that go there (0x16 to 0x19, in that order), in the
+// local file only: a live replay viewer gets them from the match's manifest.
+// Readers before the record stop at it, which beats replaying a match with
+// paks without them; a match without paks gets the flag alone, so they read
+// it as they always did.
 constexpr unsigned char KREC_CONTROLLERS_RECORD = 0x1A;
 constexpr unsigned char KREC_HEADER_FLAG_CONTROLLERS = 0x02;
 void recordingSetControllers(bool sessionControllers, const std::string& controllers);
-
-// Register a sink for replay bytes (header + every flushed record), independent
-// of local file saving. Pass nullptr to clear. Set/clear only while emulation
-// is stopped; the sink is invoked on the emulation thread during play.
-void setRecordingStreamSink(std::function<void(const void*, int)> sink);
 
 // Send chat message to other players
 void chatSend(char *text);
@@ -282,15 +283,15 @@ std::string playbackGameOptions();
 bool playbackKnowsRomSettings();
 std::string playbackRomSettings();
 
+// True while the playback is a live stream rather than a file.
+bool playbackIsStream();
+
 // Whether a loaded .krec's match emulated the same controllers on every PC
 // (its header's KREC_HEADER_FLAG_CONTROLLERS, or a 0x1A record), and then
 // those controllers (its 0x1A record), empty when no port had a pak. Both are
 // false/empty for a stream, whose viewer gets them from the match's manifest.
 bool playbackKnowsControllers();
 std::string playbackControllers();
-
-// True while the playback is a live stream rather than a file.
-bool playbackIsStream();
 
 // Called on the playback's thread with the slot-ordered player names whenever
 // a port change record (see recordingQueuePortChange) or a seek changes them.

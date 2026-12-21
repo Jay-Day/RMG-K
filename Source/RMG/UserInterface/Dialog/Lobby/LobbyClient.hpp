@@ -20,6 +20,7 @@
 #include <QFutureWatcher>
 
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 
 #include "LobbyPingTracker.hpp"
@@ -482,6 +483,10 @@ public:
     // manifest carries them for every seat.
     bool syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int localSlot,
                               quint64 hostUserId, const QString& romFile, const QString& romMd5, QString& error);
+    // After syncPrematchManifest: the seats this PC plays (P1-P4) whose pak
+    // the host didn't hear of in time, so the match has none there, and the
+    // pak each would have had.
+    const QList<QPair<int, CoreNetplayPak>>& prematchLatePaks() const { return m_prematchLatePaks; }
 
 signals:
     void stateChanged(LobbyClient::ConnectionState newState);
@@ -740,6 +745,7 @@ private:
     std::optional<CoreNetplaySaveData> m_prematchSaveData;
     CoreNetplayGameOptions m_prematchGameOptions;
     int m_matchSeats = 0;
+    QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 
     bool m_socialSupported = false;
     bool m_pingCheckSupported = false;

@@ -10,7 +10,6 @@
 #include "device/controllers/paks/mempak.h"
 #include "device/controllers/paks/rumblepak.h"
 #include "device/controllers/paks/transferpak.h"
-#include "main/rom.h"
 #include "main/util.h"
 
 #include <string.h>
@@ -165,13 +164,10 @@ int session_controllers_attach(struct device* dev,
     {
         void* pak = NULL;
         const struct pak_interface* ipak = NULL;
+        /* as given: the one machine that built the table already left out
+         * what the ROM database rules out (session_controllers.h), so an
+         * edited database here can't split this machine from the others */
         unsigned char kind = ((int)i < l_ports) ? l_paks[i] : SESSION_PAK_NONE;
-
-        /* a pak the ROM database says the game can't use stays out, as it
-         * does offline (main.c); every machine has the same database */
-        if ((kind == SESSION_PAK_MEMORY && !ROM_SETTINGS.mempak) ||
-            (kind == SESSION_PAK_RUMBLE && !ROM_SETTINGS.rumble))
-            kind = SESSION_PAK_NONE;
 
         /* every port's paks start alike: their state is in savestates */
         l_mpk_storages[i].data = l_mpk[i];

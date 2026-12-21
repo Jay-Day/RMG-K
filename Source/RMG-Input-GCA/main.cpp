@@ -381,7 +381,10 @@ static void gca_quit(void)
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings);
 
 // A player's motor, for a controller this plugin reads (not another plugin's
-// under the mixed-types plugin). False for one it doesn't.
+// under the mixed-types plugin). False for one it doesn't. It runs only for
+// a player whose own choice is a Rumble Pak (load_settings), whatever pak an
+// online match gave the seat (a late joiner's is its last player's); off
+// always goes, so a choice changed mid-game stops it.
 static bool set_rumble(int control, bool on)
 {
     int port = -1;
@@ -390,6 +393,7 @@ static bool set_rumble(int control, bool on)
         if (control >= 0 && control < NUM_CONTROLLERS)
         {
             port = l_ControlToPort[control];
+            on = on && l_RumblePak[static_cast<size_t>(control)];
         }
     }
     if (port < 0)
@@ -779,7 +783,7 @@ EXPORT void CALL ControllerCommand(int Control, unsigned char* Command)
 }
 
 // RMG-K: an online match's rumble pak (RMG-Core's NetplayControllers.hpp)
-// shakes this player's GameCube controller.
+// shakes this player's GameCube controller, if they chose one (set_rumble).
 extern "C" EXPORT int CALL RMGKInputSetRumble(int control, int on)
 {
     return set_rumble(control, on != 0) ? 1 : 0;

@@ -8959,6 +8959,13 @@ USB %2</translation>
         </message>
     </context>
     <context>
+        <name>OptionsDialog</name>
+        <message>
+            <source>Online matches use this pak too. A Memory Pak there starts blank each match and isn&apos;t saved; a Transfer Pak goes as none.</source>
+            <translation>オンライン対戦でもこのパックを使います。コントローラーパックは対戦ごとに空の状態で始まり、保存されません。トランスファーパックはなしになります。</translation>
+        </message>
+    </context>
+    <context>
         <name>UserInterface::Dialog::UnifiedInputDialog</name>
         <message>
             <source>None</source>
@@ -8988,12 +8995,20 @@ USB %2</translation>
             <translation>コントローラーパック</translation>
         </message>
         <message>
+            <source>Memory Pak (blank, not saved)</source>
+            <translation>コントローラーパック（空、保存なし）</translation>
+        </message>
+        <message>
             <source>Rumble Pak</source>
             <translation>振動パック</translation>
         </message>
         <message>
             <source>Controller paks this match: %1.</source>
             <translation>この対戦のパック: %1。</translation>
+        </message>
+        <message>
+            <source>P%1 has no %2 this match: the host didn&apos;t get it in time.</source>
+            <translation>この対戦ではP%1に%2がありません: ホストに間に合いませんでした。</translation>
         </message>
     </context>
 </TS>

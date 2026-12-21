@@ -4,6 +4,9 @@
 #include "Plugins.hpp"
 #include "Library.hpp"
 #include "Error.hpp"
+#include "CachedRomHeaderAndSettings.hpp"
+#include "RomHeader.hpp"
+#include "RomSettings.hpp"
 
 #include "m64p/Api.hpp"
 
@@ -72,6 +75,25 @@ static T get_core_symbol(const char* symbol)
     return handle != nullptr ? reinterpret_cast<T>(CoreGetLibrarySymbol(handle, symbol)) : nullptr;
 }
 
+// Leaves out of controllers what the ROM database rules out for the game
+// with this MD5 and these header CRCs (rom.c's get_rom_database_paks).
+static void apply_rom_database_paks(const std::string& md5, uint32_t crc1, uint32_t crc2,
+    CoreNetplayControllers& controllers)
+{
+    using GetRomDatabasePaks = int (*)(const char*, unsigned int, unsigned int);
+    const auto getPaks = get_core_symbol<GetRomDatabasePaks>("get_rom_database_paks");
+    // a core without it can't run session controllers either
+    const int allowed = getPaks != nullptr ? getPaks(md5.c_str(), crc1, crc2) : 3;
+    for (CoreNetplayPak& pak : controllers.Paks)
+    {
+        if ((pak == CoreNetplayPak::Memory && (allowed & 1) == 0) ||
+            (pak == CoreNetplayPak::Rumble && (allowed & 2) == 0))
+        {
+            pak = CoreNetplayPak::None;
+        }
+    }
+}
+
 //
 // Exported Functions
 //
@@ -94,7 +116,7 @@ CORE_EXPORT CoreNetplayPak CoreGetLocalNetplayPak(int controller, const std::str
             return CoreNetplayPak::None;
         }
         // RMG-Input's N64ControllerPak: 0 Memory Pak (also when unset), 1
-        // Rumble Pak, 2 Transfer Pak, 3 none.
+        // Rumble Pak, 2 Transfer Pak (none online), 3 none.
         switch (CoreSettingsGetIntValue(SettingsID::Input_Pak, section))
         {
         case 0:
@@ -105,9 +127,13 @@ CORE_EXPORT CoreNetplayPak CoreGetLocalNetplayPak(int controller, const std::str
             return CoreNetplayPak::None;
         }
     }
-    case 1: // raphnet adapter: always a Rumble Pak (the plugin runs the
-            // motor only when the controller's own pak is one)
-        return CoreNetplayPak::Rumble;
+    case 1: // raphnet adapter: what the controller has plugged in, as the
+            // plugin last found it while no game ran. A Controller Pak (any
+            // other pak than a Rumble Pak) brings the match's blank memory
+            // pak; the real one isn't touched. Else a Rumble Pak: also with
+            // no pak or no answer, for pads with their own rumble (the plugin
+            // runs the motor only when the controller's own pak is one).
+        return CorePluginsInputGetPak(controller) == 1 ? CoreNetplayPak::Memory : CoreNetplayPak::Rumble;
     default: // GameCube adapter: a Rumble Pak if the player chose one
     {
         const std::vector<int> paks = CoreSettingsGetIntListValue(SettingsID::GCAInput_Paks);
@@ -116,6 +142,30 @@ CORE_EXPORT CoreNetplayPak CoreGetLocalNetplayPak(int controller, const std::str
             CoreNetplayPak::Rumble : CoreNetplayPak::None;
     }
     }
+}
+
+CORE_EXPORT bool CoreApplyRomDatabaseToNetplayControllers(std::filesystem::path file, CoreNetplayControllers& controllers)
+{
+    CoreRomHeader header;
+    CoreRomSettings defaultSettings;
+    if (!CoreGetCachedRomHeaderAndSettings(file, nullptr, &header, &defaultSettings, nullptr))
+    {
+        return false;
+    }
+    apply_rom_database_paks(defaultSettings.MD5, header.CRC1, header.CRC2, controllers);
+    return true;
+}
+
+bool CoreApplyRomDatabaseToOpenRomControllers(CoreNetplayControllers& controllers)
+{
+    CoreRomHeader header;
+    CoreRomSettings settings;
+    if (!CoreGetCurrentRomHeader(header) || !CoreGetCurrentRomSettings(settings))
+    {
+        return false;
+    }
+    apply_rom_database_paks(settings.MD5, header.CRC1, header.CRC2, controllers);
+    return true;
 }
 
 CORE_EXPORT std::string CoreSerializeNetplayControllers(const CoreNetplayControllers& controllers)

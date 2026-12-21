@@ -7652,11 +7652,12 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_matchWatchTimer->stop();
     endLiveRollbackSettings();
     finishMatchSave();
+    // No game after this match boots with its controllers.
+    CoreClearNetplayControllers();
     // Nothing after this match may boot with its game options by accident,
-    // or on its host's ROM settings, or with its controllers.
+    // or on its host's ROM settings.
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
-    CoreClearNetplayControllers();
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -10469,12 +10470,18 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
                 const CoreNetplayPak pak = controllers.Paks[static_cast<size_t>(port)];
                 if (pak != CoreNetplayPak::None)
                     paks << tr("P%1 %2").arg(port + 1)
-                                .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak") : tr("Rumble Pak"));
+                                .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak (blank, not saved)") : tr("Rumble Pak"));
             }
             if (!paks.isEmpty())
                 appendChatSystemLine(CHANNEL_ROOM, tr("Controller paks this match: %1.")
                                                        .arg(paks.join(QStringLiteral(", "))));
         }
+        // A seat of this PC's whose pak the host didn't hear of in time
+        // plays without one (and without rumble).
+        for (const auto& [slot, pak] : m_client->prematchLatePaks())
+            appendChatSystemLine(CHANNEL_ROOM, tr("P%1 has no %2 this match: the host didn't get it in time.")
+                                                   .arg(slot)
+                                                   .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak") : tr("Rumble Pak")));
     }
     beginMatchSave();
 

@@ -56,6 +56,7 @@ using SetHealthCallback = void (CALL*)(void (*)(int));
 using PauseMonitoring = void (CALL*)(int);
 using EndSession = void (CALL*)(void);
 using SetRumble = int (CALL*)(int, int);
+using GetPak = int (CALL*)(int);
 
 struct SubPlugin
 {
@@ -80,6 +81,7 @@ struct SubPlugin
     PauseMonitoring pauseMonitoring = nullptr;
     EndSession endSession = nullptr;
     SetRumble setRumble = nullptr;
+    GetPak getPak = nullptr;
     // what this plugin made of the controllers: the core's own entries are
     // copied from here for the players this plugin plays
     std::array<CONTROL, 4> controls{};
@@ -200,6 +202,7 @@ bool load(int type)
     loaded.pauseMonitoring = symbol<PauseMonitoring>(handle, "RaphnetPauseMonitoring");
     loaded.endSession = symbol<EndSession>(handle, "RaphnetEndSession");
     loaded.setRumble = symbol<SetRumble>(handle, "RMGKInputSetRumble");
+    loaded.getPak = symbol<GetPak>(handle, "RMGKInputGetPak");
 
     if (startup == nullptr || loaded.shutdown == nullptr || loaded.initiate == nullptr || loaded.getKeys == nullptr ||
         loaded.command == nullptr || loaded.read == nullptr || loaded.romOpen == nullptr || loaded.romClosed == nullptr ||
@@ -591,6 +594,20 @@ extern "C" EXPORT int CALL RMGKInputSetRumble(int control, int on)
 {
     SubPlugin* plugin = player_plugin(control);
     return plugin != nullptr && plugin->setRumble != nullptr ? plugin->setRumble(control, on) : 0;
+}
+
+// The pak in a player's own controller, where their plugin can tell (the
+// raphnet plugin's RMGKInputGetPak), else -1; also -1 rather than waiting
+// while the plugins are being set up (a game starting, or new settings).
+extern "C" EXPORT int CALL RMGKInputGetPak(int control)
+{
+    std::unique_lock<std::recursive_mutex> lock(l_Mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+    {
+        return -1;
+    }
+    SubPlugin* plugin = player_plugin(control);
+    return plugin != nullptr && plugin->getPak != nullptr ? plugin->getPak(control) : -1;
 }
 
 extern "C" EXPORT void CALL RaphnetSetHealthCallback(void (*callback)(int))

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -38,12 +39,27 @@ struct CoreNetplayControllers
 };
 
 // The pak this PC's controller (0-3, its player in the input settings) brings
-// to an online match: a USB controller's profile pak (the game's own profile,
-// romMd5, when it has one; a Transfer Pak goes as none), a Rumble Pak for a
-// raphnet adapter player (its motor runs only when the controller's own pak
-// is one), a GameCube adapter player's pak (a Rumble Pak or none, the one the
-// game sees offline too).
+// to an online match, from what the player picked for it, no extra option:
+//  - USB controller or keyboard: its profile's Pak (the game's own profile,
+//    romMd5, when it has one), a Memory Pak also when the profile has none
+//    set; a Transfer Pak goes as none
+//  - raphnet adapter: the pak in the controller, as the plugin last found it
+//    while no game ran (CorePluginsInputGetPak): a Controller Pak brings a
+//    Memory Pak, anything else a Rumble Pak (also no pak, or not known: a
+//    pad with its own rumble; the motor runs only for a real Rumble Pak)
+//  - GameCube adapter: the player's own choice, a Rumble Pak or none (the one
+//    the game sees offline too)
+// A Memory Pak is the match's own blank one: no real pak's saves go in, and
+// what the game saves to it ends with the match. The player's controller type
+// (CoreGetInputPlayerTypes) picks the rule.
 CoreNetplayPak CoreGetLocalNetplayPak(int controller, const std::string& romMd5);
+
+// The match's host, before its table goes out (and a local session, before it
+// runs): leaves out the paks the ROM database says file's game can't have
+// (mupen64plus.ini's Mempak and Rumble), as offline play does. Every PC and
+// replay then uses the table as given, so an edited database on one PC can't
+// split it from the others. False when the file can't be read.
+bool CoreApplyRomDatabaseToNetplayControllers(std::filesystem::path file, CoreNetplayControllers& controllers);
 
 // The pre-match manifest's controllers section and a .krec's controllers
 // record: 8 bytes (version 1, ports, a pak per port, 2 reserved).
@@ -65,6 +81,8 @@ bool CoreGetNetplayControllers(CoreNetplayControllers& controllers);
 bool CoreGetSessionControllers(CoreNetplayControllers& controllers);
 
 #ifdef CORE_INTERNAL
+// CoreApplyRomDatabaseToNetplayControllers for the open ROM.
+bool CoreApplyRomDatabaseToOpenRomControllers(CoreNetplayControllers& controllers);
 // CoreStartEmulation, before the session starts and the core runs: the core
 // emulates these controllers in the run, or the input plugin's as always
 // (nullopt). False when this core can't (then it runs on the input plugin's).

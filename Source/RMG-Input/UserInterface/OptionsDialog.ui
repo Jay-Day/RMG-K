@@ -109,7 +109,7 @@
    <item>
     <widget class="QLabel" name="netplayPakNoteLabel">
      <property name="text">
-      <string>Online matches use this pak too. A Memory Pak starts blank there; a Transfer Pak goes as none.</string>
+      <string>Online matches use this pak too. A Memory Pak there starts blank each match and isn't saved; a Transfer Pak goes as none.</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>

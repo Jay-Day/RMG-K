@@ -11,7 +11,9 @@
  * read as absent. Memory paks start blank and formatted the same everywhere,
  * live in memory only, and go in rollback states once written; a rumble pak
  * only keeps its latch, which the frontend reads to drive this machine's own
- * motors. */
+ * motors. The table is used as given: the frontend leaves out the paks the
+ * ROM database rules out (get_rom_database_paks) when it builds one, on the
+ * one machine that decides it for all. */
 
 #include "api/m64p_types.h"
 
@@ -39,6 +41,12 @@ EXPORT void CALL set_session_controllers(int enabled, int ports, const unsigned 
 
 /* Bit i set: port i has a rumble pak that the game has switched on. */
 EXPORT int CALL get_session_rumble_mask(void);
+
+/* The paks the ROM database lets a game have, its entry found the way
+ * open_rom finds it (the MD5, 32 hex digits, then the header's CRCs): bit 0
+ * a memory pak, bit 1 a rumble pak. Both for a game it doesn't have
+ * (rom.c). */
+EXPORT int CALL get_rom_database_paks(const char* md5, unsigned int crc1, unsigned int crc2);
 
 /* Whether the current run emulates the session's controllers. */
 int session_controllers_active(void);

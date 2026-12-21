@@ -220,6 +220,13 @@ static std::filesystem::path pathFromUtf8String(const char* utf8) {
     return pathFromUtf8String(std::string(utf8));
 }
 
+// The match's controllers (KREC_HEADER_FLAG_CONTROLLERS, 0x1A record), for
+// the next lobby capture and from a loaded file.
+static bool recording_session_controllers = false;
+static std::string recording_controllers;
+static bool playback_knows_controllers = false;
+static std::string playback_controllers;
+
 // The save the next lobby capture starts from (recordingSetSaveData), and the
 // one a loaded file's match started from. Game options likewise.
 static std::string recording_save_data;
@@ -231,11 +238,6 @@ static std::string playback_game_options;
 static std::string recording_rom_settings;
 static std::string playback_rom_settings;
 static bool playback_knows_rom_settings = false;
-// And the match's controllers (KREC_HEADER_FLAG_CONTROLLERS, 0x1A record).
-static bool recording_session_controllers = false;
-static std::string recording_controllers;
-static bool playback_knows_controllers = false;
-static std::string playback_controllers;
 
 // Local saving and live streaming are independent destinations for the same
 // replay bytes. A stream-only session never opens a file or creates a directory.
@@ -525,9 +527,8 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
-        // ROM settings, then its controllers' paks, file only (see
-        // recordingSetSaveData, recordingSetGameOptions,
-        // recordingSetRomSettings and recordingSetControllers).
+        // ROM settings, file only (see recordingSetSaveData,
+        // recordingSetGameOptions and recordingSetRomSettings).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
@@ -535,9 +536,12 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_GAME_OPTIONS_RECORD, recording_game_options);
             if (!recording_rom_settings.empty())
                 writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
-            if (recording_session_controllers && !recording_controllers.empty())
-                writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
         }
+        // Then its controllers' paks, after all of those
+        // (recordingSetControllers).
+        if (lobbyCapture && recording_file.is_open() && recording_session_controllers &&
+            !recording_controllers.empty())
+            writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
     }
 
     // Fresh capture: drop old chat and enable capture for either destination.
@@ -1026,16 +1030,16 @@ static bool player_play(const char* fn) {
     playback_save_data.clear();
     playback_game_options.clear();
     playback_rom_settings.clear();
-    playback_controllers.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
+    // Its controllers' paks, when it had them, come after all of those.
+    playback_controllers.clear();
     playback_knows_controllers = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_CONTROLLERS) != 0;
     const std::pair<unsigned char, std::string*> leadRecords[] = {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
         { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
-        { n02::KREC_CONTROLLERS_RECORD, &playback_controllers },
     };
     for (const auto& [type, contents] : leadRecords) {
         if (pb.pos + 5 > pb.size() || static_cast<unsigned char>(pb.data[pb.pos]) != type)
@@ -1047,6 +1051,18 @@ static bool player_play(const char* fn) {
             return false;
         }
         contents->assign(pb.data.data() + pb.pos + 5, length);
+        pb.pos += 5 + length;
+        pb.scanPos = pb.pos;
+    }
+    if (pb.pos + 5 <= pb.size() &&
+        static_cast<unsigned char>(pb.data[pb.pos]) == n02::KREC_CONTROLLERS_RECORD) {
+        uint32_t length = 0;
+        memcpy(&length, pb.data.data() + pb.pos + 1, 4);
+        if (length > pb.size() - pb.pos - 5) {
+            pb.reset_all();
+            return false;
+        }
+        playback_controllers.assign(pb.data.data() + pb.pos + 5, length);
         pb.pos += 5 + length;
         pb.scanPos = pb.pos;
     }
@@ -1445,13 +1461,13 @@ void recordingSetRomSettings(const std::string& romSettings) {
     recording_rom_settings = romSettings;
 }
 
+void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
+    recording_stream_sink = std::move(sink);
+}
+
 void recordingSetControllers(bool sessionControllers, const std::string& controllers) {
     recording_session_controllers = sessionControllers;
     recording_controllers = sessionControllers ? controllers : std::string();
-}
-
-void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
-    recording_stream_sink = std::move(sink);
 }
 
 void chatSend(char *text) {
@@ -1598,6 +1614,11 @@ std::string playbackRomSettings() {
     return PlayBackBuffer.streaming ? std::string() : playback_rom_settings;
 }
 
+bool playbackIsStream() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming;
+}
+
 bool playbackKnowsControllers() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return !PlayBackBuffer.streaming && (playback_knows_controllers || !playback_controllers.empty());
@@ -1606,11 +1627,6 @@ bool playbackKnowsControllers() {
 std::string playbackControllers() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_controllers;
-}
-
-bool playbackIsStream() {
-    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
-    return PlayBackBuffer.streaming;
 }
 
 void setPlaybackPortNamesCallback(std::function<void(const char (*names)[32])> callback) {

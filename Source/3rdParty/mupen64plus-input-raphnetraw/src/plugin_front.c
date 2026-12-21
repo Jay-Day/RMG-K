@@ -146,11 +146,11 @@ static int load_polling_mode_config(void)
  * player 1's, as when only player 1's could be set. The others default to 0,
  * which leaves them there; one set reads that channel, even if another player
  * reads it too. */
-static void load_port_map_config(void)
+static void read_port_map_config(int map[MAX_CONTROLLERS])
 {
 	int port, holder, i;
 
-	memcpy(emu2adap_portmap, default_emu2adap_portmap, sizeof(emu2adap_portmap));
+	memcpy(map, default_emu2adap_portmap, sizeof(default_emu2adap_portmap));
 
 	if (l_RaphnetConfigSection == NULL ||
 		l_ConfigSetDefaultInt == NULL ||
@@ -171,15 +171,19 @@ static void load_port_map_config(void)
 
 		if (i == 0) {
 			for (holder = 1; holder < MAX_CONTROLLERS; holder++) {
-				if (emu2adap_portmap[holder] == port - 1) {
-					emu2adap_portmap[holder] = emu2adap_portmap[0];
+				if (map[holder] == port - 1) {
+					map[holder] = map[0];
 					break;
 				}
 			}
 		}
-		emu2adap_portmap[i] = port - 1;
+		map[i] = port - 1;
 	}
+}
 
+static void load_port_map_config(void)
+{
+	read_port_map_config(emu2adap_portmap);
 	DebugMessage(M64MSG_INFO, "Raphnet adapter channels for emulator controllers 1-4: %d, %d, %d, %d",
 		emu2adap_portmap[0] + 1, emu2adap_portmap[1] + 1, emu2adap_portmap[2] + 1, emu2adap_portmap[3] + 1);
 }
@@ -250,6 +254,20 @@ EXPORT int CALL RMGKInputSetRumble(int Control, int on)
 {
     if (Control < 0 || Control >= MAX_CONTROLLERS || !(l_OwnedControllers & (1 << Control))) return 0;
     return pb_setRumble(EMU_2_ADAP_PORT(Control), on);
+}
+
+/* RMG-K: the pak in this emulator controller's controller, for the pak an
+ * online match gives the player: -1 not known (no controller answering on
+ * its channel, no clean answer from the pak, or not this plugin's player), 0
+ * none, 1 another pak than a Rumble Pak (a Controller Pak), 2 a Rumble Pak.
+ * As the worker last found it while no game ran, with the player's channel as
+ * set now; never waits on the USB. */
+EXPORT int CALL RMGKInputGetPak(int Control)
+{
+    int map[MAX_CONTROLLERS];
+    if (Control < 0 || Control >= MAX_CONTROLLERS || !(l_OwnedControllers & (1 << Control))) return -1;
+    read_port_map_config(map);
+    return pb_getSeenPak(map[Control]);
 }
 
 EXPORT void CALL RaphnetPauseMonitoring(int pause)
@@ -406,12 +424,16 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 			for (j = 0; j < i; j++) {
 				if ((l_OwnedControllers & (1 << j)) && EMU_2_ADAP_PORT(j) == adap_port) shared = 1;
 			}
-			ControlInfo.Controls[i].RawData = !shared && pb_usesRawData(adap_port) ? 1 : 0;
-			/* RMG-K: a cached channel passes no pak commands, so for a Rumble
-			 * Pak in its controller the core emulates one, and its motor writes
-			 * come to ControllerCommand. (An online match emulates its own.) */
-            ControlInfo.Controls[i].Plugin = !shared && !ControlInfo.Controls[i].RawData &&
-                pb_hasRumblePak(adap_port) ? PLUGIN_RUMBLE_PAK : PLUGIN_NONE;
+			/* RMG-K: a cached channel's button reads come from the worker. For
+			 * a Rumble Pak in its controller the core emulates one, whose motor
+			 * writes come to ControllerCommand; another pak (a Controller Pak)
+			 * gets the game's pak commands passed to it as a direct channel's
+			 * does (raw data, its button reads still answered from the cache).
+			 * (An online match emulates its own paks.) */
+			const int raw = !shared && pb_usesRawData(adap_port);
+			const int cachedPak = !shared && !raw ? pb_cachedPak(adap_port) : 0;
+			ControlInfo.Controls[i].RawData = raw || cachedPak == 1 ? 1 : 0;
+			ControlInfo.Controls[i].Plugin = cachedPak == 2 ? PLUGIN_RUMBLE_PAK : PLUGIN_NONE;
 
 			/* Setting this is currently required or we
 			 * won't be called at all.

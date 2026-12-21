@@ -775,6 +775,15 @@ CORE_EXPORT bool CorePluginsInputSetRumble(int controller, bool on)
     return setRumble != nullptr && setRumble(controller, on ? 1 : 0) != 0;
 }
 
+CORE_EXPORT int CorePluginsInputGetPak(int controller)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using GetPak = int (CALL *)(int);
+    const auto getPak = plugin.IsHooked() ? reinterpret_cast<GetPak>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputGetPak")) : nullptr;
+    return getPak != nullptr ? getPak(controller) : -1;
+}
+
 CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context)
 {
     // Resolve both functions from one handle. Plugin libraries stay loaded

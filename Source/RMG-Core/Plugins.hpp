@@ -88,6 +88,10 @@ void CorePluginsInputSettingsChanged(void);
 // settings) on or off for an online match's rumble pak. False when the input
 // plugin can't.
 bool CorePluginsInputSetRumble(int controller, bool on);
+// The pak in this PC's controller (0-3), where the input plugin can tell (the
+// raphnet plugin): 0 none, 1 another pak than a Rumble Pak (a Controller
+// Pak), 2 a Rumble Pak; -1 not known. Doesn't wait on the controller.
+int CorePluginsInputGetPak(int controller);
 
 // returns wether the currently used plugin
 // of the given type has a ROM config GUI

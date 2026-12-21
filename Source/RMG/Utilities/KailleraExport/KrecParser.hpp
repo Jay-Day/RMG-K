@@ -52,14 +52,14 @@ struct KrecData
     // The host's per-game ROM settings it ran on (its 0x18 record, RMG-Core's
     // serialized section), empty for the ROM database's.
     std::string romSettings;
+    std::vector<KrecChatLine> chat;
+    std::vector<KrecPortChange> portChanges;
     // Whether the match emulated the same controllers on every PC (its
     // header's flag or a 0x1A record), and then those (its 0x1A record,
     // RMG-Core's serialized CoreNetplayControllers), empty when no port had
     // a pak.
     bool sessionControllers = false;
     std::string controllers;
-    std::vector<KrecChatLine> chat;
-    std::vector<KrecPortChange> portChanges;
 };
 
 bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::string* errorMessage);

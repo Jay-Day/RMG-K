@@ -421,7 +421,8 @@ namespace
     constexpr uint32_t PREMATCH_SECTION_SAVE_DATA    = 1u << 1;
     constexpr uint32_t PREMATCH_SECTION_GAME_OPTIONS = 1u << 2;
     constexpr uint32_t PREMATCH_SECTION_ROM_SETTINGS = 1u << 3;
-    // (bit 4 is reserved)
+
+    // (bit 4 is kept for the game fixes section)
     constexpr uint32_t PREMATCH_SECTION_CONTROLLERS  = 1u << 5;
 
     // saveData is the host's starting save, or null to start blank. It rides
@@ -432,13 +433,9 @@ namespace
     // The host's per-game ROM settings (counter factor and the rest) ride the
     // same way when they differ from the ROM database's; without the section
     // every client runs on the database's, whatever its own are. Clients
-    // before the section refuse a manifest that has it. controllers, the
-    // match's controllers and their paks, go in a section of their own, which
-    // a host sends when every player's PC said what its seats have: without
-    // it every client plays on its own input plugin's, as before them.
+    // before the section refuse a manifest that has it.
     bool buildPrematchManifest(const QString& romFile, const CoreNetplaySaveData* saveData,
                                const CoreNetplayGameOptions& gameOptions,
-                               const CoreNetplayControllers* controllers,
                                std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
     {
         std::vector<CoreCheat> cheats;
@@ -471,8 +468,7 @@ namespace
         appendPrematchU32(manifest, PREMATCH_SECTION_CHEATS |
             (saveData != nullptr ? PREMATCH_SECTION_SAVE_DATA : 0u) |
             (hasGameOptions ? PREMATCH_SECTION_GAME_OPTIONS : 0u) |
-            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u) |
-            (controllers != nullptr ? PREMATCH_SECTION_CONTROLLERS : 0u));
+            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u));
         appendPrematchU32(manifest, static_cast<uint32_t>(cheatManifest.size()));
         manifest.append(cheatManifest);
         if (saveData != nullptr)
@@ -490,15 +486,31 @@ namespace
             appendPrematchU32(manifest, static_cast<uint32_t>(romSettingsSection.size()));
             manifest.append(romSettingsSection);
         }
-        if (controllers != nullptr)
-        {
-            const std::string controllersSection = CoreSerializeNetplayControllers(*controllers);
-            appendPrematchU32(manifest, static_cast<uint32_t>(controllersSection.size()));
-            manifest.append(controllersSection);
-        }
         manifestHash = prematchHashBytes(manifest);
         cheatCount = cheats.size();
         return true;
+    }
+
+    // Adds the match's controllers and their paks (NetplayControllers.hpp) to
+    // a manifest buildPrematchManifest made, as its last section: the highest
+    // bit goes last. A host sends them in every match, with no pak for a seat
+    // its PC didn't tell in time; clients before them refuse such a manifest.
+    // Without the section every client plays on its own input plugin's, as
+    // between such clients.
+    void appendPrematchControllers(std::string& manifest, uint64_t& manifestHash,
+                                   const CoreNetplayControllers& controllers)
+    {
+        size_t offset = 12;
+        uint32_t sectionMask = 0;
+        if (!readPrematchU32(manifest, offset, sectionMask))
+            return;
+        sectionMask |= PREMATCH_SECTION_CONTROLLERS;
+        for (int i = 0; i < 4; ++i)
+            manifest[12 + i] = static_cast<char>((sectionMask >> (i * 8)) & 0xff);
+        const std::string section = CoreSerializeNetplayControllers(controllers);
+        appendPrematchU32(manifest, static_cast<uint32_t>(section.size()));
+        manifest.append(section);
+        manifestHash = prematchHashBytes(manifest);
     }
 
     // romMd5 is the ROM about to boot: game options, which come as ids, get
@@ -599,13 +611,13 @@ namespace
         cheatCount = cheats.size();
         if (!CoreSetNetplayCheats(cheats))
             return false;
-        CoreSetNetplaySaveData(saveData);
-        CoreSetNetplayGameOptions(gameOptions);
-        CoreSetNetplayRomSettings(romSettings);
         if (controllers)
             CoreSetNetplayControllers(*controllers);
         else
             CoreClearNetplayControllers();
+        CoreSetNetplaySaveData(saveData);
+        CoreSetNetplayGameOptions(gameOptions);
+        CoreSetNetplayRomSettings(romSettings);
         return true;
     }
 
@@ -3525,6 +3537,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
     // one per PC: the seats of several players on a PC share its connection
     const QList<LobbyMatchPeer> peers = connectionPeers(seats);
     m_prematchManifest.clear();
+    m_prematchLatePaks.clear();
     error.clear();
     if (m_selfUserId == 0 || localSlot < 1)
     {
@@ -3622,26 +3635,33 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             if (!pendingPaks.isEmpty())
                 QThread::msleep(10);
         }
-        // The section goes only when every PC told. One that didn't within a
-        // few seconds is from before paks and would refuse a manifest with
-        // it: then the match runs without it on every PC, as matches between
-        // such clients do (each on its own input plugin's controllers).
-        if (!pendingPaks.isEmpty())
-            qInfo() << "Rollback lobby ICE prematch: no seat paks from" << pendingPaks.size()
-                    << "player(s); the match runs without session controllers";
-        const bool sendControllers = pendingPaks.isEmpty();
+        // A PC that didn't tell within a few seconds plays its seats without
+        // a pak, and every PC gets the same table: only that PC loses its
+        // paks. One from before paks never tells, and refuses the manifest.
+        const QSet<quint64> latePaks = pendingPaks;
+        if (!latePaks.isEmpty())
+            qInfo() << "Rollback lobby ICE prematch: no seat paks from" << latePaks.size()
+                    << "player(s) in time; their seats have no pak this match";
+        // Only here: every PC uses the table as given, whatever its own ROM
+        // database says.
+        if (!CoreApplyRomDatabaseToNetplayControllers(romFile.toStdU32String(), controllers))
+        {
+            error = QString::fromStdString(CoreGetError().empty()
+                ? std::string("Pre-match sync failed: could not read the ROM") : CoreGetError());
+            return false;
+        }
 
         std::string manifest;
         uint64_t manifestHash = 0;
         size_t cheatCount = 0;
         if (!buildPrematchManifest(romFile, m_prematchSaveData ? &*m_prematchSaveData : nullptr,
-                                   m_prematchGameOptions, sendControllers ? &controllers : nullptr,
-                                   manifest, manifestHash, cheatCount))
+                                   m_prematchGameOptions, manifest, manifestHash, cheatCount))
         {
             error = QString::fromStdString(CoreGetError().empty()
                 ? std::string("Pre-match sync failed: could not build manifest") : CoreGetError());
             return false;
         }
+        appendPrematchControllers(manifest, manifestHash, controllers);
 
         const QByteArray packet = buildPrematchPacket(
             ANCHOR_OP_PREMATCH_MANIFEST, m_selfUserId, manifestHash, manifest);
@@ -3684,6 +3704,18 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
                 if (!otherBuilds.isEmpty())
                     error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K for this room's game options.")
                                 .arg(otherBuilds.join(QStringLiteral(", ")));
+                // Nor does one from before controller paks, which never said
+                // what its seats have.
+                QStringList beforePaks;
+                for (quint64 userId : std::as_const(pendingAcks))
+                {
+                    const QString name = m_users.value(userId).username;
+                    if (latePaks.contains(userId) && !name.isEmpty())
+                        beforePaks << name;
+                }
+                if (otherBuilds.isEmpty() && !beforePaks.isEmpty())
+                    error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K.")
+                                .arg(beforePaks.join(QStringLiteral(", ")));
                 return false;
             }
             if (nowMs >= nextSendMs)
@@ -3811,6 +3843,23 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             {
                 error = QString::fromStdString(CoreGetError());
                 return false;
+            }
+            // A seat whose pak the match doesn't have though this PC's ROM
+            // database allows it: the host didn't hear of it in time. (The
+            // database only tells the two apart here; the table goes as given.)
+            CoreNetplayControllers match;
+            CoreNetplayControllers own;
+            for (const PrematchSeatPak& seat : ownPaks)
+                own.Paks[static_cast<size_t>(seat.slot - 1)] = seat.pak;
+            if (CoreGetNetplayControllers(match) &&
+                CoreApplyRomDatabaseToNetplayControllers(romFile.toStdU32String(), own))
+            {
+                for (const PrematchSeatPak& seat : ownPaks)
+                {
+                    const size_t port = static_cast<size_t>(seat.slot - 1);
+                    if (own.Paks[port] != CoreNetplayPak::None && match.Paks[port] == CoreNetplayPak::None)
+                        m_prematchLatePaks.append({seat.slot, own.Paks[port]});
+                }
             }
 
             const QByteArray ack = buildPrematchPacket(
