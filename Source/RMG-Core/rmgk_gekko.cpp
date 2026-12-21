@@ -4154,6 +4154,11 @@ int run_join_hold()
         stream << "joiner loaded state len=" << state.size();
         log_late_join(stream.str());
     }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // The joiner's replay starts here, from this state: the session that
+    // starts next records its inputs, the first after this state first.
+    n02::recordingJoinStateLoaded();
+#endif
 
     g_GekkoJoinHoldPhase = JoinHoldPhase::None;
     if (!create_ice_session(g_GekkoJoinRemotes, g_GekkoJoinDelay, g_GekkoJoinPredictionWindow, g_GekkoJoinEpoch))

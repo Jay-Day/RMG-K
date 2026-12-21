@@ -2957,12 +2957,19 @@ void LobbyClient::handleMatchAdmitSignal(const QJsonObject& data)
     m_admitBlobId = 0;
 
     QByteArray raw;
+    QByteArray zlib;
     if (!decodeSpectateKeyframe(encoded, raw, maxRawBytes))
     {
         qWarning() << "Rollback lobby late join: couldn't decode" << step;
         raw.clear();
     }
-    emit matchAdmitBlob(matchId, admitId, step, raw);
+    else if (encoded.startsWith(KEYFRAME_ZLIB_MAGIC))
+    {
+        // The magic and the state's size, then qCompress()'s own size ahead
+        // of its zlib stream (see encodeSpectateKeyframe).
+        zlib = encoded.mid(KEYFRAME_ZLIB_MAGIC.size() + 2 * int(sizeof(quint32)));
+    }
+    emit matchAdmitBlob(matchId, admitId, step, raw, zlib);
 }
 
 void LobbyClient::handleMatchAdmitFail(const QJsonObject& data)

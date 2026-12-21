@@ -1873,11 +1873,9 @@ void RollbackLobbyDialog::buildInRoomView()
     m_recordCheck = makeRuleBox(tr("Save replay"), "RecordBox");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
-    m_recordLocallyChoice = recordingDefault;
     m_recordCheck->setChecked(recordingDefault);
     connect(m_recordCheck, &QCheckBox::toggled, this, [this](bool checked) {
         refreshRoomSummary();
-        m_recordLocallyChoice = checked;
         n02_kaillera_recording_enabled = checked;
     });
     panelLay->addWidget(m_recordCheck);
@@ -5863,7 +5861,6 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     CoreRefreshKailleraRecordingStorageStatus();
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
-    m_recordLocallyChoice = recordingDefault;
     m_roomHasLateJoinOption = false;
     m_roomLateJoinEnabled = false;
     if (m_recordCheck)
@@ -6745,7 +6742,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             m_announcedWaitingSelf = false;
         }
         m_outOfMatchUsers = outOfMatch;
-        // Joining mid-game means no replay of this one.
+        // Waiting outside the game unlocks Save replay (and joining locks it).
         updateRecordingControls();
     }
 
@@ -6869,24 +6866,14 @@ void RollbackLobbyDialog::updateRecordingControls()
     const bool iAmHost = m_client && m_currentRoomId != 0 &&
         m_currentRoomHostId == m_client->selfUserId();
     const bool editable = m_currentRoomState == "waiting" && !matchTransportInProgress();
+    // A player waiting outside a running game still picks for their own
+    // replay: if they're added, it starts from the frame they join.
+    const bool waitingOutsideGame = m_client && m_currentRoomState == QLatin1String("in_game") &&
+        m_outOfMatchUsers.contains(m_client->selfUserId()) && !matchTransportInProgress();
+    const bool recordEditable = editable || waitingOutsideGame;
 
-    // Everyone in the room when a game starts can record it. A player who joins
-    // mid-game can't: their replay would start part way through, with nothing
-    // to start from. The box shows off for them meanwhile and goes back to
-    // their own choice afterwards.
-    const bool joiningMidGame = m_client && m_outOfMatchUsers.contains(m_client->selfUserId()) &&
-        m_currentRoomState == QLatin1String("in_game") && !matchTransportInProgress();
-    {
-        const QSignalBlocker blocker(m_recordCheck);
-        m_recordCheck->setChecked(!joiningMidGame && m_recordLocallyChoice);
-    }
-    m_recordCheck->setEnabled(editable);
-    if (joiningMidGame)
-    {
-        m_recordCheck->setToolTip(
-            tr("You joined while a game is running, so you won't get a replay of this one."));
-    }
-    else if (!editable)
+    m_recordCheck->setEnabled(recordEditable);
+    if (!recordEditable)
     {
         m_recordCheck->setToolTip(
             tr("Recording can't be changed during a match."));
@@ -11130,8 +11117,7 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     {
         n02_kaillera_recording_enabled = m_recordCheck->isChecked();
     }
-    // Everyone who starts the match can record it, late join or not. A late
-    // joiner never gets here: MainWindow opens no replay for them.
+    // (A late joiner never gets here; launchAsLateJoiner does the same.)
 
     // Capture seated player names (slot-indexed) for the .krec header, the same
     // way the p2p / kaillera paths fill recording_player_names before a recording
@@ -11584,7 +11570,7 @@ void RollbackLobbyDialog::onMatchAdmitStep(quint64 matchId, quint64 admitId, qui
 }
 
 void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step,
-                                           const QByteArray& raw)
+                                           const QByteArray& raw, const QByteArray& zlib)
 {
     if (m_lateJoin.role != LateJoinRole::Joiner || matchId != m_lateJoin.matchId ||
         admitId != m_lateJoin.admitId)
@@ -11610,6 +11596,11 @@ void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, con
             return;
         }
         m_lateJoin.stateReceived = true;
+        // This player's replay starts from this state, kept as it came:
+        // compressed. Before the game has it, so the replay is ready when
+        // the game loads it.
+        const QByteArray stream = !zlib.isEmpty() ? zlib : qCompress(raw, 6).mid(int(sizeof(quint32)));
+        n02::recordingSetJoinState(stream.constData(), size_t(stream.size()), uint32_t(raw.size()));
         rmgk_gekko::provide_join_state(std::vector<unsigned char>(raw.cbegin(), raw.cend()));
     }
 }
@@ -11642,6 +11633,12 @@ void RollbackLobbyDialog::launchAsLateJoiner()
         abortLateJoin(QStringLiteral("rom_missing"), true);
         return;
     }
+
+    // This room's "Save replay" switch decides whether the joiner's replay is
+    // saved, as onMatchBegin does for those who start the match. It starts
+    // from the state the joiner joins with (see onMatchAdmitBlob).
+    if (m_recordCheck)
+        n02_kaillera_recording_enabled = m_recordCheck->isChecked();
 
     // The same session description a MATCH_BEGIN produces, plus the seat
     // count and the session this join opens.
@@ -11676,6 +11673,8 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     CoreSettingsSetValue(SettingsID::Rollback_PacingMode, m_currentRoomPacing);
     rmgk_gekko::clear_external_socket();
     refreshStartButton();
+    // Save replay locks now, as it does when a match starts.
+    updateRecordingControls();
 
     emit overlayCenterMessage(tr("Joining the game..."));
     emit matchReady(m_currentRoomGame, romFile, remotePeers, 0,

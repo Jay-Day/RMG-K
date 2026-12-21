@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -74,7 +76,16 @@ void recordingRepeatPortChanges();
 // capture first. Writes a KRC1 header if local saving or streaming is enabled.
 // n02_kaillera_recording_enabled controls local saving independently of the
 // stream sink. Populate recording_player_names first. localPlayer is 1-based.
-void recordingOpen(const char* appName, const char* gameName, int localPlayer, int numPlayers);
+//
+// fromJoinState is for a late joiner: their replay starts at the frame they
+// join, from the game state the host sends them, so nothing is written until
+// that state has loaded (recordingSetJoinState, recordingJoinStateLoaded).
+// Chat and port changes queue meanwhile. A join that ends before the state
+// loads leaves no file. Such a capture is a local file only, never the live
+// stream (which starts with the match), so nothing is captured with local
+// saving off.
+void recordingOpen(const char* appName, const char* gameName, int localPlayer, int numPlayers,
+                   bool fromJoinState = false);
 
 // Flush and end replay capture, closing the local file if one was opened.
 void recordingClose();
@@ -113,6 +124,48 @@ constexpr unsigned char KREC_ROM_SETTINGS_RECORD = 0x18;
 constexpr int KREC_HEADER_FLAGS_OFFSET = 131;
 constexpr unsigned char KREC_HEADER_FLAG_ROM_SETTINGS = 0x01;
 void recordingSetRomSettings(const std::string& romSettings);
+
+// A late joiner's replay starts at the frame they joined, from the game state
+// they joined from: a full state (CoreRollbackSaveFullStateInto) taken at the
+// start of that frame. The local file carries it as a 0x1B record (u32
+// length, then the payload: the state's size as a little-endian u32 and the
+// state as a zlib stream), the last record before the inputs, after any
+// 0x16, 0x17 and 0x18 records. Its first input record is the first input
+// after the state. Only a late joiner's file has one; the live stream never
+// does (a viewer starts from a keyframe). Readers before it stop at that
+// record, which beats replaying the inputs from boot. (0x19 and 0x1A are
+// left for other records that go ahead of it.)
+constexpr unsigned char KREC_JOIN_STATE_RECORD = 0x1B;
+// The largest state a replay may restore, the lobby's limit for keyframes,
+// and the largest zlib stream that holds one (zlib's worst case is a little
+// over the input).
+constexpr uint32_t KREC_JOIN_STATE_MAX_BYTES = 24u * 1024 * 1024;
+constexpr uint32_t KREC_JOIN_STATE_MAX_ZLIB_BYTES = KREC_JOIN_STATE_MAX_BYTES + 64u * 1024;
+
+// The state's size in a 0x1B record's payload; its zlib stream is the rest,
+// from byte 4. False when the payload isn't one within the limits above.
+inline bool krecJoinStateSize(const std::string& payload, uint32_t& stateSize)
+{
+    stateSize = 0;
+    if (payload.size() <= 4 || payload.size() - 4 > KREC_JOIN_STATE_MAX_ZLIB_BYTES)
+        return false;
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(payload.data());
+    stateSize = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) |
+                (uint32_t(bytes[3]) << 24);
+    return stateSize > 0 && stateSize <= KREC_JOIN_STATE_MAX_BYTES;
+}
+
+// UI thread: the state a late joiner's capture (recordingOpen with
+// fromJoinState) starts from, as the zlib stream it came in and the size it
+// inflates to. Call it before the state is handed to the game. No-op without
+// such a capture waiting.
+void recordingSetJoinState(const void* zlibStream, size_t size, uint32_t stateSize);
+
+// Emulation thread: the late joiner's game has loaded that state. Writes the
+// waiting capture's header, its 0x16-0x18 and 0x1B records, and starts it; the next
+// input recorded is the first after the state. Drops the capture when no state
+// was set. No-op without a capture waiting.
+void recordingJoinStateLoaded();
 
 // Register a sink for replay bytes (header + every flushed record), independent
 // of local file saving. Pass nullptr to clear. Set/clear only while emulation
@@ -267,6 +320,11 @@ std::string playbackGameOptions();
 // stream, whose viewer gets them from the match's manifest.
 bool playbackKnowsRomSettings();
 std::string playbackRomSettings();
+
+// A late joiner's replay: the payload of its 0x1B record (see
+// KREC_JOIN_STATE_RECORD), the state its playback starts from. Empty for any
+// other file and for a stream. Valid from playbackLoad() until playback ends.
+std::string playbackJoinState();
 
 // True while the playback is a live stream rather than a file.
 bool playbackIsStream();

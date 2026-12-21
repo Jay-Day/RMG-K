@@ -7,6 +7,14 @@ namespace KailleraExport
 {
 
 void InitializePifReplay(const KrecData* krecData);
+// A late joiner's replay starts from the state they joined from (inflated
+// from KrecData::joinState). The first controller read hands it to the core,
+// which loads it at its next safe point, and plays nothing; the first read
+// after the load plays the first record, as the app's playback does. state
+// must stay valid until the export ends. Call after InitializePifReplay.
+void SetPifReplayJoinState(EmulatorProxy::CoreDoCommandFn doCommand, std::vector<unsigned char>* state);
+// the core refused that state
+bool PifReplayJoinStateFailed(void);
 void ResetPifReplayFrameSync(void);
 // input records the replay has read
 int GetPifReplayFrameIndex(void);
