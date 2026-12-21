@@ -243,6 +243,15 @@ EXPORT void CALL RaphnetEndSession(void)
     pb_romClosed();
 }
 
+/* RMG-K: the motor of a Rumble Pak in this emulator controller's
+ * controller, for the rumble pak an online match emulates in its place
+ * (pb_setRumble checks that the pak is one first). */
+EXPORT int CALL RMGKInputSetRumble(int Control, int on)
+{
+    if (Control < 0 || Control >= MAX_CONTROLLERS || !(l_OwnedControllers & (1 << Control))) return 0;
+    return pb_setRumble(EMU_2_ADAP_PORT(Control), on);
+}
+
 EXPORT void CALL RaphnetPauseMonitoring(int pause)
 {
     pb_pauseMonitoring(pause);
@@ -398,7 +407,11 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 				if ((l_OwnedControllers & (1 << j)) && EMU_2_ADAP_PORT(j) == adap_port) shared = 1;
 			}
 			ControlInfo.Controls[i].RawData = !shared && pb_usesRawData(adap_port) ? 1 : 0;
-            ControlInfo.Controls[i].Plugin = PLUGIN_NONE;
+			/* RMG-K: a cached channel passes no pak commands, so for a Rumble
+			 * Pak in its controller the core emulates one, and its motor writes
+			 * come to ControllerCommand. (An online match emulates its own.) */
+            ControlInfo.Controls[i].Plugin = !shared && !ControlInfo.Controls[i].RawData &&
+                pb_hasRumblePak(adap_port) ? PLUGIN_RUMBLE_PAK : PLUGIN_NONE;
 
 			/* Setting this is currently required or we
 			 * won't be called at all.

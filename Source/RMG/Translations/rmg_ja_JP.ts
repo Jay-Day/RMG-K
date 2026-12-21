@@ -8958,4 +8958,42 @@ USB %2</translation>
             <translation>スマブラ64とSmash Remixでのみ使えます。</translation>
         </message>
     </context>
+    <context>
+        <name>UserInterface::Dialog::UnifiedInputDialog</name>
+        <message>
+            <source>None</source>
+            <translation>なし</translation>
+        </message>
+        <message>
+            <source>Rumble Pak</source>
+            <translation>振動パック</translation>
+        </message>
+        <message>
+            <source>Pak:</source>
+            <translation>パック:</translation>
+        </message>
+        <message>
+            <source>The game sees this pak in the controller, also in online matches. A Rumble Pak shakes the GameCube controller (the adapter&apos;s second USB plug powers it).</source>
+            <translation>ゲームには、このパックがコントローラーに挿さっているように見えます（オンライン対戦でも同じです）。振動パックを選ぶと、ゲームキューブコントローラーが振動します（振動の電源はアダプターの2本目のUSBプラグから取ります）。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::RollbackLobbyDialog</name>
+        <message>
+            <source>P%1 %2</source>
+            <translation>P%1 %2</translation>
+        </message>
+        <message>
+            <source>Memory Pak</source>
+            <translation>コントローラーパック</translation>
+        </message>
+        <message>
+            <source>Rumble Pak</source>
+            <translation>振動パック</translation>
+        </message>
+        <message>
+            <source>Controller paks this match: %1.</source>
+            <translation>この対戦のパック: %1。</translation>
+        </message>
+    </context>
 </TS>

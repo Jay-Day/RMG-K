@@ -28,6 +28,8 @@ class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QRadioButton;
+class QScrollArea;
+class QShowEvent;
 class QSlider;
 class QTabWidget;
 class QTimer;
@@ -119,6 +121,21 @@ class UnifiedInputDialog : public QDialog
     static QString backendName(InputPluginType type);
 
     void setupUi(void);
+    // The window's size for its content, as far as its screen has room (the
+    // content scrolls in the rest): its first size; taller for content just
+    // shown (Advanced settings), and back once it's hidden again; or, when
+    // shown, inside the screen it opens on.
+    enum class SizeFit
+    {
+        Initial,
+        Grow,
+        Restore,
+        Screen
+    };
+    void sizeToContent(SizeFit fit);
+    int fittingHeight(int width) const;
+    void updateContentMinimumWidth(int maxWidth);
+    void showEvent(QShowEvent* event) override;
     QWidget* createControllerPage(int playerIndex);
     void refreshDetection(void);
     QStringList deviceTopology(void);
@@ -204,6 +221,9 @@ class UnifiedInputDialog : public QDialog
     {
         QComboBox* backendComboBox = nullptr;
         QComboBox* deviceComboBox = nullptr;
+        // GameCube adapter only: the pak the game sees, offline and online
+        QLabel* gamecubePakLabel = nullptr;
+        QComboBox* gamecubePakComboBox = nullptr;
         QWidget* profileControls = nullptr;
         ProfileComboBox* profileComboBox = nullptr;
         QPushButton* usbOptionsButton = nullptr;
@@ -312,6 +332,10 @@ class UnifiedInputDialog : public QDialog
 
     QVector<ControllerPage*> controllerPages;
     QVector<UsbDeviceChoice> usbDevices;
+    QScrollArea* settingsScrollArea = nullptr;
+    // the height before Advanced settings made the window taller, and after
+    int grownFromHeight = -1;
+    int grownToHeight = -1;
     QTabWidget* tabWidget = nullptr;
     QCheckBox* debugDevicesCheckBox = nullptr;
     QGroupBox* detectedDevicesGroupBox = nullptr;
@@ -330,6 +354,9 @@ class UnifiedInputDialog : public QDialog
     QElapsedTimer listeningTimer;
     // Each player's adapter port: an index into raphnetChannels, as the plugin numbers them.
     std::array<int, 4> raphnetPorts{{ 0, 1, 2, 3 }};
+    // Each GameCube player's pak (CoreNetplayPak values: 0 none, 2 Rumble Pak),
+    // offline and in online matches.
+    std::array<int, 4> gamecubePaks{{ 0, 0, 0, 0 }};
     RaphnetPollingHealth raphnetPollingHealth;
     QString raphnetMeasurementDevice;
     QElapsedTimer raphnetMeasurementTimer;

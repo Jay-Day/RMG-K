@@ -113,6 +113,7 @@
 #include <RMG-Core/SpeedLimiter.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 #include <RMG-Core/Screenshot.hpp>
@@ -4831,6 +4832,7 @@ void MainWindow::cleanupLobbySpectateSession()
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
+    CoreClearNetplayControllers();
 
     if (this->kailleraSessionManager != nullptr)
     {
@@ -5676,6 +5678,17 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         CoreNetplayRomSettings romSettings;
         n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
             ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
+        // And whether it emulates its own controllers, with their paks when
+        // a port has one (on the ports the header counts).
+        CoreNetplayControllers controllers;
+        const bool sessionControllers = CoreGetNetplayControllers(controllers);
+        controllers.Ports = std::clamp(seatCount, 1, 4);
+        for (size_t port = static_cast<size_t>(controllers.Ports); port < controllers.Paks.size(); ++port)
+            controllers.Paks[port] = CoreNetplayPak::None;
+        const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
+            [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
+        n02::recordingSetControllers(sessionControllers,
+            sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
         const std::string recAppName = "RMG-K " + CoreGetVersion();
         n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
                            localPlayer, seatCount);

@@ -217,6 +217,8 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             outData.header.playerNames[static_cast<size_t>(i)] =
                 readCStringField(buffer.data() + 272 + i * 32, 32);
         }
+        // the flags byte, the last of the appName field (n02_client.h)
+        outData.sessionControllers = (buffer[131] & 0x02) != 0;
     }
 
     int numPlayers = outData.header.numPlayers;
@@ -308,7 +310,7 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += std::min(line.message.size() + 1, static_cast<size_t>(end - scan));
             outData.chat.push_back(std::move(line));
         }
-        else if (type == 0x16 || type == 0x17 || type == 0x18)
+        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x1A)
         {
             uint32_t length = 0;
             if (scan + 4 > end)
@@ -321,8 +323,13 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             {
                 break;
             }
-            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions : outData.romSettings)
+            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions :
+             type == 0x18 ? outData.romSettings : outData.controllers)
                 .assign(reinterpret_cast<const char*>(scan), length);
+            if (type == 0x1A)
+            {
+                outData.sessionControllers = true;
+            }
             scan += length;
         }
         else

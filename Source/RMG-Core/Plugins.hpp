@@ -84,6 +84,10 @@ std::array<int, 4> CoreGetInputPlayerTypes(void);
 // Tells the loaded mixed plugin that the players' types were saved, so it loads
 // what they need now. Does nothing with another input plugin.
 void CorePluginsInputSettingsChanged(void);
+// Turns the rumble of this PC's controller (0-3, its player in the input
+// settings) on or off for an online match's rumble pak. False when the input
+// plugin can't.
+bool CorePluginsInputSetRumble(int controller, bool on);
 
 // returns wether the currently used plugin
 // of the given type has a ROM config GUI

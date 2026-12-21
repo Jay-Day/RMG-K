@@ -55,6 +55,7 @@ using ReadGamecube = void (CALL*)(int, GameCubeAdapterControllerState&);
 using SetHealthCallback = void (CALL*)(void (*)(int));
 using PauseMonitoring = void (CALL*)(int);
 using EndSession = void (CALL*)(void);
+using SetRumble = int (CALL*)(int, int);
 
 struct SubPlugin
 {
@@ -78,6 +79,7 @@ struct SubPlugin
     SetHealthCallback setHealthCallback = nullptr;
     PauseMonitoring pauseMonitoring = nullptr;
     EndSession endSession = nullptr;
+    SetRumble setRumble = nullptr;
     // what this plugin made of the controllers: the core's own entries are
     // copied from here for the players this plugin plays
     std::array<CONTROL, 4> controls{};
@@ -197,6 +199,7 @@ bool load(int type)
     loaded.setHealthCallback = symbol<SetHealthCallback>(handle, "RaphnetSetHealthCallback");
     loaded.pauseMonitoring = symbol<PauseMonitoring>(handle, "RaphnetPauseMonitoring");
     loaded.endSession = symbol<EndSession>(handle, "RaphnetEndSession");
+    loaded.setRumble = symbol<SetRumble>(handle, "RMGKInputSetRumble");
 
     if (startup == nullptr || loaded.shutdown == nullptr || loaded.initiate == nullptr || loaded.getKeys == nullptr ||
         loaded.command == nullptr || loaded.read == nullptr || loaded.romOpen == nullptr || loaded.romClosed == nullptr ||
@@ -581,6 +584,13 @@ extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
 {
     SubPlugin* plugin = player_plugin(control);
     return plugin != nullptr && plugin->stateAge != nullptr ? plugin->stateAge(control) : -1;
+}
+
+// An online match's rumble pak (RMG-Core's NetplayControllers.hpp).
+extern "C" EXPORT int CALL RMGKInputSetRumble(int control, int on)
+{
+    SubPlugin* plugin = player_plugin(control);
+    return plugin != nullptr && plugin->setRumble != nullptr ? plugin->setRumble(control, on) : 0;
 }
 
 extern "C" EXPORT void CALL RaphnetSetHealthCallback(void (*callback)(int))

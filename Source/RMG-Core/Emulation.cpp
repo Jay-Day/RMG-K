@@ -20,6 +20,7 @@
 #include "Plugins.hpp"
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
+#include "NetplayControllers.hpp"
 #include "GameOptions.hpp"
 #include "Error.hpp"
 #include "File.hpp"
@@ -286,6 +287,122 @@ static bool parse_lobby_address(const std::string& address, int& frameDelay, int
     // host alone until someone is added, which only a match open to late
     // joiners allows.
     return !remotes.empty() || !extraLocals.empty() || seats > 0;
+}
+
+// Size a lobby session by the highest occupied SEAT, not the player count.
+// Seats are N64 controller ports and the lobby lets them be sparse — two
+// players in P1 and P3 is a 3-port session with one empty port, not a 2-port
+// one. Using the count here made the slot-3 player fail its own
+// `slot > players` check. A match that can take late joiners emulates every
+// seat the room has (seats=), so an empty seat is an idle controller someone
+// can take over later.
+static int lobby_total_seats(int player, int seats, const std::vector<LobbyRemotePeer>& remotes,
+    const std::vector<LobbyLocalSeat>& extraLocals)
+{
+    int totalSeats = std::max(player, seats);
+    for (const auto& remote : remotes)
+    {
+        totalSeats = std::max(totalSeats, remote.slot);
+    }
+    for (const auto& seat : extraLocals)
+    {
+        totalSeats = std::max(totalSeats, seat.slot);
+    }
+    return totalSeats;
+}
+
+// The controllers a session emulates in place of the input plugin's
+// (NetplayControllers.hpp), or none for the input plugin's as always:
+//  - local rollback testing: this PC's own paks, controller N on port N
+//  - a lobby match or late join: the ones its manifest staged; none from a
+//    host before them
+//  - a direct (GEKKO) session: two ports without paks
+//  - a live replay: the ones its match's manifest staged
+//  - a replay file: its record, or no paks when the file only says it was
+//    made with them; none for an older file
+// Kaillera server games and offline play keep the input plugin's. Fails
+// only on a replay file whose record can't be read.
+static bool session_controllers_for(const std::string& address, int player, bool localRollbackEnabled,
+    std::optional<CoreNetplayControllers>& controllers)
+{
+    controllers.reset();
+
+    if (localRollbackEnabled)
+    {
+        CoreRomSettings romSettings;
+        const std::string romMd5 = CoreGetCurrentRomSettings(romSettings) ? romSettings.MD5 : std::string();
+        CoreNetplayControllers local;
+        local.Ports = 4;
+        for (int i = 0; i < 4; i++)
+        {
+            local.Paks[static_cast<size_t>(i)] = CoreGetLocalNetplayPak(i, romMd5);
+        }
+        controllers = local;
+        return true;
+    }
+
+#ifdef NETPLAY
+    if (address.rfind("GEKKO|", 0) == 0)
+    {
+        CoreNetplayControllers direct;
+        direct.Ports = 2;
+        controllers = direct;
+        return true;
+    }
+
+    CoreNetplayControllers staged;
+    if (address.rfind("LOBBY|", 0) == 0)
+    {
+        int frameDelay = 0;
+        int predictionWindow = 0;
+        std::vector<LobbyRemotePeer> remotes;
+        int seats = 0;
+        int joinEpoch = -1;
+        uint64_t matchId = 0;
+        std::vector<LobbyLocalSeat> extraLocals;
+        if (CoreGetNetplayControllers(staged) &&
+            parse_lobby_address(address, frameDelay, predictionWindow, remotes, seats, joinEpoch, extraLocals, matchId))
+        {
+            // every peer sizes the session alike (start_lobby_session)
+            staged.Ports = std::clamp(lobby_total_seats(player, seats, remotes, extraLocals), 1, 4);
+            controllers = staged;
+        }
+        return true;
+    }
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    if (address == "KAILLERA" && CoreIsKailleraPlaybackMode())
+    {
+        const int ports = std::clamp(CoreGetKailleraNumPlayers(), 1, 4);
+        if (n02::playbackIsStream())
+        {
+            if (CoreGetNetplayControllers(staged))
+            {
+                staged.Ports = ports;
+                controllers = staged;
+            }
+            return true;
+        }
+        if (!n02::playbackKnowsControllers())
+        {
+            return true;
+        }
+        CoreNetplayControllers recorded;
+        const std::string record = n02::playbackControllers();
+        if (!record.empty() && !CoreDeserializeNetplayControllers(record, recorded))
+        {
+            return false;
+        }
+        recorded.Ports = ports;
+        controllers = recorded;
+        return true;
+    }
+#endif // RMGK_HAVE_P2P_TRANSPORT
+#endif // NETPLAY
+
+    (void)address;
+    (void)player;
+    return true;
 }
 
 //
@@ -797,6 +914,30 @@ static void KailleraPifSyncCallback(struct pif* pif)
         numPlayers = PIF_CONTROLLER_CHANNELS_COUNT;
     }
 
+    // A replay of a match with its own controllers (NetplayControllers.hpp):
+    // the core already answered every command as the match did, paks
+    // included. Only the buttons and stick come from here.
+    CoreNetplayControllers sessionControllers;
+    if (CoreGetSessionControllers(sessionControllers)) {
+        for (int i = 0; i < numPlayers && i < sessionControllers.Ports; i++) {
+            if (pif_channel_has_command(pif->channels[i]) &&
+                pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&
+                pif_channel_has_lengths(pif->channels[i], 1, 4) && pif->channels[i].rx_buf != NULL) {
+                // as below: neutral until the replay's first input
+                const bool cached = s_CachedNumReceived > 0 && i < s_CachedNumReceived;
+                const uint32_t value = cached ? s_CachedSyncBuffer[i] : 0;
+                if (cached || inPlayback) {
+                    uint8_t* rx = pif->channels[i].rx_buf;
+                    rx[0] = (value >> 24) & 0xFF;
+                    rx[1] = (value >> 16) & 0xFF;
+                    rx[2] = (value >> 8) & 0xFF;
+                    rx[3] = value & 0xFF;
+                }
+            }
+        }
+        return;
+    }
+
     for (int i = 0; i < numPlayers && i < MAX_PLAYERS; i++) {
         if (pif_channel_has_command(pif->channels[i])) {
             // Always clear error bits to show controller as connected
@@ -1299,6 +1440,26 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         return false;
     }
 
+    // The session's own controllers and paks, the same on every PC, or the
+    // input plugin's (always set, so none from an earlier start lingers).
+    // Before the session starts: its rollback states make room for the
+    // memory paks.
+    std::optional<CoreNetplayControllers> sessionControllers;
+    if (!session_controllers_for(address, player, localRollbackEnabled, sessionControllers))
+    {
+        CoreApplySessionControllers(std::nullopt);
+        CoreClearCheats();
+        CoreDetachPlugins();
+        CoreApplyPluginSettings();
+        CoreCloseRom();
+        return false;
+    }
+    if (!CoreApplySessionControllers(sessionControllers))
+    {
+        CoreAddCallbackMessage(CoreDebugMessageType::Warning, CoreGetError());
+        CoreApplySessionControllers(std::nullopt);
+    }
+
 #ifdef NETPLAY
 
     // Kaillera connection happens BEFORE emulation via kailleraSelectServerDialog
@@ -1377,25 +1538,7 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
             else
             {
                 CoreSettingsSetValue(SettingsID::Core_CPU_Emulator, 2);
-                // Size the session by the highest occupied SEAT, not the player
-                // count. Seats are N64 controller ports and the lobby lets them
-                // be sparse — two players in P1 and P3 is a 3-port session with
-                // one empty port, not a 2-port one. Using the count here made
-                // the slot-3 player fail its own `slot > players` check.
-                // A match that can take late joiners emulates every seat the
-                // room has (seats=), so an empty seat is an idle controller
-                // someone can take over later.
-                int totalSeats = std::max(player, seats);
-                for (const auto& remote : remotes)
-                {
-                    if (remote.slot > totalSeats)
-                        totalSeats = remote.slot;
-                }
-                for (const auto& seat : extraLocals)
-                {
-                    if (seat.slot > totalSeats)
-                        totalSeats = seat.slot;
-                }
+                const int totalSeats = lobby_total_seats(player, seats, remotes, extraLocals);
                 netplay_ret = rmgk_gekko::start_lobby_session("rmgk-gekko",
                     totalSeats, static_cast<int>(sizeof(uint32_t)),
                     player, static_cast<unsigned short>(port),
@@ -1615,6 +1758,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
     }
 #endif // NETPLAY
+
+    // the run took its controllers (or never started): none for the next
+    CoreApplySessionControllers(std::nullopt);
 
     CoreClearCheats();
     CoreDetachPlugins();

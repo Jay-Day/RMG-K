@@ -107,6 +107,19 @@
     </layout>
    </item>
    <item>
+    <widget class="QLabel" name="netplayPakNoteLabel">
+     <property name="text">
+      <string>Online matches use this pak too. A Memory Pak starts blank there; a Transfer Pak goes as none.</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="role" stdset="0">
+      <string notr="true">muted</string>
+     </property>
+    </widget>
+   </item>
+   <item>
     <spacer name="sectionSpacer_1">
      <property name="orientation">
       <enum>Qt::Vertical</enum>

@@ -766,6 +766,15 @@ CORE_EXPORT void CorePluginsInputSettingsChanged(void)
     }
 }
 
+CORE_EXPORT bool CorePluginsInputSetRumble(int controller, bool on)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using SetRumble = int (CALL *)(int, int);
+    const auto setRumble = plugin.IsHooked() ? reinterpret_cast<SetRumble>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputSetRumble")) : nullptr;
+    return setRumble != nullptr && setRumble(controller, on ? 1 : 0) != 0;
+}
+
 CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context)
 {
     // Resolve both functions from one handle. Plugin libraries stay loaded

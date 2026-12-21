@@ -27,6 +27,7 @@
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/LobbyIce.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
@@ -182,6 +183,9 @@ namespace
     constexpr quint8 ANCHOR_OP_PREMATCH_MANIFEST = 0x06;
     constexpr quint8 ANCHOR_OP_PREMATCH_ACK      = 0x07;
     constexpr quint8 ANCHOR_OP_PREMATCH_FRAGMENT = 0x08;
+    // peer → host before the manifest: the pak of each seat the peer plays
+    // (u8 count, then u8 slot + u8 CoreNetplayPak each)
+    constexpr quint8 ANCHOR_OP_PREMATCH_SEAT_PAKS = 0x09;
 
     // Burst size for NAT punch-through. Defends against single-packet loss
     // and brief mapping-creation latency on consumer routers — NOT against
@@ -417,6 +421,8 @@ namespace
     constexpr uint32_t PREMATCH_SECTION_SAVE_DATA    = 1u << 1;
     constexpr uint32_t PREMATCH_SECTION_GAME_OPTIONS = 1u << 2;
     constexpr uint32_t PREMATCH_SECTION_ROM_SETTINGS = 1u << 3;
+    // (bit 4 is reserved)
+    constexpr uint32_t PREMATCH_SECTION_CONTROLLERS  = 1u << 5;
 
     // saveData is the host's starting save, or null to start blank. It rides
     // compressed in its own section, which clients before save data refuse;
@@ -426,9 +432,13 @@ namespace
     // The host's per-game ROM settings (counter factor and the rest) ride the
     // same way when they differ from the ROM database's; without the section
     // every client runs on the database's, whatever its own are. Clients
-    // before the section refuse a manifest that has it.
+    // before the section refuse a manifest that has it. controllers, the
+    // match's controllers and their paks, go in a section of their own, which
+    // a host sends when every player's PC said what its seats have: without
+    // it every client plays on its own input plugin's, as before them.
     bool buildPrematchManifest(const QString& romFile, const CoreNetplaySaveData* saveData,
                                const CoreNetplayGameOptions& gameOptions,
+                               const CoreNetplayControllers* controllers,
                                std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
     {
         std::vector<CoreCheat> cheats;
@@ -461,7 +471,8 @@ namespace
         appendPrematchU32(manifest, PREMATCH_SECTION_CHEATS |
             (saveData != nullptr ? PREMATCH_SECTION_SAVE_DATA : 0u) |
             (hasGameOptions ? PREMATCH_SECTION_GAME_OPTIONS : 0u) |
-            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u));
+            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u) |
+            (controllers != nullptr ? PREMATCH_SECTION_CONTROLLERS : 0u));
         appendPrematchU32(manifest, static_cast<uint32_t>(cheatManifest.size()));
         manifest.append(cheatManifest);
         if (saveData != nullptr)
@@ -478,6 +489,12 @@ namespace
         {
             appendPrematchU32(manifest, static_cast<uint32_t>(romSettingsSection.size()));
             manifest.append(romSettingsSection);
+        }
+        if (controllers != nullptr)
+        {
+            const std::string controllersSection = CoreSerializeNetplayControllers(*controllers);
+            appendPrematchU32(manifest, static_cast<uint32_t>(controllersSection.size()));
+            manifest.append(controllersSection);
         }
         manifestHash = prematchHashBytes(manifest);
         cheatCount = cheats.size();
@@ -505,7 +522,7 @@ namespace
             !readPrematchU32(manifest, offset, sectionMask) ||
             version != 1 ||
             (sectionMask & ~(PREMATCH_SECTION_CHEATS | PREMATCH_SECTION_SAVE_DATA | PREMATCH_SECTION_GAME_OPTIONS |
-                             PREMATCH_SECTION_ROM_SETTINGS)) != 0 ||
+                             PREMATCH_SECTION_ROM_SETTINGS | PREMATCH_SECTION_CONTROLLERS)) != 0 ||
             !readPrematchU32(manifest, offset, cheatManifestLen) ||
             offset + cheatManifestLen > manifest.size())
         {
@@ -561,6 +578,21 @@ namespace
                 return false;
             romSettings = parsed;
         }
+        // And the match's controllers: each client's own input plugin's
+        // without the section, as from a host before them.
+        std::optional<CoreNetplayControllers> controllers;
+        if ((sectionMask & PREMATCH_SECTION_CONTROLLERS) != 0)
+        {
+            uint32_t controllersLen = 0;
+            if (!readPrematchU32(manifest, offset, controllersLen) || controllersLen > manifest.size() - offset)
+                return false;
+            const std::string section(manifest.data() + offset, controllersLen);
+            offset += controllersLen;
+            CoreNetplayControllers parsed;
+            if (!CoreDeserializeNetplayControllers(section, parsed))
+                return false;
+            controllers = parsed;
+        }
         if (offset != manifest.size())
             return false;
 
@@ -570,6 +602,10 @@ namespace
         CoreSetNetplaySaveData(saveData);
         CoreSetNetplayGameOptions(gameOptions);
         CoreSetNetplayRomSettings(romSettings);
+        if (controllers)
+            CoreSetNetplayControllers(*controllers);
+        else
+            CoreClearNetplayControllers();
         return true;
     }
 
@@ -596,6 +632,49 @@ namespace
         std::memcpy(&senderBE, packet.constData() + 5, sizeof(senderBE));
         senderUserId = qFromBigEndian(senderBE);
         return readPrematchU64(packet, 13, manifestHash);
+    }
+
+    // A seat of the match and the pak it brings.
+    struct PrematchSeatPak
+    {
+        int slot = 0;
+        CoreNetplayPak pak = CoreNetplayPak::None;
+    };
+
+    QByteArray buildSeatPaksPacket(quint64 senderUserId, const QList<PrematchSeatPak>& paks)
+    {
+        std::string payload(1, static_cast<char>(paks.size()));
+        for (const PrematchSeatPak& seat : paks)
+        {
+            payload.push_back(static_cast<char>(seat.slot));
+            payload.push_back(static_cast<char>(seat.pak));
+        }
+        return buildPrematchPacket(ANCHOR_OP_PREMATCH_SEAT_PAKS, senderUserId, 0, payload);
+    }
+
+    bool readSeatPaksPacket(const QByteArray& packet, quint64& senderUserId, QList<PrematchSeatPak>& paks)
+    {
+        constexpr int kPayloadOffset = 4 + 1 + 8 + 8;
+        uint64_t unusedHash = 0;
+        paks.clear();
+        if (packet.size() < kPayloadOffset + 1 || std::memcmp(packet.constData(), ANCHOR_MAGIC, 4) != 0 ||
+            static_cast<quint8>(packet.at(4)) != ANCHOR_OP_PREMATCH_SEAT_PAKS ||
+            !readPrematchSenderAndHash(packet, senderUserId, unusedHash))
+            return false;
+        const int count = static_cast<quint8>(packet.at(kPayloadOffset));
+        if (count > 4 || packet.size() != kPayloadOffset + 1 + count * 2)
+            return false;
+        for (int i = 0; i < count; ++i)
+        {
+            PrematchSeatPak seat;
+            seat.slot = static_cast<quint8>(packet.at(kPayloadOffset + 1 + i * 2));
+            const quint8 pak = static_cast<quint8>(packet.at(kPayloadOffset + 2 + i * 2));
+            if (pak > static_cast<quint8>(CoreNetplayPak::Rumble))
+                return false;
+            seat.pak = static_cast<CoreNetplayPak>(pak);
+            paks.append(seat);
+        }
+        return true;
     }
 
     // Manifest bytes per fragment datagram, after its 29-byte header.
@@ -3439,10 +3518,12 @@ void LobbyClient::punchPeerEndpoints(const QList<LobbyMatchPeer>& peers)
     }
 }
 
-bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
+bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int localSlot,
                                        quint64 hostUserId, const QString& romFile, const QString& romMd5,
                                        QString& error)
 {
+    // one per PC: the seats of several players on a PC share its connection
+    const QList<LobbyMatchPeer> peers = connectionPeers(seats);
     m_prematchManifest.clear();
     error.clear();
     if (m_selfUserId == 0 || localSlot < 1)
@@ -3488,13 +3569,74 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
     constexpr qint64 kPrematchSyncTimeoutMs = 10'000;
     LobbyIce::take_packets(LobbyIceChannel::Prematch);
 
+    // The pak each seat this PC plays brings to the match, from this PC's
+    // own setting for its controller: the player's first, a local player's
+    // their own.
+    QList<PrematchSeatPak> ownPaks;
+    for (const LobbyMatchPeer& seat : seats)
+    {
+        if (seat.peerId != m_selfUserId || seat.slot < 1 || seat.slot > 4)
+            continue;
+        const int controller = seat.userId == m_selfUserId ? 0 : localPlayerController(seat.userId);
+        ownPaks.append({seat.slot, CoreGetLocalNetplayPak(controller, romMd5.toStdString())});
+    }
+
     if (host.userId == m_selfUserId)
     {
+        // Every seat's pak: this PC's own, and each other PC's as it tells.
+        CoreNetplayControllers controllers;
+        controllers.Ports = std::clamp(matchSeats(), 1, 4);
+        for (const LobbyMatchPeer& seat : seats)
+            controllers.Ports = std::max(controllers.Ports, std::clamp(seat.slot, 1, 4));
+        for (const PrematchSeatPak& seat : ownPaks)
+            controllers.Paks[static_cast<size_t>(seat.slot - 1)] = seat.pak;
+        QSet<quint64> pendingPaks;
+        for (const LobbyMatchPeer& peer : peers)
+        {
+            if (peer.userId != m_selfUserId)
+                pendingPaks.insert(peer.userId);
+        }
+        constexpr qint64 kSeatPaksTimeoutMs = 3'000;
+        const qint64 paksDeadlineMs = QDateTime::currentMSecsSinceEpoch() + kSeatPaksTimeoutMs;
+        while (!pendingPaks.isEmpty() && QDateTime::currentMSecsSinceEpoch() <= paksDeadlineMs)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            for (const LobbyIcePacket& icePacket : LobbyIce::take_packets(LobbyIceChannel::Prematch))
+            {
+                const QByteArray datagram(icePacket.data.data(), int(icePacket.data.size()));
+                quint64 senderUserId = 0;
+                QList<PrematchSeatPak> paks;
+                if (!readSeatPaksPacket(datagram, senderUserId, paks) || senderUserId != icePacket.peerUserId ||
+                    !pendingPaks.contains(senderUserId))
+                    continue;
+                // only the seats the sender plays
+                for (const PrematchSeatPak& pak : paks)
+                {
+                    const bool owned = std::any_of(seats.cbegin(), seats.cend(), [&](const LobbyMatchPeer& seat)
+                        { return seat.slot == pak.slot && seat.peerId == senderUserId; });
+                    if (owned && pak.slot >= 1 && pak.slot <= 4)
+                        controllers.Paks[static_cast<size_t>(pak.slot - 1)] = pak.pak;
+                }
+                pendingPaks.remove(senderUserId);
+            }
+            if (!pendingPaks.isEmpty())
+                QThread::msleep(10);
+        }
+        // The section goes only when every PC told. One that didn't within a
+        // few seconds is from before paks and would refuse a manifest with
+        // it: then the match runs without it on every PC, as matches between
+        // such clients do (each on its own input plugin's controllers).
+        if (!pendingPaks.isEmpty())
+            qInfo() << "Rollback lobby ICE prematch: no seat paks from" << pendingPaks.size()
+                    << "player(s); the match runs without session controllers";
+        const bool sendControllers = pendingPaks.isEmpty();
+
         std::string manifest;
         uint64_t manifestHash = 0;
         size_t cheatCount = 0;
         if (!buildPrematchManifest(romFile, m_prematchSaveData ? &*m_prematchSaveData : nullptr,
-                                   m_prematchGameOptions, manifest, manifestHash, cheatCount))
+                                   m_prematchGameOptions, sendControllers ? &controllers : nullptr,
+                                   manifest, manifestHash, cheatCount))
         {
             error = QString::fromStdString(CoreGetError().empty()
                 ? std::string("Pre-match sync failed: could not build manifest") : CoreGetError());
@@ -3588,8 +3730,16 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
     int fragmentCount = 0;
     quint32 fragmentTotalBytes = 0;
     QList<QByteArray> fragmentParts;
+    // Until the manifest comes, tell the host this PC's seats' paks.
+    const QByteArray seatPaks = buildSeatPaksPacket(m_selfUserId, ownPaks);
+    qint64 nextSeatPaksMs = 0;
     while (QDateTime::currentMSecsSinceEpoch() <= deadlineMs)
     {
+        if (QDateTime::currentMSecsSinceEpoch() >= nextSeatPaksMs)
+        {
+            LobbyIce::send(host.userId, LobbyIceChannel::Prematch, seatPaks.constData(), size_t(seatPaks.size()));
+            nextSeatPaksMs = QDateTime::currentMSecsSinceEpoch() + 100;
+        }
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         for (const LobbyIcePacket& icePacket : LobbyIce::take_packets(LobbyIceChannel::Prematch))
         {

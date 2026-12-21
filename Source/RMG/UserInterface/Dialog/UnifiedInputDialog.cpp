@@ -10,6 +10,7 @@
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/RomSettings.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Input-GCA/ControllerPorts.hpp>
 #include <RMG-Input-GCA/GCInput.hpp>
 #include <RMG-Input-GCA/PlayerSettings.hpp>
@@ -42,7 +43,10 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
@@ -53,6 +57,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariant>
+#include <QWindow>
 
 #include <algorithm>
 #include <array>
@@ -1094,6 +1099,13 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
     this->raphnetMeasurementTimer.start();
     if (!this->inGame) CorePauseRaphnetMonitoring(true);
     this->raphnetPorts = raphnet_player_ports();
+    {
+        const std::vector<int> gamecubePaks = CoreSettingsGetIntListValue(SettingsID::GCAInput_Paks);
+        constexpr int rumble = static_cast<int>(CoreNetplayPak::Rumble);
+        constexpr int none = static_cast<int>(CoreNetplayPak::None);
+        for (size_t i = 0; i < this->gamecubePaks.size(); ++i)
+            this->gamecubePaks[i] = i < gamecubePaks.size() && gamecubePaks[i] == rumble ? rumble : none;
+    }
     this->raphnetPollingMode = raphnet_polling_mode_from_int(CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode));
     this->initialRaphnetPollingMode = this->raphnetPollingMode;
     this->gamecubeTriggerPromptShown = CoreSettingsGetBoolValue(SettingsID::GCAInput_TriggerModePromptShown);
@@ -1107,7 +1119,7 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
     for (auto* widget : this->findChildren<QWidget*>()) widget->ensurePolished();
     this->settingsLoaded = true;
     this->refreshDetection();
-    this->resize(QSize(1100, 760).boundedTo(this->screen()->availableGeometry().size() - QSize(40, 60)));
+    this->sizeToContent(SizeFit::Initial);
     this->lastDeviceTopology = this->deviceTopology();
     this->deviceTimer->start();
     qApp->installEventFilter(this);
@@ -1139,39 +1151,151 @@ bool UnifiedInputDialog::anyPlayerUses(InputPluginType type) const
     return std::find(this->playerTypes.begin(), this->playerTypes.end(), type) != this->playerTypes.end();
 }
 
+// The frame around a window: its title bar and borders. Known once the
+// window is made; before that, about what Windows draws.
+static QMargins window_frame(const QWidget* window)
+{
+    if (const QWindow* handle = window->windowHandle(); handle != nullptr && handle->handle() != nullptr)
+    {
+        const QMargins frame = handle->frameMargins();
+        if (frame.top() > 0) return frame;
+    }
+    const int title = std::max(window->style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, window), 32);
+    return QMargins(8, title, 8, 8);
+}
+
+// The screen a window is on, or, not shown yet, the one it opens on: its parent's.
+static QScreen* window_screen(const QWidget* window)
+{
+    if (window->isVisible() && window->windowHandle() != nullptr) return window->windowHandle()->screen();
+    if (window->parentWidget() != nullptr) return window->parentWidget()->screen();
+    return window->screen();
+}
+
+void UnifiedInputDialog::updateContentMinimumWidth(int maxWidth)
+{
+    // No sideways scrolling while the screen has room: as wide as the
+    // content's least width beside the scroll bar.
+    QWidget* content = this->settingsScrollArea->widget();
+    const QMargins margins = this->layout()->contentsMargins();
+    const int wanted = content->minimumSizeHint().width() + this->settingsScrollArea->verticalScrollBar()->sizeHint().width();
+    this->settingsScrollArea->setMinimumWidth(std::min(wanted, std::max(maxWidth - margins.left() - margins.right(), 0)));
+}
+
+int UnifiedInputDialog::fittingHeight(int width) const
+{
+    // the window's height with all of its content in view at that width
+    QWidget* content = this->settingsScrollArea->widget();
+    const QMargins margins = this->layout()->contentsMargins();
+    const int contentWidth = std::max(width - margins.left() - margins.right(), content->minimumSizeHint().width());
+    const int contentHeight = content->hasHeightForWidth() ? content->heightForWidth(contentWidth) : content->sizeHint().height();
+    return margins.top() + margins.bottom() + this->layout()->spacing() + this->buttonBox->sizeHint().height() +
+        std::max(contentHeight, content->minimumSizeHint().height());
+}
+
+void UnifiedInputDialog::sizeToContent(SizeFit fit)
+{
+    const QRect area = window_screen(this)->availableGeometry();
+    const QMargins frame = window_frame(this);
+    const int maxWidth = std::max(area.width() - frame.left() - frame.right(), 0);
+    const int maxHeight = std::max(area.height() - frame.top() - frame.bottom(), 0);
+    this->updateContentMinimumWidth(maxWidth);
+    this->layout()->activate();
+
+    int width = this->width();
+    int height = this->height();
+    switch (fit)
+    {
+    case SizeFit::Initial:
+        width = std::clamp(std::min(1100, area.width() - 40), std::min(this->minimumWidth(), maxWidth), maxWidth);
+        height = std::min(this->fittingHeight(width), maxHeight);
+        this->grownFromHeight = -1;
+        break;
+    case SizeFit::Grow:
+    {
+        const int wanted = std::min(this->fittingHeight(width), maxHeight);
+        if (wanted > height)
+        {
+            this->grownFromHeight = height;
+            this->grownToHeight = height = wanted;
+        }
+        break;
+    }
+    case SizeFit::Restore:
+        // back to the height it had, unless the window was resized since
+        if (this->grownFromHeight >= 0 && height == this->grownToHeight) height = this->grownFromHeight;
+        this->grownFromHeight = -1;
+        break;
+    case SizeFit::Screen:
+        break;
+    }
+    width = std::max(std::min(width, maxWidth), this->minimumWidth());
+    height = std::max(std::min(height, maxHeight), this->minimumHeight());
+    if (QSize(width, height) != this->size()) this->resize(width, height);
+    if (!this->isVisible()) return; // placed when shown
+
+    // all of it on its screen, frame and all
+    const QSize outer(width + frame.left() + frame.right(), height + frame.top() + frame.bottom());
+    const int x = std::max(area.left(), std::min(this->pos().x(), area.right() + 1 - outer.width()));
+    const int y = std::max(area.top(), std::min(this->pos().y(), area.bottom() + 1 - outer.height()));
+    if (QPoint(x, y) != this->pos()) this->move(x, y);
+}
+
+void UnifiedInputDialog::showEvent(QShowEvent* event)
+{
+    QDialog::showEvent(event);
+    // the screen it opens on can be smaller than the one it was sized for
+    if (!event->spontaneous()) this->sizeToContent(SizeFit::Screen);
+}
+
 void UnifiedInputDialog::setupUi(void)
 {
     this->setWindowTitle(tr("Input Settings"));
 
+    // Settings' margins and rhythm. The window can be smaller than its content
+    // (a small screen, Advanced settings shown): the content scrolls, and the
+    // buttons below it stay in view. On the right the window keeps 8px and the
+    // content 8px of its own (16px, as on the left); a scroll bar, when there
+    // is one, goes between the two.
     auto* mainLayout = new QVBoxLayout(this);
-    mainLayout->setSizeConstraint(QLayout::SetMinimumSize);
-    // Settings' margins and rhythm
-    mainLayout->setContentsMargins(16, 16, 16, 12);
+    mainLayout->setContentsMargins(16, 16, 8, 12);
     mainLayout->setSpacing(10);
 
-    this->tabWidget = new QTabWidget(this);
+    this->settingsScrollArea = new QScrollArea(this);
+    this->settingsScrollArea->setObjectName("inputSettingsScroll");
+    this->settingsScrollArea->setFrameShape(QFrame::NoFrame);
+    this->settingsScrollArea->setWidgetResizable(true);
+    this->settingsScrollArea->viewport()->setAutoFillBackground(false);
+    auto* content = new QWidget(this->settingsScrollArea);
+    content->setObjectName("inputSettingsContent");
+    content->setAutoFillBackground(false);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 8, 0);
+    contentLayout->setSpacing(10);
+
+    this->tabWidget = new QTabWidget(content);
     this->tabWidget->setObjectName("players");
     for (int i = 0; i < 4; i++)
     {
         QWidget* pageWidget = this->createControllerPage(i);
-        // Let the page layout set the dialog's usable minimum size. Wrapping it
-        // in a scroll area hid layout overflow instead of keeping controls visible.
+        // The page layout sets the content's minimum size: the scroll area
+        // keeps the content at least that big and scrolls the rest.
         pageWidget->setAutoFillBackground(false);
         this->tabWidget->addTab(pageWidget, tr("Player %1").arg(i + 1));
     }
-    mainLayout->addWidget(this->tabWidget, 1);
+    contentLayout->addWidget(this->tabWidget, 1);
 
-    this->raphnetSummaryLabel = new QLabel(this);
+    this->raphnetSummaryLabel = new QLabel(content);
     this->raphnetSummaryLabel->setObjectName("raphnetSummary");
     this->raphnetSummaryLabel->setWordWrap(true);
     this->raphnetSummaryLabel->setProperty("role", "muted");
-    mainLayout->addWidget(this->raphnetSummaryLabel);
+    contentLayout->addWidget(this->raphnetSummaryLabel);
 
-    this->debugDevicesCheckBox = new QCheckBox(tr("Device details and troubleshooting"), this);
+    this->debugDevicesCheckBox = new QCheckBox(tr("Device details and troubleshooting"), content);
     this->debugDevicesCheckBox->setObjectName("advancedInputSettings");
-    mainLayout->addWidget(this->debugDevicesCheckBox);
+    contentLayout->addWidget(this->debugDevicesCheckBox);
 
-    this->detectedDevicesGroupBox = new QGroupBox(tr("Device details"), this);
+    this->detectedDevicesGroupBox = new QGroupBox(tr("Device details"), content);
     auto* detectedLayout = new QVBoxLayout(this->detectedDevicesGroupBox);
     detectedLayout->setContentsMargins(8, 8, 8, 8);
     this->detectedDevicesPlainTextEdit = new QPlainTextEdit(this->detectedDevicesGroupBox);
@@ -1199,9 +1323,13 @@ void UnifiedInputDialog::setupUi(void)
     connect(this->raphnetPollingModeComboBox, &QComboBox::currentIndexChanged,
         this, &UnifiedInputDialog::selectRaphnetPollingMode);
     this->detectedDevicesGroupBox->setVisible(false);
-    mainLayout->addWidget(this->detectedDevicesGroupBox);
+    contentLayout->addWidget(this->detectedDevicesGroupBox);
+    this->settingsScrollArea->setWidget(content);
+    mainLayout->addWidget(this->settingsScrollArea, 1);
 
     this->buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, this);
+    // in line with the content, not under the scroll bar
+    this->buttonBox->setContentsMargins(0, 0, 8, 0);
     if (QPushButton* okButton = this->buttonBox->button(QDialogButtonBox::Ok))
     {
         okButton->setText(tr("Save and Close"));
@@ -1240,7 +1368,16 @@ void UnifiedInputDialog::setupUi(void)
         }
     });
 
-    connect(this->debugDevicesCheckBox, &QCheckBox::toggled, this->detectedDevicesGroupBox, &QGroupBox::setVisible);
+    connect(this->debugDevicesCheckBox, &QCheckBox::toggled, this, [this](bool checked)
+    {
+        this->detectedDevicesGroupBox->setVisible(checked);
+        // taller for it, as far as the screen has room; then it scrolls
+        this->sizeToContent(checked ? SizeFit::Grow : SizeFit::Restore);
+        // where it is, once laid out, when there was no room for all of it
+        if (checked)
+            QTimer::singleShot(0, this, [this]()
+                { this->settingsScrollArea->ensureWidgetVisible(this->detectedDevicesGroupBox, 0, 0); });
+    });
     connect(this->pollTimer, &QTimer::timeout, this, &UnifiedInputDialog::pollPreview);
     connect(this->tabWidget, &QTabWidget::currentChanged, this, [this](int pageIndex)
     {
@@ -1364,6 +1501,23 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     deviceRowLayout->addWidget(page->pluggedInCheckBox);
     deviceRowLayout->addStretch(1);
     portLayout->addRow(headerLabel(playerIndex == 0 ? tr("Device / port:") : tr("Device:")), deviceRowWidget);
+    // A GameCube controller has no pak of its own: the game sees the one
+    // chosen here, offline and online.
+    page->gamecubePakLabel = headerLabel(tr("Pak:"));
+    page->gamecubePakComboBox = new QComboBox(page->portGroupBox);
+    page->gamecubePakComboBox->setObjectName(QStringLiteral("gamecubePak%1").arg(playerIndex));
+    page->gamecubePakComboBox->addItem(tr("None"), static_cast<int>(CoreNetplayPak::None));
+    page->gamecubePakComboBox->addItem(tr("Rumble Pak"), static_cast<int>(CoreNetplayPak::Rumble));
+    page->gamecubePakComboBox->setFixedWidth(headerFieldWidth);
+    page->gamecubePakComboBox->setToolTip(tr("The game sees this pak in the controller, also in online matches. "
+        "A Rumble Pak shakes the GameCube controller (the adapter's second USB plug powers it)."));
+    page->gamecubePakComboBox->setCurrentIndex(std::max(0, page->gamecubePakComboBox->findData(
+        this->gamecubePaks[static_cast<size_t>(playerIndex)])));
+    portLayout->addRow(page->gamecubePakLabel, page->gamecubePakComboBox);
+    connect(page->gamecubePakComboBox, &QComboBox::currentIndexChanged, this, [this, page, playerIndex](int)
+    {
+        this->gamecubePaks[static_cast<size_t>(playerIndex)] = page->gamecubePakComboBox->currentData().toInt();
+    });
     page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
     page->mappingsGroupBox->setProperty("plainSurface", true);
     // The profile in its frame (the list and new), and beside it what
@@ -2015,6 +2169,8 @@ void UnifiedInputDialog::updateAllPages(void)
     this->updateRaphnetDiagnostics();
     for (auto* layout : this->tabWidget->findChildren<QLayout*>()) layout->invalidate();
     this->tabWidget->updateGeometry();
+    const QMargins frame = window_frame(this);
+    this->updateContentMinimumWidth(window_screen(this)->availableGeometry().width() - frame.left() - frame.right());
     this->layout()->invalidate();
     this->layout()->activate();
 }
@@ -2096,6 +2252,8 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
     // Native adapters have fixed stick axes; four disabled mapping rows add no controls.
     page->analogMappingsGroupBox->setVisible(!gamecubeMode);
     page->pluggedInCheckBox->setVisible(pageIndex > 0 && (usbMode || gamecubeMode));
+    page->gamecubePakLabel->setVisible(gamecubeMode);
+    page->gamecubePakComboBox->setVisible(gamecubeMode);
     QSignalBlocker enabledBlocker(page->pluggedInCheckBox);
     page->pluggedInCheckBox->setChecked(usbMode ? page->usbEnabled : page->gamecubeEnabled);
 
@@ -2889,7 +3047,8 @@ void UnifiedInputDialog::saveGamecubeSettings(void)
     {
         CoreSettingsSetValue(portSettings[static_cast<size_t>(i)], enabledPorts[static_cast<size_t>(i)]);
     }
-
+    CoreSettingsSetValue(SettingsID::GCAInput_Paks,
+        std::vector<int>(this->gamecubePaks.begin(), this->gamecubePaks.end()));
 }
 
 void UnifiedInputDialog::saveRaphnetSettings(void)
@@ -2931,6 +3090,8 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
     }
     else if (type == InputPluginType::Gamecube)
     {
+        page->gamecubePakComboBox->setCurrentIndex(
+            page->gamecubePakComboBox->findData(static_cast<int>(CoreNetplayPak::None)));
         page->gamecubeDeadzoneSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_Deadzone));
         page->gamecubeSensitivitySlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_Sensitivity));
         page->gamecubeTriggerThresholdSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_TriggerTreshold));

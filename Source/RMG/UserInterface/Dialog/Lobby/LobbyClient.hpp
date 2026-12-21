@@ -476,8 +476,11 @@ public:
     // cheat set (a desync/crash, not a clean error). romMd5 is the room's ROM:
     // the manifest's game option ids resolve against this client's pack for
     // it before the ack, so a player who can't resolve one refuses the match
-    // with an error saying which.
-    bool syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
+    // with an error saying which. seats is every seat of the match, the ones
+    // of several players on a PC included: each PC tells the host the pak of
+    // each seat it plays (its own setting for that controller), and the
+    // manifest carries them for every seat.
+    bool syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int localSlot,
                               quint64 hostUserId, const QString& romFile, const QString& romMd5, QString& error);
 
 signals:

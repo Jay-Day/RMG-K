@@ -1,0 +1,68 @@
+#ifndef M64P_MAIN_SESSION_CONTROLLERS_H
+#define M64P_MAIN_SESSION_CONTROLLERS_H
+
+/* RMG-K: the controllers of a netplay session.
+ *
+ * Every machine in a session (and the replay of one) must answer the game's
+ * controller commands alike, including the paks'. With a session table set,
+ * the core emulates each of the first `ports` controllers itself with the pak
+ * the table gives it, whatever this machine's input plugin has: no raw
+ * channels, no pak switching, no plugin-driven rumble. The ports past them
+ * read as absent. Memory paks start blank and formatted the same everywhere,
+ * live in memory only, and go in rollback states once written; a rumble pak
+ * only keeps its latch, which the frontend reads to drive this machine's own
+ * motors. */
+
+#include "api/m64p_types.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct device;
+struct joybus_device_interface;
+
+enum
+{
+    SESSION_PAK_NONE = 0,
+    SESSION_PAK_MEMORY = 1,
+    SESSION_PAK_RUMBLE = 2
+};
+
+/* Set before M64CMD_EXECUTE: the next emulation run uses this table (or the
+ * input plugin's controllers as always when `enabled` is 0). `paks` has 4
+ * entries. The run takes it and clears it when it ends. */
+EXPORT void CALL set_session_controllers(int enabled, int ports, const unsigned char* paks);
+
+/* Bit i set: port i has a rumble pak that the game has switched on. */
+EXPORT int CALL get_session_rumble_mask(void);
+
+/* Whether the current run emulates the session's controllers. */
+int session_controllers_active(void);
+/* Ports it emulates (the rest read as absent); valid while active. */
+int session_controllers_ports(void);
+
+/* main_run: if a table was set, build the controllers from it and return 1
+ * (the device arrays are filled in); 0 leaves them to the usual setup. */
+int session_controllers_attach(struct device* dev,
+    void* joybus_devices[], const struct joybus_device_interface* ijoybus_devices[]);
+/* main_run, on the way out. */
+void session_controllers_detach(void);
+
+/* Rollback states: memory paks the game has written since the run began
+ * (bit per port), and their bytes. */
+uint32_t session_mempak_written_mask(void);
+const uint8_t* session_mempak_data(size_t port);
+size_t session_mempak_size(void);
+/* Load: `data` holds the bytes of each port in `mask`, lowest port first.
+ * A port written now but not in `mask` goes back to how the run began. */
+void session_mempak_restore(uint32_t mask, const uint8_t* data);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -17,10 +17,12 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -409,6 +411,37 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             if (errorMessage != nullptr)
             {
                 *errorMessage = "Failed to set the replay's ROM settings";
+            }
+            return false;
+        }
+    }
+
+    // On its own controllers, when the match had them: its ports with their
+    // paks, or without any when the file has no record.
+    if (krecData.sessionControllers)
+    {
+        CoreNetplayControllers controllers;
+        if (!krecData.controllers.empty() &&
+            !CoreDeserializeNetplayControllers(krecData.controllers, controllers))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's controllers are damaged";
+            }
+            return false;
+        }
+        unsigned char paks[4] = {};
+        for (size_t i = 0; i < controllers.Paks.size(); i++)
+        {
+            paks[i] = static_cast<unsigned char>(controllers.Paks[i]);
+        }
+        if (!emulator.setSessionControllers(std::clamp(krecData.header.numPlayers, 1, 4), paks))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's controllers";
             }
             return false;
         }

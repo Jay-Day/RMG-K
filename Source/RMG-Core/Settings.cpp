@@ -1760,6 +1760,12 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {SETTING_SECTION_GUI, "InputPlayerTypes", "",
             "Controller type of each player while they differ (0 USB/keyboard, 1 raphnet, 2 GameCube)"};
         break;
+    // A GameCube controller has no pak: the game sees this one, offline and
+    // online, and a Rumble Pak's motor is the controller's own.
+    case SettingsID::GCAInput_Paks:
+        setting = {SETTING_SECTION_GCA, "Paks", "",
+            "Pak each player's GameCube controller stands in for (0 none, 2 Rumble Pak)"};
+        break;
 
     }
 

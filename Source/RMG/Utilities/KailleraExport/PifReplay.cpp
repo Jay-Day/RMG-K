@@ -103,6 +103,23 @@ void PifReplayCallback(struct pif* pifState)
             continue;
         }
 
+        // A match on its own controllers (KrecData::sessionControllers): the
+        // core answered every command as the match did, paks included. Only
+        // the buttons and stick come from here.
+        if (s_KrecData->sessionControllers)
+        {
+            if (pifState->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&
+                pifState->channels[i].rx_buf != nullptr)
+            {
+                const uint32_t value = i < s_CachedNumPlayers ? s_CachedInput[i] : 0;
+                pifState->channels[i].rx_buf[0] = static_cast<uint8_t>((value >> 24) & 0xFF);
+                pifState->channels[i].rx_buf[1] = static_cast<uint8_t>((value >> 16) & 0xFF);
+                pifState->channels[i].rx_buf[2] = static_cast<uint8_t>((value >> 8) & 0xFF);
+                pifState->channels[i].rx_buf[3] = static_cast<uint8_t>(value & 0xFF);
+            }
+            continue;
+        }
+
         *pifState->channels[i].rx &= ~0xC0;
 
         const uint8_t command = pifState->channels[i].tx_buf[0];

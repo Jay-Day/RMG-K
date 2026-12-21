@@ -50,6 +50,7 @@ set(RMG_CORE_SOURCES
     Version.cpp
     Cheats.cpp
     NetplaySave.cpp
+    NetplayControllers.cpp
     GameOptions.cpp
     StageList.cpp
     String.cpp

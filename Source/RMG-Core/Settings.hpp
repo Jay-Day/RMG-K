@@ -593,6 +593,7 @@ enum class SettingsID
     RaphnetRaw_Player3AdapterPort,
     RaphnetRaw_Player4AdapterPort,
     GUI_InputPlayerTypes,
+    GCAInput_Paks,
 
     Invalid
 };

@@ -2013,6 +2013,29 @@ EXPORT void CALL ReadController(int Control, unsigned char *Command)
 {
 }
 
+// RMG-K: the rumble pak of an online match, which the core emulates on every
+// PC alike (RMG-Core's NetplayControllers.hpp), turns this controller's
+// motor on or off. Whatever pak its profile has, it's that one in the match.
+extern "C" EXPORT int CALL RMGKInputSetRumble(int Control, int on)
+{
+    std::lock_guard<std::recursive_mutex> lock(l_InputMutex);
+    if (Control < 0 || Control >= NUM_CONTROLLERS || l_IsConfigGuiOpen)
+    {
+        return 0;
+    }
+
+    InputProfile* profile = &l_InputProfiles[Control];
+    if (on != 0)
+    {
+        controller_rumble_start(profile);
+    }
+    else
+    {
+        controller_rumble_stop(profile);
+    }
+    return 1;
+}
+
 EXPORT int CALL RomOpen(void)
 {
     l_HotkeysThread->SetState(HotkeysThreadState::RomOpened);

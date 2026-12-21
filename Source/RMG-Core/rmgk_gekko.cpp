@@ -28,6 +28,7 @@
 #include "Error.hpp"
 #include "GameOptions.hpp"
 #include "Library.hpp"
+#include "NetplayControllers.hpp"
 #include "NetplaySave.hpp"
 #include "Plugins.hpp"
 #include "Settings.hpp"
@@ -2107,7 +2108,7 @@ void configure_gekko_state_storage(GekkoConfig& config)
     }
     g_GekkoDeltaSaves = fullReason.empty();
     g_GekkoStateCapacity = (g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity) +
-        CoreGetNetplayExtraRam();
+        CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
     config.state_size = g_GekkoStateCapacity;
     std::ostringstream stream;
     stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
@@ -2320,7 +2321,7 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (captureKeyframe && save.frame >= 0)
     {
         std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
-        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam();
+        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
         if (keyframe.capacity() < keyframeCapacity)
         {
             // what it holds is an old keyframe's bytes at most: don't copy them over
@@ -4180,6 +4181,63 @@ int run_join_hold()
 }
 #endif // NETPLAY
 
+// The controllers (0-3) whose rumble is on for a rumble pak of the session's
+// (NetplayControllers.hpp).
+int g_GekkoRumbleControllers = 0;
+
+// A rumble pak on a port this PC plays turns that player's controller's
+// motor on and off with the game: the session's pak only keeps the game's
+// latch, so a rollback re-running frames never touches a motor. As
+// submit_local_input picks the controller of each port.
+void update_session_rumble()
+{
+    const int ports = CoreGetSessionRumbleMask();
+    if (ports == 0 && g_GekkoRumbleControllers == 0)
+    {
+        return;
+    }
+
+    const bool localOnlySession = g_GekkoSeatControllers.empty() && g_GekkoRemoteHandle < 0 &&
+        std::count_if(g_GekkoLocalHandles.begin(), g_GekkoLocalHandles.end(),
+            [](int handle) { return handle >= 0; }) > 1;
+    int controllers = 0;
+    for (size_t port = 0; port < g_GekkoLocalHandles.size() && port < 4; port++)
+    {
+        if (g_GekkoLocalHandles[port] < 0 || ((ports >> port) & 1) == 0)
+        {
+            continue;
+        }
+        const int controller = !g_GekkoSeatControllers.empty() ?
+            (port < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[port] : -1) :
+            localOnlySession ? static_cast<int>(port) : 0;
+        if (controller >= 0 && controller < 4)
+        {
+            controllers |= 1 << controller;
+        }
+    }
+
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if (((controllers ^ g_GekkoRumbleControllers) >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, ((controllers >> controller) & 1) != 0);
+        }
+    }
+    g_GekkoRumbleControllers = controllers;
+}
+
+void stop_session_rumble()
+{
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if ((g_GekkoRumbleControllers >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, false);
+        }
+    }
+    g_GekkoRumbleControllers = 0;
+}
+
 int rollback_execute_begin_frame(void* userData)
 {
     (void)userData;
@@ -4879,6 +4937,7 @@ int rollback_execute_end_frame(void* userData)
         }
     }
     g_GekkoHasLatchedInput = false;
+    update_session_rumble();
 
     const auto traceEndTotalUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -5515,6 +5574,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     log_pad_wait_summary();
     log_local_freeze_summary();
     log_desync_summary();
+    stop_session_rumble();
     g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();

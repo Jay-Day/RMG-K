@@ -59,6 +59,7 @@
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/Version.hpp>
 #include <RMG-Core/rmgk_gekko.hpp> // request_disconnect_player (instant peer drop)
@@ -7652,9 +7653,10 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     endLiveRollbackSettings();
     finishMatchSave();
     // Nothing after this match may boot with its game options by accident,
-    // or on its host's ROM settings.
+    // or on its host's ROM settings, or with its controllers.
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
+    CoreClearNetplayControllers();
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -10448,13 +10450,32 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         m_client->setPrematchGameOptions(std::move(gameOptions));
     }
     QString prematchError;
-    if (!m_client->syncPrematchManifest(LobbyClient::connectionPeers(peers), local.slot, m_currentRoomHostId,
+    if (!m_client->syncPrematchManifest(peers, local.slot, m_currentRoomHostId,
                                         localRomFile, m_currentRoomMd5, prematchError))
     {
         abortMatchStart(prematchError.isEmpty() ? tr("Pre-match sync failed.") : prematchError);
         return;
     }
     appendChatSystemLine(CHANNEL_ROOM, tr("Pre-match sync complete."));
+    // What each port has plugged in for this match (every PC emulates the
+    // same), when a port has a pak.
+    {
+        CoreNetplayControllers controllers;
+        if (CoreGetNetplayControllers(controllers))
+        {
+            QStringList paks;
+            for (int port = 0; port < controllers.Ports && port < 4; ++port)
+            {
+                const CoreNetplayPak pak = controllers.Paks[static_cast<size_t>(port)];
+                if (pak != CoreNetplayPak::None)
+                    paks << tr("P%1 %2").arg(port + 1)
+                                .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak") : tr("Rumble Pak"));
+            }
+            if (!paks.isEmpty())
+                appendChatSystemLine(CHANNEL_ROOM, tr("Controller paks this match: %1.")
+                                                       .arg(paks.join(QStringLiteral(", "))));
+        }
+    }
     beginMatchSave();
 
     // Share the exact settings just synced to the players. Arm the stream sink
