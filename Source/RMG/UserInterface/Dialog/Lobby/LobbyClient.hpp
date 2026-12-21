@@ -260,7 +260,9 @@ public:
     // Private messages and challenges work on this server.
     bool socialSupported() const { return m_socialSupported; }
 
-    // A match's players share its spectators' chat on this server.
+    // A match's players share its spectators' chat on this server. The lobby's
+    // operator can turn that off and on while it runs
+    // (spectatorChatSupportedChanged).
     bool spectatorChatSupported() const { return m_spectatorChatSupported; }
 
     // This server says who watches a live replay (LobbyRoomSummary::viewerIds),
@@ -516,6 +518,8 @@ signals:
     void roomStateChanged(const QJsonObject& roomState);
     // wiredOnlyLimitAllowed or maxPingLimitAllowed changed.
     void joinLimitsAllowedChanged();
+    // spectatorChatSupported changed while connected.
+    void spectatorChatSupportedChanged();
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -629,6 +633,9 @@ private:
     // JOIN_LIMITS_ALLOWED: the operator changed which join limits hosts may set.
     void handleJoinLimitsAllowed(const QJsonObject& data);
     void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
+    // SPECTATOR_CHAT_FOR_PLAYERS: the operator turned spectatorChatSupported
+    // off or on.
+    void handleSpectatorChatForPlayers(const QJsonObject& data);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);

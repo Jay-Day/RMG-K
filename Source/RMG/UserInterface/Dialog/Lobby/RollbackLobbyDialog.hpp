@@ -640,6 +640,12 @@ private:
     void setSpectatorChatVisible(bool visible);
     // Opens and closes the spectators' chat for this client as a player.
     void refreshPlayerSpectatorChat();
+    // The lobby let its players read spectator chat, or stopped (LobbyClient::
+    // spectatorChatSupportedChanged).
+    void onSpectatorChatSharingChanged();
+    // The Spectators tab shows this player's own match, whose chat the lobby
+    // keeps from its players: only who's watching.
+    bool ownSpectatorChatOff() const;
     void refreshSpectatorTab();
     // The strip over the Spectators tab: how many watch the stream it shows,
     // Show chat, and Over the game for a player's own match.

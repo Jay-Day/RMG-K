@@ -1021,6 +1021,10 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
         if (m_createRoomDialog)
             m_createRoomDialog->setJoinLimitsAllowed(m_client->wiredOnlyLimitAllowed(), m_client->maxPingLimitAllowed());
     });
+    // So can spectator chat's reaching the players: a player's Spectators tab
+    // gains or loses its chat mid-match, and a spectator's tab says who reads it.
+    connect(m_client, &LobbyClient::spectatorChatSupportedChanged, this,
+            &RollbackLobbyDialog::onSpectatorChatSharingChanged);
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
     connect(m_client, &LobbyClient::localPlayersChanged,  this, &RollbackLobbyDialog::refreshLocalRoster);
@@ -2786,6 +2790,9 @@ void RollbackLobbyDialog::refreshChatInput()
 
 void RollbackLobbyDialog::refreshCompose(QLineEdit* input, StatusTag* as, int tab, bool connected)
 {
+    // A player's Spectators tab where the lobby keeps its chat from them:
+    // nothing to write in (refreshSpectatorStrip).
+    input->parentWidget()->setVisible(tab != kChatTabSpectators || !ownSpectatorChatOff());
     if (const PrivateConversation* pm = m_privateChats->conversationAt(tab))
     {
         const bool asOther = !pm->localIsOwner && !pm->gone;
@@ -9238,6 +9245,9 @@ void RollbackLobbyDialog::onChatSendClicked()
     const int tab = activeChatTab();
     const bool spectateOpen = watchingStream(m_chatStreamShown) ||
                               (m_playerChatLive && m_chatStreamShown == m_playerChatMatchId);
+    // A line typed for spectators whose chat has closed goes nowhere else.
+    if (tab == kChatTabSpectators && !spectateOpen)
+        return;
     const QString channel = tab == kChatTabSpectators && spectateOpen ? CHANNEL_SPECTATE
         : tab == kChatTabRoom && m_currentRoomId != 0 ? CHANNEL_ROOM
                                                       : CHANNEL_LOBBY;

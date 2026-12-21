@@ -1030,6 +1030,9 @@ void LobbyClient::onWsConnected()
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
     data["challengeLog"] = true;
     data["spectatorChat"] = true;
+    // The lobby's operator turning spectator chat for players off or on
+    // reaches this client while it's connected (SPECTATOR_CHAT_FOR_PLAYERS).
+    data["spectatorChatLive"] = true;
     data["saveData"] = true;
     data["gameOptions"] = true;
     // A room with more options than older clients take keeps them out of its
@@ -1178,6 +1181,7 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MOD_TARGET_INFO")      handleModTargetInfo(data);
     else if (type == "MOD_PEERS")            handleModPeers(data);
     else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
+    else if (type == "SPECTATOR_CHAT_FOR_PLAYERS") handleSpectatorChatForPlayers(data);
     else qDebug() << "lobby: unknown message type" << type;
 }
 
@@ -1320,6 +1324,17 @@ void LobbyClient::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
     emit joinLimitsAllowedChanged();
     if (roomsChanged)
         emit roomListChanged();
+}
+
+void LobbyClient::handleSpectatorChatForPlayers(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "spectatorChat".
+    const bool on = data.value("on").toBool();
+    if (on == m_spectatorChatSupported)
+        return;
+    m_spectatorChatSupported = on;
+    qInfo() << "Rollback lobby spectator chat for players" << on;
+    emit spectatorChatSupportedChanged();
 }
 
 void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
