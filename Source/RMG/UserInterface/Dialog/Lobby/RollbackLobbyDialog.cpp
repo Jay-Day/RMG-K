@@ -1014,6 +1014,13 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_client, &LobbyClient::roomJoinFailed,       this, &RollbackLobbyDialog::onRoomJoinFailed);
     connect(m_client, &LobbyClient::roomLeft,             this, &RollbackLobbyDialog::onRoomLeft);
     connect(m_client, &LobbyClient::roomStateChanged,     this, &RollbackLobbyDialog::onRoomStateChanged);
+    // The lobby's operator can turn a join limit off or on at any time: the
+    // room's settings and an open Create Room follow at once.
+    connect(m_client, &LobbyClient::joinLimitsAllowedChanged, this, [this]() {
+        updateJoinLimitControls();
+        if (m_createRoomDialog)
+            m_createRoomDialog->setJoinLimitsAllowed(m_client->wiredOnlyLimitAllowed(), m_client->maxPingLimitAllowed());
+    });
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
     connect(m_client, &LobbyClient::localPlayersChanged,  this, &RollbackLobbyDialog::refreshLocalRoster);
@@ -2051,25 +2058,26 @@ void RollbackLobbyDialog::buildInRoomView()
     auto* limitsLay = new QVBoxLayout(m_joinLimitsBox);
     limitsLay->setContentsMargins(0, 2, 0, 0);
     limitsLay->setSpacing(6);
-    auto* limitsRow = new QHBoxLayout;
-    limitsRow->setSpacing(formGap);
-    limitsRow->addWidget(joinLabel);
+    m_joinLimitsRow = new QHBoxLayout;
+    m_joinLimitsRow->setSpacing(formGap);
+    m_joinLimitsRow->addWidget(joinLabel);
     m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
     m_joinPingCombo->setObjectName("JoinPingCombo");
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
     m_joinPingCombo->setAccessibleName(tr("Who can join"));
-    limitsRow->addWidget(m_joinPingCombo, 1);
-    limitsLay->addLayout(limitsRow);
-    auto* wiredRow = new QHBoxLayout;
+    m_joinLimitsRow->addWidget(m_joinPingCombo, 1);
+    limitsLay->addLayout(m_joinLimitsRow);
+    m_wiredOnlyRow = new QWidget(m_joinLimitsBox);
+    auto* wiredRow = new QHBoxLayout(m_wiredOnlyRow);
     wiredRow->setContentsMargins(labelWidth + formGap, 0, 0, 0);
-    m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_joinLimitsBox);
+    m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_wiredOnlyRow);
     m_wiredOnlyCheck->setObjectName("WiredOnlyBox");
     m_wiredOnlyCheck->setProperty("roomRule", true);
     m_wiredOnlyCheck->setFont(LobbyTheme::uiFont(12));
     m_wiredOnlyCheck->setCursor(Qt::PointingHandCursor);
     wiredRow->addWidget(m_wiredOnlyCheck);
     wiredRow->addStretch(1);
-    limitsLay->addLayout(wiredRow);
+    limitsLay->addWidget(m_wiredOnlyRow);
     m_joinLimitsBox->setVisible(false);
     panelLay->addWidget(m_joinLimitsBox);
 
@@ -2084,6 +2092,7 @@ void RollbackLobbyDialog::buildInRoomView()
         if (m_suppressSettingsSignal || m_currentRoomId == 0 || !m_client ||
             m_currentRoomHostId != m_client->selfUserId())
             return;
+        // A limit the lobby turned off goes as unset (LobbyClient sees to it).
         m_client->updateRoomJoinLimits(m_joinPingCombo->currentData().toInt(), m_wiredOnlyCheck->isChecked());
     };
     connect(m_joinPingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, publishJoinLimits);
@@ -5751,6 +5760,7 @@ void RollbackLobbyDialog::onCreateRoomClicked()
         m_username, m_lastRoomName, romName, romMd5, this);
     m_createRoomDialog->setCoverPath(coverPathForMd5(romMd5));
     m_createRoomDialog->setMinimumPlayers(m_client->seatsOnThisPc());
+    m_createRoomDialog->setJoinLimitsAllowed(m_client->wiredOnlyLimitAllowed(), m_client->maxPingLimitAllowed());
     m_createRoomDialog->setGameOptionsCheck(
         [this, romMd5](const QStringList& ids, const QMap<QString, QString>& lists, QString& error) {
             return checkGameOptionsOnRom(romMd5, ids, lists, &error);
@@ -6978,7 +6988,29 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     if (!m_joinLimitsBox)
         return;
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
-    m_joinLimitsBox->setVisible(m_roomHasJoinLimits);
+    // Only the limits the lobby allows; with neither, not the label either.
+    const bool pingAllowed = !m_client || m_client->maxPingLimitAllowed();
+    const bool wiredAllowed = !m_client || m_client->wiredOnlyLimitAllowed();
+    m_joinLimitsBox->setVisible(m_roomHasJoinLimits && (pingAllowed || wiredAllowed));
+    m_joinPingCombo->setVisible(pingAllowed);
+    // Without the ping list, Wired only goes in its place beside the label
+    // rather than under an empty row.
+    const bool wiredBesideLabel = m_joinLimitsRow->indexOf(m_wiredOnlyCheck) >= 0;
+    if (pingAllowed == wiredBesideLabel)
+    {
+        if (pingAllowed)
+        {
+            m_joinLimitsRow->removeWidget(m_wiredOnlyCheck);
+            static_cast<QBoxLayout*>(m_wiredOnlyRow->layout())->insertWidget(0, m_wiredOnlyCheck);
+        }
+        else
+        {
+            m_wiredOnlyRow->layout()->removeWidget(m_wiredOnlyCheck);
+            m_joinLimitsRow->addWidget(m_wiredOnlyCheck, 1);
+        }
+    }
+    m_wiredOnlyCheck->setVisible(wiredAllowed);
+    m_wiredOnlyRow->setVisible(pingAllowed && wiredAllowed);
     const bool wasSuppressed = m_suppressSettingsSignal;
     m_suppressSettingsSignal = true;
     const int index = m_joinPingCombo->findData(m_roomMaxPing);
@@ -6999,7 +7031,7 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     if (m_roomSettingsButton)
     {
         // A tinted gear says something under it isn't the default.
-        const bool custom = !m_predictionAuto || m_roomMaxPing > 0 || m_roomWiredOnly;
+        const bool custom = !m_predictionAuto || (pingAllowed && m_roomMaxPing > 0) || (wiredAllowed && m_roomWiredOnly);
         m_roomSettingsButton->setIconColorOverride(custom ? LobbyTheme::tokens().accentInk : QColor());
     }
 }

@@ -772,6 +772,8 @@ void LobbyClient::connectToServer(const QString& wsUrl, const QString& username,
     m_viewerListSupported = false;
     m_challengeSettingsSupported = false;
     m_pmSettingsSupported = false;
+    // Until HELLO_OK says otherwise.
+    setJoinLimitsAllowed(true, true);
     // Subscriptions end with the old connection.
     m_spectateMatchIds.clear();
     m_kfRecv.clear();
@@ -1073,6 +1075,8 @@ void LobbyClient::onWsDisconnected()
     m_udpKeepaliveTimer->stop();
     m_isModerator = false; // role is per-connection; must re-auth after reconnect
     m_moderatorUsers.clear();
+    // The next lobby says for itself which join limits it allows.
+    setJoinLimitsAllowed(true, true);
     // User ids restart when the server does — drop measurements so a recycled
     // id can't inherit another player's ping history.
     m_measuredPing.clear();
@@ -1173,6 +1177,7 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MOD_RESULT")           handleModResult(data);
     else if (type == "MOD_TARGET_INFO")      handleModTargetInfo(data);
     else if (type == "MOD_PEERS")            handleModPeers(data);
+    else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
     else qDebug() << "lobby: unknown message type" << type;
 }
 
@@ -1194,6 +1199,12 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
+    // Which join limits hosts may set. A lobby from before its operator could
+    // turn them off doesn't say, and allows both; so does a missing member.
+    {
+        const QJsonObject joinLimits = data.value("joinLimits").toObject();
+        setJoinLimitsAllowed(joinLimits.value("wiredOnly").toBool(true), joinLimits.value("maxPing").toBool(true));
+    }
     emit localPlayersChanged();
 
     std::string stunHost = "stun.l.google.com";
@@ -1279,6 +1290,36 @@ void LobbyClient::handleHelloFail(const QJsonObject& data)
     setState(ConnectionState::Failed);
     if (m_ws)
         m_ws->close();
+}
+
+void LobbyClient::handleJoinLimitsAllowed(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "joinLimits": a missing member allows that limit.
+    setJoinLimitsAllowed(data.value("wiredOnly").toBool(true), data.value("maxPing").toBool(true));
+}
+
+void LobbyClient::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
+{
+    if (wiredOnly == m_wiredOnlyLimitAllowed && maxPing == m_maxPingLimitAllowed)
+        return;
+    m_wiredOnlyLimitAllowed = wiredOnly;
+    m_maxPingLimitAllowed = maxPing;
+    qInfo() << "Rollback lobby join limits allowed" << "wiredOnly" << wiredOnly << "maxPing" << maxPing;
+    // The lobby lists a limit that's off as unset; until its next room list,
+    // the one held here says the same, so no room is shown or turned away
+    // by it.
+    bool roomsChanged = false;
+    for (LobbyRoomSummary& room : m_rooms)
+    {
+        const int roomMaxPing = maxPing ? room.maxPing : 0;
+        const bool roomWiredOnly = wiredOnly && room.wiredOnly;
+        roomsChanged = roomsChanged || roomMaxPing != room.maxPing || roomWiredOnly != room.wiredOnly;
+        room.maxPing = roomMaxPing;
+        room.wiredOnly = roomWiredOnly;
+    }
+    emit joinLimitsAllowedChanged();
+    if (roomsChanged)
+        emit roomListChanged();
 }
 
 void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
@@ -1383,8 +1424,9 @@ void LobbyClient::handleRoomList(const QJsonObject& data)
         r.viewerIds    = parseViewerIds(o.value("viewerIds"));
         r.lateJoin     = o.value("lateJoin").toBool();
         r.privateRoom  = o.value("private").toBool();
-        r.maxPing      = qMax(0, o.value("maxPing").toInt());
-        r.wiredOnly    = o.value("wiredOnly").toBool();
+        // A limit the lobby has turned off counts for nothing (setJoinLimitsAllowed).
+        r.maxPing      = m_maxPingLimitAllowed ? qMax(0, o.value("maxPing").toInt()) : 0;
+        r.wiredOnly    = m_wiredOnlyLimitAllowed && o.value("wiredOnly").toBool();
         r.gameOptions  = parseGameOptions(o.value("gameOptions"));
         r.gameOptionsPreset = parseGameOptionsPreset(o.value("gameOptionsPreset"));
         for (const auto& n : o.value("playerNames").toArray())
@@ -4544,9 +4586,10 @@ void LobbyClient::createRoom(const QString& name, const QString& romName, const 
     d["pacing"]     = pacing;
     if (!password.isEmpty())
         d["password"] = password;
-    if (maxPing > 0)
+    // A limit the lobby has turned off goes as unset, whatever was picked.
+    if (maxPing > 0 && m_maxPingLimitAllowed)
         d["maxPing"] = maxPing;
-    if (wiredOnly)
+    if (wiredOnly && m_wiredOnlyLimitAllowed)
         d["wiredOnly"] = true;
 
     sendEnvelope("ROOM_CREATE", d);
@@ -4596,8 +4639,9 @@ void LobbyClient::updateRoomLateJoin(bool enabled)
 void LobbyClient::updateRoomJoinLimits(int maxPing, bool wiredOnly)
 {
     QJsonObject d;
-    d["maxPing"] = maxPing;
-    d["wiredOnly"] = wiredOnly;
+    // A limit the lobby has turned off goes as unset.
+    d["maxPing"] = m_maxPingLimitAllowed ? maxPing : 0;
+    d["wiredOnly"] = m_wiredOnlyLimitAllowed && wiredOnly;
     sendEnvelope("ROOM_UPDATE_JOIN_LIMITS", d);
 }
 

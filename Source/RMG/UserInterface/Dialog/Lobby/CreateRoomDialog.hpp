@@ -59,8 +59,14 @@ public:
     int     prediction() const { return m_prediction; }
     QString password()   const { return m_password; }
     // Who may join: the highest ping to the host (0 for any), and wired only.
+    // A limit the lobby doesn't allow is 0 / false.
     int     maxPing()    const { return m_maxPing; }
     bool    wiredOnly()  const { return m_wiredOnly; }
+
+    // Which join limits the lobby lets hosts set; any time, also while open.
+    // A limit it doesn't allow isn't offered, and the room goes without it.
+    // What was picked for it is still remembered for a lobby that does.
+    void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
 
     // The ping limits a room can have, 0 meaning none; shared with the room's
     // own settings so both offer the same choices.
@@ -148,9 +154,15 @@ private:
     QVBoxLayout* m_body           = nullptr;
     QWidget*     m_passwordBox    = nullptr;
     QLineEdit*   m_passwordEdit   = nullptr;
+    // The join limits' row, and each limit's field in it.
+    QWidget*     m_limitsRow      = nullptr;
+    QWidget*     m_maxPingBox     = nullptr;
+    QWidget*     m_connectionBox  = nullptr;
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;
+    bool         m_wiredOnlyAllowed = true;
+    bool         m_maxPingAllowed   = true;
     ToggleSwitch* m_liveReplaySwitch = nullptr;
     // Default, the game options packs' presets, the host's saved sets,
     // "Custom (n)" while it's the choice, and "Last unsaved (n)"; null for a game without a pack.

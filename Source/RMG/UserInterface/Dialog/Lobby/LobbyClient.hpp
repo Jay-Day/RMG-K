@@ -318,6 +318,13 @@ public:
     void updateRoomLateJoin(bool enabled);
     // Host-only: who may join from now on. Players already seated stay.
     void updateRoomJoinLimits(int maxPing, bool wiredOnly);
+    // Whether hosts may turn away PCs on Wi-Fi, and set a maximum ping. The
+    // lobby's operator can turn either off, also while it runs
+    // (joinLimitsAllowedChanged); a lobby that doesn't say allows both. A
+    // limit that's off goes as unset in createRoom and updateRoomJoinLimits,
+    // and rooms() shows it unset.
+    bool wiredOnlyLimitAllowed() const { return m_wiredOnlyLimitAllowed; }
+    bool maxPingLimitAllowed() const { return m_maxPingLimitAllowed; }
     // Host-only, waiting room: how many seats it has. The server won't go
     // below the players seated, and moves anyone in a seat that goes away.
     void updateRoomMaxPlayers(int maxPlayers);
@@ -507,6 +514,8 @@ signals:
     void roomJoinFailed(const QString& reason);
     void roomLeft(QString reason);
     void roomStateChanged(const QJsonObject& roomState);
+    // wiredOnlyLimitAllowed or maxPingLimitAllowed changed.
+    void joinLimitsAllowedChanged();
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -617,6 +626,9 @@ private:
     // Specific message handlers
     void handleHelloOk(const QJsonObject& data);
     void handleHelloFail(const QJsonObject& data);
+    // JOIN_LIMITS_ALLOWED: the operator changed which join limits hosts may set.
+    void handleJoinLimitsAllowed(const QJsonObject& data);
+    void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);
@@ -756,6 +768,9 @@ private:
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;
     bool m_privateMessagesOff = false;
+    // See wiredOnlyLimitAllowed; both again with every new connection.
+    bool m_wiredOnlyLimitAllowed = true;
+    bool m_maxPingLimitAllowed = true;
     QString m_connection; // what HELLO reported: "lan", "wifi" or empty
     bool m_localPlayersSupported = false;
     QList<LocalPlayer> m_localPlayers;

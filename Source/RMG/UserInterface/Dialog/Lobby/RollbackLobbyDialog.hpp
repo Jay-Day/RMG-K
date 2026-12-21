@@ -729,7 +729,8 @@ private:
 
     // Join limits (host-only room option): the highest ping to the host a
     // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
-    // without it.
+    // without it; each limit also while the lobby doesn't allow it
+    // (LobbyClient::joinLimitsAllowedChanged).
     void updateJoinLimitControls();
     void updateRoomSizeControls();
     // Room name (host-only, in any state, like the join limits): shown on
@@ -1115,6 +1116,10 @@ private:
     QCheckBox* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
+    // The label's row, with the ping list; Wired only is on the row under
+    // it, or in the list's place while the lobby allows no ping limit.
+    QHBoxLayout*  m_joinLimitsRow   = nullptr;
+    QWidget*      m_wiredOnlyRow    = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
     QCheckBox*    m_wiredOnlyCheck  = nullptr;
     bool          m_roomHasJoinLimits = false;
