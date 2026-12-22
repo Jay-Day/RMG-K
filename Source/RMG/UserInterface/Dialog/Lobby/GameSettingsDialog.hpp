@@ -159,13 +159,29 @@ struct GameSettingsCatalog
     bool isEmpty() const { return Options.empty(); }
     bool isSmashRemix() const;
     const CoreGameOptionInfo* option(const QString& id) const;
+    // The preset with this id: an offered one, else one that's only known
+    // (CoreGameOptionPresetInfo::Withdrawn), for a room that's on it.
     const CoreGameOptionPresetInfo* preset(const QString& id) const;
-    // preset(), or the preset that had this id before (its aliases). Only for
-    // choices remembered on this PC: a room's preset id means what it says.
+    // Only an offered one: what can be picked.
+    const CoreGameOptionPresetInfo* offeredPreset(const QString& id) const;
+    // The preset a room with this preset id and these options is on, to name
+    // it by: preset(), unless the lobby has a ruleset with that id. Then the
+    // one with that id and exactly these options and lists (a ruleset changed
+    // since the room picked it, or the pack's preset it replaces), else null:
+    // a version this client never had goes by the room's own label.
+    const CoreGameOptionPresetInfo* presetAsPicked(const QString& id, const QStringList& on,
+                                                   const GameOptionLists& lists) const;
+    // offeredPreset(), or the offered preset that had this id before (its
+    // aliases). Only for choices remembered on this PC: a room's preset id
+    // means what it says.
     const CoreGameOptionPresetInfo* presetOrAlias(const QString& id) const;
-    // The preset that turns on exactly these options, in any order, with the
-    // same stage lists, or null.
+    // The offered preset that turns on exactly these options, in any order,
+    // with the same stage lists, or null.
     const CoreGameOptionPresetInfo* presetFor(const QStringList& ids, const GameOptionLists& lists = {}) const;
+    // The name of a room's stage list that carries a lobby ruleset's id as
+    // its name (a list the ruleset gives by its code): the ruleset's, in this
+    // client's language, when it has that ruleset with that list; else empty.
+    QString rulesetListName(const QString& optionId, const QString& presetId, const QString& code) const;
     // A preset's stage lists (CoreGameOptionPresetInfo::Lists).
     static GameOptionLists presetLists(const CoreGameOptionPresetInfo& preset);
 
@@ -177,10 +193,12 @@ struct GameSettingsCatalog
     // What a preset turns on as well in a match with this many players.
     static QStringList extraOptionIds(const CoreGameOptionPresetInfo& preset, int players);
     // What a match with this many players is played with, for a room with
-    // these options on and this preset id: when it's a pack's preset and the
-    // room has its options, they and what it adds for that many players.
-    // Otherwise (saved sets, custom options) the room's options.
-    QStringList matchOptions(const QStringList& on, const QString& presetId, int players) const;
+    // these options (and lists) on and this preset id: when it's a pack's
+    // preset or a lobby's ruleset (presetAsPicked) and the room has its
+    // options, they and what it adds for that many players. Otherwise (saved
+    // sets, custom options) the room's options.
+    QStringList matchOptions(const QStringList& on, const QString& presetId, int players,
+                             const GameOptionLists& lists = {}) const;
     // Of these options, the ones that need a blank save (NeedsBlankSave).
     QStringList blankSaveOptions(const QStringList& ids) const;
     // A line per preset.WithPlayers entry saying what it adds, or empty.
@@ -246,7 +264,8 @@ struct GameSettingsCatalog
     static const SavedGameSettings* findSaved(const QList<SavedGameSettings>& sets, const QString& id);
     // A name for a saved set as the lobby takes it, trimmed; empty with why
     // in error when it can't be one. savedNameFor also keeps it from passing
-    // for one of the list's own entries.
+    // for one of the list's own entries; a lobby's ruleset's name is free, so
+    // a copy of one can keep it once the lobby takes it back.
     static QString cleanSavedName(const QString& text, QString* error);
     QString savedNameFor(const QString& text, QString* error) const;
     static QString newSavedId(const QList<SavedGameSettings>& sets);
@@ -274,8 +293,9 @@ struct GameSettingsCatalog
     GameSettingsChoice choiceFromData(const QString& data, const QList<SavedGameSettings>& saved,
                                       const QStringList& custom, const GameOptionLists& customLists = {}) const;
 
-    // The host's Game settings list: Default, the presets, the saved sets,
-    // then "Custom (n)" while current is custom (the Customize... button
+    // The host's Game settings list: Default, the lobby's rulesets (set
+    // apart by a line), the packs' presets, the saved sets, then "Custom
+    // (n)" while current is custom (the Customize... button
     // beside the list makes one; n counts the options shown, not hidden
     // ones), then "Last unsaved (n)" ("unsaved") when unsaved is custom and
     // isn't current. Entries that need more than limit options are disabled.
@@ -354,6 +374,9 @@ class GameSettingsDialog : public QDialog
     // Read-only: only Save as, which copies the room's set into this client's
     // own saved sets, named like the host's saved set when it is one.
     void enableSavedSets(const QString& romMd5, const QString& openedId = QString());
+    // Reads the presets again, after the lobby's rulesets changed; the
+    // switches and a name being typed stay as they are.
+    void refreshPresets();
 
     // The options picked, in pack order, and their stage lists.
     QStringList chosen() const;

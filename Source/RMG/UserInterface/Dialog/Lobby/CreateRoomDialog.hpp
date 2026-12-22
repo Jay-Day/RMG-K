@@ -12,6 +12,7 @@
 #include <QDialog>
 #include <QList>
 #include <QMap>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -31,6 +32,7 @@ namespace Dialog
 
 class CartridgeTile;
 class GameSettingsCombo;
+class GameSettingsDialog;
 class LobbyButton;
 class ToggleSwitch;
 struct GameSettingsChoice;
@@ -77,6 +79,10 @@ public:
 
     // The game settings picked for the room.
     GameSettingsChoice gameSettingsChoice() const;
+    // The lobby's rulesets changed: the list offers the new set, and the
+    // Custom view if it's open. A ruleset that's picked follows its changes;
+    // once it's gone, what it turned on stays picked, as a custom set.
+    void refreshGameSettings();
 
     // The selected game's cover art, for the dialog's header tile.
     void setCoverPath(const QString& coverPath);
@@ -171,9 +177,13 @@ private:
     GameSettingsCombo* m_gameSettingsCombo = nullptr;
     LobbyButton* m_gameSettingsButton = nullptr;
     QString      m_gameSettingsData;
+    // What the choice turned on when the list was last filled.
+    QStringList  m_gameSettingsOptions;
+    QMap<QString, QString> m_gameSettingsLists;
     QStringList  m_customGameOptions;
     QMap<QString, QString> m_customGameLists;
     bool         m_customGameSettingsOpen = false;
+    QPointer<GameSettingsDialog> m_customGameSettings;
     QString      m_romPath;
     std::function<bool(const QStringList&, const QMap<QString, QString>&, QString&)> m_gameOptionsCheck;
     LobbyButton* m_createButton   = nullptr;

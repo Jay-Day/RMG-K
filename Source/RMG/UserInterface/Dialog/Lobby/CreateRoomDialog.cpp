@@ -633,6 +633,8 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
+    m_gameSettingsOptions = current.Options;
+    m_gameSettingsLists = current.Lists;
     QString tip = catalog.choiceTip(current, items.at(index));
     if (current.Type != GameSettingsChoice::Kind::Default)
         tip += QLatin1Char('\n') + tr("Every player's game is changed for the match, and so is its replay.");
@@ -657,6 +659,26 @@ GameSettingsChoice CreateRoomDialog::gameSettingsChoice() const
     const GameSettingsChoice choice = catalog.choiceFromData(m_gameSettingsData, saved, m_customGameOptions, m_customGameLists);
     return catalog.choiceFor(choice.Options, choice.Lists, saved,
                              choice.Type == GameSettingsChoice::Kind::Saved ? choice.Id : QString());
+}
+
+void CreateRoomDialog::refreshGameSettings()
+{
+    if (!m_gameSettingsCombo)
+        return;
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+    // The lobby took back the ruleset that's picked: the host keeps its
+    // options, as a set of their own, rather than the room quietly going
+    // without them.
+    if (m_gameSettingsData.startsWith(QLatin1String("preset:")) && !catalog.offeredPreset(m_gameSettingsData.mid(7)) &&
+        !m_gameSettingsOptions.isEmpty())
+    {
+        m_customGameOptions = m_gameSettingsOptions;
+        m_customGameLists = m_gameSettingsLists;
+        m_gameSettingsData = QStringLiteral("custom");
+    }
+    fillGameSettings(gameSettingsChoice());
+    if (m_customGameSettings)
+        m_customGameSettings->refreshPresets();
 }
 
 void CreateRoomDialog::onGameSettingsPicked()
@@ -693,6 +715,7 @@ void CreateRoomDialog::openCustomGameSettings()
     if (m_gameOptionsCheck)
         dialog->setApplyCheck(m_gameOptionsCheck);
     m_customGameSettingsOpen = true;
+    m_customGameSettings = dialog;
     // Save as in the editor also updates the picker.
     connect(dialog, &GameSettingsDialog::savedSetsChanged, this, [this]() { fillGameSettings(gameSettingsChoice()); });
     connect(dialog, &QDialog::finished, this, [this, dialog](int result) {

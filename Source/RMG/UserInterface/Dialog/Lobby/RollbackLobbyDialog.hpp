@@ -790,6 +790,12 @@ private:
     // Host: a saved set was made, renamed or deleted; a room using one hears
     // its new name, or that it's custom now.
     void onSavedGameSettingsChanged();
+    // The lobby's rulesets changed (LobbyClient::gameRulesetsChanged): the
+    // Game settings lists, Create Room's and a Game Settings view that's open
+    // offer the new set and name rooms by it. No room's settings change: a
+    // room on one that's gone keeps its options, and its host's list shows
+    // them as custom.
+    void onGameRulesetsChanged();
     // Host: the server didn't take the saved set's name it was sent (its
     // moderation filter), so the options go again as custom.
     void onGameOptionsResyncTimeout();

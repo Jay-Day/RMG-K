@@ -1025,6 +1025,8 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     // gains or loses its chat mid-match, and a spectator's tab says who reads it.
     connect(m_client, &LobbyClient::spectatorChatSupportedChanged, this,
             &RollbackLobbyDialog::onSpectatorChatSharingChanged);
+    // And the rulesets it offers next to the packs' presets.
+    connect(m_client, &LobbyClient::gameRulesetsChanged, this, &RollbackLobbyDialog::onGameRulesetsChanged);
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
     connect(m_client, &LobbyClient::localPlayersChanged,  this, &RollbackLobbyDialog::refreshLocalRoster);
@@ -1118,6 +1120,10 @@ RollbackLobbyDialog::~RollbackLobbyDialog()
     // invoked on the emulation thread (emulation should already be stopped here).
     if (m_broadcasting)
         n02::setRecordingStreamSink(nullptr);
+    // The lobby's rulesets go with it, without redrawing what's being torn down.
+    if (m_client)
+        disconnect(m_client, &LobbyClient::gameRulesetsChanged, this, nullptr);
+    CoreSetGameOptionRulesets(std::string());
     if (m_client)
         m_client->disconnectFromServer();
 }
@@ -6337,9 +6343,14 @@ namespace
         const CoreStageList entries = roomStageList(romMd5, option, info);
         if (!option.paramPresetId.isEmpty())
         {
-            const CoreStageListPreset* own = SavedGameSettings::isPresetId(option.paramPresetId)
-                ? nullptr : info.preset(option.paramPresetId.toStdString());
-            return own ? QString::fromStdString(own->Label) : option.paramPresetLabel;
+            const bool saved = SavedGameSettings::isPresetId(option.paramPresetId);
+            const CoreStageListPreset* own = saved ? nullptr : info.preset(option.paramPresetId.toStdString());
+            if (own)
+                return QString::fromStdString(own->Label);
+            // A lobby's ruleset's list goes by the ruleset's name.
+            const QString ruleset = saved ? QString()
+                : GameSettingsCatalog::forRom(romMd5).rulesetListName(option.id, option.paramPresetId, option.param);
+            return !ruleset.isEmpty() ? ruleset : option.paramPresetLabel;
         }
         for (const CoreStageListPreset& preset : info.Presets)
         {
@@ -7550,8 +7561,9 @@ QString RollbackLobbyDialog::gameOptionsTip(const QString& romMd5,
     if (!presetName.isEmpty())
     {
         const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(romMd5);
-        const CoreGameOptionPresetInfo* own = !preset.id.isEmpty() ? catalog.preset(preset.id)
-                                                                   : catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
+        const CoreGameOptionPresetInfo* own = !preset.id.isEmpty()
+            ? catalog.presetAsPicked(preset.id, gameOptionIds(options), gameOptionLists(options))
+            : catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
         // An older host may advertise the same preset ID with a different stage list.
         if (own && !own->Description.empty() && GameSettingsCatalog::presetLists(*own) == gameOptionLists(options))
             lines << QStringLiteral("%1: %2").arg(presetName, QString::fromStdString(own->Description));
@@ -7595,7 +7607,9 @@ QString RollbackLobbyDialog::gameOptionsPresetName(const QString& romMd5,
     const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(romMd5);
     if (!preset.id.isEmpty())
     {
-        const CoreGameOptionPresetInfo* own = catalog.preset(preset.id);
+        // A lobby's ruleset by the version the room has.
+        const CoreGameOptionPresetInfo* own =
+            catalog.presetAsPicked(preset.id, gameOptionIds(options), gameOptionLists(options));
         return own ? QString::fromStdString(own->Label) : GameSettingsCatalog::markedName(preset.id, preset.label);
     }
     const CoreGameOptionPresetInfo* own = catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
@@ -7698,7 +7712,8 @@ QStringList RollbackLobbyDialog::matchGameOptionIds(int players) const
     const QStringList on = gameOptionIds(m_roomGameOptions);
     if (on.isEmpty())
         return on;
-    return GameSettingsCatalog::forRom(m_currentRoomMd5).matchOptions(on, m_roomGameOptionsPreset.id, players);
+    return GameSettingsCatalog::forRom(m_currentRoomMd5).matchOptions(on, m_roomGameOptionsPreset.id, players,
+                                                                      gameOptionLists(m_roomGameOptions));
 }
 
 QStringList RollbackLobbyDialog::blankSaveGameOptions() const
@@ -7738,6 +7753,8 @@ void RollbackLobbyDialog::updateGameOptionControls()
     // The host's saved set the room is on, when it is one: by the room's
     // preset, else by its options (its name went as custom).
     std::optional<SavedGameSettings> hostSaved;
+    // Likewise a lobby ruleset: its id and the name the room carries.
+    QString rulesetId, rulesetName;
     if (editable && !catalog.isEmpty())
     {
         // Default, the presets, the host's saved sets, the host's own set,
@@ -7750,6 +7767,12 @@ void RollbackLobbyDialog::updateGameOptionControls()
         if (const SavedGameSettings* set = choice.Type == GameSettingsChoice::Kind::Saved
                 ? GameSettingsCatalog::findSaved(saved, choice.Id) : nullptr)
             hostSaved = *set;
+        if (const CoreGameOptionPresetInfo* info = choice.Type == GameSettingsChoice::Kind::Preset
+                ? catalog.offeredPreset(choice.Id) : nullptr; info && info->Server)
+        {
+            rulesetId = choice.Id;
+            rulesetName = roomGameOptionsPreset(*info).label;
+        }
     }
     else
     {
@@ -7773,6 +7796,9 @@ void RollbackLobbyDialog::updateGameOptionControls()
     if (hostSaved && preset.id != hostSaved->presetId() && m_refusedSavedNames.contains(hostSaved->Name))
         what += QLatin1Char('\n') + tr("The lobby server didn't take the name \"%1\", so other players see "
                                        "these settings as custom.").arg(hostSaved->Name);
+    else if (!rulesetId.isEmpty() && preset.id != rulesetId && m_refusedSavedNames.contains(rulesetName))
+        what += QLatin1Char('\n') + tr("The lobby server didn't take the name \"%1\", so other players see "
+                                       "these settings as custom.").arg(rulesetName);
     const QString who = !iAmHost ? tr("The host picks the game settings.")
                       : !editable ? tr("Game settings can't be changed during a match.")
                       : !on.isEmpty() ? tr("Every player's game is changed for the match, and so is its replay.")
@@ -7979,6 +8005,16 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
     // match start checks again.
     if (!checkGameOptionsOnRom(m_currentRoomMd5, ordered, orderedLists, error))
         return false;
+    // The preset they make up: a pack's or the lobby's, else a saved set of
+    // the host's by its own name (once the server refused that name, none:
+    // custom).
+    const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
+    const GameSettingsChoice choice = catalog.choiceFor(ordered, orderedLists, saved, savedHint);
+    const CoreGameOptionPresetInfo* ruleset =
+        choice.Type == GameSettingsChoice::Kind::Preset ? catalog.offeredPreset(choice.Id) : nullptr;
+    if (ruleset && !ruleset->Server)
+        ruleset = nullptr;
+
     QList<LobbyClient::LobbyGameOption> list;
     QMap<QString, QString> savedListNames;
     for (const QString& id : ordered)
@@ -7986,9 +8022,10 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
         LobbyClient::LobbyGameOption option = roomGameOption(*catalog.option(id));
         // A stage list goes as its code: everyone sees it, and the host's
         // client makes the patches from it when the match starts. With it its
-        // name, when it has one: a preset list's English label, or the host's
-        // name for a saved list (the one the room has first, unless the
-        // server refused that name).
+        // name, when it has one: a preset list's English label, a lobby
+        // ruleset's own list by the ruleset's, or the host's name for a saved
+        // list (the one the room has first, unless the server refused that
+        // name).
         option.param = orderedLists.value(id);
         if (!option.param.isEmpty())
         {
@@ -8001,13 +8038,28 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
             }
             const StageListChoice listChoice = catalog.stageListChoiceFor(id, option.param, savedLists, hint);
             CoreStageListInfo info;
-            const CoreStageListPreset* preset = listChoice.Type == StageListChoice::Kind::Preset && catalog.stageList(id, info)
+            const bool known = catalog.stageList(id, info);
+            const CoreStageListPreset* preset = listChoice.Type == StageListChoice::Kind::Preset && known
                 ? info.preset(listChoice.Id.toStdString()) : nullptr;
             const QString name = catalog.stageListName(id, listChoice, savedLists);
+            const auto rulesetList = ruleset ? ruleset->Lists.find(id.toStdString()) : std::map<std::string, std::string>::const_iterator();
+            // By the ruleset's id, unless that's a preset list's (which
+            // other clients would name the list by).
+            const bool fromRuleset = ruleset && rulesetList != ruleset->Lists.end() &&
+                QString::fromStdString(rulesetList->second) == option.param && known && !info.preset(ruleset->Id) &&
+                !m_refusedSavedNames.contains(roomLabel(ruleset->EnglishLabel));
             if (preset)
             {
                 option.paramPresetId = listChoice.presetId();
                 option.paramPresetLabel = roomLabel(preset->EnglishLabel);
+            }
+            else if (fromRuleset)
+            {
+                // The lobby's moderation filter may refuse it, like a saved
+                // list's name (onGameOptionsResyncTimeout).
+                option.paramPresetId = QString::fromStdString(ruleset->Id);
+                option.paramPresetLabel = roomLabel(ruleset->EnglishLabel);
+                savedListNames.insert(id, option.paramPresetLabel);
             }
             else if (listChoice.Type == StageListChoice::Kind::Saved && !m_refusedSavedNames.contains(name))
             {
@@ -8019,14 +8071,14 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
         list.append(option);
     }
 
-    // The preset they make up: a pack's, else a saved set of the host's by its
-    // own name (once the server refused that name, none: custom).
-    const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
-    const GameSettingsChoice choice = catalog.choiceFor(ordered, orderedLists, saved, savedHint);
     LobbyClient::LobbyGameOption presetEntry;
     if (choice.Type == GameSettingsChoice::Kind::Preset)
     {
+        // A lobby ruleset's name the lobby's own filter refused goes as
+        // custom, like a saved set's.
         presetEntry = roomGameOptionsPreset(*catalog.preset(choice.Id));
+        if (ruleset && m_refusedSavedNames.contains(presetEntry.label))
+            presetEntry = {};
     }
     else if (choice.Type == GameSettingsChoice::Kind::Saved)
     {
@@ -8066,14 +8118,19 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
     // A saved set's name is the one thing in a change the server may refuse
     // that this client can't check first (its moderation filter): once the
     // room didn't take it, the same options go again without it.
-    // The same goes for a saved stage list's name; when the change carried
-    // both, both go without (the server refuses a change whole).
+    // The same goes for a saved stage list's name, and a lobby ruleset's
+    // (its operator's filter may not let its own name through); when the
+    // change carried several, all go without (the server refuses a change
+    // whole).
     const LobbyClient::LobbyGameOption sent = m_sentGameOptionsPreset;
     const QMap<QString, QString> sentLists = m_sentSavedListNames;
     m_sentGameOptionsPreset = {};
     m_sentSavedListNames.clear();
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
-    const bool presetRefused = SavedGameSettings::isPresetId(sent.id) && m_roomGameOptionsPreset.id != sent.id;
+    const CoreGameOptionPresetInfo* sentPreset =
+        sent.id.isEmpty() ? nullptr : GameSettingsCatalog::forRom(m_currentRoomMd5).preset(sent.id);
+    const bool named = SavedGameSettings::isPresetId(sent.id) || (sentPreset && sentPreset->Server);
+    const bool presetRefused = named && m_roomGameOptionsPreset.id != sent.id;
     bool listRefused = false;
     for (auto it = sentLists.cbegin(); it != sentLists.cend(); ++it)
     {
@@ -8084,7 +8141,7 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
     }
     if (iAmHost && m_currentRoomState == "waiting" && (presetRefused || listRefused))
     {
-        if (SavedGameSettings::isPresetId(sent.id))
+        if (named)
             m_refusedSavedNames.insert(sent.label);
         for (const QString& name : sentLists)
             m_refusedSavedNames.insert(name);
@@ -8120,6 +8177,21 @@ void RollbackLobbyDialog::onSavedGameSettingsChanged()
         (SavedGameSettings::isPresetId(preset.id) || hasList))
         publishGameOptions(gameOptionIds(options), gameOptionLists(options), nullptr,
                            SavedGameSettings::isPresetId(preset.id) ? preset.id.mid(5) : QString(), false);
+}
+
+void RollbackLobbyDialog::onGameRulesetsChanged()
+{
+    CoreSetGameOptionRulesets(m_client->gameRulesets().toStdString());
+    // Rooms named by a ruleset, in the list and the room (its line under the
+    // name, and the start button's reasons).
+    onRoomListChanged();
+    updateGameOptionControls();
+    if (m_currentRoomId != 0)
+        refreshStartButton();
+    if (m_gameSettingsDialog)
+        m_gameSettingsDialog->refreshPresets();
+    if (m_createRoomDialog)
+        m_createRoomDialog->refreshGameSettings();
 }
 
 void RollbackLobbyDialog::refreshStartButton()

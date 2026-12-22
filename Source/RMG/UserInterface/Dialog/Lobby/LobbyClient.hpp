@@ -269,6 +269,14 @@ public:
     // not only how many.
     bool viewerListSupported() const { return m_viewerListSupported; }
 
+    // Game settings presets this lobby offers on top of the packs' own, which
+    // its operator adds, changes and takes back while it runs (HELLO_OK
+    // "gameRulesets", then GAME_RULESETS, each one the whole set): the message's
+    // data as compact JSON, { "rulesets": [...], "hidden": [...] }, with what
+    // isn't shaped like a ruleset left out. Empty while the lobby sends none.
+    // What the packs make of them is CoreSetGameOptionRulesets's business.
+    const QByteArray& gameRulesets() const { return m_gameRulesets; }
+
     // Challenges. From inside a room the server makes this an invite to it and
     // ignores the ROM.
     void sendChallenge(quint64 toUserId, const QString& romName, const QString& romMd5,
@@ -520,6 +528,9 @@ signals:
     void joinLimitsAllowedChanged();
     // spectatorChatSupported changed while connected.
     void spectatorChatSupportedChanged();
+    // gameRulesets changed: a new set from the lobby, or none with the
+    // connection gone.
+    void gameRulesetsChanged();
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -636,6 +647,9 @@ private:
     // SPECTATOR_CHAT_FOR_PLAYERS: the operator turned spectatorChatSupported
     // off or on.
     void handleSpectatorChatForPlayers(const QJsonObject& data);
+    // GAME_RULESETS: the lobby's rulesets, the whole set.
+    void handleGameRulesets(const QJsonObject& data);
+    void setGameRulesets(const QByteArray& rulesets);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);
@@ -771,6 +785,9 @@ private:
     bool m_pingCheckSupported = false;
     bool m_spectatorChatSupported = false;
     bool m_viewerListSupported = false;
+    // HELLO_OK said the lobby sends GAME_RULESETS, and the last one's data.
+    bool m_gameRulesetsSupported = false;
+    QByteArray m_gameRulesets;
     bool m_challengeSettingsSupported = false;
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;
