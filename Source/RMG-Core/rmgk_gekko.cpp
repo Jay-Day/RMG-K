@@ -36,6 +36,7 @@
 #include "LobbyButtonHints.hpp"
 #endif
 
+#include "LobbyInputActivity.hpp"
 #include "PreciseWait.hpp"
 
 #ifdef RMGK_HAVE_GEKKONET
@@ -3017,6 +3018,42 @@ void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, in
     wait.lastWaitUs = waited;
 }
 
+// Whether anyone plays on this PC (rmgk_gekko::local_input_changes). The
+// detector is the emulation thread's alone; the count is all that leaves it.
+static LobbyInputActivity g_InputActivity;
+static std::atomic<bool> g_InputActivityRestart{true};
+static std::atomic<std::uint64_t> g_InputActivityChanges{0};
+
+// Read-only: looks at what this frame sampled for the controllers played on
+// this PC, and changes nothing that's sent or played.
+static void note_input_activity(const std::vector<uint32_t>& physicalInputs, bool localOnlySession)
+{
+    if (g_InputActivityRestart.exchange(false, std::memory_order_relaxed))
+    {
+        g_InputActivity.reset();
+    }
+    bool active = false;
+    for (int player = 1; player <= g_GekkoPlayers; player++)
+    {
+        const size_t playerIndex = static_cast<size_t>(player - 1);
+        if (playerIndex >= g_GekkoLocalHandles.size() || g_GekkoLocalHandles[playerIndex] < 0)
+        {
+            continue;
+        }
+        const int controller = !g_GekkoSeatControllers.empty() ? g_GekkoSeatControllers[playerIndex]
+            : localOnlySession ? static_cast<int>(playerIndex) : 0;
+        if (controller < 0 || static_cast<size_t>(controller) >= physicalInputs.size())
+        {
+            continue;
+        }
+        active = g_InputActivity.observe(controller, physicalInputs[static_cast<size_t>(controller)]) || active;
+    }
+    if (active)
+    {
+        g_InputActivityChanges.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 bool submit_local_input()
 {
     // Several local controllers without a seat table: the local testing session.
@@ -3036,6 +3073,7 @@ bool submit_local_input()
         return false;
     }
     const auto sampleCompleteUs = g_RmgkPacingTraceEnabled ? rmgk_pacing_trace_now_us() : -1;
+    note_input_activity(physicalInputs, localOnlySession);
     const int sampledDelay = g_GekkoLocalDelay;
     step_local_delay(physicalInputs);
 
@@ -5609,6 +5647,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoTimesyncSampleCounter = 0;
     g_GekkoTimesyncTargetScale = 1.0;
     CoreRollbackSetTimesyncScale(1.0);
+    // The next session's first samples only say where its controllers are.
+    g_InputActivityRestart.store(true, std::memory_order_relaxed);
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     g_GekkoP2PRemoteAddress.clear();
 #endif
@@ -5708,6 +5748,15 @@ CORE_EXPORT void rmgk_gekko::lag_stats(RollbackLagStats& out)
     out = g_LagStats;
 #else
     out = RollbackLagStats{};
+#endif
+}
+
+CORE_EXPORT std::uint64_t rmgk_gekko::local_input_changes()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_InputActivityChanges.load(std::memory_order_relaxed);
+#else
+    return 0;
 #endif
 }
 

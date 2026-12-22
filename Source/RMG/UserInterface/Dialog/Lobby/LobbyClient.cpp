@@ -1188,6 +1188,9 @@ void LobbyClient::onWsConnected()
     // matches (CoreGameOptionsLegacyMaxOptions).
     data["gameOptionsMax"] = CoreGameOptionsMaxOptions;
     data["pingCheck"] = true;
+    // This PC says when its controllers were played in a match (MATCH_ACTIVITY),
+    // for a lobby that closes matches and rooms nobody uses (HELLO_OK "idleClose").
+    data["inputActivity"] = true;
     if (m_challengesOff)
         data["noChallenges"] = true;
     if (m_privateMessagesOff)
@@ -1232,6 +1235,7 @@ void LobbyClient::onWsDisconnected()
     setJoinLimitsAllowed(true, true);
     m_gameRulesetsSupported = false;
     setGameRulesets(QByteArray());
+    m_idleCloseSupported = false;
     // User ids restart when the server does — drop measurements so a recycled
     // id can't inherit another player's ping history.
     m_measuredPing.clear();
@@ -1335,6 +1339,8 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
     else if (type == "SPECTATOR_CHAT_FOR_PLAYERS") handleSpectatorChatForPlayers(data);
     else if (type == "GAME_RULESETS")        handleGameRulesets(data);
+    else if (type == "IDLE_WARNING")         handleIdleWarning(data);
+    else if (type == "IDLE_WARNING_CLEARED") handleIdleWarningCleared(data);
     else qDebug() << "lobby: unknown message type" << type;
 }
 
@@ -1360,6 +1366,8 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_gameRulesetsSupported = data.value("gameRulesets").toBool();
     if (!m_gameRulesetsSupported)
         setGameRulesets(QByteArray());
+    // Only a lobby that says so hears about input, or warns of closing.
+    m_idleCloseSupported = data.value("idleClose").toBool();
     // Which join limits hosts may set. A lobby from before its operator could
     // turn them off doesn't say, and allows both; so does a missing member.
     {
@@ -1492,6 +1500,53 @@ void LobbyClient::handleSpectatorChatForPlayers(const QJsonObject& data)
     m_spectatorChatSupported = on;
     qInfo() << "Rollback lobby spectator chat for players" << on;
     emit spectatorChatSupportedChanged();
+}
+
+void LobbyClient::handleIdleWarning(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    const QString scope = data.value("scope").toString();
+    const auto roomId = static_cast<quint64>(data.value("roomId").toDouble());
+    const auto matchId = static_cast<quint64>(data.value("matchId").toDouble());
+    const double seconds = data.value("secondsLeft").toDouble(-1);
+    if ((scope != QLatin1String("match") && scope != QLatin1String("room")) || roomId == 0 ||
+        (scope == QLatin1String("match") && matchId == 0) || !(seconds >= 0))
+    {
+        qWarning() << "lobby: IDLE_WARNING not understood" << data;
+        return;
+    }
+    // Which limit ran out: "matchIdle", "roomIdle", or "matchMax" (a match's
+    // longest run, which input can't put off).
+    const QString rule = data.value("rule").toString();
+    // A day is more than any lobby warns ahead.
+    emit idleWarning(scope, rule, roomId, matchId, static_cast<int>(std::min(seconds, 86400.0)));
+}
+
+void LobbyClient::handleIdleWarningCleared(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    emit idleWarningCleared(data.value("scope").toString(), static_cast<quint64>(data.value("roomId").toDouble()),
+                            static_cast<quint64>(data.value("matchId").toDouble()));
+}
+
+void LobbyClient::sendMatchActivity(quint64 matchId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || matchId == 0)
+        return;
+    QJsonObject d;
+    d["matchId"] = QJsonValue(qint64(matchId));
+    sendEnvelope("MATCH_ACTIVITY", d);
+}
+
+void LobbyClient::sendRoomStillHere(quint64 roomId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || roomId == 0)
+        return;
+    QJsonObject d;
+    d["roomId"] = QJsonValue(qint64(roomId));
+    sendEnvelope("ROOM_STILL_HERE", d);
 }
 
 void LobbyClient::handleGameRulesets(const QJsonObject& data)

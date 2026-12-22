@@ -1027,6 +1027,9 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
             &RollbackLobbyDialog::onSpectatorChatSharingChanged);
     // And the rulesets it offers next to the packs' presets.
     connect(m_client, &LobbyClient::gameRulesetsChanged, this, &RollbackLobbyDialog::onGameRulesetsChanged);
+    // Its warnings before it closes a match nobody plays or a room nobody uses.
+    connect(m_client, &LobbyClient::idleWarning,          this, &RollbackLobbyDialog::onIdleWarning);
+    connect(m_client, &LobbyClient::idleWarningCleared,   this, &RollbackLobbyDialog::onIdleWarningCleared);
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
     connect(m_client, &LobbyClient::localPlayersChanged,  this, &RollbackLobbyDialog::refreshLocalRoster);
@@ -1124,6 +1127,9 @@ RollbackLobbyDialog::~RollbackLobbyDialog()
     if (m_client)
         disconnect(m_client, &LobbyClient::gameRulesetsChanged, this, nullptr);
     CoreSetGameOptionRulesets(std::string());
+    // An idle warning on the game's screen doesn't outlast the lobby.
+    if (!m_idleOverlayText.isEmpty())
+        emit overlayCenterMessage(QString());
     if (m_client)
         m_client->disconnectFromServer();
 }
@@ -1668,6 +1674,17 @@ LobbyCard* RollbackLobbyDialog::buildBrowseView()
     m_panelLayout->setBrowse(m_browseSplitter, m_liveGallery, m_roomsColumn);
     m_liveGallery->setFrameless(true);
     m_roomsColumn->setFrameless(true);
+
+    // Over the lists: an idle warning for the room this player is in while
+    // they look around, and after the lobby closed it for sitting idle, why.
+    auto* idleHolder = new QWidget(page);
+    auto* idleLay = new QVBoxLayout(idleHolder);
+    idleLay->setContentsMargins(8, 8, 8, 0);
+    idleLay->setSpacing(0);
+    m_idleBrowseNotice = makeIdleNotice(idleHolder);
+    idleLay->addWidget(m_idleBrowseNotice.card);
+    idleHolder->setVisible(false);
+    lay->addWidget(idleHolder);
     lay->addWidget(m_browseSplitter, 1);
 
     refreshSameGameFilter();
@@ -1772,6 +1789,10 @@ void RollbackLobbyDialog::buildInRoomView()
     rosterBody->setSpacing(6);
     lay->addLayout(rosterBody, 1);
     rosterBody->addWidget(m_matchBanner);
+    // The lobby's warning before it closes this room or its match for
+    // sitting idle, under the banner where it can't be missed.
+    m_idleRoomNotice = makeIdleNotice(page);
+    rosterBody->addWidget(m_idleRoomNotice.card);
 
     // ── Seats: a port card each, sharing the width ──
     auto* seatsBox = new QWidget(page);
@@ -3650,6 +3671,8 @@ void RollbackLobbyDialog::refreshTheme()
     refreshStartButton();
     // The role line under the name is coloured as it's set.
     updateUserChip();
+    // So are the idle notices.
+    refreshIdleNotices();
     onRoomListChanged();
     refreshPlayerGroups();
     // Live replay viewer windows are processes of their own: they hear of a
@@ -4291,6 +4314,9 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         m_roomSwitch = {};
         m_joinSentRoomId = 0;
         resetSocialState();
+        // An idle warning is the lobby's to keep or take back; without it, it's
+        // stale. A match this PC plays goes on reporting once it's back.
+        clearIdleWarning();
 
         if (m_chatViewLobby) m_chatViewLobby->clear();
         if (matchTransportInProgress())
@@ -5880,6 +5906,9 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     m_currentRoomId = roomId;
     m_roomSwitch = {};
     m_liveReplayPreferencePublished = false;
+    // Word that the last room was closed for sitting idle is old news in a new one.
+    m_idleClosed = IdleClosed::None;
+    clearIdleWarning();
 
     // The dialog survives reconnects and room changes. Recheck storage and
     // reset the recording choice on entry, then preserve it for this room.
@@ -8537,6 +8566,9 @@ void RollbackLobbyDialog::notifyEmulationStarted()
     refreshAdmitButtons();
     if (m_lateJoin.role == LateJoinRole::Joiner)
         return;
+    // Tells the lobby when this PC's controllers are played, if it closes
+    // matches nobody plays. A joiner starts once it's in the game.
+    startIdleReports(m_currentMatchId);
     m_client->reportMatchConnected(m_currentMatchId, 0);
     appendChatSystemLine(CHANNEL_ROOM, tr("Match started — playing now."));
 }
@@ -8559,6 +8591,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     m_awaitingEmulationStart = false;
     if (m_matchWatchTimer)
         m_matchWatchTimer->stop();
+    stopIdleReports();
     endLiveRollbackSettings();
     finishMatchSave();
     // Nothing after this match may boot with its game options by accident,
@@ -8712,6 +8745,12 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
         recording_player_names[slot - 1][0] = '\0';
         emit portLabelsChanged();
     }
+
+    // The lobby closing the room for sitting idle takes everyone out of the
+    // match at once; the room's closing (ROOM_LEFT "idle") says why, so a
+    // "dropped (idle)" line about the host would only confuse.
+    if (reason == QLatin1String("idle"))
+        return;
 
     QString who = QString::number(userId);
     if (m_client)
@@ -9192,6 +9231,11 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    // Closed for sitting idle: what was closed, read before the room's state
+    // goes. Its warning and this PC's reports end with the room.
+    const IdleClosed idleClosed = reason == QLatin1String("idle") ? idleClosedKind() : IdleClosed::None;
+    stopIdleReports();
+    clearIdleWarning();
     if (reason != QLatin1String("left"))
         m_roomSwitch = {};
     if (m_lateJoin.role != LateJoinRole::None)
@@ -9301,7 +9345,13 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
         QMessageBox::information(this, tr("Room closed"),
             tr("The room was closed by a moderator."));
     else
+    {
+        // Not a box to click away: whoever left the PC finds it over the open
+        // rooms when they come back, until they dismiss it.
+        if (idleClosed != IdleClosed::None)
+            showIdleClosed(idleClosed);
         finishRoomSwitch();
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -12038,6 +12088,9 @@ void RollbackLobbyDialog::finishLateJoin(bool resumed)
             {
                 appendChatSystemLine(CHANNEL_ROOM, tr("You joined the game as P%1.").arg(joiner.slot));
                 emit overlayMessage(tr("You joined the game as P%1").arg(joiner.slot));
+                // In the game now: this PC's controllers count from here.
+                if (role == LateJoinRole::Joiner)
+                    startIdleReports(m_currentMatchId);
             }
             else
             {

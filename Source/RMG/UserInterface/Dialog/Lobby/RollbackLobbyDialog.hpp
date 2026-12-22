@@ -725,6 +725,40 @@ private:
     // then. Runs from refreshStartButton, when the room's page changes or pops
     // out, and every second for the clock.
     void refreshMatchBanner();
+
+    // The lobby closing matches nobody plays and rooms nobody uses
+    // (LobbyClient::idleCloseSupported; RollbackLobbyIdle.cpp). While this
+    // PC plays a match, it says when its controllers were played; the
+    // lobby's warnings show over the game, in the room and over the open
+    // rooms, and what it closed stays over the open rooms until dismissed.
+    struct IdleNotice
+    {
+        LobbyCard*   card      = nullptr;
+        IconBadge*   badge     = nullptr;
+        QLabel*      title     = nullptr;
+        QLabel*      text      = nullptr;
+        LobbyButton* stillHere = nullptr; // a waiting room's "I'm still here"
+        IconButton*  dismiss   = nullptr; // what was closed, gone when read
+    };
+    // What the lobby closed for sitting idle: a match nobody played, a match
+    // that reached its time limit, or a waiting room.
+    enum class IdleClosed { None, Match, MatchTime, Room };
+    IdleNotice makeIdleNotice(QWidget* parent);
+    // This PC plays match matchId from now on: reports start with one.
+    void startIdleReports(quint64 matchId);
+    void stopIdleReports();
+    void onIdleTick();
+    // inputChanges: rmgk_gekko::local_input_changes() now.
+    void idleTick(std::uint64_t inputChanges);
+    void onIdleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void onIdleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
+    void clearIdleWarning();
+    // The lobby closed the room (ROOM_LEFT "idle"): what it said it would
+    // close, else what was going on in the room. Call before the room's state
+    // is reset.
+    IdleClosed idleClosedKind() const;
+    void showIdleClosed(IdleClosed kind);
+    void refreshIdleNotices();
     // The stage height at which the room just fits without scrolling, or 0
     // while it's popped out. With no room joined, for one with four seats.
     int roomFitHeight();
@@ -1289,6 +1323,29 @@ private:
     // When this client's game started (notifyEmulationStarted). The clock
     // only shows while m_emulationActive, so an old value is never read.
     qint64       m_matchClockStartMs = 0;
+
+    // Idle close (see makeIdleNotice). Times are steady-clock milliseconds.
+    IdleNotice m_idleRoomNotice;   // over the seats
+    IdleNotice m_idleBrowseNotice; // over the open rooms
+    struct IdleWarning
+    {
+        QString scope;          // "match" or "room"; empty: none
+        QString rule;           // "matchIdle", "roomIdle" or "matchMax"
+        quint64 roomId = 0;
+        quint64 matchId = 0;    // scope "match"
+        qint64 deadlineMs = 0;  // when the lobby closes it
+        qint64 answeredMs = 0;  // this PC's input went off after it (hidden); 0: not yet
+        qint64 stillHereMs = 0; // "I'm still here" sent, waiting to hear back
+        // Input puts it off: not a match's time limit.
+        bool answerable() const { return rule != QLatin1String("matchMax"); }
+    };
+    IdleWarning m_idleWarning;
+    QTimer* m_idleTimer = nullptr;
+    quint64 m_idleMatchId = 0;             // the match this PC reports input for
+    std::uint64_t m_idleInputReported = 0; // rmgk_gekko::local_input_changes() then
+    qint64 m_idleReportedMs = 0;           // ...and when
+    QString m_idleOverlayText;             // what the game's screen says
+    IdleClosed m_idleClosed = IdleClosed::None;
 
     // Trades lag numbers with the other players during a match, for /lagstat
     // and the Lag Stats window.

@@ -277,6 +277,18 @@ public:
     // What the packs make of them is CoreSetGameOptionRulesets's business.
     const QByteArray& gameRulesets() const { return m_gameRulesets; }
 
+    // This lobby closes matches nobody plays and rooms nobody uses (HELLO_OK
+    // "idleClose"), warning first (idleWarning). It can't see the game, so
+    // each PC says when its controllers were played. Both sends do nothing on
+    // a lobby that doesn't say so.
+    bool idleCloseSupported() const { return m_idleCloseSupported; }
+    // This PC is in match matchId and had input in it: when the match starts
+    // here, then at most once a minute while it plays, and at once on the first
+    // input after a warning. Never while nothing is pressed.
+    void sendMatchActivity(quint64 matchId);
+    // The "I'm still here" answer to a waiting room's warning.
+    void sendRoomStillHere(quint64 roomId);
+
     // Challenges. From inside a room the server makes this an invite to it and
     // ignores the ROM.
     void sendChallenge(quint64 toUserId, const QString& romName, const QString& romMd5,
@@ -531,6 +543,14 @@ signals:
     // gameRulesets changed: a new set from the lobby, or none with the
     // connection gone.
     void gameRulesetsChanged();
+    // The lobby closes match matchId (scope "match") or the waiting room (scope
+    // "room", matchId 0) in secondsLeft. rule is why: "matchIdle" (nobody had
+    // input in the match) and "roomIdle" (nothing done in the room) hold unless
+    // that changes; "matchMax" (the match ran as long as one may) holds anyway.
+    // idleWarningCleared: it no longer does (matchId 0 if the lobby didn't
+    // say). The closing itself is roomLeft with reason "idle".
+    void idleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void idleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -650,6 +670,9 @@ private:
     // GAME_RULESETS: the lobby's rulesets, the whole set.
     void handleGameRulesets(const QJsonObject& data);
     void setGameRulesets(const QByteArray& rulesets);
+    // IDLE_WARNING / IDLE_WARNING_CLEARED (idleCloseSupported).
+    void handleIdleWarning(const QJsonObject& data);
+    void handleIdleWarningCleared(const QJsonObject& data);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);
@@ -788,6 +811,7 @@ private:
     // HELLO_OK said the lobby sends GAME_RULESETS, and the last one's data.
     bool m_gameRulesetsSupported = false;
     QByteArray m_gameRulesets;
+    bool m_idleCloseSupported = false;
     bool m_challengeSettingsSupported = false;
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;
