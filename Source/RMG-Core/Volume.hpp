@@ -11,22 +11,21 @@
 #define CORE_VOLUME_HPP
 
 // attempts to retrieve the current volume,
-// returns -1 on error
+// returns -1 on error. Some audio plugins say 0 while they're muted
 int CoreGetVolume(void);
 
 // attempts to set the volume
 bool CoreSetVolume(int value);
 
-// attempts to increase the audio volume
-bool CoreIncreaseVolume(void);
-
-// attempts to decrease the audio volume
-bool CoreDecreaseVolume(void);
+// attempts to change the audio volume by step percent, from 0 to 100,
+// turning it up unmutes the audio first, turning it down leaves it muted
+bool CoreChangeVolume(int step);
 
 // attempts to toggle whether the audio is muted
 bool CoreToggleMuteVolume(void);
 
-// returns whether the audio is muted (a volume of 0 counts),
+// returns whether the audio is muted (a volume of 0 counts
+// with an audio plugin that doesn't tell them apart),
 // only meaningful while a game is running
 bool CoreIsVolumeMuted(void);
 

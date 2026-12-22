@@ -23,7 +23,6 @@ enum class SettingsID
     GUI_ResumeEmulationOnFocus,
     GUI_AutomaticFullscreen,
     GUI_ExclusiveFullscreen,
-    GUI_BetaFullscreenBackend,
     GUI_ExclusiveFullscreenMonitor,
     GUI_ExclusiveFullscreenResolution,
     GUI_ExclusiveFullscreenRefreshRate,
@@ -44,6 +43,7 @@ enum class SettingsID
     GUI_OnScreenDisplayLiveReplayStatus,
     GUI_OnScreenDisplayAlignToPicture,
     GUI_OnScreenDisplayFont,
+    GUI_OnScreenDisplayLabelFont,
     GUI_AutoStartNetplayOnStartup,
     GUI_Toolbar,
     GUI_ToolbarArea,
@@ -249,6 +249,8 @@ enum class SettingsID
     KeyBinding_Settings,
     KeyBinding_IncreaseVolume,
     KeyBinding_DecreaseVolume,
+    KeyBinding_IncreaseVolumeFine,
+    KeyBinding_DecreaseVolumeFine,
     KeyBinding_ToggleMuteVolume,
 
     // RomBrowser Settings
@@ -283,6 +285,8 @@ enum class SettingsID
     Audio_Muted,
     Audio_Synchronize,
     Audio_SimpleBackend,
+    Audio_SmashMusicVolume,
+    Audio_SmashReverb,
 
     // HLE RSP Plugin Settings
     RSP_Version,

@@ -111,6 +111,49 @@ bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 // plugin can't (not GLideN64), changing nothing.
 bool CoreApplyCameraSmoothSetting(bool romOpened = false);
 
+// Smash 64 music volume and reverb: changes this PC's copy of the game's sound
+// in the HLE RSP plugin, for RMG-Audio to play. Game memory is never written,
+// and nothing about it is sent to other players or kept in a match or its
+// states. Super Smash Bros. (US, JP) and hacks of the US release that keep its
+// header, such as Smash Remix.
+//
+// Applies SettingsID::Audio_SmashMusicVolume and Audio_SmashReverb.
+// romOpened: CoreStartEmulation, with the ROM just opened, which decides
+// whether the ROM counts; otherwise (the settings changed) the ROM of the last
+// start counts. Heard within a frame or two. Returns false when the ROM or a
+// plugin can't.
+bool CoreApplySmashVolumeSettings(bool romOpened = false);
+
+// The reverb on the music, as kept in the settings.
+enum class CoreSmashReverb
+{
+    Original = 0, // the game's own
+    Studio   = 1  // RMG-Audio's
+};
+
+// The same with this music volume, 0 to 100, and reverb, leaving the settings
+// alone (a slider being dragged).
+bool CoreSetSmashVolumes(int music, CoreSmashReverb reverb);
+
+// Whether the plugins in use can, whatever the ROM.
+bool CoreHasSmashVolumes(void);
+
+// Whether they can with the running ROM, or any ROM if none is running.
+bool CoreCanSetSmashVolumes(void);
+
+// The audio plugin's volume and whether it's muted, if it's the one the
+// Audio_Volume setting is for. Returns false for any other plugin.
+bool CorePluginsGetVolume(int& volume, bool& muted);
+
+#ifdef CORE_INTERNAL
+// A rollback state was saved to or loaded from this buffer.
+void CoreSmashVolumesStateSaved(const void* buffer, int frame);
+void CoreSmashVolumesStateLoaded(const void* buffer, int frame);
+
+// The console was reset, or any other state was loaded.
+void CoreSmashVolumesReset(void);
+#endif // CORE_INTERNAL
+
 // Hands a graphics plugin that renders with Vulkan the hooks it calls to have
 // the app's on-screen display drawn into its frames (see VulkanOverlay.h).
 // Returns false when the plugin can't.
@@ -124,6 +167,11 @@ bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks);
 // alone and comes back with CoreApplyPluginSettings) and has the graphics
 // plugin use the shared interrupt timing.
 bool CorePluginsApplyNetplayMode(bool synced);
+
+// With the plugins attached: lets the loaded RSP plugin reach the bytes of RAM
+// past 8 MB the game is about to run with (see CoreNetplayGameOptions::ExtraRam).
+// Returns false, with an error, when it can't.
+bool CorePluginsSetRspExtraRam(uint32_t size);
 
 // Whether the loaded graphics plugin writes RDRAM only with the CPU, inside its
 // plugin calls, so the core's RDRAM write tracking (rollback delta saves) sees

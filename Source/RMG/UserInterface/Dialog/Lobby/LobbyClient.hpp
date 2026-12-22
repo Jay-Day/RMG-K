@@ -330,8 +330,9 @@ public:
     void setPrematchSaveData(std::optional<CoreNetplaySaveData> data) { m_prematchSaveData = std::move(data); }
     // Host: the game options the next pre-match manifest carries, resolved
     // against this ROM (CoreResolveGameOptions); empty for none. Set it right
-    // before syncPrematchManifest, like the save. Every player, late joiner
-    // and live viewer stages them from the manifest (CoreGetNetplayGameOptions).
+    // before syncPrematchManifest, like the save. The manifest carries their
+    // ids; every player, late joiner and live viewer stages them from it
+    // (CoreGetNetplayGameOptions) and makes the patches from its own pack.
     void setPrematchGameOptions(CoreNetplayGameOptions options) { m_prematchGameOptions = std::move(options); }
     void kickFromRoom(quint64 userId);
 
@@ -410,7 +411,8 @@ public:
     bool isSpectating(quint64 matchId) const { return m_spectateMatchIds.contains(matchId); }
     // Stages a SPECTATE_BEGIN manifest's cheats, save data and game options in
     // this process. Static: a viewer window applies its stream's manifest
-    // without a lobby connection of its own.
+    // without a lobby connection of its own. The game options are staged as
+    // ids: they resolve against this client's pack when the game starts.
     static bool applySpectateManifest(const QByteArray& manifest);
 
     // --- Late join (the lobby's MATCH_ADMIT_* hand-off) ---
@@ -475,9 +477,12 @@ public:
     // authority for ROM identity and cheat/gameshark sync metadata is the room's
     // actual host. Keying this off the seat let a reordered host hand sync
     // authority to another player, who would then sync everyone against *their*
-    // cheat set (a desync/crash, not a clean error).
+    // cheat set (a desync/crash, not a clean error). romMd5 is the room's ROM:
+    // the manifest's game option ids resolve against this client's pack for
+    // it before the ack, so a player who can't resolve one refuses the match
+    // with an error saying which.
     bool syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
-                              quint64 hostUserId, const QString& romFile, QString& error);
+                              quint64 hostUserId, const QString& romFile, const QString& romMd5, QString& error);
 
 signals:
     void stateChanged(LobbyClient::ConnectionState newState);

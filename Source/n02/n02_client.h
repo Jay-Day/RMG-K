@@ -89,10 +89,10 @@ constexpr unsigned char KREC_SAVE_DATA_RECORD = 0x16;
 void recordingSetSaveData(const std::string& saveData);
 
 // The game options the next lobby capture's match is played with (RMG-Core's
-// serialized "RMGKGOP1" section), or empty for none. recordingOpen() writes
-// them as a 0x17 record (u32 length + section) after the header and any 0x16
-// record, in the local file only: a live replay viewer gets them from the
-// match's manifest. Readers before game options stop at that record, which
+// serialized "RMGKGOP2" section: option ids, not patches), or empty for
+// none. recordingOpen() writes them as a 0x17 record (u32 length + section)
+// after the header and any 0x16 record, in the local file only: a live
+// replay viewer gets them from the match's manifest. Readers before game options stop at that record, which
 // beats replaying the match on the unpatched game.
 constexpr unsigned char KREC_GAME_OPTIONS_RECORD = 0x17;
 void recordingSetGameOptions(const std::string& gameOptions);

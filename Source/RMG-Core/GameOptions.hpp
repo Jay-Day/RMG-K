@@ -3,8 +3,17 @@
  * (say, "Vanilla CSS" for Smash Remix). Each is a set of ROM patches that
  * every player, late joiner, live viewer and replay applies to the game before
  * it boots. Packs of them are JSON files in Data/GameOptions, keyed by ROM
- * MD5; only the host needs one, since the resolved patches travel with the
- * match and its replays.
+ * MD5, and every client needs the pack: a match and its replay carry only the
+ * option ids (with a stage list's share code and a hash of the patches), and
+ * each client makes the patches from its own pack and ROM.
+ *
+ * So an option id's patches never change once released. A changed option
+ * gets a new id, and the old one stays in the pack, "retired", so that
+ * replays recorded with it still play.
+ *
+ * Packs in the user's config folder are custom: their option and preset ids
+ * start with "custom-" (shipped packs' never do), and they can't replace a
+ * shipped pack. Everyone in a match with a custom option needs the same file.
  */
 #ifndef CORE_GAMEOPTIONS_HPP
 #define CORE_GAMEOPTIONS_HPP
@@ -18,22 +27,26 @@
 
 // What one match may carry. Received manifests are held to the same limits.
 constexpr int CoreGameOptionsMaxOptions = 16;
-// Clients from before presets refuse a manifest or replay with more options
-// than this, so a match only carries more when every client in it takes them
+// A room's limit while someone in it is on a client that doesn't say its own
 // (the lobby's HELLO gameOptionsMax).
 constexpr int CoreGameOptionsLegacyMaxOptions = 8;
 constexpr int CoreGameOptionMaxPatches = 256;
 constexpr size_t CoreGameOptionsMaxPatchBytes = 64 * 1024;
 constexpr size_t CoreGameOptionMaxIdLength = 32;
 constexpr size_t CoreGameOptionMaxLabelLength = 256;
+// A stage list's share code is at most 223 characters (85 stages).
+constexpr size_t CoreGameOptionMaxParamLength = 256;
+// The most RAM past 8 MB options may use (the core's own limit too), in whole
+// 4 KB pages.
+constexpr uint32_t CoreGameOptionsMaxExtraRam = 0x100000;
 
 struct CoreGameOptionPatch
 {
     // ROM file offset, counting bytes in .z64 (big-endian) order.
     uint32_t Offset = 0;
     std::vector<uint8_t> Bytes;
-    // The unpatched ROM's bytes there, checked before patching. Only a pack
-    // has them; manifests and replays don't, so it's empty there.
+    // The unpatched ROM's bytes there, as many as Bytes, checked before
+    // patching.
     std::vector<uint8_t> Expect;
 
     // Spelled out: RMG builds this header as C++17 on Linux.
@@ -47,13 +60,22 @@ struct CoreNetplayGameOption
 {
     // [a-z0-9-], 1 to 32 characters.
     std::string Id;
-    // English, for players and replays without the pack.
+    // English: what a client without the option calls it when it refuses.
     std::string Label;
+    // What the host picked for an option that takes a choice: a stage list
+    // option's share code, as CoreEncodeStageList writes it. Empty for others.
+    std::string Param;
+    // CoreHashGameOptionPatches of the option as the host's pack made it.
+    uint64_t Hash = 0;
+    // The patches this client's pack makes: empty until resolved
+    // (CoreResolveGameOptions on the host, CoreResolveNetplayGameOptions for
+    // everyone else). Never carried in a match or replay.
     std::vector<CoreGameOptionPatch> Patches;
 
     bool operator==(const CoreNetplayGameOption& other) const
     {
-        return Id == other.Id && Label == other.Label && Patches == other.Patches;
+        return Id == other.Id && Label == other.Label && Param == other.Param && Hash == other.Hash &&
+            Patches == other.Patches;
     }
 };
 
@@ -61,21 +83,27 @@ struct CoreNetplayGameOption
 struct CoreNetplayGameOptions
 {
     std::vector<CoreNetplayGameOption> Options;
+    // Bytes of RAM the match's game gets past the N64's 8 MB, from 0x80800000
+    // up: the most any of its options uses (pack "extraRam"). Nearly always 0.
+    // Set from this client's pack along with the patches, and like them never
+    // carried in a match or replay.
+    uint32_t ExtraRam = 0;
 
     bool IsEmpty(void) const;
     size_t TotalPatchBytes(void) const;
 
     bool operator==(const CoreNetplayGameOptions& other) const
     {
-        return Options == other.Options;
+        return Options == other.Options && ExtraRam == other.ExtraRam;
     }
 };
 
-// An id that named an option before (pack "aliases" on the option): a choice
-// remembered by it, such as a saved set or the last room's settings, turns
-// this option on instead, with the list of one of its stage list presets
-// when it takes a list, and the options in With. A room's option ids are
-// never read as aliases.
+// An id that named an option before (pack "aliases" on the option, or a
+// retired option whose "replacedBy" names this one): a choice remembered by
+// it, such as a saved set or the last room's settings, turns this option on
+// instead, with the list of one of its stage list presets when it takes a
+// list, and the options in With. A room's option ids are never read as
+// aliases.
 struct CoreGameOptionAlias
 {
     std::string Id;
@@ -86,7 +114,8 @@ struct CoreGameOptionAlias
     std::vector<std::string> With;
 };
 
-// An option a pack offers for a ROM.
+// An option a pack offers for a ROM. Retired options (pack "retired": true)
+// are never offered: they only resolve for a match or replay that has them.
 struct CoreGameOptionInfo
 {
     std::string Id;
@@ -175,9 +204,11 @@ struct CoreGameOptionPresetInfo
 };
 
 // Reads the game options packs again: <shared data>/GameOptions/*.json, then
-// <user config>/GameOptions/*.json, where a pack with a shared pack's id
-// replaces it. Malformed packs and options are skipped and logged. The first
-// query below loads them; this picks up changed files. UI thread.
+// the custom ones in <user config>/GameOptions/*.json. A custom pack with a
+// shipped pack's id is skipped, and so are option and preset ids that don't
+// fit their pack (custom ones start with "custom-", shipped ones don't).
+// Malformed packs and options are skipped and logged. The first query below
+// loads them; this picks up changed files. UI thread.
 void CoreReloadGameOptionPacks(void);
 
 // The options the packs offer for the ROM with this MD5, in pack order.
@@ -194,12 +225,13 @@ std::vector<CoreGameOptionGroupInfo> CoreGetGameOptionGroups(const std::string& 
 // same Options and Lists. UI thread.
 std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const std::string& romMd5, const std::string& language = std::string());
 
-// Resolves the chosen option ids into what a match carries, checking every
-// patch against the ROM file at rom (any format the emulator opens). Fails,
-// with CoreGetError() saying why, for an id the ROM isn't offered, an option
-// whose bytes don't match this ROM, options that change the same bytes or
-// conflict, or an option without one it requires. No ids resolve to no
-// options. UI thread.
+// The host's side: resolves the chosen option ids into what a match carries
+// (each option with its patches, its stage list's code in Param and Hash) and
+// the ExtraRam they use, checking every patch against the ROM file at rom (any
+// format the emulator opens). Fails, with CoreGetError() saying why, for an id
+// the ROM isn't offered (a retired one resolves), an option whose bytes don't
+// match this ROM, options that change the same bytes or conflict, or an option
+// without one it requires. No ids resolve to no options. UI thread.
 bool CoreResolveGameOptions(const std::filesystem::path& rom, const std::string& romMd5,
                             const std::vector<std::string>& ids, CoreNetplayGameOptions& options);
 
@@ -209,9 +241,27 @@ bool CoreResolveGameOptions(const std::filesystem::path& rom, const std::string&
                             const std::vector<std::string>& ids, const std::map<std::string, std::string>& lists,
                             CoreNetplayGameOptions& options);
 
+// Everyone else's side: gives each option that came as an id (no Patches)
+// its patches from this client's packs for the ROM with this MD5, a stage
+// list option's from its Param, with the expect bytes the core checks when
+// it patches, and sets ExtraRam to what they use. Fails, with CoreGetError()
+// naming the option by its Label, when no pack here has the id, can't read its
+// stage list code, or makes an option whose hash isn't the Hash it came with
+// (the packs differ). replay says whose options they are in that message: a
+// replay's, else the host's. Options resolved already stay as they are. Any
+// thread.
+bool CoreResolveNetplayGameOptions(const std::string& romMd5, CoreNetplayGameOptions& options, bool replay);
+
+// The hash a match carries for an option's patches: 64-bit FNV-1a over each
+// patch, by offset, as its offset and length (u32 little-endian) and bytes,
+// then the option's extraRam (u32 little-endian) unless it's 0.
+uint64_t CoreHashGameOptionPatches(const std::vector<CoreGameOptionPatch>& patches, uint32_t extraRam);
+
 // Stages the game options the next synced session (rollback match, late
-// join, live replay, replay) patches its ROM with. Offline and Kaillera
-// server games never use them. Valid from staging until the next stage or clear.
+// join, live replay, replay) patches its ROM with, resolved or not: the
+// session resolves any that aren't against its ROM when it starts. Offline
+// and Kaillera server games never use them. Valid from staging until the
+// next stage or clear.
 void CoreSetNetplayGameOptions(const CoreNetplayGameOptions& options);
 
 // Drops the staged game options.
@@ -222,15 +272,25 @@ void CoreClearNetplayGameOptions(void);
 const CoreNetplayGameOptions& CoreGetNetplayGameOptions(void);
 
 // The game options section of the pre-match manifest and of a .krec's game
-// options record ("RMGKGOP1"). Expect bytes aren't part of it. Deserializing
-// holds the data to the limits above and refuses anything else.
+// options record ("RMGKGOP2"): per option its id, label, Param and Hash, no
+// patches. Deserializing holds the data to the limits above and refuses
+// anything else, with a message for a replay's record when replay is set; a
+// test version of RMG-K's section gets a message of its own. A deserialized
+// option has no patches until CoreResolveNetplayGameOptions.
 bool CoreSerializeNetplayGameOptions(const CoreNetplayGameOptions& options, std::string& out);
-bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options);
+bool CoreDeserializeNetplayGameOptions(const std::string& in, CoreNetplayGameOptions& options, bool replay = false);
+
+// The bytes of RAM past 8 MB the session that started last has: its options'
+// ExtraRam, or 0. Any thread.
+uint32_t CoreGetNetplayExtraRam(void);
 
 #ifdef CORE_INTERNAL
-// CoreStartEmulation, with the ROM open and before it runs: patches the ROM
-// with the staged options for a synced session (enabled). Refuses to start,
-// with an error, when a patch doesn't fit this ROM.
+// CoreStartEmulation, with the ROM open, the plugins attached and the ROM's
+// settings applied, before it runs: patches the ROM with the staged options for
+// a synced session (enabled), resolving any that came as ids against the open
+// ROM first, and gives it the RAM they use. Refuses to start, with an error,
+// when an option doesn't resolve, a patch doesn't fit this ROM or it can't
+// have the RAM.
 bool CoreApplyNetplayGameOptions(bool enabled);
 #endif // CORE_INTERNAL
 

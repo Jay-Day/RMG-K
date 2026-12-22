@@ -82,9 +82,6 @@
 //                    or controller binding: an input's well, as Settings
 //                    shows shortcuts. Make it autoDefault(false) as well, so
 //                    Enter doesn't press the binding that has focus
-//   QPushButton                 "dangerOnHover" = true   the plain raised button
-//                                                  whose label turns red while
-//                                                  hovered (delete beside add)
 //   QPushButton                 "chip" = true      small filter chip (checkable)
 //   QPushButton                 "seg" = true       one part of a segmented
 //                                                  control (checkable), inside
@@ -141,6 +138,8 @@
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 
 class QApplication;
+class QPainter;
+class QRectF;
 
 namespace UserInterface
 {
@@ -187,6 +186,11 @@ void refresh();
 // What initialize() and refresh() apply, for the current tokens.
 QPalette palette();
 QString styleSheet();
+
+// The selected tab's accent bar, for a tab drawn off its place in its tab bar
+// (one being dragged). The tab bar's "tabAccentElsewhere" property, set to true,
+// keeps the one at its place from being painted.
+void paintTabAccent(QPainter& painter, const QRectF& tab);
 
 } // namespace AppTheme
 } // namespace UserInterface

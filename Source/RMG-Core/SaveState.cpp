@@ -12,6 +12,7 @@
 #define NOMINMAX
 #endif // NOMINMAX
 #include "Directories.hpp"
+#include "GameOptions.hpp"
 #include "RomSettings.hpp"
 #include "RomHeader.hpp"
 #include "SaveState.hpp"
@@ -61,6 +62,7 @@ static constexpr size_t kRollbackHeaderSize = 6 * sizeof(int);
 static constexpr int kRollbackHeaderMagic = ('R' << 24) | ('L' << 16) | ('B' << 8) | 'K';
 static constexpr int kRollbackFlagOmitTlbLut = 1 << 0;
 static constexpr int kRollbackFlagRdramDelta = 1 << 6;
+static constexpr int kRollbackFlagHasExtraRam = 1 << 7;
 static constexpr size_t kStateFileSize = 44 + 16788244 + 1024 + 4 + 4096;
 // Room for a full state with every kind of cartridge save, as for keyframes.
 static constexpr size_t kMatchSaveCapacity = 17u * 1024u * 1024u;
@@ -123,7 +125,7 @@ static bool write_match_state_file(const unsigned char* data, size_t len, const 
     std::memcpy(header, data, sizeof(header));
     const unsigned char* state = data + kRollbackHeaderSize;
     if (header[0] != kRollbackHeaderMagic || header[1] != static_cast<int>(kRollbackHeaderSize) ||
-        (header[4] & (kRollbackFlagOmitTlbLut | kRollbackFlagRdramDelta)) != 0 ||
+        (header[4] & (kRollbackFlagOmitTlbLut | kRollbackFlagRdramDelta | kRollbackFlagHasExtraRam)) != 0 ||
         std::memcmp(state, "M64+SAVE", 8) != 0)
     {
         return false;
@@ -260,6 +262,19 @@ static int seconds_left(std::chrono::steady_clock::time_point last,
 {
     const auto left = std::chrono::ceil<std::chrono::seconds>(last + cooldown - now).count();
     return left < 1 ? 1 : static_cast<int>(left);
+}
+
+// A state file has no room for the extra RAM a match's game options can use, so
+// in such a match, or its replay, there are no save states.
+static bool refuse_for_extra_ram(void)
+{
+    if (CoreGetNetplayExtraRam() == 0)
+    {
+        return false;
+    }
+    CoreSetError("save states can't be used with this match's game options");
+    CoreRefuseNetplayRequest(CoreStateCallbackType::SaveStateRefused, -1);
+    return true;
 }
 
 // A save state during a rollback match (see CoreSaveState), to a file or else
@@ -482,7 +497,7 @@ CORE_EXPORT bool CoreSaveState(void)
 
     CoreClearNetplayRefusal();
 
-    if (!m64p::Core.IsHooked())
+    if (!m64p::Core.IsHooked() || refuse_for_extra_ram())
     {
         return false;
     }
@@ -515,7 +530,7 @@ CORE_EXPORT bool CoreSaveState(std::filesystem::path file, CoreSaveStateType typ
 
     CoreClearNetplayRefusal();
 
-    if (!m64p::Core.IsHooked())
+    if (!m64p::Core.IsHooked() || refuse_for_extra_ram())
     {
         return false;
     }
@@ -547,6 +562,8 @@ CORE_EXPORT bool CoreLoadSaveState(void)
     std::string error;
     m64p_error ret;
 
+    CoreClearNetplayRefusal();
+
     if (!m64p::Core.IsHooked())
     {
         return false;
@@ -556,6 +573,11 @@ CORE_EXPORT bool CoreLoadSaveState(void)
     if (CoreIsSynchronizedNetplayActive())
     {
         CoreSetError("CoreLoadSaveState: save states can't be loaded during netplay");
+        return false;
+    }
+
+    if (refuse_for_extra_ram())
+    {
         return false;
     }
 
@@ -575,6 +597,8 @@ CORE_EXPORT bool CoreLoadSaveState(std::filesystem::path file)
     std::string error;
     m64p_error ret;
 
+    CoreClearNetplayRefusal();
+
     if (!m64p::Core.IsHooked())
     {
         return false;
@@ -583,6 +607,11 @@ CORE_EXPORT bool CoreLoadSaveState(std::filesystem::path file)
     if (CoreIsSynchronizedNetplayActive())
     {
         CoreSetError("CoreLoadSaveState: save states can't be loaded during netplay");
+        return false;
+    }
+
+    if (refuse_for_extra_ram())
+    {
         return false;
     }
 

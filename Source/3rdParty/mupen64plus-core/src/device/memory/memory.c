@@ -301,6 +301,11 @@ void release_mem_base(void* mem_base)
         free(MEM_BASE_PTR(mem_base));
 }
 
+int mem_base_has_extra_rdram(void* mem_base)
+{
+    return MEM_BASE_MODE(mem_base) == 0;
+}
+
 int mem_base_rdram_tracked(void* mem_base)
 {
 #ifdef _WIN32

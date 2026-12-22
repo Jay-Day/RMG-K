@@ -29,6 +29,7 @@
 #include "hle_external.h"
 #include "hle_internal.h"
 #include "memory.h"
+#include "naudio_mix.h"
 #include "ucodes.h"
 
 enum { NAUDIO_COUNT = 0x170 }; /* ie 184 samples */
@@ -273,17 +274,37 @@ static void OVERLOAD(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_overload(hle, dmem, NAUDIO_COUNT, gain, attenuation);
 }
 
+static const acmd_callback_t NAUDIO_ABI[0x10] = {
+    SPNOOP,         ADPCM,          CLEARBUFF,      ENVMIXER,
+    LOADBUFF,       RESAMPLE,       SAVEBUFF,       NAUDIO_0000,
+    NAUDIO_0000,    SETVOL,         DMEMMOVE,       LOADADPCM,
+    MIXER,          INTERLEAVE,     NAUDIO_02B0,    SETLOOP
+};
+
+static void NAUDIO_MIX(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    naudio_mix_command(hle, w1, w2);
+    (*NAUDIO_ABI[(w1 >> 24) & 0x7f])(hle, w1, w2);
+}
+
+static void ENVMIXER_MIX(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    naudio_mix_command(hle, w1, w2);
+    ENVMIXER(hle, w1, w2);
+    naudio_mix_voice(hle);
+}
+
 /* global functions */
 void alist_process_naudio(struct hle_t* hle)
 {
-    static const acmd_callback_t ABI[0x10] = {
-        SPNOOP,         ADPCM,          CLEARBUFF,      ENVMIXER,
-        LOADBUFF,       RESAMPLE,       SAVEBUFF,       NAUDIO_0000,
-        NAUDIO_0000,    SETVOL,         DMEMMOVE,       LOADADPCM,
-        MIXER,          INTERLEAVE,     NAUDIO_02B0,    SETLOOP
+    static const acmd_callback_t MIX_ABI[0x10] = {
+        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     ENVMIXER_MIX,
+        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,
+        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,
+        NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX,     NAUDIO_MIX
     };
 
-    alist_process(hle, ABI, 0x10);
+    alist_process(hle, naudio_mix_begin(hle) ? MIX_ABI : NAUDIO_ABI, 0x10);
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 

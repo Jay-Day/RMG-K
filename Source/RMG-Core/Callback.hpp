@@ -48,7 +48,8 @@ enum class CoreStateCallbackType
     ScreenshotCaptured,
     // Sent by RMG-Core itself, not by mupen64plus. During a rollback match a
     // save state or screenshot was turned down: value is the seconds until one
-    // is allowed again, or 0 while the last one is still being saved.
+    // is allowed again, or 0 while the last one is still being saved. A save
+    // state's is -1 when the match's game options rule them out.
     SaveStateRefused = 1000,
     ScreenshotRefused,
 };

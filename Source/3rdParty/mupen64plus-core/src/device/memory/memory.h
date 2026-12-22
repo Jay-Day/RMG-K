@@ -28,6 +28,9 @@
 #include "osal/preproc.h"
 
 enum { RDRAM_MAX_SIZE = 0x800000 };
+/* The most RAM a game can have past that (M64CMD_ROM_EXTRA_RAM). Under an RDRAM
+ * module's 2 MB, so it never looks like another one. */
+enum { RDRAM_EXTRA_MAX_SIZE = 0x100000 };
 enum { CART_ROM_MAX_SIZE = 0x100000000 };
 enum { DD_ROM_MAX_SIZE = 0x400000 };
 
@@ -94,6 +97,9 @@ void release_mem_base(void* mem_base);
 void* init_mem_rom(uint32_t size);
 void release_mem_rom(void);
 uint32_t* mem_base_u32(void* mem_base, uint32_t address);
+
+/* Whether RDRAM can go past RDRAM_MAX_SIZE: only in the full mem base. */
+int mem_base_has_extra_rdram(void* mem_base);
 
 /* RDRAM write tracking (Windows, full mem base only), for rollback delta saves.
  * mem_base_rdram_written_pages fills pages[] with the indexes of the 4 KB RDRAM

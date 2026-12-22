@@ -484,7 +484,12 @@ namespace
         return true;
     }
 
-    bool applyPrematchManifest(const std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
+    // romMd5 is the ROM about to boot: game options, which come as ids, get
+    // their patches from this client's pack for it here, so one it can't
+    // resolve refuses the manifest (CoreGetError says why). Without it they
+    // resolve when the game starts.
+    bool applyPrematchManifest(const std::string& manifest, const std::string& romMd5, uint64_t& manifestHash,
+                               size_t& cheatCount)
     {
         size_t offset = 8;
         uint32_t version = 0;
@@ -538,6 +543,8 @@ namespace
             const std::string section(manifest.data() + offset, gameOptionsLen);
             offset += gameOptionsLen;
             if (!CoreDeserializeNetplayGameOptions(section, gameOptions) || gameOptions.IsEmpty())
+                return false;
+            if (!romMd5.empty() && !CoreResolveNetplayGameOptions(romMd5, gameOptions, false))
                 return false;
         }
         // And the host's ROM settings: the ROM database's without the section.
@@ -3465,7 +3472,8 @@ void LobbyClient::punchPeerEndpoints(const QList<LobbyMatchPeer>& peers)
 }
 
 bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
-                                       quint64 hostUserId, const QString& romFile, QString& error)
+                                       quint64 hostUserId, const QString& romFile, const QString& romMd5,
+                                       QString& error)
 {
     m_prematchManifest.clear();
     error.clear();
@@ -3549,6 +3557,23 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
             if (nowMs > deadlineMs)
             {
                 error = QStringLiteral("Pre-match sync timed out — a player's direct ICE connection stopped responding.");
+                // A client that doesn't have the option refuses the manifest
+                // without an ack, and only its own player sees why. The lobby
+                // keeps 32 bytes of each client's version.
+                QStringList otherBuilds;
+                if (m_prematchGameOptions.ExtraRam != 0)
+                {
+                    const QString ownVersion = QString::fromUtf8(QByteArray::fromStdString(CoreGetVersion()).left(32));
+                    for (quint64 userId : std::as_const(pendingAcks))
+                    {
+                        const LobbyUser user = m_users.value(userId);
+                        if (!user.clientVersion.isEmpty() && user.clientVersion != ownVersion)
+                            otherBuilds << user.username;
+                    }
+                }
+                if (!otherBuilds.isEmpty())
+                    error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K for this room's game options.")
+                                .arg(otherBuilds.join(QStringLiteral(", ")));
                 return false;
             }
             if (nowMs >= nextSendMs)
@@ -3578,7 +3603,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
             QThread::msleep(10);
         }
 
-        if (!applyPrematchManifest(manifest, manifestHash, cheatCount))
+        if (!applyPrematchManifest(manifest, romMd5.toStdString(), manifestHash, cheatCount))
         {
             error = QString::fromStdString(CoreGetError());
             return false;
@@ -3661,8 +3686,10 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
                 error = QStringLiteral("Pre-match sync failed: settings manifest was corrupted in transit.");
                 return false;
             }
+            // A game option this client can't resolve refuses here, before
+            // the ack, so the match doesn't start without it.
             size_t cheatCount = 0;
-            if (!applyPrematchManifest(manifest, manifestHash, cheatCount))
+            if (!applyPrematchManifest(manifest, romMd5.toStdString(), manifestHash, cheatCount))
             {
                 error = QString::fromStdString(CoreGetError());
                 return false;
@@ -4786,8 +4813,9 @@ bool LobbyClient::applySpectateManifest(const QByteArray& manifest)
 {
     uint64_t manifestHash = 0;
     size_t cheatCount = 0;
+    // Its game options stay ids here; they resolve when the game starts.
     if (manifest.isEmpty() || manifest.size() > MAX_RELAYED_MANIFEST_BYTES ||
-        !applyPrematchManifest(manifest.toStdString(), manifestHash, cheatCount))
+        !applyPrematchManifest(manifest.toStdString(), std::string(), manifestHash, cheatCount))
         return false;
     qInfo() << "Rollback lobby spectator prematch complete"
             << "hash" << static_cast<qulonglong>(manifestHash)

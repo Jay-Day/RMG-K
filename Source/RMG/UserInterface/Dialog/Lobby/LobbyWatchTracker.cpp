@@ -103,15 +103,14 @@ public:
         // Which window it's in: the main one, or its own.
         m_place->setIconName(view.mainWindow ? QStringLiteral("home-4-line") : QStringLiteral("external-link-line"));
         m_sound->setIconName(view.muted ? QStringLiteral("volume-mute-line") : QStringLiteral("volume-up-line"));
-        m_sound->setToolTip(view.muted ? tr("Turn its sound on") : tr("Mute it"));
-        m_close->setToolTip(view.mainWindow ? tr("Stop watching") : tr("Close its window"));
+        m_close->setToolTip(view.mainWindow ? tr("Stop watching") : QString());
         // Icons alone say nothing to a screen reader.
-        m_sound->setAccessibleName(m_sound->toolTip());
-        m_close->setAccessibleName(m_close->toolTip());
-        const QString where = view.mainWindow ? tr("In the main window.") : tr("In a window of its own.");
+        m_sound->setAccessibleName(view.muted ? tr("Turn its sound on") : tr("Mute it"));
+        m_close->setAccessibleName(view.mainWindow ? tr("Stop watching") : tr("Close its window"));
         QString tip = view.game.isEmpty() ? view.title : tr("%1 · %2").arg(view.title, view.game);
-        tip += QLatin1Char('\n') + where + QLatin1Char('\n') +
-               tr("Click to bring it to the front and chat with its viewers.");
+        if (view.mainWindow)
+            tip += QLatin1Char('\n') + tr("In the main window.");
+        tip += QLatin1Char('\n') + tr("Click to show it and its chat.");
         setToolTip(tip);
         // The painted tag isn't text a screen reader can see, so the name says it.
         setAccessibleName(tr("%1, %2").arg(view.title, stateText));
@@ -174,7 +173,6 @@ WatchTracker::WatchTracker(QWidget* parent)
     m_closeAll->setObjectName("WatchCloseAll");
     m_closeAll->setButtonSize(LobbyButton::Size::Compact);
     m_closeAll->setIconName(QStringLiteral("close-line"));
-    m_closeAll->setToolTip(tr("Stop watching all of them."));
     lay->addWidget(m_closeAll);
     connect(m_closeAll, &QPushButton::clicked, this, &WatchTracker::closeAllClicked);
     setVisible(false);

@@ -8,8 +8,8 @@
   "groups": [
     {
       "id": "characters",
-      "label": "Characters",
-      "translations": { "ja": { "label": "キャラクター" } }
+      "label": "Character select",
+      "translations": { "ja": { "label": "キャラクター選択" } }
     },
     {
       "id": "stages",
@@ -17,28 +17,28 @@
       "translations": { "ja": { "label": "ステージ" } }
     },
     {
-      "id": "rules",
-      "label": "Rules",
-      "translations": { "ja": { "label": "ルール" } }
+      "id": "convenience",
+      "label": "Convenience",
+      "translations": { "ja": { "label": "便利な機能" } }
     },
     {
-      "id": "remix",
-      "label": "Remix settings",
-      "translations": { "ja": { "label": "Remixの設定" } }
+      "id": "settings",
+      "label": "Settings & Enhancements",
+      "translations": { "ja": { "label": "設定と拡張" } }
     }
   ],
   "presets": [
     {
       "id": "vanilla-tournament",
       "label": "Vanilla Tournament",
-      "description": "The original characters and stages on the original select screens, with tournament rules and settings. With 4 players it starts on Team Battle.",
+      "description": "The original characters and stages on the original select screens, with Remix tournament settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "初代 大会",
-          "description": "初代のキャラクターとステージを初代の選択画面で選び、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "初代のキャラクターとステージを初代の選択画面で選び、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["vanilla-css", "vanilla-sss", "tournament-rules", "skip-to-css", "tournament-profile"],
+      "options": ["vanilla-css", "vanilla-sss", "skip-to-css", "tournament-profile"],
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }
@@ -48,14 +48,15 @@
     {
       "id": "remix-tournament",
       "label": "Remix Tournament",
-      "description": "Smash Remix's full roster, and its stage select on the Tournament layout, with tournament rules and settings. With 4 players it starts on Team Battle.",
+      "description": "The full Remix roster, Competitive stages list and Remix tournament settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "Remix 大会",
-          "description": "Smash Remixの全キャラクターと、大会レイアウトのステージ選択で、大会ルールと大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "Smash Remixの全キャラクターと、競技用のカスタムステージリストで、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["tournament-rules", "skip-to-css", "tournament-profile", "tournament-layout"],
+      "options": ["stage-list", "skip-to-css", "tournament-profile"],
+      "stageLists": { "stage-list": "competitive" },
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }
@@ -261,9 +262,10 @@
     },
     {
       "id": "j-variants",
+      "hidden": true,
       "label": "J variants",
       "group": "characters",
-      "requires": ["vanilla-css"],
+      "requires": ["vanilla-css", "j-gameplay"],
       "description": "Each of the original 12 characters is its Japanese-version variant from Smash Remix (J Mario, Purin and so on), on the character select screen and in the match.",
       "translations": {
         "ja": {
@@ -1298,44 +1300,12 @@
       ]
     },
     {
-      "id": "tournament-layout",
-      "label": "Tournament stage layout",
-      "group": "stages",
-      "conflicts": ["vanilla-sss", "stage-list"],
-      "description": "The stage select starts on Remix's Tournament layout, as in its Tournament profile: Remix's tournament stages on 3 pages, each with its tournament hazard and movement setting, and Random picks only tournament-legal stages. Players can still switch the layout in Remix's settings.",
-      "translations": {
-        "ja": {
-          "label": "大会用ステージレイアウト",
-          "description": "Remixの大会プロファイルと同じく、ステージ選択が大会レイアウトで始まります。Remixの大会用ステージが3ページに並び、仕掛けと動きはステージごとの大会設定どおりで、ランダムは大会で使えるステージから選ばれます。レイアウトはRemixの設定で切り替えられます。"
-        }
-      },
-      "patches": [
-        {
-          "offset": "0x02C66ED4",
-          "expect": "00000000",
-          "bytes": "00000001",
-          "note": "Toggles.entry_sss_layout value (RAM 0x80466ED4): NORMAL -> TOURNAMENT, the Tournament profile's default (a default: Remix's settings can switch it back)"
-        },
-        {
-          "offset": "0x02C604BC",
-          "expect": "0C111209",
-          "bytes": "0C123469",
-          "note": "Toggles.load_ (RAM 0x804604BC): call the new stage_import_guard instead of Menu.import_, so a starting save's Stage Settings block isn't loaded and the layout keeps this option's value (the guard is the same in every stage option) (was: jal Menu.import_)"
-        },
-        {
-          "offset": "0x02C8D1A4",
-          "expect": "3C038013246313F08C62003C27BDFFD0AFBF001C14400011AFA4003044800000",
-          "bytes": "3C01804634216ED01081000300000000081112090000000003E0000800000000",
-          "note": "New code (RAM 0x8048D1A4-0x8048D1C3, Hazards.rttf_bomb_2_, never referenced): stage_import_guard skips Menu.import_ for Toggles.head_stage_settings and imports every other block as before"
-        }
-      ]
-    },
-    {
       "id": "stage-list",
       "label": "Stage list",
       "group": "stages",
       "conflicts": ["vanilla-sss"],
       "aliases": [
+        { "id": "tournament-layout", "stageList": "competitive" },
         { "id": "stages-competitive", "stageList": "competitive" },
         { "id": "stages-dream-land", "stageList": "dream-land", "with": ["skip-sss"] }
       ],
@@ -1350,10 +1320,12 @@
         "codePrefix": "STG",
         "codeSalt": "smash-remix-2.0.1",
         "maxStages": 85,
-        "table": { "offset": "0x02C568E0", "expect": "06376E2A2DA44C6F2C722BAB332EBB6031DE6330458D3DC4738E8539102FC09C587C84DE6B6967744192730671728F943FA9B5B650DE4634363E559D404783864B5C7E7D445FDE88353C495A61090A0BA3A6B048294AB8BADE00", "pageIcons": 18, "pageStages": 17, "pageColumns": 6, "random": "0xDE", "note": "L1 Stages.stage_table_tournament (5 pages x 18 icons): the list, 17 stages per page, Random (0xDE) on the last icon of each page and on unused icons" },
-        "pages": { "offset": "0x02C56704", "expect": "00000003", "note": "L2 Stages.stage_table_pages[TOURNAMENT]: ceil(n / 17) pages, big-endian" },
+        "table": { "offset": "0x02C568E0", "expect": "06376E2A2DA44C6F2C722BAB332EBB6031DE6330458D3DC4738E8539102FC09C587C84DE6B6967744192730671728F943FA9B5B650DE4634363E559D404783864B5C7E7D445FDE88353C495A61090A0BA3A6B048294AB8BADE00", "pageCells": 18, "columns": 6, "rows": 3, "random": "0xDE", "blank": "0xFF", "note": "L1 Stages.stage_table_tournament (5 pages x 18 cells): page by page, the list's rows on the page's first columns x rows cells, Random (0xDE) after the last stage of each page's bottom row when the list has it, 0xFF (blank) everywhere else" },
+        "pages": { "offset": "0x02C56704", "expect": "00000003", "note": "L2 Stages.stage_table_pages[TOURNAMENT]: the list's page count, big-endian" },
         "modes": { "offset": "0x02C5B1C0", "expect": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000100010001000000000001000101000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000101000000000000000000000000000000000000000000000000", "note": "L3 Stages.tournament_hazard_mode_table (a byte per stage id 0x00-0xD7): each listed stage's hazard mode, bit 0 hazards off, bit 1 movement off" },
-        "icons": { "fileTable": "0x001AC870", "files": 5455, "file": "0x0A04", "sprites": "0x02C56C9C", "randomSprite": "0x02C56FFC", "fileBases": "0x3CD08", "note": "Stages.icon_offset_table / icon_offset_random: (file index << 24) | Sprite offset in the stage icon file 0x0A04 of the file table at ROM 0x001AC870 (0x154F files)" },
+        "grid": { "offset": "0x02C54864", "expect": "27BDFFF0AFA80004AFA90008AFAA000C3C08804535087000910800003C0980453529700191290000340A0006010A001900001012004910218FA80004", "note": "L4 the grid block (60 bytes, where Remix's get_index_ was): columns, rows, cells, icon flags, icon scale, cursor scale and offsets, icon x per column and y per row, from the list's grid size" },
+        "shifts": { "offset": "0x02C54FE4", "expect": "3C040000348400203C06000034C600060C110C2C0000000010400022000000000C11524C00000000", "note": "L5 the page shift table (40 bytes, in Stages.right_check_'s L hazard toggle code, which never runs): each page's x then y shift in pixels as floats, so the page sits centred in the grid" },
+        "icons": { "fileTable": "0x001AC870", "files": 5455, "file": "0x0A04", "sprites": "0x02C56C9C", "randomSprite": "0x02C56FFC", "fileBases": "0x3CD08", "backgrounds": { "sprite": "0x26C88", "files": { "0xAD": "0x0FF5", "0xD4": "0x1514", "0xD5": "0x1515", "0xD6": "0x1516" } }, "note": "Stages.icon_offset_table / icon_offset_random: (file index << 24) | Sprite offset in the stage icon file 0x0A04 of the file table at ROM 0x001AC870 (0x154F files)" },
         "groups": [
           { "id": "page1", "label": "Vanilla and Smash stages", "translations": { "ja": { "label": "オリジナルとスマブラのステージ" } } },
           { "id": "page2", "label": "Original design stages", "translations": { "ja": { "label": "オリジナルデザインのステージ" } } },
@@ -1367,12 +1339,15 @@
           "remix": { "label": "Remix's other version", "translations": { "ja": { "label": "Remixの別バージョン" } } }
         },
         "presets": [
-          { "id": "dream-land", "label": "Dream Land only", "description": "Dream Land alone, hazards on.", "translations": { "ja": { "label": "プププランドのみ", "description": "プププランドだけ（仕掛けあり）。" } },
+          { "id": "dream-land", "label": "Dream Land only", "description": "Hazards on.", "translations": { "ja": { "label": "プププランドのみ", "description": "仕掛けあり。" } },
+            "random": false, "pages": [[[0, 1]]],
             "stages": [["0x06", 0]] },
           { "id": "competitive", "label": "Competitive stages", "description": "Dream Land, Goomba Road, Pokemon Stadium 2 and Pokemon Stadium, hazards on.", "translations": { "ja": { "label": "大会向けステージ", "description": "プププランド、Goomba Road、ポケモンスタジアム2、ポケモンスタジアム（仕掛けあり）。" } },
+            "random": true, "pages": [[[0, 4]]],
             "stages": [["0x06", 0], ["0x6F", 0], ["0xA4", 0], ["0x2D", 0]] },
-          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land, the Dream Land layout versions (DL) of other stages and Fray's Stage - Night, hazards and movement off. Not Cool Cool Mountain DL: its ice platforms play differently.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランド、各ステージのプププランド地形版（DL）、Fray's Stage - Night。仕掛けと動きはオフ。Cool Cool Mountain DLは氷の足場で戦い方が変わるため入っていません。" } },
-            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x92", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x8F", 0], ["0x94", 0], ["0x3F", 0], ["0xA9", 1], ["0xB5", 0], ["0xB6", 0], ["0x50", 0], ["0xC8", 0], ["0x6E", 0]] }
+          { "id": "dream-land-variants", "label": "Dream Land variants", "description": "Dream Land, the Dream Land layout versions (DL) of other stages, Fray's Stage and Fray's Stage - Night, hazards and movement off. Not Cool Cool Mountain DL: its ice platforms play differently.", "translations": { "ja": { "label": "プププランド地形のステージ", "description": "プププランド、各ステージのプププランド地形版（DL）、Fray's Stage、Fray's Stage - Night。仕掛けと動きはオフ。Cool Cool Mountain DLは氷の足場で戦い方が変わるため入っていません。" } },
+            "random": true, "pages": [[[0, 6], [0, 5]], [[0, 5], [0, 4]]],
+            "stages": [["0x6B", 1], ["0x69", 1], ["0x67", 1], ["0x74", 1], ["0x41", 1], ["0x8F", 0], ["0x73", 1], ["0x06", 1], ["0x71", 1], ["0x72", 2], ["0x92", 0], ["0x94", 0], ["0xA9", 1], ["0xB6", 0], ["0xB5", 0], ["0x3F", 0], ["0xC8", 0], ["0x50", 0], ["0x37", 0], ["0x6E", 0]] }
         ],
         "stages": [
           {"id": "0x00", "name": "Peach's Castle", "group": "page1", "hazards": true, "movement": true},
@@ -1402,7 +1377,7 @@
           {"id": "0x73", "name": "Yoshi's Island DL", "variantOf": "0x05", "short": "DL", "kind": "dl", "hazards": true},
           {"id": "0x77", "name": "Yoshi's Island Ω", "variantOf": "0x05", "short": "Ω", "kind": "omega", "hazards": true},
           {"id": "0x0C", "name": "Mini Yoshi's Island", "variantOf": "0x05", "short": "Mini Yoshi's Island", "kind": "remix"},
-          {"id": "0x06", "name": "Dream Land", "group": "page1", "hazards": true},
+          {"id": "0x06", "name": "Dream Land", "group": "page1", "kind": "dl", "hazards": true},
           {"id": "0xA9", "name": "Winter Dream Land", "variantOf": "0x06", "short": "Winter Dream Land", "kind": "dl", "hazards": true},
           {"id": "0x78", "name": "Dream Land Ω", "variantOf": "0x06", "short": "Ω", "kind": "omega", "hazards": true},
           {"id": "0x95", "name": "Dream Greens", "variantOf": "0x06", "short": "Dream Greens", "kind": "remix", "hazards": true},
@@ -1451,7 +1426,7 @@
           {"id": "0x3F", "name": "Mute City DL", "variantOf": "0x99", "short": "DL", "kind": "dl"},
           {"id": "0x47", "name": "Kitchen Island", "group": "page2", "movement": true},
           {"id": "0x4B", "name": "Frosty Village", "group": "page2"},
-          {"id": "0x37", "name": "Fray's Stage", "group": "page2"},
+          {"id": "0x37", "name": "Fray's Stage", "group": "page2", "kind": "dl"},
           {"id": "0x6E", "name": "Fray's Stage - Night", "variantOf": "0x37", "short": "Night", "kind": "dl"},
           {"id": "0x30", "name": "WarioWare, Inc.", "group": "page2"},
           {"id": "0x2C", "name": "Gym Leader Castle", "group": "page2"},
@@ -1523,88 +1498,154 @@
       },
       "patches": [
         {
+          "offset": "0x0014E5C8",
+          "expect": "8C9800743C05804534A5700190B90000340E002A01D900190000701225CF0018448F2000468021A0E70600583C05804534A5700090B90000340E002001D900190000701225CF000E448F2000468021A0E706005C03E0000800000000448950008C8A00743C0142744680542044819000E55000588C8B0074E572005C03E0000800000000",
+          "bytes": "8C9800743C198045932E7001000E708001D97021C5C4487C932F7000000F788001F97821C5E8489403E028250C1155CAC72A4874460A2100E7040058C72A4878460A4200E708005C8F2E4870AF0E001800A00008AF0E001C0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "note": "G11 overlay mnMapsSetCursorPosition (RAM 0x80132A58): place and scale the cursor from the grid block, moved by the page shift"
+        },
+        {
+          "offset": "0x0014F890",
+          "expect": "3C0F800A91EF4937",
+          "bytes": "0C11522800000000",
+          "note": "G9 overlay mnMapsInitVars (RAM 0x80133D20): jal grid_validate_, so the cursor starts on a stage"
+        },
+        {
+          "offset": "0x0014FAD0",
+          "expect": "0811550C",
+          "bytes": "081154B9",
+          "note": "G4 overlay up (RAM 0x80133F60): j grid_up_"
+        },
+        {
+          "offset": "0x0014FBA4",
+          "expect": "081154EF",
+          "bytes": "081154B7",
+          "note": "G4 overlay down (RAM 0x80134034): j grid_down_"
+        },
+        {
+          "offset": "0x0014FC74",
+          "expect": "081154D2",
+          "bytes": "081154B5",
+          "note": "G4 overlay left (RAM 0x80134104): j grid_left_"
+        },
+        {
+          "offset": "0x02C00FE8",
+          "expect": "000220218FA5000854A000018CA500000C0333F727BDFFD027BD00308FB600208FB700248FA4002C0096001B24840001AFA4002C0000401000004812944A001401575021944B001601775821010A001900004012012B001900004812448800004680002044891000468010A0C7A4000C46040100E4440058C7A4001046041100E444005C8FA50030A44500248FA50014AC4500288FA50018AC4500608FA4001C8FA5002C10850006000000008FA5000824A50004AFA500081000FFD18FA20028",
+          "bytes": "004020258FA5000827BDFFD00C0333F78CA5000027BD00303C0C80458FA4002C918D4864008D001B24840001AFA4002C000040100000481200084080010C4021C504487C00094880012C4821C52848940C1155CA8D88486CE4440058E448005CAC480018AC48001C8FA800083108FFFF00084082010C402191084F1C95894868390800FF2D0800010008408001284825A44900242409FFFFAC490028AC49006091894866108900068FA5000824A50004AFA500081000FFD28FA2002800000000",
+          "note": "G10 Render.draw_texture_grid_'s loop rewritten: icon positions (moved by the page shift), scale and flags from the grid block; blank cells hidden"
+        },
+        {
           "offset": "0x02C547C4",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.update_stage_icons_: lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_stage_icons_: lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
-          "offset": "0x02C548E4",
-          "expect": "8D4A0004",
-          "bytes": "340A0001",
-          "note": "F2 Stages.check_valid_page_: lw of Toggles.entry_sss_layout -> ori r10, r0, 1 (always the tournament layout)"
+          "offset": "0x02C54800",
+          "expect": "340A00DE518A0004",
+          "bytes": "2D8A00DE51400004",
+          "note": "G3 Stages.update_stage_icons_: Random and blank cells get Random's icon"
         },
         {
-          "offset": "0x02C54984",
-          "expect": "8D290004",
-          "bytes": "34090001",
-          "note": "F2 Stages.get_stage_id_: lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "offset": "0x02C548A0",
+          "expect": "8FA900088FAA000C27BD001003E000080000000027BDFFE8AFA10004AFA80008AFA9000CAFAA00103C088045350870048D0100003C098045352967003C0A8046354A6ED08D4A0004000A5080012A48218D2A0000002A082A1420000700000000AD0000003C088045350868783C09804535296710AD0900008FA100048FA800088FA9000C8FAA001003E0000827BD0018",
+          "bytes": "03E0C0253C0880458D0970048D0A6704012A502B15400003350A6710AD007004AD0A68780C1154EE000000009109486591057000910B700100A9082B1020000600A020250C1154F7000000000062082A102000040160C8252525FFFF0C11550C340C00010C11551800000000A1057000A11970018D0970043C0F800A0300000891EF4937000000000000000000000000",
+          "note": "G5 grid_validate_ (in Remix's check_valid_page_): a cursor outside the grid or on a blank cell moves to the closest stage"
         },
         {
-          "offset": "0x02C549BC",
-          "expect": "3C0B8045",
-          "bytes": "10000014",
-          "note": "F3 Stages.get_stage_id_: b 0x80454A10 (was lui t3, 0x8045): skip the per-page hazard exceptions; the hazard mode comes from Stages.tournament_hazard_mode_table for every stage"
+          "offset": "0x02C54948",
+          "expect": "0C11522D000000000C115219000000003C098045352970048D290000340A0012012A001800004812004910213C088045350866F83C09804635296ED08D29000400094880010940218D08000001024021910200003C08804535087002A1020000340800DE1102002F000000001120001E000000003C0B8045356B70048D6B00003408000614480004000000002D69000251200011340800013408007314480004000000002D6900025520000B340800003408007214480004000000002D6900025120000534080002",
+          "bytes": "3C0880458D0970048D0A6704012A502B15400004350A671000004825AD007004AD0A68780009510000094840012A4821910A7000910B4864014B0019910B7001012B482100005012012A482101284821912268E02C4900DF1520000200000000340200DEA1027002340800DE1102002D0000000010000014000000003C0180458C2167042C210002102005AC3404000408115870341700013C0180458C2167042C2100021020060834040004081158AE000000000000000000000000000000000000000000000000",
+          "note": "G2 Stages.get_stage_id_: page check inline, the grid's column count, blank reads as Random, no per-page hazard exceptions; G12 page_row_/page_buttons_"
         },
         {
           "offset": "0x02C54BCC",
           "expect": "8D6B0004",
           "bytes": "340B0001",
-          "note": "F2 Stages.update_text_ (hazard text): lw of Toggles.entry_sss_layout -> ori r11, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (hazard text): lw of Toggles.entry_sss_layout -> ori t3, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54CF0",
           "expect": "8D080004",
           "bytes": "34080001",
-          "note": "F2 Stages.update_text_ (layout text): lw of Toggles.entry_sss_layout -> ori r8, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (layout text): lw of Toggles.entry_sss_layout -> ori t0, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54D50",
           "expect": "8D6B0004",
           "bytes": "340B0001",
-          "note": "F2 Stages.update_text_ (cursor color): lw of Toggles.entry_sss_layout -> ori r11, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.update_text_ (cursor color): lw of Toggles.entry_sss_layout -> ori t3, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C54EC0",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.right_check_ (page count): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (page count): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
+        },
+        {
+          "offset": "0x02C54F00",
+          "expect": "3C040000",
+          "bytes": "08115521",
+          "note": "G13 Stages.right_check_ (R check): j page_switch_, so R/Z do nothing with one page"
         },
         {
           "offset": "0x02C54FD8",
           "expect": "8D080004",
           "bytes": "34080001",
-          "note": "F2 Stages.right_check_ (L hazard toggle): lw of Toggles.entry_sss_layout -> ori r8, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (L hazard toggle): lw of Toggles.entry_sss_layout -> ori t0, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C550DC",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.right_check_ (C-down variant): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.right_check_ (C-down variant): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
+        },
+        {
+          "offset": "0x02C55250",
+          "expect": "8D090000",
+          "bytes": "0C115228",
+          "note": "G8 Stages.right_check_ (after R/Z): jal grid_validate_"
+        },
+        {
+          "offset": "0x02C552CC",
+          "expect": "27BDFFE0AFA80004AFA90008AFA1000CAFBF0010AFA40014AFA200183C05801334A54BD834080001ACA800003C0880453508700191090000292100051420000400000000A1000000100000030000000021290001A10900008FA800048FA900088FA1000C8FBF00108FA400148FA2001827BD00200804D0840000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C05801334A54BD834080001ACA800003C0880453508700191090000152000050000000034090005A109000010000003000000002129FFFFA10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804D0430000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C03801334080001AC684BD88C634BD83C0880453508700091090000292100021420000400000000A1000000100000030000000021290001A10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804D00F0000000027BDFFE8AFA80004AFA90008AFA1000CAFBF0010AFA400143C03801334080006AC684BD88C634BD83C0880453508700091090000152000050000000034090002A109000010000003000000002129FFFFA10900008FA800048FA900088FA1000C8FBF00108FA4001427BD00180804CFDA000000003C098045352970108D24000054800034AD2000003C040000348440003C06000034C600020C110C2C000000001440002C000000003C040000348400243C06000034C600060C110C2C0000000014400024000000003C0980453529700C8D2400002C880008510000010000202524840001AD2400001500FF42000000003C05801334A54BD834080001ACA800000C00626534040006000248253C08804535087001A10900000C00626534040003000248253C08804535087000A109000034090205850800001128FFF100000000340400A40C104C270000000010000004000000003C0980453529700CAD2000000811547500000000",
+          "bytes": "100000063418000010000004341800011000000234180002341800030C1154EE00000000910A7000910B70012F01000210200020014028250C1154F70140202517000004257900010079082A10000004004048252579FFFF0322082A0060482510200002000000000120C825A1057000A119700100AA0826032B482600290825340300013B090003152000020018C08034030006142000020308C021251800108F1953A43C05801334A54BD803200008ACA30000910948653B01000314200002340C0001252CFFFF0C11550C000000001000FFE600000000801342108013410C8013403C80133F68801342F43C088045910D48648D0E7004000E7900000E704001CF702101C8382103E0000824E768E0008D00190000701201C770210000102501C2782191EF000039EF00FF15E0000625A3FFFF24420001144DFFF90000000003E000080000000001C3782191EF000039EF00FF51E0FFFC2463FFFF03E000080000000003E0302500AC282100A9082B142000020000000000A928230C1154F700A020250062082A1420FFF70160C82500C0F8250322082A102000020079082A0040C82510200002000000000060C82503E00008000000008FA100242C2100021420FEC700000000081153C20000000000000000000000003C0980458D24701054800037AD207010340440000C110C2C3406000214400032340400240C110C2C340600061440002E3C0980458D24700C2C88000800085023008A2024248400011500FF4DAD24700C0C1154EE0000000091094866000050250000202500EA5821916B00002D6B00DE254A00011549FFFB008B20211080001A000000000C006265000000000C1154EE240AFFFF254A000100EA5821916B00002D6B00DE1160FFFB000000001440FFF92442FFFF014D001B0000581200006010A10B7000A10C70013C05801334A54BD834080001ACA800000C104C27340400A408115475000000003C09804508115475AD20700C",
+          "note": "G4 stick movement on the grid (grid_right_/left_/down_/up_), G13 page_switch_, G7 Stages.random_stage_roulette rewritten (the page's stages only)"
         },
         {
           "offset": "0x02C556B8",
           "expect": "27BDFFF0AFA80004AFA90008AFAA000C3402000010800002340800018C8800043C098045352958188D2300000106402511000015000000003C08804635086ED08D080004110000098C8800243C0A8046354AA6582508FFFF00084080014850218D480000110000080000000024630001AD2300003C0880453508575701034021A1050000340200018FA800048FA900048FAA000827BD001003E0000800000000",
-          "bytes": "27BDFFF0AFA80004AFA90008AFAA000C3C0980458D23581814C0000B340200003C088045350868E0250A005A910200001045000525080001150AFFFC00000000100000063402000024630001AD23581801234021A1055757340200018FA800048FA900088FAA000C03E0000827BD0010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-          "note": "F4 Stages.add_stage_to_random_list_ rewritten: add the stage when it is in Stages.stage_table_tournament (not by its random toggle / Tournament default)"
+          "bytes": "27BDFFF0AFA80004AFA90008AFAA000C3C0980458D23581814C0000B340200003C088045350868E0250A005A910200001045000525080001150AFFFC00000000100000063402000024630001AD23581801234021A1055757340200018FA800048FA900088FAA000C03E0000827BD00103C0E80458DCF7004000F788001EE7821C5E64FE446062100C5E64FF803E0000846064200000000000000000000000000",
+          "note": "F4 Stages.add_stage_to_random_list_ rewritten: add the stage when it is in Stages.stage_table_tournament (not by its random toggle / Tournament default); page_shift_ after it"
+        },
+        {
+          "offset": "0x02C5607C",
+          "expect": "34040004",
+          "bytes": "08115271",
+          "note": "G12 Stages.setup_ (page arrows, Page and number): j page_row_, skipped with one page"
+        },
+        {
+          "offset": "0x02C56208",
+          "expect": "34040004",
+          "bytes": "08115278",
+          "note": "G12 Stages.setup_ (R and Z images): j page_buttons_, skipped with one page"
         },
         {
           "offset": "0x02C562D4",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.setup_ (hazard line labels): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.setup_ (hazard line labels): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C565D0",
           "expect": "8D290004",
           "bytes": "34090001",
-          "note": "F2 Stages.setup_ (L button images): lw of Toggles.entry_sss_layout -> ori r9, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.setup_ (L button images): lw of Toggles.entry_sss_layout -> ori t1, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C5EADC",
           "expect": "8C210004",
           "bytes": "34010001",
-          "note": "F2 Stages.swap_stage_ (Random hazard mode): lw of Toggles.entry_sss_layout -> ori r1, r0, 1 (always the tournament layout)"
+          "note": "F2 Stages.swap_stage_ (Random hazard mode): lw of Toggles.entry_sss_layout -> ori at, r0, 1 (always the tournament layout)"
         },
         {
           "offset": "0x02C5EB04",
@@ -1616,58 +1657,15 @@
           "offset": "0x02C66ED4",
           "expect": "00000000",
           "bytes": "00000001",
-          "note": "F1 Toggles.entry_sss_layout value: NORMAL -> TOURNAMENT (boot default; the Stages code below reads it as TOURNAMENT anyway)"
-        }
-      ]
-    },
-    {
-      "id": "tournament-rules",
-      "label": "Tournament rules",
-      "group": "rules",
-      "description": "4 stocks, 8 minutes, no items, no handicap and 100% damage, and players can't change them.",
-      "translations": {
-        "ja": {
-          "label": "大会ルール",
-          "description": "4ストック・8分・アイテムなし・ハンデなし・ダメージ100%で固定され、変更できません。"
-        }
-      },
-      "patches": [
-        {
-          "offset": "0x001331E4",
-          "expect": "8C8200743C014040",
-          "bytes": "08113C4500000000",
-          "note": "mnPlayersVSCheckTimeArrowRInRange (RAM 0x80134F64): go through the rules code; in normal VS the right stock/time arrow does nothing"
-        },
-        {
-          "offset": "0x001332AC",
-          "expect": "8C8200743C014040",
-          "bytes": "08113C4B00000000",
-          "note": "mnPlayersVSCheckTimeArrowLInRange (RAM 0x8013502C): go through the rules code; in normal VS the left stock/time arrow does nothing"
-        },
-        {
-          "offset": "0x001391B8",
-          "expect": "924A0010",
-          "bytes": "08113C30",
-          "note": "mnPlayersVSInitVars (VS CSS overlay, RAM 0x8013AF38): jump to the rules code instead of `lbu t2, 0x10(s2)` (the code runs that first)"
-        },
-        {
-          "offset": "0x02C4F0C0",
-          "expect": "27BDFFA0AFB00020AFB10024AFBF0028AFA40038AFA6003C0C05B85DAFA000101040002F004080253C1180443631EF908C430084AFA3002C8C440074AFA400308C88008034010001A5010080AC800024AC6002C0A460033E3405002E0C002330000030258FA400308FA400388FA3002CAC6400088C8E008491C1000DA061001591CD000C91CD0012A06D0012",
-          "bytes": "924A00103C08804F8D0875681500000F3C08801434090003AD09BDACA249000334090003AD09BD80A249000734090008AD09BD7CA2490006A240000834090064A249000BAE40000CA240001C0804EBD0000000003C01804F8C217568102000098C8200740804D3DB3C0140403C01804F8C217568102000038C8200740804D40D3C01404003E0000800001025",
-          "note": "New code in the unused Item.ScuttleMinion.stage_setting_ (RAM 0x8044F0C0): when the CSS opens in normal VS, 4 stocks, 8 minutes and timed stock in the CSS and the battle state, handicap off, 100% damage, items off; the two arrow checks"
-        },
-        {
-          "offset": "0x02CF7A5C",
-          "expect": "8D08756C",
-          "bytes": "34080003",
-          "note": "VsRemixMenu.mode_specific_setup_start_ (RAM 0x804F7A5C): a normal VS match always starts in timed stock mode, not the rule saved by the VS mode menu"
+          "note": "F1 Toggles.entry_sss_layout value: NORMAL -> TOURNAMENT (boot default; the Stages code reads it as TOURNAMENT anyway)"
         }
       ]
     },
     {
       "id": "team-battle",
+      "hidden": true,
       "label": "Team Battle only",
-      "group": "rules",
+      "group": "convenience",
       "conflicts": ["teams-default"],
       "description": "Every match is a Team Battle with team attack on, and the character select screen can't switch to free-for-all. P1 and P2 start on red, so for a 1v1 one of them changes color.",
       "translations": {
@@ -1698,44 +1696,17 @@
       ]
     },
     {
-      "id": "teams-default",
-      "label": "Start on Team Battle",
-      "group": "rules",
-      "conflicts": ["team-battle"],
-      "description": "The first character select screen is in Team Battle with team attack on. Players can still switch to free-for-all there, and what they pick stays for the next matches.",
-      "translations": {
-        "ja": {
-          "label": "チーム戦で開始",
-          "description": "最初のキャラクター選択画面がチームアタックありのチーム戦になります。そこで個人戦に切り替えることもでき、選んだ設定は次の対戦にも残ります。"
-        }
-      },
-      "patches": [
-        {
-          "offset": "0x02C6F400",
-          "expect": "34090000A1090000",
-          "bytes": "A109FFE6A1000000",
-          "note": "Settings.set_vs_settings_ (0x8046F400, runs once per boot): the item frequency block also stores is_team_battle = TRUE (sb t1, -0x1A(t0) with t1 = 1 from the team attack store; was ori t1, r0, 0) and stores the item frequency from r0 (was sb t1, 0(t0))"
-        }
-      ]
-    },
-    {
       "id": "skip-to-css",
-      "label": "Skip to character select",
-      "group": "rules",
-      "description": "The game starts on the VS character select screen, and holding B there no longer backs out to the menus.",
+      "label": "Boot to character select",
+      "group": "convenience",
+      "description": "Launch the game straight into VS mode!",
       "translations": {
         "ja": {
           "label": "キャラ選択から開始",
-          "description": "VSのキャラクター選択画面から始まり、そこでBボタンを長押ししてもメニューに戻りません。"
+          "description": "ゲームを起動すると、すぐにVSモードに入れます！"
         }
       },
       "patches": [
-        {
-          "offset": "0x001363C0",
-          "expect": "0004708001C47023",
-          "bytes": "03E0000800000000",
-          "note": "mnPlayersVSDetectBack (VS CSS overlay, RAM 0x80138140): return at once, so holding B no longer goes back to the VS mode menu (the Back button still does)"
-        },
         {
           "offset": "0x0017EE54",
           "expect": "34090037",
@@ -1759,12 +1730,12 @@
     {
       "id": "skip-sss",
       "label": "Skip stage select",
-      "group": "rules",
-      "description": "The match goes straight from the character select screen to the battle, on a random stage from the stages in play.",
+      "group": "convenience",
+      "description": "Picks a random stage for each battle. Try it with a custom stage list!",
       "translations": {
         "ja": {
           "label": "ステージ選択なし",
-          "description": "キャラクター選択画面から直接対戦が始まり、ステージは使用中のステージからランダムに選ばれます。"
+          "description": "対戦ごとにステージがランダムに選ばれます。自分で作ったステージリストと一緒にお試しください！"
         }
       },
       "patches": [
@@ -1801,15 +1772,36 @@
       ]
     },
     {
+      "id": "teams-default",
+      "label": "Team Battle",
+      "group": "convenience",
+      "conflicts": ["team-battle"],
+      "description": "Starts the game in Team Battle mode. Recommended for 4 players.",
+      "translations": {
+        "ja": {
+          "label": "チーム戦",
+          "description": "ゲームがチーム戦モードで始まります。4人でのプレイにおすすめです。"
+        }
+      },
+      "patches": [
+        {
+          "offset": "0x02C6F400",
+          "expect": "34090000A1090000",
+          "bytes": "A109FFE6A1000000",
+          "note": "Settings.set_vs_settings_ (0x8046F400, runs once per boot): the item frequency block also stores is_team_battle = TRUE (sb t1, -0x1A(t0) with t1 = 1 from the team attack store; was ori t1, r0, 0) and stores the item frequency from r0 (was sb t1, 0(t0))"
+        }
+      ]
+    },
+    {
       "id": "tournament-profile",
       "label": "Tournament settings",
-      "group": "remix",
+      "group": "settings",
       "saveData": "blank",
-      "description": "Remix's settings start on its Tournament profile (hold Start to pause, no combo meter or CSS panel menu, level 10 CPUs); players can still change them.",
+      "description": "Launch with Remix's built in Tournament profile. Forces a blank save file to be used.",
       "translations": {
         "ja": {
           "label": "大会向けの設定",
-          "description": "Remixの設定の初期値をTournamentプロファイルにします（ポーズはスタート長押し、コンボメーターとCSSパネルメニューなし、CPUレベル10）。"
+          "description": "Remix内蔵のTournamentプロファイルで始まります。必ず空のセーブデータを使います。"
         }
       },
       "patches": [
@@ -1895,13 +1887,13 @@
     },
     {
       "id": "random-vanilla",
-      "label": "Random: original 12",
-      "group": "remix",
-      "description": "Random character picks start out limited to the original 12 characters, even with a starting save; players can change this in Remix's settings.",
+      "label": "Vanilla random characters",
+      "group": "settings",
+      "description": "Smash Remix's random selection picks only from the original cast.",
       "translations": {
         "ja": {
-          "label": "ランダムは初代12キャラ",
-          "description": "ランダム選択で初代の12キャラクターだけが選ばれます（セーブデータがあっても同じです。Remixの設定で変更できます）。"
+          "label": "ランダムは初代キャラのみ",
+          "description": "Smash Remixのランダム選択で、初代のキャラクターだけが選ばれます。"
         }
       },
       "patches": [
@@ -1927,13 +1919,13 @@
     },
     {
       "id": "j-gameplay",
-      "label": "J gameplay",
-      "group": "remix",
-      "description": "Remix's settings start with its Japanese profile's gameplay: J hitlag, DI, shield stun, stun/sleep, momentum slide, hit sounds, Whispy and Pokemon voices; players can still change them.",
+      "label": "Japanese Gameplay",
+      "group": "settings",
+      "description": "Plays like the Japanese version. The original 12 start as their Japanese versions, and D-pad left switches on Remix's character select.",
       "translations": {
         "ja": {
           "label": "日本版のゲーム設定",
-          "description": "Remixの設定の初期値をJapaneseプロファイルのゲーム設定にします（ヒットストップ、ずらし、シールド硬直、ふらふら・ねむり、滑り、ヒット音、ウィスピー、ポケモンの声）。設定画面で変更できます。"
+          "description": "日本版のゲーム内容になります。初代の12キャラクターは日本版で始まり、Remixのキャラクター選択では十字キーの左で切り替えられます。"
         }
       },
       "patches": [
@@ -1996,6 +1988,99 @@
           "expect": "27BDFFE0AFA80004AFA90008AFAA000CAFAB0010AFAC00143C0880523508741000006025240A0002240900018D0B0000516A0006AD090000240A0004240900038D0B0000516A0001",
           "bytes": "27BDFFE8AFBF00140C118116000000008FBF001427BD00183C01804634090001AC292428AC292458AC292484AC2924BCAC2924F8AC292530AC296F443C01804703E00008AC2990A4",
           "note": "New code (RAM 0x80527204-0x8052727F, CharacterSelectDebugMenu.DpadControl.force_settings_for_training_, never called): jg_after_load"
+        },
+        {
+          "offset": "0x02D1FDF4",
+          "expect": "00000000",
+          "bytes": "03030303",
+          "note": "CharacterSelect.variant_offset (RAM 0x8051FDF4): every port starts on d-pad left (3), the Japanese variant, instead of none (0). Works without the next three patches"
+        },
+        {
+          "offset": "0x02D1F25C",
+          "expect": "1603001E",
+          "bytes": "16031FFB",
+          "note": "CharacterSelect.get_random_char_id_ (RAM 0x8051F25C): with Random Select on DEFAULT or BONUS, a random pick goes through the new jg_random (was: bne s0, v1, _check_recent_randoms)"
+        },
+        {
+          "offset": "0x02D1F26C",
+          "expect": "1000001A",
+          "bytes": "10001FF7",
+          "note": "CharacterSelect.get_random_char_id_ (RAM 0x8051F26C): the same for VANILLA ONLY (was: b _check_recent_randoms)"
+        },
+        {
+          "offset": "0x02D2724C",
+          "expect": "AD0900002D8A0003258C00011540FFF3250800048FA800048FA900088FAA000C8FAB00108FAC001427BD002003E0000800000000",
+          "bytes": "3C0180528C24F3F404820001022020252C8300041060E01D002408219021FDF42421FFFD1420E019004080251000E00434020002",
+          "note": "New code (RAM 0x8052724C-0x8052727F, the rest of force_settings_for_training_ after jg_after_load, never called): jg_random, which makes a random pick the Japanese variant when its port is on d-pad left"
+        }
+      ]
+    },
+    {
+      "id": "audio-enhancements",
+      "label": "Audio enhancements",
+      "group": "settings",
+      "extraRam": "0x11000",
+      "description": "Plays up to 32 sounds at once, so fewer cut out. Also fixes bugs in the audio engine.",
+      "translations": {
+        "ja": {
+          "label": "サウンドの改善",
+          "description": "最大32音を同時に鳴らせるので、途切れる音が減ります。オーディオエンジンの不具合も修正します。"
+        }
+      },
+      "patches": [
+        {
+          "offset": "0x00000010",
+          "expect": "34EE47491833C64C",
+          "bytes": "628CEDD342CB476B",
+          "note": "The ROM header's CRCs (CIC-6103) with the patches below, which are all in the range the N64 checks at boot (0x1000-0x101000)"
+        },
+        {
+          "offset": "0x0001F64C",
+          "expect": "3C0D800A25ADD410",
+          "bytes": "3C0D808125AD0000",
+          "note": "syAudioDma (0x8001EA4C): the frame's DMA messages are past 8 MB at 0x80810000, with room for 170 (lui/addiu t5; was 0x8009D410, room for 50)"
+        },
+        {
+          "offset": "0x0001F740",
+          "expect": "0C00797D",
+          "bytes": "0C00841B",
+          "note": "syAudioDmaNew (0x8001EB40): a voice's sample buffers come from the new routine at 0x8002106C (was: jal alHeapDBAlloc)"
+        },
+        {
+          "offset": "0x00021C6C",
+          "expect": "27BDFFE8AFBF00143C04800424844D48000028250C00C08400003025240E00013C0180043C048004AC2ECB1C24844D48000028250C00C084",
+          "bytes": "3C0880048D08D3148D0800408D0800142508FFF0050000060008408001114021000842803C02808003E00008004810210800797D00000000",
+          "note": "New code (0x8002106C-0x800210A3, a routine nothing calls): voices 0-15 get their buffers from the audio heap as before, voices 16-31 from 0x80800000 up, 4 KB each"
+        },
+        {
+          "offset": "0x00022558",
+          "expect": "27BDFFD0AFB40028AFB1001CAFB0001800C080250080882500A0A025AFBF002CAFB3002418E00025AFB200203C0E80048DCE66782402000701C4782301E2001A14400002000000000007000D2401FFFF144100043C01800015E10002000000000006000D0000C01200F8082A502000148FBF002C00E200198FB30040000090120232882118E0000D2631FFF902202025028028253206000F0C008430000038251260000200108103120000042652FFF92A4100071020FFF52631FFF98FBF002C8FB000188FB1001C",
+          "bytes": "87CE003A8FD1006C03E00008A7CE004627BDFFE08C880008AFBF00141100000CAFA800188D0900800C00BFD8AFA9001C8FA800188FA9001C8D0A00801149000487CB004687CC003AA54B000CAD4C00148FBF001403E0000827BD00200002440319000017AE8000708C6900144488300044892000868A005C868B005E468031A04680212046062103448A3000448B4000468031A0460421024680422046043182460442024600318C4600420C3042FFFF440A3000440B4000A68A005CA68B005E03E0000800000000",
+          "note": "New code (0x80021958-0x80021A1F, a debug routine nothing calls): keep_volume, set_volume and scale_level, which scale the notes' levels when the music's volume changes"
+        },
+        {
+          "offset": "0x0002B2C4",
+          "expect": "AE800070",
+          "bytes": "0C00866D",
+          "note": "n_alEnvmixerPull (0x8002A6C4): a voice's new target goes through scale_level (was: sw r0, 0x70(s4), kept)"
+        },
+        {
+          "offset": "0x0002CD2C",
+          "expect": "8FD1006C",
+          "bytes": "0C008656",
+          "note": "__n_CSPVoiceHandler (0x8002C12C), the music's volume change: keep_volume keeps the old volume (was: lw s1, 0x6C(fp), kept)"
+        },
+        {
+          "offset": "0x0002CD68",
+          "expect": "0C00BFD8",
+          "bytes": "0C00865A",
+          "note": "__n_CSPVoiceHandler (0x8002C168): each note's new target goes through set_volume (was: jal n_alSynSetVol, which it calls)"
+        },
+        {
+          "offset": "0x0003D746",
+          "expect": "101880401818",
+          "bytes": "2018FF801820",
+          "note": "dSYAudioPublicSettings (0x8003CB46): 32 physical voices (was 16), 255 parameter updates (was 128), 128 events (was 64), 32 voices for the music player (was 24)"
         }
       ]
     }

@@ -80,6 +80,7 @@
 #include <QLayout>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QWindow>
 
 #ifdef KCA_DRAG_DROP
 #include <KUrlMimeData>
@@ -2382,6 +2383,39 @@ void MainWindow::rememberInputPluginPreference(void)
     CoreSettingsSave();
 }
 
+void MainWindow::changeVolume(int step)
+{
+    int volume = 0;
+    bool muted = false;
+
+    // another audio plugin has a volume of its own
+    if (!CoreChangeVolume(step) ||
+        !CorePluginsGetVolume(volume, muted) ||
+        volume == CoreSettingsGetIntValue(SettingsID::Audio_Volume))
+    {
+        return;
+    }
+
+    // a held key changes it many times a second,
+    // so the file is only written after the last one
+    CoreSettingsSetValue(SettingsID::Audio_Volume, volume);
+    if (this->ui_SaveVolumeTimerId != 0)
+    {
+        this->killTimer(this->ui_SaveVolumeTimerId);
+    }
+    this->ui_SaveVolumeTimerId = this->startTimer(500);
+}
+
+void MainWindow::saveChangedVolume(void)
+{
+    if (this->ui_SaveVolumeTimerId != 0)
+    {
+        this->killTimer(this->ui_SaveVolumeTimerId);
+        this->ui_SaveVolumeTimerId = 0;
+        CoreSettingsSave();
+    }
+}
+
 void MainWindow::updateUI(bool inEmulation, bool isPaused)
 {
     if (!this->ui_NoSwitchToRomBrowser)
@@ -2392,7 +2426,11 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
     if (this->ui_MainHeader != nullptr)
     {
         this->ui_MainHeader->SetPlaying(inEmulation);
-        this->ui_StatusBar_GameCount->setVisible(!inEmulation && !this->ui_StatusBar_GameCount->text().isEmpty());
+        // a viewer window has no game count
+        if (this->ui_StatusBar_GameCount != nullptr)
+        {
+            this->ui_StatusBar_GameCount->setVisible(!inEmulation && !this->ui_StatusBar_GameCount->text().isEmpty());
+        }
     }
 
     if (inEmulation)
@@ -2660,53 +2698,10 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
     // on their own.
     const bool startInFullscreen = this->ui_LaunchInFullscreen ||
         (CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen) && !this->isStreamViewer());
-#ifdef _WIN32
-    const bool useNativeFullscreenStartup = startInFullscreen &&
-        CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen) &&
-        CoreSettingsGetBoolValue(SettingsID::GUI_BetaFullscreenBackend);
-    qputenv("RMG_GLIDEN64_START_FULLSCREEN", useNativeFullscreenStartup ? "1" : "0");
-    if (useNativeFullscreenStartup)
-    {
-        int nativeWidth = 0;
-        int nativeHeight = 0;
-        QString resolution = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
-        QStringList resolutionParts = resolution.split('x');
-        if (resolutionParts.size() == 2)
-        {
-            bool widthOk = false;
-            bool heightOk = false;
-            nativeWidth = resolutionParts.at(0).toInt(&widthOk);
-            nativeHeight = resolutionParts.at(1).toInt(&heightOk);
-            if (!widthOk || !heightOk)
-            {
-                nativeWidth = 0;
-                nativeHeight = 0;
-            }
-        }
-        if ((nativeWidth <= 0 || nativeHeight <= 0) && this->screen() != nullptr)
-        {
-            QSize screenSize = this->screen()->geometry().size();
-            nativeWidth = screenSize.width();
-            nativeHeight = screenSize.height();
-        }
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_WIDTH", nativeWidth > 0 ? QByteArray::number(nativeWidth) : "");
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_HEIGHT", nativeHeight > 0 ? QByteArray::number(nativeHeight) : "");
-    }
-    else
-    {
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_WIDTH", "");
-        qputenv("RMG_GLIDEN64_START_FULLSCREEN_HEIGHT", "");
-    }
-#endif
 
     if (startInFullscreen)
     {
-#ifdef _WIN32
-        if (!useNativeFullscreenStartup)
-#endif
-        {
-            this->ui_FullscreenTimerId = this->startTimer(100);
-        }
+        this->ui_FullscreenTimerId = this->startTimer(100);
         this->ui_LaunchInFullscreen = false;
     }
 
@@ -2933,6 +2928,12 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_DecreaseVolume));
     this->action_Audio_DecreaseVolume->setShortcut(QKeySequence(keyBinding));
     this->action_Audio_DecreaseVolume->setEnabled(inEmulation);
+    keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_IncreaseVolumeFine));
+    this->action_Audio_IncreaseVolumeFine->setShortcut(QKeySequence(keyBinding));
+    this->action_Audio_IncreaseVolumeFine->setEnabled(inEmulation);
+    keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_DecreaseVolumeFine));
+    this->action_Audio_DecreaseVolumeFine->setShortcut(QKeySequence(keyBinding));
+    this->action_Audio_DecreaseVolumeFine->setEnabled(inEmulation);
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_ToggleMuteVolume));
     this->action_Audio_ToggleVolumeMute->setShortcut(QKeySequence(keyBinding));
     this->action_Audio_ToggleVolumeMute->setEnabled(inEmulation);
@@ -3080,15 +3081,21 @@ void MainWindow::initializeActions(void)
     // Audio actions
     this->action_Audio_IncreaseVolume   = new QAction(this);
     this->action_Audio_DecreaseVolume   = new QAction(this);
+    this->action_Audio_IncreaseVolumeFine = new QAction(this);
+    this->action_Audio_DecreaseVolumeFine = new QAction(this);
     this->action_Audio_ToggleVolumeMute = new QAction(this);
     this->action_Audio_IncreaseVolume->setEnabled(false);
     this->action_Audio_DecreaseVolume->setEnabled(false);
+    this->action_Audio_IncreaseVolumeFine->setEnabled(false);
+    this->action_Audio_DecreaseVolumeFine->setEnabled(false);
     this->action_Audio_ToggleVolumeMute->setEnabled(false);
 
     // because these are hotkey exclusive actions,
     // we only have to add them once
     this->addAction(this->action_Audio_IncreaseVolume);
     this->addAction(this->action_Audio_DecreaseVolume);
+    this->addAction(this->action_Audio_IncreaseVolumeFine);
+    this->addAction(this->action_Audio_DecreaseVolumeFine);
     this->addAction(this->action_Audio_ToggleVolumeMute);
 }
 
@@ -3308,6 +3315,8 @@ void MainWindow::connectActionSignals(void)
 
     connect(this->action_Audio_IncreaseVolume, &QAction::triggered, this, &MainWindow::on_Action_Audio_IncreaseVolume);
     connect(this->action_Audio_DecreaseVolume, &QAction::triggered, this, &MainWindow::on_Action_Audio_DecreaseVolume);
+    connect(this->action_Audio_IncreaseVolumeFine, &QAction::triggered, this, &MainWindow::on_Action_Audio_IncreaseVolumeFine);
+    connect(this->action_Audio_DecreaseVolumeFine, &QAction::triggered, this, &MainWindow::on_Action_Audio_DecreaseVolumeFine);
     connect(this->action_Audio_ToggleVolumeMute, &QAction::triggered, this, &MainWindow::on_Action_Audio_ToggleVolumeMute);
 }
 
@@ -3491,6 +3500,10 @@ void MainWindow::timerEvent(QTimerEvent *event)
         this->updateSaveStateSlotActions(CoreIsEmulationRunning(), false);
         this->killTimer(timerId);
         this->ui_UpdateSaveStateSlotTimerId = 0;
+    }
+    else if (timerId == this->ui_SaveVolumeTimerId)
+    {
+        this->saveChangedVolume();
     }
     else if (timerId == this->ui_CheckVideoSizeTimerId)
     {
@@ -4260,7 +4273,10 @@ void MainWindow::on_Action_System_LoadState(void)
     if (!CoreLoadSaveState())
     {
         this->ui_ManuallyLoadedState = false;
-        this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+        if (!CoreNetplayRefusedLastRequest())
+        {
+            this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+        }
     }
     else
     {
@@ -4288,7 +4304,10 @@ void MainWindow::on_Action_System_Load(void)
         if (!CoreLoadSaveState(fileName.toStdU32String()))
         {
             this->ui_ManuallyLoadedState = false;
-            this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+            if (!CoreNetplayRefusedLastRequest())
+            {
+                this->showErrorMessage("CoreLoadSaveState() Failed", QString::fromStdString(CoreGetError()));
+            }
         }
         else
         {
@@ -4413,16 +4432,41 @@ void MainWindow::checkRaphnetConnection(void)
     box->show();
 }
 
+// Puts a dialog without a parent over another window. Not as its child, which
+// would take its style sheet.
+static void place_dialog_over(QDialog& dialog, QWidget* over)
+{
+    dialog.winId();
+    dialog.windowHandle()->setTransientParent(over->windowHandle());
+    const QRect screen = over->screen()->availableGeometry();
+    const QPoint at = over->frameGeometry().center() - QPoint(dialog.width() / 2, dialog.height() / 2);
+    dialog.move(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - dialog.width())),
+                qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - dialog.height())));
+}
+
 void MainWindow::on_Action_Settings_Input(void)
+{
+    this->showInputSettings(nullptr, 0);
+}
+
+void MainWindow::showInputSettings(QWidget* over, int player)
 {
     if (this->emulationThread->isRunning() || CoreIsEmulationRunning())
     {
         if (!CorePluginsCanConfigureInputLive()) return;
+        struct LiveSettings
+        {
+            MainWindow* window;
+            QWidget* over;
+            int player;
+        } settings{ this, over, player };
         if (!CorePluginsConfigureInputLive([](void* context, ReadGameCubeControllerState readGameCubeState)
         {
-            auto* window = static_cast<MainWindow*>(context);
+            const auto& settings = *static_cast<LiveSettings*>(context);
             const auto plugin = readGameCubeState ? InputPluginType::Gamecube : InputPluginType::USB;
-            Dialog::UnifiedInputDialog dialog(window, plugin, true, readGameCubeState);
+            Dialog::UnifiedInputDialog dialog(settings.over != nullptr ? nullptr : settings.window, plugin, true, readGameCubeState);
+            if (settings.over != nullptr) place_dialog_over(dialog, settings.over);
+            dialog.ShowPlayer(settings.player);
             dialog.exec();
             if (dialog.ShouldRememberInputChoice())
             {
@@ -4430,7 +4474,7 @@ void MainWindow::on_Action_Settings_Input(void)
                 CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
                 CoreSettingsSave();
             }
-        }, this))
+        }, &settings))
         {
             this->showErrorMessage(tr("Input Settings"), QString::fromStdString(CoreGetError()));
         }
@@ -4445,7 +4489,9 @@ void MainWindow::on_Action_Settings_Input(void)
         CorePluginsOpenConfig(CorePluginType::Input, this);
         return;
     }
-    Dialog::UnifiedInputDialog dialog(this, currentPlugin);
+    Dialog::UnifiedInputDialog dialog(over != nullptr ? nullptr : this, currentPlugin);
+    if (over != nullptr) place_dialog_over(dialog, over);
+    dialog.ShowPlayer(player);
 
     const int result = dialog.exec();
     if (result == QDialog::Accepted)
@@ -4601,11 +4647,9 @@ void MainWindow::on_Lobby_SpectateClosed(QString reason)
     this->stopLobbySpectate();
 }
 
-void MainWindow::on_Lobby_LiveReplayViewerCountChanged(int viewerCount, bool isSpectator)
+void MainWindow::on_Lobby_LiveReplayViewerCountChanged(int viewerCount)
 {
-    const QString viewers = (viewerCount == 1 ? tr("%1 viewer") : tr("%1 viewers")).arg(viewerCount);
-    const QString status = isSpectator ? tr("Watching Live | %1").arg(viewers) : viewers;
-    OnScreenDisplaySetLiveReplayStatus(status.toStdString());
+    OnScreenDisplaySetViewerCount(viewerCount);
 }
 
 void MainWindow::stopLobbySpectate()
@@ -4630,7 +4674,7 @@ void MainWindow::stopLobbySpectate()
     this->ui_SpectateBannerPending = false;
     CoreClearSpectateKeyframe(); // drop any staged keyframe
     OnScreenDisplaySetCenterMessage(""); // clear the buffering banner if we stop mid-catch-up
-    OnScreenDisplaySetLiveReplayStatus("");
+    OnScreenDisplaySetViewerCount(-1);
     CoreStopPlaybackSeek(); // undo any headless catch-up state
     n02::playbackStopStream();
     if (this->emulationThread->isRunning())
@@ -4809,6 +4853,12 @@ void MainWindow::on_Action_Playback(void)
 
 void MainWindow::on_Action_Settings_Settings(void)
 {
+    this->showSettings(nullptr);
+}
+
+// over: the window to open over, when it isn't this one.
+void MainWindow::showSettings(QWidget* over)
+{
     bool isRunning = CoreIsEmulationRunning();
     bool isPaused = CoreIsEmulationPaused();
 
@@ -4818,9 +4868,19 @@ void MainWindow::on_Action_Settings_Settings(void)
     }
 
     // the theme applies as it's picked (and reverts on Cancel), in the dialog
-    Dialog::SettingsDialog dialog(this);
+    Dialog::SettingsDialog dialog(over != nullptr ? nullptr : this);
     dialog.SetConfigActions(this->action_Toolbar_Input, this->action_Settings_Graphics);
+    if (over != nullptr)
+    {
+        place_dialog_over(dialog, over);
+    }
     const int result = dialog.exec();
+
+    // back to that window, unless a game started meanwhile
+    if (over != nullptr && over->isVisible() && (isRunning || !CoreIsEmulationRunning()))
+    {
+        over->activateWindow();
+    }
 
     if (result == QDialog::Accepted)
     {
@@ -5192,6 +5252,15 @@ void MainWindow::ensureRollbackLobbyDialog()
                 if (this->emulationThread && this->emulationThread->isRunning())
                     CoreStopEmulation();
             });
+    this->rollbackLobbyDialog->setSettingsAction(this->action_Settings_Settings);
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::settingsRequested,
+            this, [this]() {
+                if (this->action_Settings_Settings->isEnabled())
+                    this->showSettings(this->rollbackLobbyDialog);
+            });
+    this->rollbackLobbyDialog->setInputSettingsAction(this->action_Settings_Input);
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::inputSettingsRequested,
+            this, [this](int player) { this->showInputSettings(this->rollbackLobbyDialog, player); });
     // "Back to Game" in the room. Only the minimized flag is cleared, so a
     // maximized or fullscreen game comes back the way it was left; showNormal()
     // would drop fullscreen. Activating the window is what clicking on it does,
@@ -5227,7 +5296,7 @@ void MainWindow::ensureRollbackLobbyDialog()
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::liveReplayViewerCountChanged,
             this, &MainWindow::on_Lobby_LiveReplayViewerCountChanged);
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::liveReplayViewerCountCleared,
-            this, []() { OnScreenDisplaySetLiveReplayStatus(""); });
+            this, []() { OnScreenDisplaySetViewerCount(-1); });
     // The Watching strip's entry for this window's live replay.
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::mainStreamMuteToggleRequested,
             this, [this]() {
@@ -6127,12 +6196,22 @@ void MainWindow::on_Action_Help_Update(void)
 
 void MainWindow::on_Action_Audio_IncreaseVolume(void)
 {
-    CoreIncreaseVolume();
+    this->changeVolume(10);
 }
 
 void MainWindow::on_Action_Audio_DecreaseVolume(void)
 {
-    CoreDecreaseVolume();
+    this->changeVolume(-10);
+}
+
+void MainWindow::on_Action_Audio_IncreaseVolumeFine(void)
+{
+    this->changeVolume(1);
+}
+
+void MainWindow::on_Action_Audio_DecreaseVolumeFine(void)
+{
+    this->changeVolume(-1);
 }
 
 void MainWindow::on_Action_Audio_ToggleVolumeMute(void)
@@ -6170,6 +6249,9 @@ void MainWindow::on_Emulation_Started(void)
 
 void MainWindow::on_Emulation_Finished(bool ret, QString error)
 {
+    // before another game can start: its start-up uses the settings too
+    this->saveChangedVolume();
+
     this->updateControllerConnectionNotice();
     this->ui_FocusPausedEmulation = false;
 
@@ -6906,11 +6988,14 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
         } break;
         case CoreStateCallbackType::AudioVolume:
         {
-            OnScreenDisplaySetMessage(tr("Volume: %1%").arg(value).toStdString());
+            // value is 0 while muted
+            const int volume = CoreGetVolume();
+            OnScreenDisplaySetMessage(tr("Volume: %1%").arg(volume != -1 ? volume : value).toStdString());
         } break;
         case CoreStateCallbackType::AudioMute:
         {
-            if (value == 0)
+            // value is 1 for a volume of 0 too
+            if (!CoreIsVolumeMuted())
             {
                 OnScreenDisplaySetMessage(tr("Volume unmuted").toStdString());
             }
@@ -7009,7 +7094,11 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
         // last one is still being saved
         case CoreStateCallbackType::SaveStateRefused:
         {
-            if (value <= 0)
+            if (value < 0)
+            {
+                OnScreenDisplaySetMessage(tr("Save states can't be used with this match's game options.").toStdString());
+            }
+            else if (value == 0)
             {
                 OnScreenDisplaySetMessage(tr("Still saving the last save state.").toStdString());
             }

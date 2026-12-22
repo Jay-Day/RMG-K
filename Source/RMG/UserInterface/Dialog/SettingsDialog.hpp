@@ -184,12 +184,13 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
 
 #ifdef _WIN32
     void populateExclusiveFullscreenModes(void);
-    void setExclusiveFullscreenControlsEnabled(bool enabled);
 #endif
     void setIconsForEmulationInfoText(void);
     void hideEmulationInfoText(void);
     void updateKailleraRecordingCapControls(void);
     void updateOSDSettingsEnabledState(void);
+    void setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
+                         const QStringList& families);
 
     void chooseDirectory(QLineEdit *, QString caption);
     void chooseFile(QLineEdit *, QString caption, QString filter = "", QStringList md5List = {});

@@ -540,7 +540,20 @@ bool EmulatorProxy::setRomSettings(int saveType, bool disableExtraMem, bool tran
     return coreDoCommand(M64CMD_ROM_SET_SETTINGS, sizeof(settings), &settings) == M64ERR_SUCCESS;
 }
 
-bool EmulatorProxy::patchRom(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& patches)
+bool EmulatorProxy::romMd5(std::string& md5)
+{
+    m64p_rom_settings settings = {};
+    if (coreDoCommand == nullptr || !m_RomOpen ||
+        coreDoCommand(M64CMD_ROM_GET_SETTINGS, sizeof(settings), &settings) != M64ERR_SUCCESS)
+    {
+        return false;
+    }
+    settings.MD5[sizeof(settings.MD5) - 1] = '\0';
+    md5 = settings.MD5;
+    return true;
+}
+
+bool EmulatorProxy::patchRom(const std::vector<CoreGameOptionPatch>& patches)
 {
     if (patches.empty())
     {
@@ -553,14 +566,35 @@ bool EmulatorProxy::patchRom(const std::vector<std::pair<uint32_t, std::vector<u
 
     std::vector<m64p_rom_patch> list;
     list.reserve(patches.size());
-    for (const auto& patch : patches)
+    for (const CoreGameOptionPatch& patch : patches)
     {
-        list.push_back({ patch.first, static_cast<unsigned int>(patch.second.size()), patch.second.data(), nullptr });
+        list.push_back({ patch.Offset, static_cast<unsigned int>(patch.Bytes.size()), patch.Bytes.data(),
+                         patch.Expect.data() });
     }
     const m64p_error result = coreDoCommand(M64CMD_ROM_PATCH, static_cast<int>(list.size()), list.data());
     if (result != M64ERR_SUCCESS)
     {
         writeLog(M64MSG_ERROR, "M64CMD_ROM_PATCH failed with error %d", result);
+        return false;
+    }
+    return true;
+}
+
+bool EmulatorProxy::setExtraRam(uint32_t bytes)
+{
+    if (bytes == 0)
+    {
+        return true;
+    }
+    if (coreDoCommand == nullptr || !m_RomOpen)
+    {
+        return false;
+    }
+
+    const m64p_error result = coreDoCommand(M64CMD_ROM_EXTRA_RAM, static_cast<int>(bytes), nullptr);
+    if (result != M64ERR_SUCCESS)
+    {
+        writeLog(M64MSG_ERROR, "M64CMD_ROM_EXTRA_RAM failed with error %d", result);
         return false;
     }
     return true;

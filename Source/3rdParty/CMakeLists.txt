@@ -78,6 +78,7 @@ if (WIN32)
 endif (WIN32)
 
 add_subdirectory(quickjs)
+add_subdirectory(dragonfly-reverb)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/GekkoNet-main/GekkoLib/CMakeLists.txt")
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build vendored GekkoNet as a static library" FORCE)
