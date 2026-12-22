@@ -20,9 +20,13 @@
 #endif
 
 #include "LobbyClient.hpp"
+#include "LobbyLastMile.hpp"
+#include "LobbyPingPrediction.hpp"
+#include "LobbyRegions.hpp"
 
 #include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/Compression.hpp>
+#include <RMG-Core/Core.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/LobbyIce.hpp>
@@ -243,6 +247,27 @@ namespace
 
     // Unanswered heartbeats are forgotten after this.
     constexpr qint64 HEARTBEAT_ACK_TIMEOUT_MS = 60'000;
+
+    // PING_REPORT: at most one per peer this often, with the lowest of the
+    // first few samples after it (or of those in by the wait's end), each
+    // within the range the lobby takes.
+    constexpr qint64 PING_REPORT_INTERVAL_MS = 10 * 60'000;
+    constexpr int PING_REPORT_SAMPLES = 3;
+    constexpr qint64 PING_REPORT_WAIT_MS = 10'000;
+    constexpr int PING_REPORT_MIN_MS = 1;
+    constexpr int PING_REPORT_MAX_MS = 2'000;
+
+    // PING_TABLE: what a cell may look like, and how many are taken.
+    constexpr int PING_TABLE_MAX_CELLS = 20'000;
+    constexpr int PING_TABLE_MAX_BUCKET_CHARS = 64;
+
+    // Remembered pings are written this long after the first change.
+    constexpr int PING_MEMORY_SAVE_DELAY_MS = 60'000;
+
+    QString pingMemoryPath()
+    {
+        return QString::fromStdU16String((CoreGetUserDataDirectory() / "LobbyPings.json").u16string());
+    }
 
     // Round trips and expiry use a clock that never jumps.
     qint64 monotonicMs()
@@ -670,6 +695,7 @@ namespace
 LobbyClient::LobbyClient(QObject* parent)
     : QObject(parent)
     , m_iceProbes(PROBE_ATTEMPTS, PROBE_RETRY_INTERVAL_MS, ICE_PING_LATE_REPLY_MS)
+    , m_pingMemory(pingMemoryPath(), CoreUserFilesReadOnly())
 {
     m_ws = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
     connect(m_ws, &QWebSocket::connected,           this, &LobbyClient::onWsConnected);
@@ -728,6 +754,17 @@ LobbyClient::LobbyClient(QObject* parent)
         initiateUdpAnchor();
     });
 
+    // Remembered pings: read once, written a while after they change (a room
+    // measures every few seconds) and when the connection ends.
+    m_pingMemory.load();
+    m_pingMemorySaveTimer = new QTimer(this);
+    m_pingMemorySaveTimer->setSingleShot(true);
+    m_pingMemorySaveTimer->setInterval(PING_MEMORY_SAVE_DELAY_MS);
+    connect(m_pingMemorySaveTimer, &QTimer::timeout, this, &LobbyClient::savePingMemory);
+
+    m_lastMile = new LobbyLastMile(this);
+    connect(m_lastMile, &LobbyLastMile::lastMileChanged, this, &LobbyClient::pingPredictionsChanged);
+
     // Watch app-wide input for the away flag. Cheap: the filter only stamps a
     // timestamp for input-type events and passes everything through.
     m_lastActivityMs = QDateTime::currentMSecsSinceEpoch();
@@ -772,6 +809,9 @@ void LobbyClient::connectToServer(const QString& wsUrl, const QString& username,
     m_viewerListSupported = false;
     m_challengeSettingsSupported = false;
     m_pmSettingsSupported = false;
+    // A learned table belongs to the lobby that sent it.
+    m_pingTable.clear();
+    m_pingReportsSupported = false;
     // Subscriptions end with the old connection.
     m_spectateMatchIds.clear();
     m_kfRecv.clear();
@@ -830,6 +870,8 @@ void LobbyClient::disconnectFromServer()
     {
         m_udp->close();
     }
+    m_lastMile->stop();
+    savePingMemory();
     setState(ConnectionState::Disconnected);
 }
 
@@ -1034,6 +1076,8 @@ void LobbyClient::onWsConnected()
     // matches (CoreGameOptionsLegacyMaxOptions).
     data["gameOptionsMax"] = CoreGameOptionsMaxOptions;
     data["pingCheck"] = true;
+    // Asks for the lobby's learned ping table (PING_TABLE after HELLO_OK).
+    data["pingTable"] = true;
     if (m_challengesOff)
         data["noChallenges"] = true;
     if (m_privateMessagesOff)
@@ -1084,6 +1128,11 @@ void LobbyClient::onWsDisconnected()
     m_pingCheck = PingCheck{};
     m_heartbeatSentMs.clear();
     m_serverRttMs = 0;
+    // Report pacing and smoothing go by this connection's user ids.
+    m_pingReports.clear();
+    m_rememberedPeers.clear();
+    m_lastMile->stop();
+    savePingMemory();
     // In-flight probe series belong to the old connection: their endpoints and
     // user ids are stale, so retrying them would burst at whoever now holds
     // those ids and emit failure notices for peers we're no longer talking to.
@@ -1149,6 +1198,7 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "PING_CHECK_REPLY")     handlePingCheckReply(data, env.value("id").toString());
     else if (type == "PING_CHECK_INCOMING")  handlePingCheckIncoming(data);
     else if (type == "PING_CHECK_END")       handlePingCheckEnd(data);
+    else if (type == "PING_TABLE")           handlePingTable(data);
     else if (type == "MATCH_BEGIN")          handleMatchBegin(data);
     else if (type == "MATCH_PEER_LEFT")      handleMatchPeerLeft(data);
     else if (type == "MATCH_ADMIT_BEGIN")    handleMatchAdmitBegin(data);
@@ -1194,6 +1244,7 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
+    m_pingReportsSupported = data.value("pingReports").toBool();
     emit localPlayersChanged();
 
     std::string stunHost = "stun.l.google.com";
@@ -1262,6 +1313,14 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
                             .arg(turnEndpoints.isEmpty() ? QStringLiteral("<none>")
                                                          : turnEndpoints.join(QLatin1Char(','))));
 
+    // This PC's last mile, measured against the STUN endpoints the lobby
+    // lists (none: nothing is probed). Starts over on every connection: the
+    // network may have changed in between.
+    QStringList lastMileProbes;
+    for (const QJsonValue& value : data.value("lastMileProbes").toArray())
+        lastMileProbes.append(value.toString());
+    m_lastMile->start(lastMileProbes);
+
     setState(ConnectionState::Connected);
     m_heartbeatTimer->start();
     // One now, so the lobby round trip is known by the next heartbeat rather
@@ -1290,7 +1349,12 @@ void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
     m_heartbeatSentMs.erase(sent);
     if (rttMs < 0 || rttMs > HEARTBEAT_ACK_TIMEOUT_MS)
         return;
+    const bool first = m_serverRttMs <= 0;
     m_serverRttMs = LobbyPing::smoothRtt(m_serverRttMs, int(std::max<qint64>(1, rttMs)));
+    // Predictions are held within what both pings to the lobby allow; this
+    // PC's is known from now on.
+    if (first)
+        emit pingPredictionsChanged();
 }
 
 void LobbyClient::handlePresenceFull(const QJsonObject& data)
@@ -2103,6 +2167,7 @@ void LobbyClient::flushIceEvents()
 void LobbyClient::recordPingSample(quint64 sampleId, int rttMs, bool fromProbe)
 {
     m_measuredPing.insert(sampleId, MeasuredPing{rttMs, monotonicMs(), fromProbe, false});
+    notePeerMeasurement(sampleId, rttMs);
     emit pingProbeMeasured(sampleId, rttMs);
 }
 
@@ -2732,6 +2797,7 @@ void LobbyClient::onProbeRetryTimer()
 
     serviceProbePeers();
     checkMeasurementExpiry();
+    flushPingReports();
 
     if (m_pendingProbes.isEmpty())
         return;
@@ -3188,6 +3254,9 @@ void LobbyClient::onHeartbeatTimer()
     QJsonObject data;
     if (m_serverRttMs > 0)
         data["pingToServer"] = std::clamp(m_serverRttMs, 1, 65535);
+    // Only measured when the lobby lists STUN endpoints for it.
+    if (const int lastMile = m_lastMile->lastMileMs(); lastMile > 0)
+        data["lastMile"] = std::clamp(lastMile, 1, 65535);
     m_reportedAway = (QDateTime::currentMSecsSinceEpoch() - m_lastActivityMs) >= AWAY_AFTER_MS;
     data["away"] = m_reportedAway;
 
@@ -4167,6 +4236,127 @@ int LobbyClient::measuredPingMs(quint64 userId) const
     return it->ms;
 }
 
+int LobbyClient::predictedPingMs(quint64 userId) const
+{
+    const auto user = m_users.constFind(userId);
+    if (userId == 0 || userId == m_selfUserId || user == m_users.constEnd())
+        return 0;
+
+    LobbyPing::PredictionInputs in;
+    in.rememberedMs = m_pingMemory.recall(user->username, user->country, QDateTime::currentMSecsSinceEpoch());
+
+    // The learned table, filed under both PCs' buckets. This PC's country is
+    // only known from its own presence entry.
+    const auto self = m_users.constFind(m_selfUserId);
+    const std::string selfBucket = LobbyPing::pingBucket(
+        self != m_users.constEnd() ? self->country.toStdString() : std::string(), m_region.toStdString());
+    const std::string peerBucket = LobbyPing::pingBucket(user->country.toStdString(), user->region.toStdString());
+    if (!selfBucket.empty() && !peerBucket.empty())
+    {
+        const auto cell = m_pingTable.find(LobbyPing::pingTableKey(selfBucket, peerBucket));
+        if (cell != m_pingTable.end())
+        {
+            in.cellMs = cell->second.ms;
+            in.cellBackboneMs = cell->second.backboneMs;
+        }
+    }
+
+    in.tableMs = LobbyRegions::estimatedRttMs(m_region, user->region);
+    in.selfLastMileMs = m_lastMile->lastMileMs();
+    in.peerLastMileMs = user->lastMile;
+    in.selfServerMs = m_serverRttMs;
+    in.peerServerMs = user->pingToServer;
+    return LobbyPing::predictPingMs(in);
+}
+
+void LobbyClient::handlePingTable(const QJsonObject& data)
+{
+    m_pingTable.clear();
+    for (const QJsonValue& value : data.value("cells").toArray())
+    {
+        if (int(m_pingTable.size()) >= PING_TABLE_MAX_CELLS)
+            break;
+        const QJsonObject cell = value.toObject();
+        const QString a = cell.value("a").toString();
+        const QString b = cell.value("b").toString();
+        const double ms = cell.value("ms").toDouble();
+        if (a.isEmpty() || b.isEmpty() || a.size() > PING_TABLE_MAX_BUCKET_CHARS ||
+            b.size() > PING_TABLE_MAX_BUCKET_CHARS || !(ms >= 1 && ms <= 65535))
+            continue;
+        PingTableCell entry;
+        entry.ms = int(std::lround(ms));
+        // Left out while the cell has too few samples with both last miles.
+        const QJsonValue backbone = cell.value("backboneMs");
+        if (backbone.isDouble() && backbone.toDouble() >= 0 && backbone.toDouble() <= 65535)
+            entry.backboneMs = int(std::lround(backbone.toDouble()));
+        m_pingTable[LobbyPing::pingTableKey(a.toStdString(), b.toStdString())] = entry;
+    }
+    emit pingPredictionsChanged();
+}
+
+void LobbyClient::notePeerMeasurement(quint64 sampleId, int rttMs)
+{
+    if (sampleId == 0 || isOnThisPc(sampleId) || rttMs < 0)
+        return;
+
+    // Remembered under their name, which outlasts the session's user ids. A
+    // measured 0 ms (a LAN) is kept as 1: 0 means none there.
+    const auto user = m_users.constFind(sampleId);
+    if (user != m_users.constEnd() && !user->username.isEmpty())
+    {
+        m_pingMemory.remember(user->username, user->country, std::max(1, rttMs),
+                              QDateTime::currentMSecsSinceEpoch(), m_rememberedPeers.contains(sampleId));
+        m_rememberedPeers.insert(sampleId);
+        if (!m_pingMemorySaveTimer->isActive())
+            m_pingMemorySaveTimer->start();
+    }
+
+    // The lobby's learned table: a report now and then, from real samples only.
+    if (!m_pingReportsSupported || rttMs < PING_REPORT_MIN_MS || rttMs > PING_REPORT_MAX_MS)
+        return;
+    const qint64 nowMs = monotonicMs();
+    PingReport& report = m_pingReports[sampleId];
+    if (report.sentAtMs >= 0 && nowMs - report.sentAtMs < PING_REPORT_INTERVAL_MS)
+        return;
+    if (report.samples == 0)
+        report.firstSampleMs = nowMs;
+    report.bestMs = report.samples == 0 ? rttMs : std::min(report.bestMs, rttMs);
+    report.samples += 1;
+    if (report.samples >= PING_REPORT_SAMPLES)
+        flushPingReports();
+}
+
+void LobbyClient::flushPingReports()
+{
+    if (m_pingReports.isEmpty())
+        return;
+    const qint64 nowMs = monotonicMs();
+    for (auto it = m_pingReports.begin(); it != m_pingReports.end(); ++it)
+    {
+        PingReport& report = it.value();
+        if (report.samples == 0 ||
+            (report.samples < PING_REPORT_SAMPLES && nowMs - report.firstSampleMs < PING_REPORT_WAIT_MS))
+            continue;
+        if (m_pingReportsSupported && m_state == ConnectionState::Connected)
+        {
+            QJsonObject data;
+            data["peerUserId"] = QJsonValue(qint64(it.key()));
+            data["rttMs"] = std::clamp(report.bestMs, PING_REPORT_MIN_MS, PING_REPORT_MAX_MS);
+            sendEnvelope("PING_REPORT", data);
+        }
+        report.sentAtMs = nowMs;
+        report.samples = 0;
+        report.bestMs = 0;
+    }
+}
+
+void LobbyClient::savePingMemory()
+{
+    m_pingMemorySaveTimer->stop();
+    if (m_pingMemory.dirty() && !m_pingMemory.save())
+        qWarning() << "lobby: couldn't save remembered pings";
+}
+
 int LobbyClient::pairPingMs(quint64 first, quint64 second) const
 {
     first = m_seatPeers.value(first, first);
@@ -4878,6 +5068,7 @@ LobbyClient::LobbyUser LobbyClient::parsePresenceUser(const QJsonObject& obj)
     u.connection      = obj.value("connection").toString();
     u.anonymous       = obj.value("anonymous").toBool();
     u.pingToServer    = static_cast<quint16>(obj.value("pingToServer").toInt());
+    u.lastMile        = static_cast<quint16>(std::clamp(obj.value("lastMile").toInt(), 0, 65535));
     u.currentRoomId   = static_cast<quint64>(obj.value("currentRoomId").toDouble());
     u.currentRoomName = obj.value("currentRoomName").toString();
     u.searchingRom    = obj.value("searchingRom").toString();

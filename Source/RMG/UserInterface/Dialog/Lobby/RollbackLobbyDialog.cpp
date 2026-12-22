@@ -1015,6 +1015,7 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
             this, &RollbackLobbyDialog::onRoomPingMeasurementsChanged);
     connect(m_client, &LobbyClient::pingProbeMeasured,    this, &RollbackLobbyDialog::onPingMeasured);
     connect(m_client, &LobbyClient::pingMeasurementExpired, this, &RollbackLobbyDialog::onPingMeasurementExpired);
+    connect(m_client, &LobbyClient::pingPredictionsChanged, this, &RollbackLobbyDialog::onPingPredictionsChanged);
     // Queued: it can end in a message box, which mustn't run inside the
     // client's ICE polling.
     connect(m_client, &LobbyClient::pingCheckFinished,    this, &RollbackLobbyDialog::onPingCheckFinished,
@@ -4529,11 +4530,11 @@ void RollbackLobbyDialog::fillPlayerItem(QTreeWidgetItem* item, const LobbyClien
         item->setData(0, kCountryRole, QString());
     }
 
-    // Signal bars: a real measurement wins; the region estimate stands in
+    // Signal bars: a real measurement wins; the predicted ping stands in
     // translucently until one lands; -1 draws the empty skeleton. Self shows no
     // bars. Anonymity does not hide this match-quality signal.
     const int measured = isSelf ? -1 : m_client->measuredPingMs(u.id);
-    const int estimate = LobbyRegions::estimatedRttMs(m_client->selfRegion(), u.region);
+    const int estimate = m_client->predictedPingMs(u.id);
     const int effective = isSelf ? -1
         : measured >= 0 ? measured
         : estimate > 0  ? estimate
@@ -4741,7 +4742,7 @@ void RollbackLobbyDialog::onRoomListChanged()
         room.gameOptionsTip = gameOptionsTip(r.romMd5, r.gameOptions, r.gameOptionsPreset);
 
         // Your ping to the host — the real measurement once one exists, the
-        // region estimate until then — so a room can be judged before joining.
+        // predicted ping until then — so a room can be judged before joining.
         // Nothing is probed in the background; joining a room with a ping
         // limit measures it first.
         if (r.hostId != 0 && r.hostId != m_client->selfUserId())
@@ -4750,9 +4751,7 @@ void RollbackLobbyDialog::onRoomListChanged()
             room.pingMeasured = room.pingMs >= 0;
             if (!room.pingMeasured)
             {
-                const auto hostIt = m_client->users().constFind(r.hostId);
-                if (hostIt != m_client->users().constEnd())
-                    room.pingMs = LobbyRegions::estimatedRttMs(m_client->selfRegion(), hostIt->region);
+                room.pingMs = m_client->predictedPingMs(r.hostId);
                 if (room.pingMs == 0)
                     room.pingMs = -1;
             }
@@ -5501,10 +5500,7 @@ void RollbackLobbyDialog::sendRoomJoin(quint64 roomId, const QString& password, 
     if (pingMs < 0)
     {
         // Sent as an estimate, which never turns the join away.
-        pingMs = 0;
-        const auto host = m_client->users().constFind(hostId);
-        if (hostId != 0 && host != m_client->users().constEnd())
-            pingMs = LobbyRegions::estimatedRttMs(m_client->selfRegion(), host->region);
+        pingMs = m_client->predictedPingMs(hostId);
     }
     m_client->joinRoom(roomId, password, pingMs, measuredPingMs >= 0);
     m_joinSentRoomId = roomId;
@@ -7999,8 +7995,25 @@ void RollbackLobbyDialog::onPingMeasured(quint64 userId, int rttMs)
 
 void RollbackLobbyDialog::onPingMeasurementExpired(quint64 userId)
 {
-    // Back to the region estimate wherever it showed.
+    // Back to the predicted ping wherever it showed.
     refreshPingViews(userId);
+}
+
+void RollbackLobbyDialog::onPingPredictionsChanged()
+{
+    // Every row without a measurement shows the prediction, and so does every
+    // room's ping to its host.
+    const auto& users = m_client->users();
+    for (auto it = m_userItems.constBegin(); it != m_userItems.constEnd(); ++it)
+    {
+        const auto user = users.constFind(it.key());
+        if (user != users.constEnd())
+            refreshPlayerRow(it.value(), user.value());
+    }
+    refreshPlayerGroups();
+    if (!m_client->rooms().isEmpty())
+        onRoomListChanged();
+    scheduleChallengeTrayRefresh();
 }
 
 void RollbackLobbyDialog::refreshPingViews(quint64 userId)
