@@ -1865,6 +1865,16 @@ void MainWindow::closeEvent(QCloseEvent *event)
         QCoreApplication::processEvents();
     }
 
+#ifdef _WIN32
+    // The thread is still exiting when isRunning() turns false. Wait for its
+    // end too: the render widget must not be destroyed before (see
+    // retireRenderWidget), and it goes with this window.
+    while (!this->ui_RetiredRenderWidgets.isEmpty())
+    {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    }
+#endif
+
     this->ui_Widget_RomBrowser->StopRefreshRomList();
 
     this->coreCallBacks->Stop();
