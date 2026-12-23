@@ -334,6 +334,11 @@ public:
     // ids; every player, late joiner and live viewer stages them from it
     // (CoreGetNetplayGameOptions) and makes the patches from its own pack.
     void setPrematchGameOptions(CoreNetplayGameOptions options) { m_prematchGameOptions = std::move(options); }
+    // Host: the game fixes the next pre-match manifest carries (GameFixes.hpp),
+    // 0 for none. Set it right before syncPrematchManifest, like the save.
+    // Every player, late joiner and live viewer stages them from it
+    // (CoreGetNetplayGameFixes).
+    void setPrematchGameFixes(uint32_t fixes) { m_prematchGameFixes = fixes; }
     void kickFromRoom(quint64 userId);
 
     // Host-only: swap two seats (P1-P4) to re-order players before the match.
@@ -748,6 +753,7 @@ private:
     QByteArray m_prematchManifest;
     std::optional<CoreNetplaySaveData> m_prematchSaveData;
     CoreNetplayGameOptions m_prematchGameOptions;
+    uint32_t m_prematchGameFixes = 0;
     int m_matchSeats = 0;
 
     bool m_socialSupported = false;

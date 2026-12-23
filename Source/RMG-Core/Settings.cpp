@@ -456,6 +456,11 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::Core_OverrideGameSpecificSettings:
         setting = {SETTING_SECTION_CORE, "OverrideGameSpecificSettings", false};
         break;
+    case SettingsID::Core_GameFixes:
+        // Game fixes (GameFixes.hpp) offline and in the lobby matches this PC
+        // hosts. Matches and replays play with their own match's, whatever this is.
+        setting = {SETTING_SECTION_CORE, "GameFixes", true};
+        break;
 
     case SettingsID::Core_RandomizeInterrupt:
         setting = {SETTING_SECTION_M64P, "RandomizeInterrupt", true};
