@@ -20,6 +20,11 @@ concurrency:
     || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master-build' || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
 
+# Only the official rolling release opts into test updates. Tag, PR and
+# manual builds leave this empty, even if they build the same commit.
+env:
+  RMGK_TEST_BUILD_NUMBER: ${{ github.repository == 'Jay-Day/RMG-K' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_number || '' }}
+
 jobs:
   build-linux:
     strategy:
@@ -306,7 +311,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --prerelease \
             --latest=false \
-            --title "Test build ${GITHUB_SHA::8}" \
+            --title "Test build #$GITHUB_RUN_NUMBER (${GITHUB_SHA::8})" \
             --notes "Latest build of master. Connects to the test lobby server."
 
   release:

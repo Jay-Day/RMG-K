@@ -22,6 +22,12 @@ if (SCRIPTING)
     add_definitions(-DSCRIPTING_ENABLED)
 endif()
 
+# Keep the rolling test package on the test channel even at a tagged commit.
+set(RMGK_TEST_BUILD_NUMBER "$ENV{RMGK_TEST_BUILD_NUMBER}")
+if (NOT RMGK_TEST_BUILD_NUMBER STREQUAL "" AND NOT RMGK_TEST_BUILD_NUMBER MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "RMGK_TEST_BUILD_NUMBER must be a positive integer")
+endif()
+
 find_package(Git)
 if (GIT_FOUND)
     # Check if the current commit has an exact tag match
@@ -33,7 +39,7 @@ if (GIT_FOUND)
         ERROR_QUIET
         OUTPUT_STRIP_TRAILING_WHITESPACE
     )
-    if (${GIT_TAG_RESULT} EQUAL 0)
+    if (${GIT_TAG_RESULT} EQUAL 0 AND NOT RMGK_TEST_BUILD_NUMBER)
         # We're on a tagged commit, use the tag
         set(GIT_VERSION "${GIT_TAG_VERSION}")
         set(GIT_RESULT 0)

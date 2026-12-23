@@ -3460,6 +3460,10 @@ void MainWindow::checkForUpdates(bool silent, bool force)
         return;
     }
 
+#ifdef RMGK_TEST_BUILD_NUMBER
+    const QUrl releaseUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/tags/test-latest");
+#else
+    const QUrl releaseUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/latest");
     // only check for updates on stable versions unless forced
     QString currentVersion = QString::fromStdString(CoreGetVersion());
     if (!force)
@@ -3470,6 +3474,7 @@ void MainWindow::checkForUpdates(bool silent, bool force)
             return;
         }
     }
+#endif
 
     QString dateTimeFormat = "dd-MM-yyyy_hh:mm";
     QString lastUpdateCheckDateTimeString = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_LastUpdateCheck));
@@ -3494,7 +3499,7 @@ void MainWindow::checkForUpdates(bool silent, bool force)
     QNetworkAccessManager* networkAccessManager = new QNetworkAccessManager(this);
     connect(networkAccessManager, &QNetworkAccessManager::finished, this, &MainWindow::on_networkAccessManager_Finished);
     networkAccessManager->setTransferTimeout(15000);
-    networkAccessManager->get(QNetworkRequest(QUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/latest")));
+    networkAccessManager->get(QNetworkRequest(releaseUrl));
 }
 #endif // UPDATER
 
@@ -4021,6 +4026,17 @@ bool MainWindow::shouldBlockEmulationPauseForNetplay(void) const
 
 namespace
 {
+#ifdef RMGK_TEST_BUILD_NUMBER
+    // The tag is reused. Actions puts the increasing workflow run number in the title.
+    quint64 testBuildNumber(const QJsonObject& release)
+    {
+        if (release.value("tag_name").toString() != "test-latest" || !release.value("prerelease").toBool())
+            return 0;
+
+        static const QRegularExpression title(R"(^Test build #([1-9][0-9]*) \([0-9a-f]{8}\)$)");
+        return title.match(release.value("name").toString()).captured(1).toULongLong();
+    }
+#else
     // Parse a semver-ish version tag ("0.9.3", "v0.9.3") into numeric
     // parts. Returns an empty vector for inputs that aren't pure
     // dot-separated integers (e.g. "vdev-100", "0.9.3-rc1"); callers
@@ -4063,6 +4079,7 @@ namespace
         }
         return 0;
     }
+#endif
 }
 
 void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
@@ -4080,10 +4097,20 @@ void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
     QJsonDocument jsonDocument = QJsonDocument::fromJson(reply->readAll());
     QJsonObject jsonObject = jsonDocument.object();
 
+    reply->deleteLater();
+
+#ifdef RMGK_TEST_BUILD_NUMBER
+    const quint64 latestBuild = testBuildNumber(jsonObject);
+    if (latestBuild == 0)
+    {
+        if (!this->ui_SilentUpdateCheck)
+            this->showErrorMessage("Failed to check for updates", "Invalid test build information.");
+        return;
+    }
+    const bool upToDate = latestBuild <= RMGK_TEST_BUILD_NUMBER;
+#else
     QString currentVersion = QString::fromStdString(CoreGetVersion());
     QString latestVersion = jsonObject.value("tag_name").toString();
-
-    reply->deleteLater();
 
     // GitHub's /releases/latest endpoint only returns the latest
     // *non-prerelease*. If we're running a pre-release tag (e.g. 0.9.3
@@ -4093,7 +4120,9 @@ void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
     // prompt when latest is genuinely newer.
     const QVector<int> currentParts = parseSemverParts(currentVersion);
     const QVector<int> latestParts  = parseSemverParts(latestVersion);
-    if (compareSemver(currentParts, latestParts) >= 0)
+    const bool upToDate = compareSemver(currentParts, latestParts) >= 0;
+#endif
+    if (upToDate)
     {
         if (!this->ui_SilentUpdateCheck)
         {

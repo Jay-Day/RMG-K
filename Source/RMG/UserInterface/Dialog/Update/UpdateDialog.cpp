@@ -32,7 +32,11 @@ UpdateDialog::UpdateDialog(QWidget *parent, QJsonObject jsonObject, bool forced)
 
     this->jsonObject = jsonObject;
 
+#ifdef RMGK_TEST_BUILD_NUMBER
+    this->label->setText(jsonObject.value("name").toString() + " Available");
+#else
     this->label->setText(jsonObject.value("tag_name").toString() + " Available");
+#endif
     // the release notes are GitHub markdown: show them formatted
     this->textEdit->setMarkdown(jsonObject.value("body").toString());
 
@@ -71,7 +75,11 @@ void UpdateDialog::accept(void)
     QString filenameToDownload;
     QUrl urlToDownload;
 
-#ifdef _WIN32
+#if defined(RMGK_TEST_BUILD_NUMBER) && defined(_WIN32)
+    const QString testPackage = "RMG-K-Test-Windows64.zip";
+#elif defined(RMGK_TEST_BUILD_NUMBER)
+    const QString testPackage = "RMG-K-Test-Linux64.AppImage";
+#elif defined(_WIN32)
     const bool isWin32Setup = QFile::exists("unins000.exe") && QFile::exists("unins000.dat");
 #endif // _WIN32
 
@@ -79,31 +87,30 @@ void UpdateDialog::accept(void)
     {
         QJsonObject object = value.toObject();
 
-        QString filename      = object.value("name").toString();
-        QString lowerFilename = filename.toLower();
-        QString url           = object.value("browser_download_url").toString();
-
-#ifdef _WIN32
-        if (((QSysInfo::buildCpuArchitecture() == "x86_64" && lowerFilename.contains("windows64")) ||
-              lowerFilename.contains("windows-" + QSysInfo::buildCpuArchitecture())) &&
-            lowerFilename.contains(isWin32Setup ? "setup" : "portable") &&
-            lowerFilename.endsWith(isWin32Setup ? ".exe"  : ".zip"))
-        {
-            filenameToDownload = filename;
-            urlToDownload = QUrl(url);
-            break;
-        }
+        const QString filename = object.value("name").toString();
+#ifdef RMGK_TEST_BUILD_NUMBER
+        const bool matches = filename == testPackage && QSysInfo::buildCpuArchitecture() == "x86_64";
 #else
-        if (((QSysInfo::buildCpuArchitecture() == "x86_64" && lowerFilename.contains("linux64")) ||
-              lowerFilename.contains("linux-" + QSysInfo::buildCpuArchitecture())) &&
-            lowerFilename.contains("portable") &&
-            lowerFilename.endsWith(".appimage"))
+        const QString lowerFilename = filename.toLower();
+#ifdef _WIN32
+        const bool matches =
+            ((QSysInfo::buildCpuArchitecture() == "x86_64" && lowerFilename.contains("windows64")) ||
+             lowerFilename.contains("windows-" + QSysInfo::buildCpuArchitecture())) &&
+            lowerFilename.contains(isWin32Setup ? "setup" : "portable") &&
+            lowerFilename.endsWith(isWin32Setup ? ".exe" : ".zip");
+#else
+        const bool matches =
+            ((QSysInfo::buildCpuArchitecture() == "x86_64" && lowerFilename.contains("linux64")) ||
+             lowerFilename.contains("linux-" + QSysInfo::buildCpuArchitecture())) &&
+            lowerFilename.contains("portable") && lowerFilename.endsWith(".appimage");
+#endif // _WIN32
+#endif // RMGK_TEST_BUILD_NUMBER
+        if (matches)
         {
             filenameToDownload = filename;
-            urlToDownload = QUrl(url);
+            urlToDownload = QUrl(object.value("browser_download_url").toString());
             break;
         }
-#endif // _WIN32
     }
 
     if (filenameToDownload.isEmpty())
