@@ -5050,6 +5050,10 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // gone, retaining it can only display a room/roster that may no longer exist
     // (the server keeps rooms in memory and loses them across a restart).
     m_canReorderSeats = false;
+    m_matchPorts = 0;
+    // The answer to a pending swap or add went with the connection.
+    m_reseatRequested = false;
+    m_admitRequestedUserId = 0;
     endSeatDrag(QPoint(), false);
     if (m_gameSettingsDialog)
         m_gameSettingsDialog->reject();
@@ -5997,6 +6001,11 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     }
     if (m_roomWindow)
         m_roomWindow->setSeats(maxPlayers);
+
+    // The next match's ROOM_STATE arrives before its MATCH_BEGIN, so the last
+    // match's port count is forgotten here: 0 is not known yet.
+    if (state == "waiting")
+        m_matchPorts = 0;
 
     // Seat reorder is host-only. Show the drag grip on occupied, visible seats
     // so the host can drag one onto another to swap them. While a match runs,
@@ -8305,6 +8314,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_roomLateJoin = false;
     m_roomReseat = false;
     m_reseatRequested = false;
+    m_matchPorts = 0;
     m_canStartAlone = false;
     m_roomHasLateJoinOption = false;
     m_roomLateJoinEnabled = false;

@@ -1343,7 +1343,8 @@ private:
     // Host: a port swap was asked for and the server hasn't answered yet.
     bool m_reseatRequested = false;
     // The controller ports the running match emulates: the seats it was sized
-    // for, or its highest occupied seat. A port swap stays within them.
+    // for, or its highest occupied seat. A port swap stays within them. 0 is
+    // not known: no match yet, or its MATCH_BEGIN is still to come.
     int m_matchPorts = 0;
     // Who plays in the running match, as this PC's game has them: the PC
     // each plays through and their port. Late joins and port swaps update it
