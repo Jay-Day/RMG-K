@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <memory.h>
 #include <algorithm>
+#include <cmath>
 #include <thread>         // std::this_thread::sleep_for
 #include <chrono>         // std::chrono::seconds
 #include "Platform.h"
@@ -1301,7 +1302,8 @@ void TextureCache::_getTextureDestData(CachedTexture& tmptex,
 						u32* pDest,
 						Parameter glInternalFormat,
 						GetTexelFunc GetTexel,
-						u16* pLine)
+						u16* pLine,
+						u16 _y0, u16 _h)
 {
 	u16 maskSMask, clampSClamp;
 	u16 maskTMask, clampTClamp;
@@ -1373,7 +1375,9 @@ void TextureCache::_getTextureDestData(CachedTexture& tmptex,
 	} else {
 		j = 0;
 		const u32 tMemMask = gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF;
-		for (y = 0; y < tmptex.height; ++y) {
+		// RMG-K: rows [_y0, _y0 + _h) only (_h 0: the whole texture)
+		const u16 yEnd = _h != 0 ? _y0 + _h : tmptex.height;
+		for (y = _y0; y < yEnd; ++y) {
 			ty = min(y, clampTClamp) & maskTMask;
 
 			u16 tmemOffset = (tmptex.tMem + *pLine * ty) & tMemMask;
@@ -1890,6 +1894,202 @@ u64 _calculateCRC(u32 _t, const TextureParams & _params, u32 _bytes)
 	return crc;
 }
 
+namespace {
+// RMG-K: hashes TMEM words in the order given, one hash call per run of adjacent words
+class TmemKey
+{
+public:
+	explicit TmemKey(u64 _seed) : m_crc(_seed) {}
+	// _n words from word _start of the TMEM region [_base, _base + _size), wrapping inside it (_size: a power of 2)
+	void words(u32 _base, u32 _size, u32 _start, u32 _n)
+	{
+		_start &= _size - 1;
+		while (_n != 0) {
+			const u32 n = std::min(_n, _size - _start);
+			const u32 w = _base + _start;
+			if (m_n != 0 && w == m_w + m_n)
+				m_n += n;
+			else {
+				_flush();
+				m_w = w;
+				m_n = n;
+			}
+			_n -= n;
+			_start = 0;
+		}
+	}
+	void bytes(const void * _p, u32 _n)
+	{
+		_flush();
+		m_crc = CRC_Calculate(m_crc, _p, _n);
+	}
+	u64 done()
+	{
+		_flush();
+		return m_crc;
+	}
+private:
+	void _flush()
+	{
+		if (m_n != 0)
+			m_crc = CRC_Calculate(m_crc, &TMEM[m_w], m_n << 3);
+		m_n = 0;
+	}
+	u64 m_crc;
+	u32 m_w = 0;
+	u32 m_n = 0;
+};
+
+// one texture level as _getTextureDestData decodes it (CachedTexture's field types)
+struct TexLevel
+{
+	u32 tMem;
+	u32 palette;
+	u32 format;
+	u32 size;
+	u16 line;
+	u16 width, height;
+	u16 clampWidth, clampHeight;
+	u8 maskS, maskT, clampS, clampT, mirrorS, mirrorT;
+};
+
+// what decoding _l reads: its TMEM words row by row in decode order (each distinct row once), the palette entries,
+// and the sizes and values the texels are placed and converted with
+void _keyLevel(TmemKey & _k, const TexLevel & _l)
+{
+	u16 maskSMask, clampSClamp, maskTMask, clampTClamp;
+	if (_l.maskS > 0) {
+		clampSClamp = _l.clampS ? _l.clampWidth - 1 : (_l.mirrorS ? (_l.width << 1) - 1 : _l.width - 1);
+		maskSMask = (1 << _l.maskS) - 1;
+	} else {
+		clampSClamp = _l.clampS ? _l.clampWidth - 1 : _l.width - 1;
+		maskSMask = 0xFFFF;
+	}
+	if (_l.maskT > 0) {
+		clampTClamp = _l.clampT ? _l.clampHeight - 1 : (_l.mirrorT ? (_l.height << 1) - 1 : _l.height - 1);
+		maskTMask = (1 << _l.maskT) - 1;
+	} else {
+		clampTClamp = _l.clampT ? _l.clampHeight - 1 : _l.height - 1;
+		maskTMask = 0xFFFF;
+	}
+	struct {
+		u16 width, height, clampWidth, clampHeight;
+		u32 extra;
+	} p = { _l.width, _l.height, _l.clampWidth, _l.clampHeight, 0U };
+	if (_l.width != 0 && _l.height != 0) {
+		// the texels a row reads are tx = min(x, clampS) & maskS: [0, txMax]; the rows, ty likewise: [0, tyMax]
+		const u32 txMax = std::min<u32>(std::min<u32>(_l.width - 1U, clampSClamp), maskSMask);
+		const u32 tyMax = std::min<u32>(std::min<u32>(_l.height - 1U, clampTClamp), maskTMask);
+		if (_l.size == G_IM_SIZ_32b) {
+			// both TMEM halves (16-bit words, wrapping at 1024), the row start need not be word aligned
+			int wid_64 = _l.clampWidth << 2;
+			if (wid_64 & 15)
+				wid_64 += 16;
+			wid_64 &= 0xFFFFFFF0;
+			wid_64 >>= 3;
+			int line32 = _l.line << 1;
+			line32 = (line32 - wid_64) << 3;
+			if (wid_64 < 1)
+				wid_64 = 1;
+			line32 = (wid_64 << 1) + (line32 >> 2);
+			const u32 tbase = _l.tMem << 2;
+			for (u32 half = 0; half < 2; ++half) {
+				for (u32 ty = 0; ty <= tyMax; ++ty) {
+					const u32 tline = tbase + line32 * ty;
+					_k.words(half << 8, 256, tline >> 2, (((tline & 3) + txMax) >> 2) + 1);
+				}
+			}
+			p.extra = _l.line;
+		} else if (_l.format == G_IM_FMT_YUV) {
+			// every row, two texels per 32 bits
+			const u32 n = ((_l.width >> 1) * 4 + 7) >> 3;
+			for (u32 y = 0; n != 0 && y < _l.height; ++y)
+				_k.words(0, 512, _l.tMem + (u32(_l.line) << 1) * y, n);
+		} else {
+			// the texel reads stay in the 64-bit word of texel tx (the odd row swap is inside it)
+			const u32 tMemMask = gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF;
+			const u32 n = ((txMax << _l.size) >> 4) + 1;
+			for (u32 ty = 0; ty <= tyMax; ++ty)
+				_k.words(0, 512, (_l.tMem + _l.line * ty) & tMemMask, n);
+			if (gDP.otherMode.textureLUT == G_TT_NONE && _l.size == G_IM_SIZ_4b && _l.format == G_IM_FMT_CI)
+				p.extra = static_cast<u8>(_l.palette);
+			if (gDP.otherMode.textureLUT != G_TT_NONE) {
+				// the palette entries it can read: the low 16 bits of TMEM words 256 on (16 of them for 4-bit texels)
+				u16 pal[256];
+				const u32 n = _l.size == G_IM_SIZ_4b ? 16U : 256U;
+				const u32 first = _l.size == G_IM_SIZ_4b ? (u32(static_cast<u8>(_l.palette)) << 4) : 0U;
+				for (u32 i = 0; i < n; ++i)
+					pal[i] = static_cast<u16>(TMEM[(0x100 + first + i) & 0x1FF] & 0xFFFF);
+				_k.bytes(pal, n * 2);
+			}
+		}
+	}
+	_k.bytes(&p, sizeof(p));
+}
+}
+
+// RMG-K split and lock modes: the key covers what the decode reads (_keyLevel), for each level it decodes
+static
+u64 _calculateTmemKey(u32 _t, const gDPTile & _tile, u32 _flags, u16 _width, u16 _height, u16 _clampWidth, u16 _clampHeight)
+{
+	TmemKey key(UINT64_MAX);
+	TexLevel l;
+	l.tMem = _tile.tmem;
+	l.palette = _tile.palette;
+	l.format = _tile.format;
+	l.size = _tile.size;
+	l.line = static_cast<u16>(_tile.line);
+	l.width = _width;
+	l.height = _height;
+	l.clampWidth = _clampWidth;
+	l.clampHeight = _clampHeight;
+	l.maskS = static_cast<u8>(_tile.masks);
+	l.maskT = static_cast<u8>(_tile.maskt);
+	l.clampS = static_cast<u8>(_tile.clamps);
+	l.clampT = static_cast<u8>(_tile.clampt);
+	l.mirrorS = static_cast<u8>(_tile.mirrors);
+	l.mirrorT = static_cast<u8>(_tile.mirrort);
+
+	// the mipmap levels _loadAccurate decodes, and the tile shifts it stores with each
+	u32 maxLevel = 0;
+	if (currentCombiner()->usesLOD() && gSP.texture.level > 1 && _t > 0)
+		maxLevel = gDP.otherMode.textureDetail == G_TD_DETAIL ? gSP.texture.level : gSP.texture.level - 1;
+	for (u32 level = 0; ; ) {
+		_keyLevel(key, l);
+		if (maxLevel == 0)
+			break;
+		const gDPTile & st = gDP.tiles[(gSP.texture.tile + level + 1) & 7];
+		const u32 shifts[2] = { st.shifts, st.shiftt };
+		key.bytes(shifts, sizeof(shifts));
+		if (level == maxLevel)
+			break;
+		++level;
+		const u32 tileMipLevel = gSP.texture.tile + level + 1;
+		if (tileMipLevel > 7)
+			break;
+		const gDPTile & mipTile = gDP.tiles[tileMipLevel];
+		l.line = static_cast<u16>(mipTile.line);
+		l.tMem = mipTile.tmem;
+		l.palette = mipTile.palette;
+		l.maskS = static_cast<u8>(mipTile.masks);
+		l.maskT = static_cast<u8>(mipTile.maskt);
+		l.format = mipTile.format;
+		l.size = mipTile.size;
+		TileSizes sizes;
+		_calcTileSizes(tileMipLevel, sizes, nullptr);
+		l.width = std::min(l.width, static_cast<u16>(sizes.width));
+		l.height = std::min(l.height, static_cast<u16>(sizes.height));
+		l.clampWidth = static_cast<u16>(sizes.clampWidth);
+		l.clampHeight = static_cast<u16>(sizes.clampHeight);
+	}
+
+	u64 crc = key.done();
+	if (config.generalEmulation.enableLOD != 0 && gSP.texture.level > 1 && _t > 0)
+		crc = CRC_Calculate(crc, &gSP.texture.level, 4);
+	const u32 params[2] = { _flags, maxLevel };
+	return CRC_Calculate(crc, params, sizeof(params));
+}
+
 void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
 {
 
@@ -2076,6 +2276,79 @@ void TextureCache::toggleDumpTex()
 	}
 }
 
+// RMG-K split and lock modes: a texture rectangle that samples a tile bigger than TMEM (its full decode reads TMEM
+// over and over) gets only the rows it can read: _rows = [y0, y1], from its t coordinates, the shader's offsets and
+// the bilinear neighbour, inside the tile clamp and the texture (no wrap). The shader addresses them as before: the
+// texture keeps its size, the cache offset moves them into the smaller GL texture (texelFetch).
+bool TextureCache::_rectRows(u32 _t, const gDPTile & _tile, u32 _width, u32 _height, u32 (&_rows)[2]) const
+{
+	if (!m_rectSpan.valid || !FBLoadMap_On())
+		return false;
+	if (config.generalEmulation.enableInaccurateTextureCoordinates != 0 || config.graphics2D.enableNativeResTexrects != 0 ||
+		config.textureFilter.txHiresEnable != 0 || config.textureFilter.txDump != 0 || m_toggleDumpTex ||
+		(config.textureFilter.txEnhancementMode | config.textureFilter.txFilterMode) != 0 ||
+		((config.generalEmulation.hacks & hack_LoadDepthTextures) != 0 && gDP.colorImage.address == gDP.depthImageAddress) ||
+		!Context::IntegerTextures)	// not GLES2: texelFetch
+		return false;
+	if (gDP.otherMode.cycleType != G_CYC_1CYCLE && gDP.otherMode.cycleType != G_CYC_2CYCLE)
+		return false;
+	if (_tile.textureMode != TEXTUREMODE_NORMAL || _tile.masks != 0 || _tile.maskt != 0 || _tile.size == G_IM_SIZ_32b ||
+		_tile.format == G_IM_FMT_YUV || _tile.lrs < _tile.uls || _tile.lrt < _tile.ult)
+		return false;
+	if (_t > 0 && gSP.texture.level > 1 && currentCombiner()->usesLOD())
+		return false;
+	const u64 tmemBits = (gDP.otherMode.textureLUT == G_TT_NONE ? 4096u : 2048u) * 8u;
+	if (static_cast<u64>(_width) * _height * (4u << _tile.size) <= tmemBits)
+		return false;
+	// the shader: tile coordinate = coordinate * shift scale - tile origin, clamped to [0, lrt - ult]
+	const u32 shift = _tile.shiftt;
+	const f32 k = shift == 0 ? 1.0f : shift <= 10 ? 1.0f / static_cast<f32>(1 << shift) : static_cast<f32>(1 << (16 - shift));
+	const f32 lo = std::min(m_rectSpan.t0 * k, m_rectSpan.t1 * k) - _tile.fult;
+	const f32 hi = std::max(m_rectSpan.t0 * k, m_rectSpan.t1 * k) - _tile.fult;
+	if (!(lo > -1000.0f && hi < 1000.0f))	// the shader wraps at +-1024
+		return false;
+	const s32 c = static_cast<s32>(_tile.lrt - _tile.ult);
+	_rows[0] = static_cast<u32>(std::min(c, std::max(0, static_cast<s32>(std::floor(lo)) - 1)));
+	_rows[1] = static_cast<u32>(std::min(c, std::max(0, static_cast<s32>(std::floor(hi)) + 2)));
+	return _rows[1] < _height;
+}
+
+// decodes _rows of tile _t into m_tempTextureHolder as _loadAccurate would; its key: the texels, the texture params, _rows
+u64 TextureCache::_decodeRectRows(u32 _t, const gDPTile & _tile, const void * _params, u32 _paramsSize, u32 _width,
+	u32 _height, u32 _clampWidth, u32 _clampHeight, const u32 (&_rows)[2], Parameter & _format, Parameter & _type)
+{
+	const TextureLoadParameters & lp = ImageFormat::get().tlp[gDP.otherMode.textureLUT][_tile.size][_tile.format];
+	const bool rgba8 = lp.autoFormat == internalcolorFormat::RGBA8;
+	_format = rgba8 ? lp.glInternalFormat32 : lp.glInternalFormat16;
+	_type = rgba8 ? lp.glType32 : lp.glType16;
+	CachedTexture tmp(graphics::ObjectHandle::null);
+	tmp.format = _tile.format;
+	tmp.size = _tile.size;
+	tmp.width = static_cast<u16>(_width);
+	tmp.height = static_cast<u16>(_height);
+	tmp.clampWidth = static_cast<u16>(_clampWidth);
+	tmp.clampHeight = static_cast<u16>(_clampHeight);
+	tmp.palette = _tile.palette;
+	tmp.maskS = _tile.masks;
+	tmp.maskT = _tile.maskt;
+	tmp.mirrorS = _tile.mirrors;
+	tmp.mirrorT = _tile.mirrort;
+	tmp.clampS = _tile.clamps;
+	tmp.clampT = _tile.clampt;
+	tmp.line = _tile.line;
+	tmp.tMem = _tile.tmem;
+	const u32 h = _rows[1] - _rows[0] + 1;
+	if (m_tempTextureHolder.size() < _width * h + 8)
+		m_tempTextureHolder.resize(_width * h + 8);
+	u16 line = tmp.line;
+	_getTextureDestData(tmp, m_tempTextureHolder.data(), _format, rgba8 ? lp.Get32 : lp.Get16, &line,
+		static_cast<u16>(_rows[0]), static_cast<u16>(h));
+	u64 crc = CRC_Calculate(UINT64_MAX, m_tempTextureHolder.data(), _width * h * (rgba8 ? 4 : 2));
+	crc = CRC_Calculate(crc, _params, _paramsSize);
+	crc = CRC_Calculate(crc, _rows, sizeof(_rows));
+	return CRC_Calculate(crc, &_t, sizeof(_t));
+}
+
 u32 TextureCache::texel(u32 _t, u32 _x, u32 _y) const
 {
 	const gDPTile & tile = *gSP.textureTile[_t];
@@ -2083,6 +2356,15 @@ u32 TextureCache::texel(u32 _t, u32 _x, u32 _y) const
 	return ImageFormat::get().tlp[gDP.otherMode.textureLUT][tile.size][tile.format].Get32(
 		static_cast<u16>((tile.tmem + tile.line * _y) & tMemMask), static_cast<u16>(_x), static_cast<u16>((_y & 1) << 1),
 		static_cast<u8>(tile.palette));
+}
+
+void TextureCache::clearRectSpan()
+{
+	m_rectSpan.valid = false;
+	// a texture of a rectangle's rows only: the next draw binds its tiles' textures again
+	if (m_rectRowsBound)
+		gDP.changed |= CHANGED_TILE;
+	m_rectRowsBound = false;
 }
 
 void TextureCache::update(u32 _t)
@@ -2156,7 +2438,16 @@ void TextureCache::update(u32 _t)
 	params.width = sizes.width;
 	params.height = sizes.height;
 
-	const u64 crc = _calculateCRC(_t, params, sizes.bytes);
+	// RMG-K split and lock modes: only the rows a texture rectangle reads of a tile bigger than TMEM (_rectRows)
+	u32 rows[2] = { 0, 0 };
+	Parameter subFormat, subType;
+	const bool partial = _rectRows(_t, *pTile, sizes.width, sizes.height, rows);
+	m_rectRowsBound |= partial;
+	const u64 crc = partial ?
+		_decodeRectRows(_t, *pTile, &params, sizeof(params), sizes.width, sizes.height, sizes.clampWidth, sizes.clampHeight,
+			rows, subFormat, subType) :
+		FBLoadMap_On() ? _calculateTmemKey(_t, *pTile, params.flags, sizes.width, sizes.height, sizes.clampWidth, sizes.clampHeight) :
+		_calculateCRC(_t, params, sizes.bytes);
 
 	if (current[_t] != nullptr && current[_t]->crc == crc) {
 		activateTexture(_t, current[_t]);
@@ -2227,7 +2518,30 @@ void TextureCache::update(u32 _t)
 	pCurrent->offsetS = 0.0f;
 	pCurrent->offsetT = 0.0f;
 
-	if (config.generalEmulation.enableInaccurateTextureCoordinates) {
+	if (partial) {
+		// the decoded rows (_decodeRectRows) as a texture of their own size, at the cache offset of their first one
+		const u32 w = sizes.width, h = rows[1] - rows[0] + 1;
+		pCurrent->offsetT = -static_cast<f32>(rows[0]);
+		pCurrent->max_level = 0;
+		pCurrent->textureBytes = (w * h) << (subFormat == internalcolorFormat::RGBA8 ? 2 : 1);
+		if (w % 2 != 0 && subFormat != internalcolorFormat::RGBA8 && m_curUnpackAlignment > 1)
+			gfxContext.setTextureUnpackAlignment(2);
+		Context::InitTextureParams texParams;
+		texParams.handle = pCurrent->name;
+		texParams.textureUnitIndex = textureIndices::Tex[_t];
+		texParams.mipMapLevel = 0;
+		texParams.mipMapLevels = 1;
+		texParams.msaaLevel = 0;
+		texParams.width = w;
+		texParams.height = h;
+		texParams.internalFormat = gfxContext.convertInternalTextureFormat(u32(subFormat));
+		texParams.format = colorFormat::RGBA;
+		texParams.dataType = DatatypeParam(u32(subType));
+		texParams.data = m_tempTextureHolder.data();
+		gfxContext.init2DTexture(texParams);
+		if (m_curUnpackAlignment > 1)
+			gfxContext.setTextureUnpackAlignment(m_curUnpackAlignment);
+	} else if (config.generalEmulation.enableInaccurateTextureCoordinates) {
 		_loadFast(_t, pCurrent);
 	} else {
 		_loadAccurate(_t, pCurrent);

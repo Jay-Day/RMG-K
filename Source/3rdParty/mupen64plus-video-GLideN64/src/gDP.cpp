@@ -1325,6 +1325,11 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 		if (gDP.otherMode.cycleType == G_CYC_2CYCLE && gSP.textureTile[1] != gSP.textureTile[0])
 			dstFetch1 = FBLoadMap_DstFetch(static_cast<u32>((tile + 1) & 7), 1, ulx, uly, lrx, lry, _FIXED2FLOAT(s, 5),
 				_FIXED2FLOAT(t, 5), dsdx, dtdy, flip);
+		// RMG-K: the t coordinates the rectangle can reach, widened by the shader's texture rectangle offsets (at most
+		// one pixel's step and a texel), for decoding only those rows of a tile bigger than TMEM (TextureCache::update)
+		const f32 T = _FIXED2FLOAT(t, 5), T1 = T + dtdy * (flip ? lrx - ulx : lry - uly);
+		const f32 m = std::max(std::fabs(dsdx), std::fabs(dtdy)) + 2.0f;
+		textureCache().setRectSpan(std::min(T, T1) - m, std::max(T, T1) + m);
 	}
 
 	gDP.rectColor = gDPInfo::Color();
@@ -1361,6 +1366,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	if (config.graphics2D.enableNativeResTexrects == 0 && config.graphics2D.correctTexrectCoords != Config::tcDisable)
 		drawer.correctTexturedRectParams(params);
 	drawer.drawTexturedRect(params);
+	textureCache().clearRectSpan();
 	FBLoadMap_EndRect();
 	// (tile + 1 goes back to what its tile size gives)
 	FBLoadMap_DstFetchEnd(static_cast<u32>(tile), false);

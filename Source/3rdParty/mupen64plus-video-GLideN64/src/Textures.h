@@ -16,6 +16,7 @@
 typedef u32 (*GetTexelFunc)(u16 offset, u16 x, u16 i, u8 palette);
 typedef u32 (*GetTexelFuncBG)(u64 *src, u16 x, u16 i, u8 palette);
 struct GHQTexInfo;
+struct gDPTile;
 
 struct CachedTexture
 {
@@ -73,6 +74,10 @@ struct TextureCache
 	void activateMSDummy(u32 _t);
 	void update(u32 _t);
 	void toggleDumpTex();
+	// RMG-K split and lock modes: the t coordinates the texture rectangle being drawn can reach ([_t0, _t1] before the
+	// tile shift, the shader's offsets included); cleared after the draw
+	void setRectSpan(f32 _t0, f32 _t1) { m_rectSpan = { true, _t0, _t1 }; }
+	void clearRectSpan();
 	// RMG-K split and lock modes: texel (_x, _y) of the tile bound to _t, decoded from TMEM as RGBA8 (red in the low
 	// byte). Not for 32-bit or YUV tiles
 	u32 texel(u32 _t, u32 _x, u32 _y) const;
@@ -105,7 +110,11 @@ private:
 	void _loadDepthTexture(CachedTexture * _pTexture, u16* _pDest);
 	void _updateBackground();
 	void _initDummyTexture(CachedTexture * _pDummy);
-	void _getTextureDestData(CachedTexture& tmptex, u32* pDest, graphics::Parameter glInternalFormat, GetTexelFunc GetTexel, u16* pLine);
+	void _getTextureDestData(CachedTexture& tmptex, u32* pDest, graphics::Parameter glInternalFormat, GetTexelFunc GetTexel, u16* pLine,
+		u16 _y0 = 0, u16 _h = 0);
+	bool _rectRows(u32 _t, const gDPTile & _tile, u32 _width, u32 _height, u32 (&_rows)[2]) const;
+	u64 _decodeRectRows(u32 _t, const gDPTile & _tile, const void * _params, u32 _paramsSize, u32 _width, u32 _height,
+		u32 _clampWidth, u32 _clampHeight, const u32 (&_rows)[2], graphics::Parameter & _format, graphics::Parameter & _type);
 	void _updateCachedTexture(const GHQTexInfo & _info, CachedTexture *_pTexture, u16 widthOrg, u16 heightOrg);
 
 	typedef std::list<CachedTexture> Textures;
@@ -121,6 +130,8 @@ private:
 	s32 m_curUnpackAlignment;
 	bool m_toggleDumpTex;
 	std::vector<u32> m_tempTextureHolder;
+	struct RectSpan { bool valid; f32 t0, t1; } m_rectSpan = { false, 0.0f, 0.0f };
+	bool m_rectRowsBound = false;
 
 #ifdef VC
 	const size_t m_maxCacheSize = 1500u;
