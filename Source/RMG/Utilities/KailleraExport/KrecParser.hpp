@@ -52,6 +52,9 @@ struct KrecData
     // The host's per-game ROM settings it ran on (its 0x18 record, RMG-Core's
     // serialized section), empty for the ROM database's.
     std::string romSettings;
+    // The game fixes it was played with (its 0x19 record, RMG-Core's
+    // serialized section), empty when none.
+    std::string gameFixes;
     std::vector<KrecChatLine> chat;
     std::vector<KrecPortChange> portChanges;
 };
