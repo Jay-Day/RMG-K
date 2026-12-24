@@ -89,15 +89,22 @@ static uint8_t read_address_8bit(struct r4300_core* r4300, uint32_t address)
     return ram ? *ram : 0;
 }
 
+/* the game may run this RAM from its cached or its uncached address,
+ * whichever one the code was written with */
+static void invalidate_address(struct r4300_core* r4300, uint32_t address, size_t size)
+{
+    address &= 0xFFFFFF;
+    invalidate_r4300_cached_code(r4300, R4300_KSEG0 + address, size);
+    invalidate_r4300_cached_code(r4300, R4300_KSEG1 + address, size);
+}
+
 static void update_address_16bit(struct r4300_core* r4300, uint32_t address, uint16_t new_value)
 {
     uint16_t* ram = rdram_pointer(r4300, (address & 0xFFFFFF)^S16, 2);
     if (ram == NULL)
         return;
     *ram = new_value;
-    /* mask out bit 24 which is used by GS codes to specify 8/16 bits */
-    address &= 0xfeffffff;
-    invalidate_r4300_cached_code(r4300, address, 2);
+    invalidate_address(r4300, address, 2);
 }
 
 static void update_address_8bit(struct r4300_core* r4300, uint32_t address, uint8_t new_value)
@@ -106,7 +113,7 @@ static void update_address_8bit(struct r4300_core* r4300, uint32_t address, uint
     if (ram == NULL)
         return;
     *ram = new_value;
-    invalidate_r4300_cached_code(r4300, address, 1);
+    invalidate_address(r4300, address, 1);
 }
 
 static int address_equal_to_8bit(struct r4300_core* r4300, uint32_t address, uint8_t value)
