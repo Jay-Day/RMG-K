@@ -8,6 +8,7 @@
 #include "DisplayWindow.h"
 #include "SoftwareRender.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "GraphicsDrawer.h"
 #include "Performance.h"
 #include "TextureFilterHandler.h"
@@ -826,7 +827,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 				params.magFilter = textureParameters::FILTER_NEAREST;
 				gfxContext.setTextureParameters(params);
 			}
-		} else if (frameBufferList().getCurrent() == nullptr) {
+		} else if (frameBufferList().getCurrent() == nullptr || g_fbLight) {
 			gfxContext.enable(enable::BLEND, true);
 			gfxContext.setBlending(blend::ZERO, blend::ONE);
 		}
@@ -864,6 +865,8 @@ void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
 
 bool GraphicsDrawer::_canDraw() const
 {
+	if (g_fbLightDepth && !FBLight_DepthDraw())
+		return false;
 	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
 }
 

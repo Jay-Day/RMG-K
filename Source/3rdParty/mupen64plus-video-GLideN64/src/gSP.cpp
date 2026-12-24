@@ -16,6 +16,7 @@
 #include "VI.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBLoadMap.h"
 #include "Config.h"
 #include "Log.h"
@@ -2042,6 +2043,11 @@ void _loadSpriteImage(const uSprite *_pSprite)
 	gSP.bgImage.imageY = _pSprite->imageY;
 	gSP.bgImage.scaleW = gSP.bgImage.scaleH = 1.0f;
 
+	if (g_fbLight)
+	{
+		const u32 bytes = (gSP.bgImage.width * gSP.bgImage.height) << gSP.bgImage.size >> 1;
+		FBLight_Load({ FBLightLoad::Sprite, gSP.bgImage.address, bytes, bytes, 1U, 0U, gSP.bgImage.width, gSP.bgImage.size });
+	}
 	if (config.frameBufferEmulation.enable != 0)
 	{
 		FrameBuffer *pBuffer = FBSplit_Lock() ? FBLock_FindCopy(gSP.bgImage.address, 0,
@@ -2053,6 +2059,7 @@ void _loadSpriteImage(const uSprite *_pSprite)
 				frameBufferList().removeBuffer(pBuffer->m_startAddress);
 				return;
 			}
+			FBLight_NoteUse();
 			gDP.tiles[0].frameBufferAddress = pBuffer->m_startAddress;
 			gDP.tiles[0].fbFromCopy = 0U;
 			gDP.tiles[0].textureMode = TEXTUREMODE_FRAMEBUFFER_BG;

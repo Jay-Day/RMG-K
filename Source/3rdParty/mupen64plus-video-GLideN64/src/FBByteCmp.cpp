@@ -487,6 +487,20 @@ static bool _loadChanged(FrameBuffer * _pBuffer, u32 _address, u32 _rowBytes, u3
 	return false;
 }
 
+bool FBBc_LightSame(const FrameBuffer * _pBuffer, u32 _address, u32 _rowBytes, u32 _rows, u32 _stride_)
+{
+	if (_pBuffer->m_bcRef.empty() || _pBuffer->m_bcStride != _stride(_pBuffer))
+		return true;	// FBBc_LoadChanged would take a reference now
+	for (u32 r = 0; r < std::max<u32>(_rows, 1); ++r) {
+		u32 raw = _address + r * _stride_;
+		u32 bytes = _rowBytes;
+		if (_clip(_pBuffer, raw, bytes) &&
+			(_dmaAt(_pBuffer, raw, bytes) || _differs(_pBuffer->m_bcRef.data() + (raw - _pBuffer->m_startAddress), raw, bytes)))
+			return false;
+	}
+	return true;
+}
+
 bool FBBc_TexelSame(const FrameBuffer * _pBuffer, u32 _address, u32 _psz)
 {
 	if (!FBBc_Has(_pBuffer))

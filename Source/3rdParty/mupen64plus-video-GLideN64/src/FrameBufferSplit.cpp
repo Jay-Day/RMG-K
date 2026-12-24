@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBByteCmp.h"
 #include "Config.h"
 #include "N64.h"
@@ -435,9 +436,14 @@ bool FBSplit_Enabled()
 	return s_enabled;
 }
 
-bool FBSplit_Active()
+bool FBSplit_Private()
 {
 	return s_enabled && !s_forced;
+}
+
+bool FBSplit_Active()
+{
+	return s_enabled && !s_forced && !g_fbLight;
 }
 
 bool FBSplit_LogOn()
@@ -1266,6 +1272,7 @@ namespace {
 const u32 kRunFrames = 16;
 struct FrameRecord {
 	int frame;		// -1: none
+	int swapsFrame;		// the frame swaps is of (the light path keeps no record, but this)
 	u32 swaps;			// DisplayWindow::getBuffersSwapCount when it was shown
 	u64 clears;			// clears of a depth image, 8 bits for each of the first 8 lists
 	u64 clearsUsed;		// those whose depth an off-screen draw used, also in a later frame
@@ -1386,7 +1393,7 @@ void _startDrawing(int _frame)
 			std::fprintf(s_log, "K frame=%d from=%d\n", _frame, from);
 	} else
 		FBRewind_Clear();
-	if (s_keepFrom < 0 || s_keepFrom > _frame)
+	if (!g_fbLight && (s_keepFrom < 0 || s_keepFrom > _frame))
 		s_keepFrom = _frame;
 	// what was drawn since and did not go back is not what the game had here
 	frameBufferList().fbsNoteLost(_frame, s_standsRerun);
@@ -1399,7 +1406,7 @@ void _startRerun(int _frame)
 	s_standsRerun = !s_redo && _standsOn();
 	s_fullRerun = false;
 	s_drawFrom = s_standsRerun ? _oneTimeFrom(_frame, s_shownFrame) : INT_MAX;
-	if (s_standsRerun ? s_drawFrom <= _frame : FBSplit_Active() && (s_redo || s_mainRead + kReadFrames >= _frame))
+	if (s_standsRerun ? s_drawFrom <= _frame : FBSplit_Private() && (s_redo || (!g_fbLight && s_mainRead + kReadFrames >= _frame)))
 		_startDrawing(_frame);
 	else if (!s_standsRerun) {
 		FBRewind_Clear();
@@ -1529,7 +1536,7 @@ void FBSplit_SetFrame(int _frame)
 		if (s_fullRerun) {
 			++s_rerunSerial;
 			dwnd().setSwapsBack(0);
-			if (r.frame == _frame && s_shownFrame >= _frame)
+			if (r.swapsFrame == _frame && s_shownFrame >= _frame)
 				dwnd().setSwapsBack(dwnd().getBuffersSwapCount() - r.swaps);
 		}
 		if (!s_fullRerun && r.frame == _frame && s_shownFrame >= _frame) {
@@ -1540,7 +1547,7 @@ void FBSplit_SetFrame(int _frame)
 	} else {
 		if (s_shownFrame < 0 || _frame != s_shownFrame + 1) {
 			for (FrameRecord & o : s_records)
-				o.frame = -1;
+				o.frame = o.swapsFrame = -1;
 			_endSession();
 			// a running match goes on in a new session: no rollback of it reaches what was kept or drawn before
 			if (s_keepFrom >= 0)
@@ -1559,7 +1566,14 @@ void FBSplit_SetFrame(int _frame)
 		_endRedo();
 		s_shownFrame = _frame;
 		r.swaps = dwnd().getBuffersSwapCount();
+		r.swapsFrame = _frame;
 		s_rerunStarted = s_fullRerun = s_standsRerun = s_usesAskOn = false;
+	}
+	if (g_fbLight) {
+		// a frame of the light path keeps no record: a re-run of it in the full mode runs whole
+		r.frame = -1;
+		g_fbSplitWatchDraws = false;
+		return;
 	}
 	r.frame = _frame;
 	r.clears = r.clearsUsed = 0;
@@ -1666,7 +1680,7 @@ int FBSplit_TakeRedrawFrame(int _oldest)
 		s_overAsked = held;
 	s_heldOver = false;
 	s_redrawFrom = s_heldFrom = -1;
-	if ((from < 0 && held < 0) || !FBSplit_Active())
+	if ((from < 0 && held < 0) || !FBSplit_Private())
 		return -1;
 	s_showAgain = s_showAgain || held >= 0;
 	s_heldAsked = s_heldAsked || held >= 0;
@@ -1685,7 +1699,7 @@ void FBSplit_NoteShownBuffer(const FrameBuffer * _pBuffer)
 	s_heldOver = false;
 	// the game has stopped at another picture than the wrong guess shown: that is drawn again once, at the latest while
 	// its state is still there, but in the buffer shown only when the guess may go (_guessGone)
-	const int over = _pBuffer == nullptr || s_inHidden || !_standsOn() || !FBSplit_Active() ? -1 : _lastBeforeGuess(0);
+	const int over = _pBuffer == nullptr || s_inHidden || !_standsOn() || !FBSplit_Private() ? -1 : _lastBeforeGuess(0);
 	if (over >= 0 && over != s_overAsked && _pBuffer->m_fbsFrame > over && !(_pBuffer->m_fbsStands && _pBuffer->m_fbsStandsFrame == over) &&
 		(_lastBeforeGuess(kStopFrames) >= 0 || _pBuffer->m_fbsStandsFrame != over)) {
 		s_heldFrom = over;
@@ -1696,7 +1710,7 @@ void FBSplit_NoteShownBuffer(const FrameBuffer * _pBuffer)
 	}
 	const bool stands = _pBuffer != nullptr && _pBuffer->m_fbsStands && _standsOn();
 	if (_pBuffer == nullptr || (!stands && (!_pBuffer->m_fbsLost || s_droppedFrom < 0)) || s_inHidden || s_runFrame < 0 ||
-		!FBSplit_Active() || frameBufferList().fbsDrewMain(s_runFrame))
+		!FBSplit_Private() || frameBufferList().fbsDrewMain(s_runFrame))
 		return;
 	const bool again = stands && (_pBuffer->m_fbsStandsFrame != s_heldStood || (s_stoodShown >= 0 && s_stoodShown + 1 < s_runFrame));
 	if (s_heldAsked && !again)
@@ -2475,12 +2489,35 @@ static int _lastBeforeGuess(int _wait)
 	return last < frame && last >= 0 && s_runFrame - last > std::max(_wait, _drawInterval(last, s_ranFrames)) ? last : -1;
 }
 
+static void _setFinished(const Finished & _finished)
+{
+	u32 slot = 0;
+	for (u32 i = 0; i < kOrigins; ++i) {
+		if (s_finished[i].address == _finished.address) {
+			slot = i;
+			break;
+		}
+		if (s_finished[i].seq < s_finished[slot].seq)
+			slot = i;
+	}
+	s_finished[slot] = _finished;
+}
+
 void FBSplit_NoteFullSync()
 {
 	bool drawn = false;
 	for (u32 i = 0; i < s_numDrawn; ++i)
 		drawn = drawn || s_drawn[i] == gDP.colorImage.address;
 	s_numDrawn = 0;
+	if (g_fbLight) {
+		const FrameBuffer * p = frameBufferList().getCurrent();
+		if (!s_inHidden && p != nullptr) {
+			s_cand = { p->m_startAddress, p->m_width, p->m_size, ++s_finishSeq, s_vi, false, s_runFrame, false };
+			s_any = s_cand;
+			_setFinished(s_cand);
+		}
+		return;
+	}
 	if (s_inHidden && FBSplit_Active()) {
 		// a hidden list that ran (its draws into main buffers dropped, but noted): counted for the re-run as a
 		// shown one would be
@@ -2516,16 +2553,7 @@ void FBSplit_NoteFullSync()
 	s_cand = { address, gDP.colorImage.width, gDP.colorImage.size, ++s_finishSeq, s_vi, false, s_runFrame, false };
 	TaskCount * tc = _taskSlot(address, true);
 	_taskList(*tc, s_shownVi);
-	u32 slot = 0;
-	for (u32 i = 0; i < kOrigins; ++i) {
-		if (s_finished[i].address == address) {
-			slot = i;
-			break;
-		}
-		if (s_finished[i].seq < s_finished[slot].seq)
-			slot = i;
-	}
-	s_finished[slot] = s_cand;
+	_setFinished(s_cand);
 }
 
 namespace {
@@ -2714,6 +2742,54 @@ bool FBSplit_TakeHoldScreen()
 	return hold;
 }
 
+u32 FBSplit_NewestMain()
+{
+	// a picture drawn by several lists is shown only when whole, which the light path does not follow
+	const bool whole = s_tasksPerFrame == 1 && s_cand.address != 0 && !s_cand.readAfter && s_cand.width == _SHIFTR(*REG.VI_WIDTH, 0, 12) &&
+		s_any.address == s_cand.address && _tasksComplete(s_cand.address);
+	return whole ? s_cand.address : 0;
+}
+
+void FBSplit_LightStarted()
+{
+	s_numOpen = 0;
+	FBSplit_ForgetKept();
+	g_fbSplitWatchDraws = false;
+	s_numDrawn = 0;
+	g_fbSplitWatchDepth = false;
+	s_standsRerun = false;
+	_usesForget();
+	if (s_runFrame >= 0)
+		_record(s_runFrame).frame = -1;
+}
+
+void FBSplit_LightSkipped(bool _draws)
+{
+	_nextList();
+	FrameBuffer * p = _draws ? frameBufferList().getCurrent() : nullptr;
+	if (p == nullptr)
+		return;
+	p->m_fbsFrame = s_runFrame;
+	p->m_fbsLost = true;
+	_noteMainDraw();
+}
+
+u32 FBSplit_LightOrigin()
+{
+	const u32 origin = *REG.VI_ORIGIN & 0xFFFFFF;
+	const FrameBuffer * pShown = frameBufferList().getCurrent();
+	const FrameBuffer * pOrigin = frameBufferList().lightFind(origin);
+	if (pShown == nullptr || pOrigin == nullptr)
+		return 0;
+	s_originOffsetPx = (origin - pOrigin->m_startAddress) << 1 >> pOrigin->m_size;
+	s_originOffsetW = pOrigin->m_width;
+	s_originOffsetSize = pOrigin->m_size;
+	s_earlyWhy = 'L';
+	const u32 early = pShown->m_startAddress + (origin - pOrigin->m_startAddress);
+	_noteShown(early);
+	return early;
+}
+
 u32 FBSplit_EarlyNoOrigin()
 {
 	if (!FBSplit_Active())
@@ -2848,7 +2924,7 @@ u32 FBSplit_CallSerial()
 
 bool FBSplit_SavedCopyBuffer(const FrameBuffer * _pBuffer)
 {
-	return FBSplit_Active() && _pBuffer != nullptr && !_pBuffer->m_isMainBuffer &&
+	return FBSplit_Private() && _pBuffer != nullptr && !_pBuffer->m_isMainBuffer &&
 		_pBuffer->m_fbsFbTexDraws != 0 && _pBuffer->m_fbsOtherDraws == 0;
 }
 

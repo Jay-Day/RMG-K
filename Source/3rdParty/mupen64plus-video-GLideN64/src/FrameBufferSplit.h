@@ -14,6 +14,7 @@ struct Config;
 class FrameBuffer;
 
 bool FBSplit_Enabled();		// the switch, read once
+bool FBSplit_Private();	// the split or lock mode draws the pictures, its light path (FrameBufferLight.h) included: RDRAM is never written
 bool FBSplit_Active();		// enabled, and not handed over to FrameBufferTransitions
 bool FBSplit_LogOn();
 
@@ -124,6 +125,13 @@ bool FBSplit_TakeHoldScreen();	// after FBSplit_EarlyOrigin: this screen update 
 // origin of a whole picture finished at this or the previous screen update to
 // show instead, or 0. When it returns an origin, no buffer is made.
 u32 FBSplit_EarlyNoOrigin();
+// Light path (FrameBufferLight.h): the main buffer that holds the newest whole picture (0: none), its start, and the
+// origin that shows its picture with the VI origin's offset
+u32 FBSplit_NewestMain();
+void FBSplit_LightStarted();
+// a hidden list of the light path was skipped; _draws: it draws the picture
+void FBSplit_LightSkipped(bool _draws);
+u32 FBSplit_LightOrigin();
 // The origin early presentation chose does not fit its buffer (the picture would read past the
 // buffer's texture): the screen update shows the VI origin instead (renderBuffer), never dropping
 // the buffer the lists drew

@@ -240,7 +240,7 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
 void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
 {
 	// RMG-K split mode: GPU pixels never reach RDRAM
-	if (FBSplit_Active())
+	if (FBSplit_Private())
 		return;
 	if (!isMemoryWritable(RDRAM + _address, gDP.colorImage.width << gDP.colorImage.size >> 1))
 		return;
@@ -257,7 +257,7 @@ void ColorBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
 {
 	const u32 endAddress = (_startAddress & ~0xfff) + 0x1000;
 
-	if (FBSplit_Active())
+	if (FBSplit_Private())
 		return;
 	if (!isMemoryWritable(RDRAM + _startAddress, endAddress - _startAddress))
 		return;
@@ -275,7 +275,7 @@ ColorBufferToRDRAM & ColorBufferToRDRAM::get()
 
 void copyWhiteToRDRAM(FrameBuffer * _pBuffer)
 {
-	if (FBSplit_Active())
+	if (FBSplit_Private())
 		return;
 	if (_pBuffer->m_size == G_IM_SIZ_32b) {
 		u32 *ptr_dst = (u32*)(RDRAM + _pBuffer->m_startAddress);

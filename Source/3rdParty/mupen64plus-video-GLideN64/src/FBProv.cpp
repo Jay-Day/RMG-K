@@ -352,6 +352,46 @@ static u32 mapRowBytes(u32 _address, u32 _bytes, u32 _guess)
 	return _guess;
 }
 
+void FBProv_Pages(u32 (& _pages)[64])
+{
+	for (const auto & kv : s_pages)
+		if (kv.first < 2048)
+			_pages[kv.first >> 5] |= 1U << (kv.first & 31);
+}
+
+bool FBProv_Holds(u32 _address, u32 _rowBytes, u32 _rows, u32 _stride)
+{
+	if (_rowBytes == 0 || _rows == 0 || (s_pages.empty() && FBLock_CopyCount() == 0))
+		return false;
+	const u32 end = _address + (_rows - 1) * _stride + _rowBytes;
+	bool any = false;
+	for (u32 pg = _address >> 12; pg <= (end - 1) >> 12 && !any && !s_pages.empty(); ++pg)
+		any = s_pages.count(pg) != 0;
+	s_copyCount = FBLock_PlainCopiesIn(_address, end, s_copies, kMaxCopies);
+	const gDPTile * lt = gDP.loadTile;
+	if ((!any && s_copyCount == 0) || gDP.textureImage.size != G_IM_SIZ_16b || lt->size != G_IM_SIZ_16b)
+		return false;
+	u32 held = 0;
+	for (u32 r = 0; r < _rows; ++r) {
+		const u32 row = _address + r * _stride;
+		for (u32 a = row; a + 1 < row + _rowBytes; a += 2) {
+			u32 x, y, slot;
+			bool stale = false, ok = any && mapAt(a, slot, x, y);
+			if (!ok && any) {
+				const auto it = s_pages.find(a >> 12);
+				stale = it != s_pages.end() && it->second->e[(a & 0xfff) >> 1] != 0;
+			}
+			for (u32 k = 0; !ok && k < s_copyCount; ++k)
+				ok = copyTexel(*s_copies[k], a, x, y, &stale);
+			if (stale && !ok)
+				return false;
+			held += ok ? 1 : 0;
+		}
+	}
+	// a block load is served when half of it is held; a tile load's share counts whole rows of the image
+	return lt->loadType == LOADTYPE_TILE ? held != 0 : held * 4 >= _rows * _rowBytes;
+}
+
 FrameBuffer * FBProv_Compose(u32 _address, u32 _bytes)
 {
 	if (_bytes == 0 || _bytes > RDRAMSize || (s_pages.empty() && FBLock_CopyCount() == 0))

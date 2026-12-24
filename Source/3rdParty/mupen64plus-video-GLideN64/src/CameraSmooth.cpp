@@ -35,12 +35,17 @@
 // The game itself reads the camera for gameplay (Star KO, the Star item, Link's
 // boomerang), which is why this never writes it. With frame buffer emulation
 // on it does nothing: copies to RDRAM would put the presented picture in RAM.
+// The light path (FrameBufferLight.h) draws as with it off and never writes
+// RDRAM. A frame it draws again after a rollback is drawn from the presented
+// camera it was shown with.
 
 #include <atomic>
 #include <cmath>
 #include <cstring>
 
 #include "CameraSmooth.h"
+#include "FrameBufferLight.h"
+#include "FrameBufferSplit.h"
 #include "Config.h"
 #include "Log.h"
 #include "N64.h"
@@ -192,6 +197,8 @@ Cam s_snap;
 bool s_dlGated = false;					// the shown display list being drawn passed the gates
 bool s_dlMatched = false;
 bool s_dlSubstitute = false;
+bool s_dlRedraw = false;				// it is a re-simulated one that is drawn again (light path)
+bool s_dlLight = false;					// it began in the light path, which can end inside a display list
 Cam s_dlCam;
 M4 s_dlC;
 
@@ -618,7 +625,7 @@ void resetState()
 	s_shownValid = false;
 	s_prevValid = false;
 	s_snapValid = false;
-	s_dlGated = s_dlMatched = s_dlSubstitute = false;
+	s_dlGated = s_dlMatched = s_dlSubstitute = s_dlRedraw = false;
 	s_lastCamFunc = 0;
 	s_hiddenPending = 0;
 }
@@ -682,7 +689,8 @@ void CamSmooth_BeginDList(bool _hidden)
 		s_shownValid = false;
 		s_prevValid = false;
 	}
-	s_dlGated = s_dlMatched = s_dlSubstitute = false;
+	s_dlGated = s_dlMatched = s_dlSubstitute = s_dlRedraw = false;
+	s_dlLight = g_fbLight;
 
 	if (_hidden) {
 		// a frame a rollback re-simulates: remember the camera it would draw
@@ -695,6 +703,10 @@ void CamSmooth_BeginDList(bool _hidden)
 				s_snap = cam;
 				s_snapValid = true;
 				s_snapSeq = s_hiddenPending.load(std::memory_order_relaxed);
+				if (g_fbLight && FBSplit_FullRerun() && s_shownValid) {
+					s_dlCam = cam;
+					s_dlGated = s_dlRedraw = true;
+				}
 			}
 		}
 		return;
@@ -722,7 +734,7 @@ void CamSmooth_BeginDList(bool _hidden)
 
 void CamSmooth_OnProjectionLoad(f32 _mtx[4][4])
 {
-	if (!s_dlGated || config.frameBufferEmulation.enable != 0)
+	if (!s_dlGated || (config.frameBufferEmulation.enable != 0 && !s_dlLight))
 		return;
 
 	// the loaded matrix must equal gGMCameraMatrix within the fixed-point step
@@ -759,7 +771,16 @@ void CamSmooth_OnProjectionLoad(f32 _mtx[4][4])
 		// the first frame after a rollback shows the frozen camera after one
 		// step of the game's easing, as the game would
 		Vec3 drawEye = { 0, 0, 0 }, drawAt = { 0, 0, 0 };	// the offset this frame is drawn with
-		if (offsetMag(s_eEye, s_eAt) > 0.0) {
+		if (s_dlRedraw) {
+			// the presented camera stays, and has eased for this frame already
+			s_eEye = add(s_eEye, sub(s_shownTrue.eye, s_dlCam.eye));
+			s_eAt = add(s_eAt, sub(s_shownTrue.at, s_dlCam.at));
+			const double e = offsetMag(s_eEye, s_eAt);
+			if (!std::isfinite(e) || e > kSafetyCut)
+				resetOffset();
+			drawEye = s_eEye;
+			drawAt = s_eAt;
+		} else if (offsetMag(s_eEye, s_eAt) > 0.0) {
 			gameStep(s_dlCam, s_prevValid ? &s_prev : nullptr);
 			const double e = offsetMag(s_eEye, s_eAt);
 			if (!std::isfinite(e) || e > kSafetyCut) {
@@ -781,8 +802,10 @@ void CamSmooth_OnProjectionLoad(f32 _mtx[4][4])
 		}
 		s_shownTrue = s_dlCam;
 		s_shownValid = true;
-		s_prev = s_dlCam;
-		s_prevValid = true;
+		if (!s_dlRedraw) {
+			s_prev = s_dlCam;
+			s_prevValid = true;
+		}
 	}
 
 	if (s_dlSubstitute) {

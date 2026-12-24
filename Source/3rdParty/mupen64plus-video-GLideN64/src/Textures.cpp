@@ -15,6 +15,7 @@
 #include "convert.h"
 #include "FrameBuffer.h"
 #include "FBLoadMap.h"
+#include "FrameBufferLight.h"
 #include "Config.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include "TextureFilterHandler.h"
@@ -2282,7 +2283,7 @@ void TextureCache::toggleDumpTex()
 // texture keeps its size, the cache offset moves them into the smaller GL texture (texelFetch).
 bool TextureCache::_rectRows(u32 _t, const gDPTile & _tile, u32 _width, u32 _height, u32 (&_rows)[2]) const
 {
-	if (!m_rectSpan.valid || !FBLoadMap_On())
+	if (!m_rectSpan.valid || !(FBLoadMap_On() || g_fbLight))
 		return false;
 	if (config.generalEmulation.enableInaccurateTextureCoordinates != 0 || config.graphics2D.enableNativeResTexrects != 0 ||
 		config.textureFilter.txHiresEnable != 0 || config.textureFilter.txDump != 0 || m_toggleDumpTex ||
@@ -2446,7 +2447,8 @@ void TextureCache::update(u32 _t)
 	const u64 crc = partial ?
 		_decodeRectRows(_t, *pTile, &params, sizeof(params), sizes.width, sizes.height, sizes.clampWidth, sizes.clampHeight,
 			rows, subFormat, subType) :
-		FBLoadMap_On() ? _calculateTmemKey(_t, *pTile, params.flags, sizes.width, sizes.height, sizes.clampWidth, sizes.clampHeight) :
+		// (the light path has the same keys: a switch decodes nothing again)
+		FBLoadMap_On() || g_fbLight ? _calculateTmemKey(_t, *pTile, params.flags, sizes.width, sizes.height, sizes.clampWidth, sizes.clampHeight) :
 		_calculateCRC(_t, params, sizes.bytes);
 
 	if (current[_t] != nullptr && current[_t]->crc == crc) {

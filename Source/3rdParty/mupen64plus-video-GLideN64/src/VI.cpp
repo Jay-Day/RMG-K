@@ -22,6 +22,7 @@
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBByteCmp.h"
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
@@ -283,6 +284,7 @@ void VI_UpdateScreen()
 		return;
 
 	perf.increaseVICount();
+	FBLight_CheckVi();
 	DisplayWindow & wnd = dwnd();
 	if (wnd.changeWindow())
 		return;
@@ -414,11 +416,17 @@ void VI_UpdateScreen()
 			bNeedRender = (gDP.changed & CHANGED_COLORBUFFER) != 0;
 			break;
 		}
+		// RMG-K light path: the held picture was drawn again
+		if (g_fbLight && FBSplit_TakeShowAgain())
+			bNeedRender = true;
 		if (bNeedRender) {
+			const u32 lightOrigin = g_fbLight ? FBSplit_LightOrigin() : 0;
 			if (FBSplit_LogOn())
-				FBSplit_LogPresent(false, *REG.VI_ORIGIN, nullptr);
-			frameBufferList().renderBuffer();
+				FBSplit_LogPresent(g_fbLight, *REG.VI_ORIGIN, g_fbLight ? frameBufferList().getCurrent() : nullptr);
+			frameBufferList().renderBuffer(lightOrigin);
 		}
+		if (g_fbLight)
+			FBSplit_NoteShownBuffer(frameBufferList().getCurrent());
 
 		gDP.changed &= ~CHANGED_COLORBUFFER;
 		VI.lastOrigin = *REG.VI_ORIGIN;

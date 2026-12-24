@@ -11,6 +11,7 @@
 #include "FrameBuffer.h"
 #include "FrameBufferTransitions.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "CameraSmooth.h"
 #include "Combiner.h"
 
@@ -122,6 +123,7 @@ bool DisplayWindow::changeWindow()
 	// the window as it is, as pressing the key that often would, without a display mode switch per press
 	if ((m_toggleRequests.exchange(0, std::memory_order_acq_rel) & 1) == 0)
 		return false;
+	FBLight_Wake("window");
 	// Toggling fullscreen keeps the GL context, so the compiled combiners stay valid.
 	// Reloading them from the shader storage would stall emulation for seconds.
 	// RMG-K split and lock modes: the live frame buffers outlive the rebuild (FrameBufferList::fbsHoldBuffers).
@@ -182,6 +184,7 @@ bool DisplayWindow::resizeWindow()
 {
 	if (!isResizeWindow())
 		return false;
+	FBLight_Wake("window");
 	// take the request: a size or restart asked from here on sets the flag again and is applied at the next VI
 	bool restartAsked = false, sizeAsked = false;
 	u32 askedWidth = 0, askedHeight = 0;

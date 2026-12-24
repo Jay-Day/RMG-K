@@ -6,6 +6,7 @@
 #include "FrameBuffer.h"
 #include "CameraSmooth.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FrameBuffer.h"
 #include "FBProv.h"
 #include "BufferCopy/ColorBufferToRDRAM.h"
@@ -85,7 +86,7 @@ EXPORT void CALL RmgkSetSkipRendering(int skip, unsigned int * skipped, unsigned
 // width, height, size), at most max; none when lockstep is off
 EXPORT int CALL RmgkGfxLockMainBuffers(unsigned int * out, int max)
 {
-	if (!FBSplit_Lock() || !FBSplit_Active() || out == nullptr || max <= 0)
+	if (!FBSplit_Lock() || !(FBSplit_Active() || g_fbLight) || out == nullptr || max <= 0)
 		return 0;
 	return static_cast<int>(frameBufferList().lockMainBuffers(out, static_cast<u32>(max)));
 }
@@ -103,6 +104,8 @@ EXPORT void CALL RmgkGfxLockReapCopies()
 EXPORT int CALL RmgkGfxLockAddCopy(unsigned int _src, unsigned int _dest, unsigned int _width, unsigned int _rows,
 	unsigned int _srcX, unsigned int _srcY, int _flip)
 {
+	FBLight_NoteUse();
+	FBLight_Wake("copy");
 	if (!FBSplit_Lock() || !FBSplit_Active())
 		return 0;
 	// _flip: bit 0 rows go up the picture, bit 1 the copy's alpha forced on
@@ -113,7 +116,7 @@ EXPORT int CALL RmgkGfxLockAddCopy(unsigned int _src, unsigned int _dest, unsign
 // copy of the picture (a dropped or refused copy): copies there go, images show RDRAM's texels there
 EXPORT void CALL RmgkGfxLockUncover(unsigned int _start, unsigned int _bytes)
 {
-	if (!FBSplit_Lock() || !FBSplit_Active())
+	if (!FBSplit_Lock() || !(FBSplit_Active() || g_fbLight))
 		return;
 	FBLock_Uncover(_start, _bytes);
 	FBProv_Clear(_start, _bytes);   // RMG-K provenance: no picture provenance there either
@@ -125,6 +128,8 @@ EXPORT void CALL RmgkGfxLockUncover(unsigned int _start, unsigned int _bytes)
 EXPORT unsigned int CALL RmgkProvAdd(unsigned int _srcStart, unsigned int _dst, unsigned int _src, unsigned int _len,
 	unsigned int _rows, int _ds, int _ss)
 {
+	FBLight_NoteUse();
+	FBLight_Wake("copy");
 	if (!FBSplit_Lock() || !FBSplit_Active())
 		return 0;
 	return FBProv_Add(_srcStart, _dst, _src, _len, _rows, _ds, _ss);
@@ -149,6 +154,8 @@ EXPORT void CALL RmgkGfxLockStampBack(unsigned int _back)
 EXPORT int CALL RmgkGfxLockAddImagePart(unsigned int _src, unsigned int _base, unsigned int _x, unsigned int _y,
 	unsigned int _w, unsigned int _rows, int _flags)
 {
+	FBLight_NoteUse();
+	FBLight_Wake("copy");
 	if (!FBSplit_Lock() || !FBSplit_Active())
 		return 0;
 	return FBLock_AddImagePart(_src, _base, _x, _y, _w, _rows, (_flags & 2) != 0) ? 1 : 0;
@@ -158,6 +165,8 @@ EXPORT int CALL RmgkGfxLockAddImagePart(unsigned int _src, unsigned int _base, u
 // RmgkGfxLockAddCopy. Returns how many.
 EXPORT int CALL RmgkGfxLockSnapshotSources()
 {
+	FBLight_NoteUse();
+	FBLight_Wake("copy");
 	if (!FBSplit_Lock() || !FBSplit_Active())
 		return 0;
 	return static_cast<int>(FBLock_SnapshotSources());

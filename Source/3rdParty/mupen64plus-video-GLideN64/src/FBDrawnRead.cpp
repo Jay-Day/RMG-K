@@ -7,6 +7,7 @@
 #include "FBLoadMap.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBByteCmp.h"
 #include "DisplayWindow.h"
 #include "GraphicsDrawer.h"
@@ -94,7 +95,7 @@ bool s_allowed = true;		// FBDrawn_Allow
 
 bool _on()
 {
-	return s_allowed && FBSplit_Enabled();
+	return s_allowed && FBSplit_Enabled() && !g_fbLight;
 }
 
 void _dropFlat(const FrameBuffer * _pBuffer, s32 _y0, s32 _y1)

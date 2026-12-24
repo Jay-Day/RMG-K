@@ -42,6 +42,9 @@ void FBBc_AbsorbCopy(FrameBuffer * _pBuffer, u32 _address, u32 _bytes, const std
 // a texture load of _rows rows of _rowBytes bytes, _stride apart, from _address: true when any byte differs
 // from the reference (RDRAM serves the load). No reference yet: one is taken, and false
 bool FBBc_LoadChanged(FrameBuffer * _pBuffer, u32 _address, u32 _rowBytes, u32 _rows, u32 _stride);
+// the same for a buffer kept by the light path (FrameBufferLight.h): whether the bytes are still its picture's. Only
+// reads: no reference is made, no DMA range taken
+bool FBBc_LightSame(const FrameBuffer * _pBuffer, u32 _address, u32 _rowBytes, u32 _rows, u32 _stride);
 // the texel of _psz bytes at the N64 address _address is unchanged since the chip drew it (false: no reference)
 bool FBBc_TexelSame(const FrameBuffer * _pBuffer, u32 _address, u32 _psz);
 // percent of the reference's words RDRAM still holds; -1: no reference

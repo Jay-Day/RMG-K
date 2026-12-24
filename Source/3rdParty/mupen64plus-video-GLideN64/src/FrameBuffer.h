@@ -199,6 +199,7 @@ private:
 	mutable u32 m_validityChecked = false;
 };
 
+struct FBLightLoad;
 class FrameBufferList
 {
 public:
@@ -262,6 +263,17 @@ public:
 	// picture of the shown buffer (black in split mode, whose RDRAM never gets the picture)
 	static u32 fbsRestoredVi;
 
+	// RMG-K light path (FrameBufferLight.h): one buffer stays in the list with the picture, the others wait aside.
+	// lightEnter: _address holds the newest picture; _pages gets the buffers' RDRAM pages. lightImage: the game
+	// draws into _address now, so the picture moves there (no pixels copied). lightLeave: the buffers come back,
+	// the main ones with the newest picture
+	bool lightEnter(u32 _address, u32 (& _pages)[64]);
+	bool lightImage(u32 _address, u32 _width, u32 _size);
+	void lightLeave();
+	FrameBuffer * lightFind(u32 _address);
+	bool lightIsBuffer(u32 _address) const;
+	const FrameBuffer * lightUsed(const FBLightLoad & _load) const;
+
 	static FrameBufferList & get();
 
 private:
@@ -309,6 +321,8 @@ private:
 	typedef std::list<FrameBuffer> FrameBuffers;
 	FrameBuffers m_list;
 	FrameBuffers m_fbsHiddenKept;	// RMG-K split mode: main buffers a hidden run removed (fbsHiddenRunEnd)
+	FrameBuffers m_light;	// RMG-K light path: the buffers set aside (lightEnter)
+	bool m_lightNew = false;	// the picture moved to another buffer and nothing is drawn yet
 	FrameBuffer * m_pCurrent;
 	FrameBuffer * m_pCopy;
 	u32 m_prevColorImageHeight;
@@ -408,6 +422,8 @@ void FBLock_ChipDrew(u32 _start, u32 _end);
 // RMG-K provenance, composition from copies (FBProv.cpp): the plain 16-bit copies that meet [_lo, _hi)
 // (at most _max), and a count that changes whenever a copy or image is added
 u32 FBLock_PlainCopiesIn(u32 _lo, u32 _hi, FrameBuffer ** _out, u32 _max);
+// sets the bit of each page a copy lies in
+void FBLock_CopyPages(u32 (& _pages)[64]);
 u32 FBLock_CopyGen();
 // RDRAM [_start, _start + _bytes) holds no copy of the picture now
 void FBLock_Uncover(u32 _start, u32 _bytes);

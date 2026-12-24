@@ -280,7 +280,7 @@ bool DepthBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress)
 bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
 {
 	// RMG-K split mode: no depth in RDRAM
-	if (FBSplit_Active())
+	if (FBSplit_Private())
 		return false;
 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
 		return true;
@@ -302,7 +302,7 @@ bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
 
 bool DepthBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
 {
-	if (FBSplit_Active())
+	if (FBSplit_Private())
 		return false;
 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
 		return true;

@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include "Log.h"
 #include "MemoryStatus.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBByteCmp.h"
 #include "FBDrawnRead.h"
 #include "FBProv.h"
@@ -288,7 +290,7 @@ void FrameBuffer::copyRdram()
 	// RMG-K split mode: no fingerprint in RDRAM. The snapshot below, which only
 	// reads RDRAM, decides validity instead: the buffer is invalid once the game
 	// changed the memory under it.
-	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0 && !FBSplit_Active()) {
+	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0 && !FBSplit_Private()) {
 		// Write small amount of data to the start of the buffer.
 		// This is necessary for auxilary buffers: game can restore content of RDRAM when buffer is not needed anymore
 		// Thus content of RDRAM on moment of buffer creation will be the same as when buffer becomes obsolete.
@@ -847,6 +849,8 @@ void FrameBufferList::destroy() {
 	FBProv_Destroy();   // RMG-K provenance: its snapshots go while the context is current
 	FBLoadMap_Reset();  // RMG-K exact load mapping: the tags name these buffers
 	FBSplit_ForgetKept();
+	FBLight_Reset();
+	m_light.clear();
 	m_list.clear();
 	m_fbsHiddenKept.clear();
 	FBBc_Reset();       // RMG-K byte compare: no gone references or watched pages outlive the list
@@ -861,7 +865,16 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 	gDP.colorImage.changed = TRUE;
 	gDP.colorImage.height = max(gDP.colorImage.height, static_cast<u32>(_maxY));
 	gDP.colorImage.height = min(gDP.colorImage.height, static_cast<u32>(gDP.scissor.lry));
-	if (m_pCurrent != nullptr) {
+	if (g_fbLight) {
+		// a new picture replaces what a re-run dropped
+		if (m_pCurrent != nullptr && !g_fbLightDepth && (m_lightNew || m_pCurrent->m_fbsFrame != FBSplit_RunFrame())) {
+			FBSplit_BeforeDraws(m_pCurrent);
+			if (m_lightNew)
+				m_pCurrent->m_fbsLost = false;
+			m_pCurrent->m_fbsFrame = FBSplit_RunFrame();
+			m_lightNew = false;
+		}
+	} else if (m_pCurrent != nullptr) {
 		if (m_pCurrent->m_isMainBuffer)
 			m_pCurrent->m_height = max(m_pCurrent->m_height, min(gDP.colorImage.height, VI.height));
 		else
@@ -965,7 +978,8 @@ u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
 		}
 		return n;
 	}
-	for (const FrameBuffer & b : m_list) {
+	for (const FrameBuffers * pList : { &m_list, &m_light })
+	for (const FrameBuffer & b : *pList) {
 		if (n >= _max)
 			break;
 		if (b.m_isDepthBuffer || b.m_width == 0 || b.m_height == 0 || b.m_pTexture == nullptr)
@@ -989,17 +1003,32 @@ u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
 		_out[n * 5 + 4] = b.m_size;
 		++n;
 	}
+	if (g_fbLight) {
+		// by address: the light path moves its picture from buffer to buffer, and the same buffers in the same order
+		// cost the core nothing
+		typedef std::array<u32, 5> Entry;
+		static_assert(sizeof(Entry) == 5 * sizeof(u32), "five values per buffer");
+		Entry * p = reinterpret_cast<Entry*>(_out);
+		std::sort(p, p + n, [](const Entry & _a, const Entry & _b) { return _a[0] < _b[0]; });
+	}
 	return n;
 }
 
 void FrameBufferList::lockCpuWrote(const u32 * _pages, u32 _count)
 {
-	for (FrameBuffer & b : m_list)
-		for (u32 i = 0; i < _count; ++i)
-			if (b.m_startAddress <= (_pages[i] << 12) + 0xFFF && b.m_endAddress >= (_pages[i] << 12)) {
-				b.m_fbsCpuWrote = FBSplit_Frame();
-				break;
-			}
+	bool main = false;
+	for (FrameBuffers * pList : { &m_list, &m_light })
+		for (FrameBuffer & b : *pList)
+			for (u32 i = 0; i < _count; ++i)
+				if (b.m_startAddress <= (_pages[i] << 12) + 0xFFF && b.m_endAddress >= (_pages[i] << 12)) {
+					b.m_fbsCpuWrote = FBSplit_Frame();
+					main = main || (!b.m_isDepthBuffer && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size));
+					break;
+				}
+	if (main) {
+		FBLight_NoteUse();
+		FBLight_Wake("cpu");
+	}
 }
 
 FrameBuffer * FrameBufferList::findBuffer(u32 _startAddress)
@@ -1107,9 +1136,13 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 		_width = static_cast<u16>(*REG.VI_WIDTH);
 
 	if (config.frameBufferEmulation.enable == 0) {
-		if (m_list.empty())
-			_createScreenSizeBuffer();
-		return;
+		if (!g_fbLight) {
+			if (m_list.empty())
+				_createScreenSizeBuffer();
+			return;
+		}
+		if (FBLight_ColorImage(_address, _width, _size))
+			return;
 	}
 
 	if (m_pCurrent != nullptr &&
@@ -1389,8 +1422,9 @@ void FrameBufferList::fbsTakeLost()
 void FrameBufferList::fbsNewSession()
 {
 	fbsTakeLost();
-	for (FrameBuffer & b : m_list)
-		b.m_fbsFrame = b.m_fbsStandsFrame = b.m_fbsKeptFrame = -1;
+	for (FrameBuffers * list : { &m_list, &m_light })
+		for (FrameBuffer & b : *list)
+			b.m_fbsFrame = b.m_fbsStandsFrame = b.m_fbsKeptFrame = -1;
 	depthBufferList().fbsForgetFrames(0);
 }
 
@@ -1909,7 +1943,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 		return;
 	}
 
-	if (config.frameBufferEmulation.enable == 0) {
+	if (config.frameBufferEmulation.enable == 0 && !g_fbLight) {
 		_renderScreenSizeBuffer();
 		return;
 	}
@@ -1921,7 +1955,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 		// RMG-K split mode: the VI shows no picture (video off), but a list finished a newer
 		// picture than the origin's (early presentation chose it, _origin): show it with the
 		// last VI geometry that had a picture, as frame buffer emulation off would.
-		if (_origin != 0 && FBSplit_Active() && m_fbsLastRdp.valid) {
+		if (_origin != 0 && (FBSplit_Active() || g_fbLight) && m_fbsLastRdp.valid) {
 			rdpRes = m_fbsLastRdp.res;
 			viXScaleReg = m_fbsLastRdp.xScale;
 			viHStartReg = m_fbsLastRdp.hStart;
@@ -1933,7 +1967,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_pCurrent->m_FBO);
 			return;
 		}
-	} else if (FBSplit_Active()) {
+	} else if (FBSplit_Active() || g_fbLight) {
 		m_fbsLastRdp.res = rdpRes;
 		m_fbsLastRdp.xScale = viXScaleReg;
 		m_fbsLastRdp.hStart = viHStartReg;
@@ -1983,7 +2017,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 			--srcY0;
 		// RMG-K split mode: up a line only together with the source, so each line of the buffer
 		// lands on its own line of the screen
-		if (dstY0 > 0 && (lineAbove || !FBSplit_Active()))
+		if (dstY0 > 0 && (lineAbove || !(FBSplit_Active() || g_fbLight)))
 			--dstY0;
 	}
 
@@ -2036,6 +2070,8 @@ void FrameBufferList::renderBuffer(u32 _origin)
 	if (srcCoord[2] > pBufferTexture->width || srcCoord[3] > pBufferTexture->height) {
 		// RMG-K split mode: an origin early presentation chose that does not fit the buffer
 		// the lists drew: the VI origin is shown as without it, and the drawn buffer stays
+		if (g_fbLight)
+			FBLight_Wake("fit");
 		if (_origin != 0 && FBSplit_Active()) {
 			FBSplit_EarlyFellBack(*REG.VI_ORIGIN);
 			renderBuffer(0);
@@ -2225,6 +2261,156 @@ void FrameBuffer::fbsRescale(float _scale)
 	m_pTexture = pNew;
 }
 
+bool FrameBufferList::lightEnter(u32 _address, u32 (& _pages)[64])
+{
+	FrameBuffer * pNewest = _address != 0 ? getBuffer(_address) : nullptr;
+	const auto isMain = [](const FrameBuffer & _b) {
+		return !_b.m_isDepthBuffer && FBSplit_IsMain(_b.m_startAddress, _b.m_width, _b.m_size);
+	};
+	if (pNewest == nullptr || !isMain(*pNewest) || pNewest->m_cfb || pNewest->m_pTexture == nullptr ||
+		pNewest->m_pDepthBuffer == nullptr || pNewest->m_fbsLastDraw == 0 || !m_fbsHiddenKept.empty())
+		return false;
+	memset(_pages, 0, sizeof(_pages));
+	for (auto it = m_list.begin(); it != m_list.end();) {
+		const auto next = std::next(it);
+		FrameBuffer & b = *it;
+		// as in a window change (fbsHoldBuffers): what the game wrote over is no picture any more
+		if (&b != pNewest && (b.m_cfb || (!isMain(b) && !b.m_isDepthBuffer &&
+			(b.m_fbsLastDrawVi == 0 || (FBBc_Has(&b) && FBBc_UnchangedPercent(&b) < 50))))) {
+			m_list.erase(it);
+		} else {
+			const u32 last = std::min(b.m_endAddress >> 12, 2047u);
+			for (u32 page = b.m_startAddress >> 12; page <= last; ++page)
+				_pages[page >> 5] |= 1U << (page & 31);
+			if (&b != pNewest)
+				m_light.splice(m_light.end(), m_list, it);
+		}
+		it = next;
+	}
+	m_pCurrent = pNewest;
+	m_pCopy = nullptr;
+	m_lightNew = false;
+	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
+	return true;
+}
+
+FrameBuffer * FrameBufferList::lightFind(u32 _address)
+{
+	for (FrameBuffers * pList : { &m_list, &m_light })
+		for (FrameBuffer & b : *pList)
+			if (!b.m_isDepthBuffer && b.m_startAddress <= _address && b.m_endAddress >= _address)
+				return &b;
+	return nullptr;
+}
+
+bool FrameBufferList::lightIsBuffer(u32 _address) const
+{
+	for (const FrameBuffers * pList : { &m_list, &m_light })
+		for (const FrameBuffer & b : *pList)
+			if (b.m_startAddress == _address)
+				return b.m_isDepthBuffer || FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size);
+	return false;
+}
+
+const FrameBuffer * FrameBufferList::lightUsed(const FBLightLoad & _load) const
+{
+	for (const FrameBuffers * pList : { &m_list, &m_light })
+		for (const FrameBuffer & b : *pList) {
+			if (b.m_startAddress > _load.address || b.m_endAddress < _load.address)
+				continue;
+			// another texel size: the full mode reads RDRAM (a block load is decided per tile)
+			if ((_load.kind == FBLightLoad::Tile || _load.kind == FBLightLoad::Background) && _load.size != b.m_size)
+				continue;
+			// a main buffer: the light path draws it and keeps no reference
+			const bool main = !b.m_isDepthBuffer && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size);
+			if (main || _load.kind == FBLightLoad::Sprite)
+				return &b;
+			const bool texture = _load.kind != FBLightLoad::Background;
+			if (texture && FBSplit_SavedCopy(&b, _load.address, _load.bytes))
+				return &b;
+			if (FBBc_LightSame(&b, _load.address, _load.rowBytes, _load.rows, _load.stride) &&
+				!(texture && b.m_fbsDrawnStamp != 0 && FBSplit_StaleTexture(&b, _load.address, _load.bytes)))
+				return &b;
+		}
+	return nullptr;
+}
+
+bool FrameBufferList::lightImage(u32 _address, u32 _width, u32 _size)
+{
+	FrameBuffer * pFrom = &m_list.front();
+	if (pFrom->m_startAddress != _address) {
+		auto it = std::find_if(m_light.begin(), m_light.end(),
+			[_address](const FrameBuffer & _b) { return _b.m_startAddress == _address; });
+		if (it == m_light.end())
+			return false;
+		FrameBuffer & to = *it;
+		if (to.m_isDepthBuffer)
+			return true;
+		if (to.m_width != _width || to.m_size != _size || pFrom->m_width != _width || pFrom->m_size != _size ||
+			to.m_scale != pFrom->m_scale || to.m_pTexture == nullptr || to.m_pTexture->width != pFrom->m_pTexture->width ||
+			to.m_pTexture->height != pFrom->m_pTexture->height || to.m_fbsAllocSize != pFrom->m_fbsAllocSize ||
+			!FBSplit_IsMain(_address, _width, _size))
+			return false;
+		std::swap(to.m_FBO, pFrom->m_FBO);
+		std::swap(to.m_pTexture, pFrom->m_pTexture);
+		std::swap(to.m_pTexture->address, pFrom->m_pTexture->address);
+		std::swap(to.m_pDepthBuffer, pFrom->m_pDepthBuffer);
+		// still the last picture until something is drawn
+		to.m_fbsFrame = pFrom->m_fbsFrame;
+		to.m_fbsLost = pFrom->m_fbsLost;
+		m_lightNew = true;
+		m_light.splice(m_light.end(), m_list, m_list.begin());
+		m_list.splice(m_list.begin(), m_light, it);
+		m_pCurrent = &to;
+	} else if (pFrom->m_width != _width || pFrom->m_size != _size)
+		return false;
+	m_pCurrent->m_changed = true;
+	m_pCurrent->m_fbsLastDraw = FBSplit_Frame();
+	// (a re-run that draws leaves it, as setBufferChanged)
+	if (!FBSplit_FullRerun() || m_pCurrent->m_fbsLastDrawVi == 0)
+		m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+	return true;
+}
+
+void FrameBufferList::lightLeave()
+{
+	FrameBuffer * pNewest = &m_list.front();
+	m_list.splice(m_list.end(), m_light);
+	for (FrameBuffer & b : m_list) {
+		b.m_copied = false;
+		b.m_resolved = false;
+		FBDrawn_Forget(&b);
+		if (b.m_isDepthBuffer || !FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
+			continue;
+		b.m_readable = true;
+		b.m_isMainBuffer = true;
+		b.m_fbsFrame = pNewest->m_fbsFrame;
+		b.m_fbsLost = pNewest->m_fbsLost;
+		b.m_fbsStands = false;
+		b.m_fbsKeptFrame = -1;
+		FBLock_ChipDrew(b.m_startAddress, b.m_endAddress);
+		if (&b == pNewest || b.m_pTexture == nullptr || b.m_pTexture->width != pNewest->m_pTexture->width ||
+			b.m_pTexture->height != pNewest->m_pTexture->height)
+			continue;
+		// the pictures between are gone: the newest is the nearest to the one the game drew there
+		Context::BlitFramebuffersParams blitParams;
+		blitParams.readBuffer = pNewest->m_FBO;
+		blitParams.drawBuffer = b.m_FBO;
+		blitParams.srcX0 = blitParams.dstX0 = 0;
+		blitParams.srcY0 = blitParams.dstY0 = 0;
+		blitParams.srcX1 = blitParams.dstX1 = pNewest->m_pTexture->width;
+		blitParams.srcY1 = blitParams.dstY1 = pNewest->m_pTexture->height;
+		blitParams.mask = blitMask::COLOR_BUFFER;
+		blitParams.filter = textureParameters::FILTER_NEAREST;
+		gfxContext.blitFramebuffers(blitParams);
+	}
+	if (m_lightNew)
+		pNewest->m_fbsLost = false;	// a new picture is about to replace it there
+	m_lightNew = false;
+	m_pCurrent = pNewest;
+	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
+}
+
 u32 FrameBufferList::fbsRestoredVi = 0;
 
 void FrameBufferList::fbsHoldBuffers()
@@ -2340,8 +2526,9 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
 	// RMG-K split mode: the fill stays on the GPU. Without the fill colour in
 	// RDRAM the clear check can't work, so the buffer is judged by a snapshot
 	// taken when the game leaves it (saveBuffer).
-	if (FBSplit_Active()) {
-		m_pCurrent->setDirty();
+	if (FBSplit_Private()) {
+		if (!g_fbLight)
+			m_pCurrent->setDirty();
 		return;
 	}
 
@@ -3160,6 +3347,13 @@ u32 FBLock_PlainCopiesIn(u32 _lo, u32 _hi, FrameBuffer ** _out, u32 _max)
 		_out[n++] = &c;
 	}
 	return n;
+}
+
+void FBLock_CopyPages(u32 (& _pages)[64])
+{
+	for (const FrameBuffer & c : s_lockCopies)
+		for (u32 page = c.m_startAddress >> 12; page <= std::min(c.m_endAddress >> 12, 2047u); ++page)
+			_pages[page >> 5] |= 1U << (page & 31);
 }
 
 u32 FBLock_CopyGen()

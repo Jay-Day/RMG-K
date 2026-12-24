@@ -56,6 +56,7 @@ set(GLideN64_SOURCES
   FrameBuffer.cpp
   FrameBufferInfo.cpp
   FrameBufferTransitions.cpp
+  FrameBufferLight.cpp
   FrameBufferSplit.cpp
   FBProv.cpp
   FBRewind.cpp

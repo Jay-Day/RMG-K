@@ -257,7 +257,7 @@ void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha, bool _forc
 
 	if (!FBInfo::fbInfo.isSupported()) {
 		// RMG-K split mode: nothing is written to RDRAM
-		if (bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable && !FBSplit_Active()) {
+		if (bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable && !FBSplit_Private()) {
 			u32 totalBytes = (width * height) << m_pCurBuffer->m_size >> 1;
 			if (address + totalBytes > RDRAMSize + 1)
 				totalBytes = RDRAMSize + 1 - address;

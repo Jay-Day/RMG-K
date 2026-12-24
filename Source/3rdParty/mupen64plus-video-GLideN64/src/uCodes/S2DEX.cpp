@@ -14,6 +14,7 @@
 #include "DepthBuffer.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "FBByteCmp.h"
 #include "FBLoadMap.h"
 
@@ -880,6 +881,7 @@ void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 
 	FrameBuffer *pBuffer = _fbImage ? (pLockBg != nullptr ? pLockBg : frameBufferList().findBuffer(gSP.bgImage.address)) : nullptr;
 	if (pBuffer != nullptr) {   // no buffer found again: the plain background path
+		FBLight_NoteUse();
 		gDP.tiles[0].frameBufferAddress = pBuffer->m_startAddress;
 		gDP.tiles[0].fbFromCopy = pBuffer == pLockBg ? 1U : 0U;
 		gDP.tiles[0].textureMode = TEXTUREMODE_FRAMEBUFFER_BG;
@@ -897,6 +899,12 @@ static
 bool _useOnePieceBgCode(u32 address, bool & fbImage)
 {
 	fbImage = false;
+	if (g_fbLight) {
+		const uObjScaleBg *pBg = (const uObjScaleBg*)&RDRAM[address];
+		const u32 imageW = pBg->imageW >> 2, imageH = pBg->imageH >> 2;
+		const u32 bytes = (imageW * imageH) << pBg->imageSiz >> 1;
+		FBLight_Load({ FBLightLoad::Background, RSP_SegmentToPhysical(pBg->imagePtr), bytes, bytes, 1U, 0U, imageW - imageW % 2, pBg->imageSiz });
+	}
 	if (config.frameBufferEmulation.enable != 0) {
 		uObjScaleBg *pObjScaleBg = (uObjScaleBg*)&RDRAM[address];
 		if (FBSplit_Lock()) {
