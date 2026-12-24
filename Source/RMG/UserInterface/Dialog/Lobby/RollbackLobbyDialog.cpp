@@ -4332,6 +4332,9 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         refreshWatchTracker();
         clearPlayerRows();
         m_quickMatchActive = false;
+        // Room numbers start over when the server does.
+        m_acceptedContent.clear();
+        m_watchRequests.clear();
         // The client dropped its side of a ping check with the connection.
         m_pingCheck = PendingPingCheck{};
         m_roomSwitch = {};
@@ -6305,6 +6308,7 @@ void RollbackLobbyDialog::requestWatch(quint64 roomId, bool newWindow)
             tr("That match isn't streaming a live replay, so there's nothing to watch."));
         return;
     }
+    m_watchRequests.insert(room->matchId, room.value());
     if (newWindow)
         openViewerWindow(room.value());
     else
@@ -10945,8 +10949,20 @@ void RollbackLobbyDialog::refreshSpectatorChatAvailability()
         refreshSpectateChatView();
 }
 
+LobbyClient::ManifestCheck RollbackLobbyDialog::checkSpectateManifest(quint64 matchId, const QByteArray& manifest) const
+{
+    const LobbyClient::LobbyRoomSummary room = m_watchRequests.value(matchId);
+    return LobbyClient::checkManifest(manifest, romPathForMatch(room), m_acceptedContent.value(room.id));
+}
+
 void RollbackLobbyDialog::onSpectateBegan(quint64 matchId, const QByteArray& manifest)
 {
+    if (watchingStream(matchId) && checkSpectateManifest(matchId, manifest) == LobbyClient::ManifestCheck::NotAccepted)
+    {
+        m_client->stopSpectate(matchId);
+        onSpectateFailed(matchId, QStringLiteral("content_not_accepted"));
+        return;
+    }
     if (m_viewerHost->has(matchId))
     {
         // Its window applies the manifest: cheats, saves and game options are
@@ -11029,6 +11045,8 @@ QString RollbackLobbyDialog::spectateReasonText(const QString& reason, bool* kno
         text = tr("That live replay just ended.");
     else if (reason == QLatin1String("invalid_manifest"))
         text = tr("The live replay's cheat settings are missing or invalid. The host and lobby server need to support spectator cheat sync.");
+    else if (reason == QLatin1String("content_not_accepted"))
+        text = tr("The match uses custom codes or patches you haven't accepted.");
     if (known != nullptr)
         *known = !text.isEmpty();
     return text.isEmpty() ? reason : text;
@@ -11702,7 +11720,12 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
             CoreAddCallbackMessage(CoreDebugMessageType::Info,
                 QString("Game fixes: 0x%1 for this match").arg(gameFixes, 0, 16).toUtf8().constData());
         m_client->setPrematchGameFixes(gameFixes);
+
+        // Quick Match and older servers have no way to ask the other players
+        // about custom codes.
+        m_client->setPrematchLeaveOutCustomCodes(!m_roomGameOptionsOffered);
     }
+    m_client->setAcceptedContent(m_acceptedContent.value(m_currentRoomId));
     QString prematchError;
     if (!m_client->syncPrematchManifest(peers, local.slot, m_currentRoomHostId,
                                         localRomFile, m_currentRoomMd5, prematchError))
@@ -12286,6 +12309,12 @@ void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, con
 
 void RollbackLobbyDialog::launchAsLateJoiner()
 {
+    if (LobbyClient::checkManifest(m_lateJoin.manifest, localRomPathForMd5(m_currentRoomMd5),
+                                   m_acceptedContent.value(m_currentRoomId)) == LobbyClient::ManifestCheck::NotAccepted)
+    {
+        abortLateJoin(QStringLiteral("content_not_accepted"), true);
+        return;
+    }
     m_lateJoin.staged = true;
     if (!m_client->applySpectateManifest(m_lateJoin.manifest))
     {
@@ -12755,6 +12784,9 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
     else if (reason == QStringLiteral("game_options"))
         why = self ? tr("your RMG-K can't play this match's game options")
                    : tr("their RMG-K can't play this match's game options");
+    else if (reason == QStringLiteral("content_not_accepted"))
+        why = self ? tr("you haven't accepted the match's custom codes or patches")
+                   : tr("they haven't accepted the match's custom codes or patches");
     else if (reason == QStringLiteral("match_over"))
         why = tr("the match ended");
     else if (reason.endsWith(QStringLiteral("_timeout")) || reason == QStringLiteral("timeout"))

@@ -169,6 +169,10 @@ bool CoreDeserializeNetplayCheats(const std::string& data, std::vector<CoreCheat
 // damaged or larger than any match's cheats
 bool CoreDeserializeReplayCheats(const std::string& data, std::vector<CoreCheat>& cheats);
 
+// retrieves the bundled cheats for a ROM, leaving out the user's own: false
+// when they can't be read, empty when RMG-K has none for it
+bool CoreGetBundledCheats(std::filesystem::path file, std::vector<CoreCheat>& cheats);
+
 // retrieves a netplay cheat's codes with its option filled in, false when the
 // option is missing or doesn't fit
 bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes);

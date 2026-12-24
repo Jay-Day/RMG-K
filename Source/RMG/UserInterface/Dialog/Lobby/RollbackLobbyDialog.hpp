@@ -1425,6 +1425,13 @@ private:
     };
     PendingPingCheck m_pingCheck;
     void cancelPendingPingCheck();
+    // The custom codes and patches this player accepted, by room
+    // (CustomContent keys).
+    QHash<quint64, QSet<QString>> m_acceptedContent;
+    // The room of each match asked to be watched, until its stream begins.
+    QHash<quint64, LobbyClient::LobbyRoomSummary> m_watchRequests;
+    // Whether a live replay's settings may be used on this PC.
+    LobbyClient::ManifestCheck checkSpectateManifest(quint64 matchId, const QByteArray& manifest) const;
     // ROOM_JOIN with the host's measured ping (-1: none, so the estimate goes
     // as unmeasured).
     void sendRoomJoin(quint64 roomId, const QString& password, quint64 hostId, int measuredPingMs);
