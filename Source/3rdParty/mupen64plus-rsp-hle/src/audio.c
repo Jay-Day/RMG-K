@@ -22,6 +22,9 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #include "arithmetics.h"
 
@@ -118,6 +121,32 @@ void adpcm_compute_residuals(int16_t* dst, const int16_t* src,
     size_t i;
 
     assert(count <= 8);
+
+#ifdef __SSE2__
+    if (count == 8) {
+        /* Each sample of src goes into its own result, and by book2 into the
+         * ones after it. coefs: how much of it goes into each of the 8. */
+        const __m128i first = _mm_loadu_si128((const __m128i*)book1);
+        const __m128i second = _mm_loadu_si128((const __m128i*)book2);
+        const __m128i last = _mm_unpacklo_epi16(_mm_set1_epi16(l1), _mm_set1_epi16(l2));
+        __m128i samples = _mm_loadu_si128((const __m128i*)src);
+        __m128i coefs = _mm_insert_epi16(_mm_slli_si128(second, 2), 1 << 11, 0);
+        __m128i low = _mm_madd_epi16(_mm_unpacklo_epi16(first, second), last);
+        __m128i high = _mm_madd_epi16(_mm_unpackhi_epi16(first, second), last);
+
+        for(i = 0; i < 8; i += 2) {
+            const __m128i next = _mm_slli_si128(coefs, 2);
+            const __m128i pair = _mm_shuffle_epi32(samples, 0);
+
+            low = _mm_add_epi32(low, _mm_madd_epi16(_mm_unpacklo_epi16(coefs, next), pair));
+            high = _mm_add_epi32(high, _mm_madd_epi16(_mm_unpackhi_epi16(coefs, next), pair));
+            coefs = _mm_slli_si128(next, 2);
+            samples = _mm_srli_si128(samples, 4);
+        }
+        _mm_storeu_si128((__m128i*)dst, _mm_packs_epi32(_mm_srai_epi32(low, 11), _mm_srai_epi32(high, 11)));
+        return;
+    }
+#endif
 
     for(i = 0; i < count; ++i) {
         int32_t accu = (int32_t)src[i] << 11;
