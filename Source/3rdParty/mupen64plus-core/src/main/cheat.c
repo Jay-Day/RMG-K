@@ -67,19 +67,34 @@ typedef struct cheat {
 } cheat_t;
 
 /* private functions */
+
+/* NULL if any byte of the access is outside the game's RAM. Netplay runs the
+ * host's codes on every player's machine. */
+static void* rdram_pointer(struct r4300_core* r4300, uint32_t offset, size_t size)
+{
+    if (offset + size > r4300->rdram->dram_size)
+        return NULL;
+    return (unsigned char*)r4300->rdram->dram + offset;
+}
+
 static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
 {
-    return *(uint16_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16)));
+    uint16_t* ram = rdram_pointer(r4300, (address & 0xFFFFFF)^S16, 2);
+    return ram ? *ram : 0;
 }
 
 static uint8_t read_address_8bit(struct r4300_core* r4300, uint32_t address)
 {
-    return *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8)));
+    uint8_t* ram = rdram_pointer(r4300, (address & 0xFFFFFF)^S8, 1);
+    return ram ? *ram : 0;
 }
 
 static void update_address_16bit(struct r4300_core* r4300, uint32_t address, uint16_t new_value)
 {
-    *(uint16_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16))) = new_value;
+    uint16_t* ram = rdram_pointer(r4300, (address & 0xFFFFFF)^S16, 2);
+    if (ram == NULL)
+        return;
+    *ram = new_value;
     /* mask out bit 24 which is used by GS codes to specify 8/16 bits */
     address &= 0xfeffffff;
     invalidate_r4300_cached_code(r4300, address, 2);
@@ -87,22 +102,21 @@ static void update_address_16bit(struct r4300_core* r4300, uint32_t address, uin
 
 static void update_address_8bit(struct r4300_core* r4300, uint32_t address, uint8_t new_value)
 {
-    *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8))) = new_value;
+    uint8_t* ram = rdram_pointer(r4300, (address & 0xFFFFFF)^S8, 1);
+    if (ram == NULL)
+        return;
+    *ram = new_value;
     invalidate_r4300_cached_code(r4300, address, 1);
 }
 
 static int address_equal_to_8bit(struct r4300_core* r4300, uint32_t address, uint8_t value)
 {
-    uint8_t value_read;
-    value_read = *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8)));
-    return value_read == value;
+    return read_address_8bit(r4300, address) == value;
 }
 
 static int address_equal_to_16bit(struct r4300_core* r4300, uint32_t address, uint16_t value)
 {
-    uint16_t value_read;
-    value_read = *(unsigned short *)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16)));
-    return value_read == value;
+    return read_address_16bit(r4300, address) == value;
 }
 
 /* individual application - returns 0 if we are supposed to skip the next cheat
