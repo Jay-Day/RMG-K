@@ -38,6 +38,14 @@ struct LobbyLocalSeat
     int controller = 0;  // 0-indexed input plugin controller on this PC
 };
 
+// Where this PC plays in a lobby match: its own player's port, and any other
+// players on it. A port swap hands a new one to release_admit_cut.
+struct LobbySeatLayout
+{
+    int localPlayer = 0;                  // 1-indexed N64 controller slot
+    std::vector<LobbyLocalSeat> extraLocals;
+};
+
 // Lag diagnostics for a rollback match (see rmgk_gekko::lag_stats). Each frame's
 // time splits into waiting for remote input, the presentation pacer's sleep,
 // and the rest: this PC's own work (emulating, re-simulating rollbacks,
@@ -174,6 +182,13 @@ class rmgk_gekko
     // call from any thread (e.g. the lobby UI when the server reports a drop);
     // a no-op if there's no active session or the slot isn't a remote.
     static void request_disconnect_player(int slot);
+    // Thread-safe: like request_disconnect_player, for every seat played on
+    // the remote PC with this lobby identity (LobbyRemotePeer::userId). Unlike
+    // a slot it means the same player in every session, so a drop reported
+    // while a port swap or late join changes sessions reaches the right one:
+    // a PC dropped after the players stopped at the cut is dropped from the
+    // session that follows it too.
+    static void request_disconnect_peer(std::uint64_t peerId);
     // Thread-safe: the input delay this player should use in the running
     // rollback session, or -1 for none. The emulation thread notices a new value
     // at the start of the next frame and steps the delay toward it one frame at
@@ -209,8 +224,11 @@ class rmgk_gekko
     // Thread-safe: the state captured at the cut, once Reached.
     static bool take_admit_state(std::vector<unsigned char>& out);
     // Thread-safe: leave the cut for a new session with these remote players
-    // on ICE channel `epoch`. Ignored until the cut is Reached.
-    static void release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch);
+    // on ICE channel `epoch`. Ignored until the cut is Reached. A port swap
+    // also passes this PC's seats in the new session; without them they stay
+    // as they are. Every peer must pass the same ports or they desync.
+    static void release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch,
+        const LobbySeatLayout* layout = nullptr);
     // Thread-safe: drop the cut and carry on in the current session.
     static void cancel_admit_cut();
     // Thread-safe (joiner): true while booted and waiting for its state.

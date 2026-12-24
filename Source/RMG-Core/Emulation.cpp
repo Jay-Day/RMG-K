@@ -21,6 +21,7 @@
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
 #include "GameOptions.hpp"
+#include "GameFixes.hpp"
 #include "Error.hpp"
 #include "File.hpp"
 #include "Rom.hpp"
@@ -1279,10 +1280,13 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         const std::string recorded = n02::playbackSaveData();
         const std::string recordedOptions = n02::playbackGameOptions();
         const std::string recordedRomSettings = n02::playbackRomSettings();
+        const std::string recordedFixes = n02::playbackGameFixes();
+        uint32_t replayFixes = 0;
         // The replay names its game options by id: this client's pack makes
         // their patches, for this ROM.
         // A late joiner's starts from the state they joined from, too.
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
+            (!recordedFixes.empty() && !CoreDeserializeNetplayGameFixes(recordedFixes, replayFixes, true)) ||
             (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions, true)) ||
             (!replayOptions.IsEmpty() && (!CoreGetCurrentRomSettings(replayRom) ||
                                           !CoreResolveNetplayGameOptions(replayRom.MD5, replayOptions, true))) ||
@@ -1297,6 +1301,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         CoreSetNetplaySaveData(replaySave);
         CoreSetNetplayGameOptions(replayOptions);
+        // and its game fixes: none in a file from before them, or from a
+        // match that was played without them
+        CoreSetNetplayGameFixes(replayFixes);
         // A file that doesn't say which ROM settings its match ran on is from
         // a Kaillera server game or an older build, where each PC ran on its
         // own, so it replays on this PC's own as it always has.
@@ -1352,6 +1359,10 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         CoreCloseRom();
         return false;
     }
+
+    // Then the game fixes: offline the ones this PC has on, in a lobby match
+    // or its replay the ones that match was played with, else none.
+    CoreApplyGameFixes(!netplay, gameOptionsSession);
 
 #ifdef NETPLAY
 

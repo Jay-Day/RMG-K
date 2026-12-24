@@ -114,6 +114,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 #include <RMG-Core/Screenshot.hpp>
 #include <RMG-Core/Emulation.hpp>
@@ -2189,9 +2190,11 @@ void MainWindow::applyChromeStyle(void)
 
 void MainWindow::updatePluginLinks(bool inEmulation)
 {
-    // a running game can load other plugins for itself (per game settings,
-    // netplay); the links name what's configured
-    if (this->ui_PluginLinks == nullptr || inEmulation)
+    // the links name the plugins loaded now: a running game can load other
+    // plugins for itself (per game settings, netplay's RSP). While a game
+    // starts or stops they're being swapped, so the links wait for it to run.
+    if (this->ui_PluginLinks == nullptr ||
+        (inEmulation && !CoreIsEmulationRunning() && !CoreIsEmulationPaused()))
     {
         return;
     }
@@ -4873,6 +4876,7 @@ void MainWindow::cleanupLobbySpectateSession()
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
+    CoreClearNetplayGameFixes();
 
     if (this->kailleraSessionManager != nullptr)
     {
@@ -5722,6 +5726,9 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
     CoreNetplayRomSettings romSettings;
     n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
         ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
+    // And with game fixes, so its replay plays with them too.
+    n02::recordingSetGameFixes(CoreGetNetplayGameFixes() != 0
+        ? CoreSerializeNetplayGameFixes(CoreGetNetplayGameFixes()) : std::string());
     // A late joiner's replay starts where they join, from the game state the
     // host sends them, so it waits for that state (the lobby dialog hands it
     // over as it arrives, and the game says when it has loaded).
@@ -7032,6 +7039,9 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             else if (value == (int)CoreEmulationState::Running)
             {
                 OnScreenDisplayResume();
+
+                // the game's own plugins are loaded now
+                this->updatePluginLinks(true);
 
                 // the game is running: it was played now (the ROM it
                 // opened, identified before any netplay game options patch it)

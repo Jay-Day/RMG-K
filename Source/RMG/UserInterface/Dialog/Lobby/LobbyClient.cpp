@@ -28,6 +28,7 @@
 #include <RMG-Core/LobbyIce.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Version.hpp>
@@ -417,6 +418,7 @@ namespace
     constexpr uint32_t PREMATCH_SECTION_SAVE_DATA    = 1u << 1;
     constexpr uint32_t PREMATCH_SECTION_GAME_OPTIONS = 1u << 2;
     constexpr uint32_t PREMATCH_SECTION_ROM_SETTINGS = 1u << 3;
+    constexpr uint32_t PREMATCH_SECTION_GAME_FIXES   = 1u << 4;
 
     // saveData is the host's starting save, or null to start blank. It rides
     // compressed in its own section, which clients before save data refuse;
@@ -426,9 +428,11 @@ namespace
     // The host's per-game ROM settings (counter factor and the rest) ride the
     // same way when they differ from the ROM database's; without the section
     // every client runs on the database's, whatever its own are. Clients
-    // before the section refuse a manifest that has it.
+    // before the section refuse a manifest that has it. The game fixes the
+    // match is played with ride last, and only when there are any; a client
+    // before them refuses a manifest that has them.
     bool buildPrematchManifest(const QString& romFile, const CoreNetplaySaveData* saveData,
-                               const CoreNetplayGameOptions& gameOptions,
+                               const CoreNetplayGameOptions& gameOptions, uint32_t gameFixes,
                                std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
     {
         std::vector<CoreCheat> cheats;
@@ -461,7 +465,8 @@ namespace
         appendPrematchU32(manifest, PREMATCH_SECTION_CHEATS |
             (saveData != nullptr ? PREMATCH_SECTION_SAVE_DATA : 0u) |
             (hasGameOptions ? PREMATCH_SECTION_GAME_OPTIONS : 0u) |
-            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u));
+            (romSettings ? PREMATCH_SECTION_ROM_SETTINGS : 0u) |
+            (gameFixes != 0 ? PREMATCH_SECTION_GAME_FIXES : 0u));
         appendPrematchU32(manifest, static_cast<uint32_t>(cheatManifest.size()));
         manifest.append(cheatManifest);
         if (saveData != nullptr)
@@ -478,6 +483,12 @@ namespace
         {
             appendPrematchU32(manifest, static_cast<uint32_t>(romSettingsSection.size()));
             manifest.append(romSettingsSection);
+        }
+        if (gameFixes != 0)
+        {
+            const std::string gameFixesSection = CoreSerializeNetplayGameFixes(gameFixes);
+            appendPrematchU32(manifest, static_cast<uint32_t>(gameFixesSection.size()));
+            manifest.append(gameFixesSection);
         }
         manifestHash = prematchHashBytes(manifest);
         cheatCount = cheats.size();
@@ -505,7 +516,7 @@ namespace
             !readPrematchU32(manifest, offset, sectionMask) ||
             version != 1 ||
             (sectionMask & ~(PREMATCH_SECTION_CHEATS | PREMATCH_SECTION_SAVE_DATA | PREMATCH_SECTION_GAME_OPTIONS |
-                             PREMATCH_SECTION_ROM_SETTINGS)) != 0 ||
+                             PREMATCH_SECTION_ROM_SETTINGS | PREMATCH_SECTION_GAME_FIXES)) != 0 ||
             !readPrematchU32(manifest, offset, cheatManifestLen) ||
             offset + cheatManifestLen > manifest.size())
         {
@@ -561,6 +572,18 @@ namespace
                 return false;
             romSettings = parsed;
         }
+        // And the game fixes: none without the section.
+        uint32_t gameFixes = 0;
+        if ((sectionMask & PREMATCH_SECTION_GAME_FIXES) != 0)
+        {
+            uint32_t gameFixesLen = 0;
+            if (!readPrematchU32(manifest, offset, gameFixesLen) || gameFixesLen > manifest.size() - offset)
+                return false;
+            const std::string section(manifest.data() + offset, gameFixesLen);
+            offset += gameFixesLen;
+            if (!CoreDeserializeNetplayGameFixes(section, gameFixes))
+                return false;
+        }
         if (offset != manifest.size())
             return false;
 
@@ -570,6 +593,7 @@ namespace
         CoreSetNetplaySaveData(saveData);
         CoreSetNetplayGameOptions(gameOptions);
         CoreSetNetplayRomSettings(romSettings);
+        CoreSetNetplayGameFixes(gameFixes);
         return true;
     }
 
@@ -1023,6 +1047,8 @@ void LobbyClient::onWsConnected()
     data["romHashes"] = romArr;
     data["iceSupported"] = true;
     data["lateJoin"] = true;
+    // The host can swap ports while the match runs (MATCH_RESEAT_*).
+    data["reseat"] = true;
     data["localPlayers"] = true;
     data["social"] = true;
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
@@ -1154,6 +1180,8 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MATCH_ADMIT_BEGIN")    handleMatchAdmitBegin(data);
     else if (type == "MATCH_ADMIT_SIGNAL")   handleMatchAdmitSignal(data);
     else if (type == "MATCH_ADMIT_FAIL")     handleMatchAdmitFail(data);
+    else if (type == "MATCH_RESEAT_BEGIN")   handleMatchReseatBegin(data);
+    else if (type == "MATCH_RESEAT_FAIL")    handleMatchReseatFail(data);
     else if (type == "QUICK_MATCH_STATUS")   handleQuickMatchStatus(data);
     else if (type == "LOCAL_PLAYER_ADDED")   handleLocalPlayerAdded(data);
     else if (type == "LOCAL_PLAYER_REMOVED") handleLocalPlayerRemoved(data);
@@ -2979,6 +3007,34 @@ void LobbyClient::handleMatchAdmitFail(const QJsonObject& data)
                           data.value("reason").toString());
 }
 
+void LobbyClient::handleMatchReseatBegin(const QJsonObject& data)
+{
+    QList<LobbyMatchPeer> peers;
+    for (const auto& v : data.value("peers").toArray())
+        peers.append(parseMatchPeer(v.toObject()));
+    emit matchReseatBegin(static_cast<quint64>(data.value("matchId").toDouble()),
+                          static_cast<quint64>(data.value("admitId").toDouble()),
+                          data.value("epoch").toInt(),
+                          qBound(0, data.value("seats").toInt(), 4),
+                          static_cast<quint64>(data.value("hostId").toDouble()),
+                          data.value("slotA").toInt(), data.value("slotB").toInt(), peers);
+}
+
+void LobbyClient::handleMatchReseatFail(const QJsonObject& data)
+{
+    emit matchReseatFailed(static_cast<quint64>(data.value("matchId").toDouble()),
+                           data.value("reason").toString());
+}
+
+void LobbyClient::sendMatchReseat(quint64 matchId, int slotA, int slotB)
+{
+    QJsonObject d;
+    d["matchId"] = QJsonValue(qint64(matchId));
+    d["slotA"] = slotA;
+    d["slotB"] = slotB;
+    sendEnvelope("MATCH_RESEAT", d);
+}
+
 void LobbyClient::sendMatchAdmit(quint64 matchId, quint64 userId)
 {
     QJsonObject d;
@@ -3503,7 +3559,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
         uint64_t manifestHash = 0;
         size_t cheatCount = 0;
         if (!buildPrematchManifest(romFile, m_prematchSaveData ? &*m_prematchSaveData : nullptr,
-                                   m_prematchGameOptions, manifest, manifestHash, cheatCount))
+                                   m_prematchGameOptions, m_prematchGameFixes, manifest, manifestHash, cheatCount))
         {
             error = QString::fromStdString(CoreGetError().empty()
                 ? std::string("Pre-match sync failed: could not build manifest") : CoreGetError());

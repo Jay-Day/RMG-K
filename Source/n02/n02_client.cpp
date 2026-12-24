@@ -231,6 +231,9 @@ static std::string playback_game_options;
 static std::string recording_rom_settings;
 static std::string playback_rom_settings;
 static bool playback_knows_rom_settings = false;
+// And the match's game fixes.
+static std::string recording_game_fixes;
+static std::string playback_game_fixes;
 
 // A late joiner's capture while it waits for the state it starts from (see
 // recordingOpen's fromJoinState): set on the UI thread, taken on the
@@ -357,9 +360,15 @@ static void close_kaillera_recording() {
 // Emulation thread: write one port change as a 0x14 record (nick\0, then the
 // player number) to the stream and the local file.
 static void write_port_change(int slot, const char* name, bool joined) {
-    // A drop of the recording's own player ends playback in every reader.
-    if (slot < 1 || slot > 4 || (!joined && slot == recording_local_player))
+    if (slot < 1 || slot > 4)
         return;
+    // A drop of the recording's own port ends playback in every reader. After
+    // a port swap someone else may play there; their drop only clears its name.
+    if (!joined && slot == recording_local_player)
+    {
+        joined = true;
+        name = "";
+    }
     char nick[32] = {};
     if (name)
         strncpy(nick, name, sizeof(nick) - 1);
@@ -570,9 +579,10 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
-        // ROM settings, file only (see recordingSetSaveData,
-        // recordingSetGameOptions and recordingSetRomSettings). Then, for a
-        // late joiner, the state they joined from (KREC_JOIN_STATE_RECORD).
+        // ROM settings, then its game fixes, file only (see
+        // recordingSetSaveData, recordingSetGameOptions,
+        // recordingSetRomSettings and recordingSetGameFixes). Then, for a late
+        // joiner, the state they joined from (KREC_JOIN_STATE_RECORD).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
@@ -580,6 +590,8 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_GAME_OPTIONS_RECORD, recording_game_options);
             if (!recording_rom_settings.empty())
                 writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
+            if (!recording_game_fixes.empty())
+                writeFileRecord(n02::KREC_GAME_FIXES_RECORD, recording_game_fixes);
             if (joinState != nullptr)
                 writeFileRecord(n02::KREC_JOIN_STATE_RECORD, *joinState);
         }
@@ -1067,11 +1079,12 @@ static bool player_play(const char* fn) {
         return false;
     }
     // A lobby match's starting save, then its game options, then its host's
-    // ROM settings, when it had them, come right after the header, and then
-    // the state a late joiner's replay starts from.
+    // ROM settings, then its game fixes, when it had them, come right after
+    // the header, and then the state a late joiner's replay starts from.
     playback_save_data.clear();
     playback_game_options.clear();
     playback_rom_settings.clear();
+    playback_game_fixes.clear();
     playback_join_state.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
@@ -1079,6 +1092,7 @@ static bool player_play(const char* fn) {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
         { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
+        { n02::KREC_GAME_FIXES_RECORD, &playback_game_fixes },
         { n02::KREC_JOIN_STATE_RECORD, &playback_join_state },
     };
     for (const auto& [type, contents] : leadRecords) {
@@ -1560,6 +1574,10 @@ void recordingSetRomSettings(const std::string& romSettings) {
     recording_rom_settings = romSettings;
 }
 
+void recordingSetGameFixes(const std::string& gameFixes) {
+    recording_game_fixes = gameFixes;
+}
+
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
 }
@@ -1706,6 +1724,11 @@ bool playbackKnowsRomSettings() {
 std::string playbackRomSettings() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_rom_settings;
+}
+
+std::string playbackGameFixes() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_game_fixes;
 }
 
 std::string playbackJoinState() {
