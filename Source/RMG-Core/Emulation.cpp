@@ -517,6 +517,10 @@ static void FrameCallback(unsigned int frameIndex)
     apply_playback_pak_map(true);
 #endif
 #ifdef NETPLAY
+    // lockstep frame buffer copies without a GekkoNet session (it returns at once otherwise)
+    rmgk_gekko::fblock_offline_frame(frameIndex);
+#endif
+#ifdef NETPLAY
     // Reset sync flag at the start of each new frame
     // This ensures we sync exactly once per frame regardless of PIF polling timing
     s_SyncedThisFrame = false;
@@ -1891,6 +1895,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         {
             m64p_ret = m64p::Core.DoCommand(M64CMD_EXECUTE, 0, nullptr);
         }
+#ifdef NETPLAY
+        rmgk_gekko::fblock_offline_end();
+#endif
         if (m64p_ret != M64ERR_SUCCESS)
         {
             error = rollbackExecute ?

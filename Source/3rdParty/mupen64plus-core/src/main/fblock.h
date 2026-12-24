@@ -53,6 +53,8 @@ EXPORT void CALL RmgkLockRunFrame(int frame);
 EXPORT void CALL RmgkLockSession(int on, int horizon);
 /* Lockstep: the session's rollback horizon changed. */
 EXPORT void CALL RmgkLockHorizon(int horizon);
+/* Lockstep: the match goes on in a new session, whose frames start again at 0. */
+EXPORT void CALL RmgkLockRestartFrames(void);
 EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count);
 EXPORT void CALL RmgkLockDisarm(void);
 /* For the graphics plugin: armed[page] 1 = the page is inaccessible; its bytes are

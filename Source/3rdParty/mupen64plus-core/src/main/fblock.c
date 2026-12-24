@@ -2648,6 +2648,43 @@ EXPORT void CALL RmgkLockHorizon(int horizon)
         l_lk_horizon = horizon;
 }
 
+/* The frontend: the match goes on in a new session, whose frames start again at 0. What
+ * stays gets a frame before 0, so nothing kept counts as a frame of the new session. */
+EXPORT void CALL RmgkLockRestartFrames(void)
+{
+    const int past = l_lk_frame + 1;
+    int k;
+    if (!lk_on() || !l_lk_session || past <= 0)
+        return;
+    for (k = 0; k < l_lk_learned_count; ++k)
+    {
+        l_lk_learned[k].last_hit -= past;
+        l_lk_learned[k].copy_frame = -1;
+        l_lk_learned[k].vframe = -1;
+    }
+    for (k = 0; k < l_lk_rejected_count; ++k)
+    {
+        if (l_lk_rejected[k].until != INT_MAX)
+            l_lk_rejected[k].until -= past;
+        l_lk_rejected[k].cframe = -1;
+    }
+    if (l_lk_reject_next != INT_MAX)
+        l_lk_reject_next -= past;
+    for (k = 0; k < l_lk_dsite_count; ++k)
+        l_lk_dsites[k].cframe = -1;
+    /* the frontend has the journal's copies; draws not taken yet are still to come */
+    l_lk_journal_head = l_lk_journal_count = 0;
+    for (k = l_lk_draw_head; k < l_lk_draw_count; ++k)
+        l_lk_draws[k].frame = -1;
+    /* the values in flight go on into frame 0, no older ones are put back */
+    memset(l_lk_slot_frame, 0, sizeof(l_lk_slot_frame));
+    l_lk_last_started = -1;
+    l_lk_final_frame = -1;
+    l_lk_saved_frame = -1;
+    l_lk_run_frame = -1;
+    l_lk_frame = -1;
+}
+
 /* The frontend: a shown frame starts (after RmgkLockArm). */
 EXPORT void CALL RmgkLockFrameBegin(int frame)
 {

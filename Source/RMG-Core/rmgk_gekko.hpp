@@ -204,6 +204,10 @@ class rmgk_gekko
     // ahead, so peers may run with different windows.
     static void set_live_prediction_window(int predictionWindow);
     static bool is_netplay_session_active();
+    // Lockstep frame buffer copies (RMGK_FBLOCK=1) without a GekkoNet session: the
+    // core's frame callback calls this on the emulation thread; end when emulation ends.
+    static void fblock_offline_frame(unsigned int frameIndex);
+    static void fblock_offline_end();
     // Thread-safe: lag diagnostics for the running match, or the last one once
     // it has ended. The emulation thread refreshes them once a second.
     static void lag_stats(RollbackLagStats& out);

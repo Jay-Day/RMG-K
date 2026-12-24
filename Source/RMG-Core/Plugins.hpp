@@ -123,6 +123,9 @@ bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped = nullptr, 
 // when the plugin can't.
 bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 
+// A function the graphics plugin exports by that name, or nullptr.
+void* CorePluginsGetGfxSymbol(const char* name);
+
 // Smash 64 camera smoothing (Settings, Netplay, Enhancements): after a
 // rollback the graphics plugin eases the battle camera to where the corrected
 // game puts it instead of letting it jump. Drawing only, on this PC only: it

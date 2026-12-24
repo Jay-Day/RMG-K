@@ -876,6 +876,12 @@ CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
     return true;
 }
 
+CORE_EXPORT void* CorePluginsGetGfxSymbol(const char* name)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    return plugin.IsHooked() ? reinterpret_cast<void*>(CoreGetLibrarySymbol(plugin.GetHandle(), name)) : nullptr;
+}
+
 static bool camera_smooth_rom_supported(void)
 {
     // A first filter: cartridge ID "AL" (Super Smash Bros. 64 and hacks that
