@@ -3214,6 +3214,15 @@ bool latch_gekko_input(const GekkoGameEvent* event)
         }
     }
 
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // This run may not read the controllers, although the one with the
+    // predicted inputs did. Only the last run says whether a frame has a record.
+    if (event->data.adv.rolling_back)
+    {
+        g_GekkoFrameInputBuffer.erase(event->data.adv.frame);
+    }
+#endif
+
     // Remember which frame/flags this latched input belongs to so that
     // synchronize_input — invoked from the rollback PIF callback only when
     // the game actually issues a JCMD_CONTROLLER_READ that frame — can push
@@ -3967,6 +3976,12 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
         }
     }
 #ifdef RMGK_HAVE_P2P_TRANSPORT
+    // A frame that ran again may no longer have read the controllers, so the
+    // last one that did is the last one the replay still holds back.
+    if (!g_GekkoFrameInputBuffer.empty())
+    {
+        g_GekkoMaxObservedFrame = g_GekkoFrameInputBuffer.rbegin()->first;
+    }
     // The new session numbers its frames from 0 again, so commit everything
     // the replay is still holding back; none of it can roll back any more.
     while (!g_GekkoFrameInputBuffer.empty())
