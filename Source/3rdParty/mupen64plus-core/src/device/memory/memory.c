@@ -667,3 +667,5 @@ uint32_t* mem_base_u32(void* mem_base, uint32_t address)
 
     return mem;
 }
+
+const uint8_t* (*g_rdram_page_view)(uint32_t page) = NULL;

@@ -141,5 +141,10 @@ void deactivate_memory_break_write(struct memory* mem, uint32_t address);
 int get_memory_type(struct memory* mem, uint32_t address);
 #endif
 
+/* Host code that reads RDRAM pages (rollback saves, state hashes) reads page
+ * `page` (4 KB) through this hook when it is set and returns non-NULL: code
+ * that keeps RDRAM pages inaccessible returns a copy of the page's bytes. */
+extern const uint8_t* (*g_rdram_page_view)(uint32_t page);
+
 #endif
 

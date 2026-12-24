@@ -17,6 +17,14 @@ enum
     RD_CHUNK_PAGES = 256
 };
 
+/* A page that page-protecting code keeps inaccessible is read through
+ * g_rdram_page_view (memory.h), so saves take no faults */
+static const unsigned char* rd_page_now(const unsigned char* rdram, uint32_t page)
+{
+    const unsigned char* view = g_rdram_page_view != NULL ? g_rdram_page_view(page) : NULL;
+    return view != NULL ? view : rdram + (size_t)page * RD_PAGE_SIZE;
+}
+
 static const uint32_t rd_token_magic = 0x54444252; /* "RBDT" */
 
 struct rd_entry
@@ -255,7 +263,7 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         rd_clear();
         mem_base_rdram_reset_written(g_mem_base);
         for (i = 0; i < RD_PAGES; ++i)
-            memcpy(rd_shadow((uint16_t)i), rdram + (size_t)i * RD_PAGE_SIZE, RD_PAGE_SIZE);
+            memcpy(rd_shadow((uint16_t)i), rd_page_now(rdram, (uint32_t)i), RD_PAGE_SIZE);
         record = rd_append(frame);
         l_rd.synced = 1;
     }
@@ -273,7 +281,7 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
             count = RD_PAGES;
         }
         for (i = 0; i < count; ++i)
-            memcpy(rd_shadow(l_rd.written[i]), rdram + (size_t)l_rd.written[i] * RD_PAGE_SIZE, RD_PAGE_SIZE);
+            memcpy(rd_shadow(l_rd.written[i]), rd_page_now(rdram, l_rd.written[i]), RD_PAGE_SIZE);
         rd_clear();
         record = rd_append(frame);
     }
@@ -299,7 +307,7 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         for (i = 0; i < count; ++i)
         {
             const uint16_t page = l_rd.written[i];
-            const unsigned char* now = rdram + (size_t)page * RD_PAGE_SIZE;
+            const unsigned char* now = rd_page_now(rdram, page);
             uint32_t slot;
             if (memcmp(rd_shadow(page), now, RD_PAGE_SIZE) == 0)
                 continue;

@@ -216,6 +216,11 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/Data/GameOptions/
     DESTINATION ${DATA_INSTALL_PATH}/GameOptions
     FILES_MATCHING PATTERN "*.json" PATTERN "*.md" PATTERN "*.asm"
 )
+# Lockstep frame buffer copies: learned copy code per ROM (MD5), with shipped seed lists.
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/Data/fblock/
+    DESTINATION ${DATA_INSTALL_PATH}/fblock
+    FILES_MATCHING PATTERN "*.seed.txt" PATTERN "README.md"
+)
 install(FILES ${MUPEN64PLUS_PLUGIN_RSP_CXD4}
     DESTINATION ${PLUGIN_INSTALL_PATH}/RSP
     PERMISSIONS ${LIB_PERMISSIONS}

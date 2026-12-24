@@ -38,6 +38,7 @@
 #include "dummy_input.h"
 #include "dummy_rsp.h"
 #include "dummy_video.h"
+#include "main/fblock.h"
 #include "main/main.h"
 #include "main/rom.h"
 #include "main/version.h"
@@ -233,6 +234,9 @@ static m64p_error plugin_connect_gfx(m64p_dynlib_handle plugin_handle)
             DebugMessage(M64MSG_WARNING, "Fallback for Video plugin API (%02i.%02i.%02i) < 2.2.0. Resizable video will not work", VERSION_PRINTF_SPLIT(APIVersion));
             gfx.resizeVideoOutput = dummyvideo_ResizeVideoOutput;
         }
+
+        /* RMG-K lockstep (RMGK_FBLOCK=1): the frame buffer read detector's brackets */
+        fblock_wrap_gfx();
 
         gfx_list_state_size = (ptr_RmgkListStateSize)osal_dynlib_getproc(plugin_handle, "RmgkListStateSize");
         gfx_list_state_save = (ptr_RmgkListStateSave)osal_dynlib_getproc(plugin_handle, "RmgkListStateSave");
