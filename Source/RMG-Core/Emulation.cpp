@@ -1405,6 +1405,23 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 
     if (netplay)
     { // netplay cheats
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        // A replay file plays with the cheats its match had: none in a file
+        // without them. (A live replay's viewer got them from the manifest.)
+        if (address == "KAILLERA" && CoreIsKailleraPlaybackMode() && !n02::playbackIsStream())
+        {
+            std::vector<CoreCheat> replayCheats;
+            const std::string recordedCheats = n02::playbackCheats();
+            if ((!recordedCheats.empty() && !CoreDeserializeReplayCheats(recordedCheats, replayCheats)) ||
+                !CoreSetNetplayCheats(replayCheats))
+            {
+                CoreDetachPlugins();
+                CoreApplyPluginSettings();
+                CoreCloseRom();
+                return false;
+            }
+        }
+#endif
         if (!CoreApplyNetplayCheats())
         {
             CoreDetachPlugins();

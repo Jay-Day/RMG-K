@@ -65,6 +65,9 @@ struct KrecData
     // The game fixes it was played with (its 0x19 record, RMG-Core's
     // serialized section), empty when none.
     std::string gameFixes;
+    // The host's cheats it was played with (its 0x1C record, RMG-Core's
+    // serialized section), empty when none.
+    std::string cheats;
     // A late joiner's replay: the state it starts from (its 0x1B record's
     // payload, see n02::KREC_JOIN_STATE_RECORD), empty for any other.
     std::string joinState;

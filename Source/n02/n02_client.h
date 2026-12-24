@@ -134,12 +134,26 @@ void recordingSetRomSettings(const std::string& romSettings);
 constexpr unsigned char KREC_GAME_FIXES_RECORD = 0x19;
 void recordingSetGameFixes(const std::string& gameFixes);
 
+// The host's cheats the next lobby capture's match is played with (RMG-Core's
+// serialized "RMGKCHT1" section), or empty for none. recordingOpen() writes
+// them as a 0x1C record (u32 length + section) after the header and any 0x16
+// to 0x1A records, in the local file only: a live replay viewer gets them
+// from the match's manifest. Readers before cheats stop at that record; a
+// match without cheats gets none, so it reads as it always did.
+//
+// A lobby capture also sets KREC_HEADER_FLAG_CHEATS in the header's flags
+// byte: with it, no record means the match had no cheats; without it, the
+// file doesn't say.
+constexpr unsigned char KREC_CHEATS_RECORD = 0x1C;
+constexpr unsigned char KREC_HEADER_FLAG_CHEATS = 0x04;
+void recordingSetCheats(const std::string& cheats);
+
 // A late joiner's replay starts at the frame they joined, from the game state
 // they joined from: a full state (CoreRollbackSaveFullStateInto) taken at the
 // start of that frame. The local file carries it as a 0x1B record (u32
 // length, then the payload: the state's size as a little-endian u32 and the
 // state as a zlib stream), the last record before the inputs, after any
-// 0x16 to 0x1A records. Its first input record is the first input
+// 0x16 to 0x1A and 0x1C records. Its first input record is the first input
 // after the state. Only a late joiner's file has one; the live stream never
 // does (a viewer starts from a keyframe). Readers before it stop at that
 // record, which beats replaying the inputs from boot.
@@ -170,7 +184,7 @@ inline bool krecJoinStateSize(const std::string& payload, uint32_t& stateSize)
 void recordingSetJoinState(const void* zlibStream, size_t size, uint32_t stateSize);
 
 // Emulation thread: the late joiner's game has loaded that state. Writes the
-// waiting capture's header, its 0x16-0x1B records, and starts it; the next
+// waiting capture's header, its 0x16-0x1C records, and starts it; the next
 // input recorded is the first after the state. Drops the capture when no state
 // was set. No-op without a capture waiting.
 void recordingJoinStateLoaded();
@@ -375,6 +389,10 @@ std::string playbackRomSettings();
 // The game fixes a loaded .krec's match was played with (its 0x19 record),
 // empty when it had none. Empty for a stream too.
 std::string playbackGameFixes();
+
+// The host's cheats a loaded .krec's match was played with (its 0x1C record),
+// empty when it had none. Empty for a stream too.
+std::string playbackCheats();
 
 // A late joiner's replay: the payload of its 0x1B record (see
 // KREC_JOIN_STATE_RECORD), the state its playback starts from. Empty for any

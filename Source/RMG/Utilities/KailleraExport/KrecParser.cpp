@@ -326,7 +326,7 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += std::min(line.message.size() + 1, static_cast<size_t>(end - scan));
             outData.chat.push_back(std::move(line));
         }
-        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x19)
+        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x19 || type == 0x1C)
         {
             uint32_t length = 0;
             if (scan + 4 > end)
@@ -337,10 +337,10 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += 4;
             if (static_cast<size_t>(end - scan) < length)
             {
-                break;
+                return fail(errorMessage, "The recording file is damaged");
             }
             (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions
-                : type == 0x18 ? outData.romSettings : outData.gameFixes)
+                : type == 0x18 ? outData.romSettings : type == 0x19 ? outData.gameFixes : outData.cheats)
                 .assign(reinterpret_cast<const char*>(scan), length);
             scan += length;
         }

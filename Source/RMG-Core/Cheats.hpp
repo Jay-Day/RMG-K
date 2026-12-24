@@ -149,6 +149,9 @@ bool CoreClearCheats(void);
 // attempts to set netplay cheats
 bool CoreSetNetplayCheats(const std::vector<CoreCheat>& cheats);
 
+// retrieves the netplay cheats
+std::vector<CoreCheat> CoreGetNetplayCheats(void);
+
 // attempts to retrieve enabled local cheats in netplay-ready form
 bool CoreGetEnabledNetplayCheats(std::filesystem::path file, std::vector<CoreCheat>& cheats);
 
@@ -157,6 +160,14 @@ bool CoreSerializeNetplayCheats(const std::vector<CoreCheat>& cheats, std::strin
 
 // attempts to deserialize netplay cheats
 bool CoreDeserializeNetplayCheats(const std::string& data, std::vector<CoreCheat>& cheats);
+
+// attempts to read the cheats a replay file holds: refuses a section that's
+// damaged or larger than any match's cheats
+bool CoreDeserializeReplayCheats(const std::string& data, std::vector<CoreCheat>& cheats);
+
+// retrieves a netplay cheat's codes with its option filled in, false when the
+// option is missing or doesn't fit
+bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes);
 
 // attempts to apply the enabled netplay cheats
 bool CoreApplyNetplayCheats(void);

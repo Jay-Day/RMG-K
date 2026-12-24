@@ -22,6 +22,7 @@
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Error.hpp>
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 
@@ -178,6 +179,13 @@ static QString buildPlaybackStyleSheet()
     return qss;
 }
 
+// Tooltip text as it is: the names in it come from a file or another player,
+// and a tooltip would show anything that looks like HTML as rich text.
+static QString plainToolTip(const QString& text)
+{
+    return Qt::mightBeRichText(text) ? text.toHtmlEscaped().prepend(QStringLiteral("<span>")).append(QStringLiteral("</span>")) : text;
+}
+
 // The recordings list, drawn as the main window's ROM list is: rules between
 // rows, the accent's tint on the selection, the players and the game in ink
 // and the rest quieter.
@@ -242,7 +250,7 @@ class PlaybackListDelegate final : public QStyledItemDelegate
         const QRect area = option.rect.adjusted(8, 0, -8, -1);
         if (!text.isEmpty() && QFontMetrics(cellFont(option, index.column())).horizontalAdvance(text) > area.width())
         {
-            QToolTip::showText(event->globalPos(), text, view->viewport(), option.rect);
+            QToolTip::showText(event->globalPos(), plainToolTip(text), view->viewport(), option.rect);
         }
         else
         {
@@ -281,7 +289,7 @@ class ElidedToolTipFilter final : public QObject
         const QString text = label->text();
         if (!text.isEmpty() && QFontMetrics(label->font()).horizontalAdvance(text) > label->width())
         {
-            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text, label);
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), plainToolTip(text), label);
         }
         else
         {
@@ -358,6 +366,7 @@ static QWidget* makePlaybackDialogHeader(QWidget* lead, const QString& title, co
     titleLabel->setFont(LobbyTheme::pixelFont(15, 0.5));
     words->addWidget(titleLabel);
     auto* subtitleLabel = new QLabel(subtitle.isEmpty() ? QStringLiteral("—") : subtitle, header);
+    subtitleLabel->setTextFormat(Qt::PlainText);
     subtitleLabel->setFont(LobbyTheme::uiFont(11));
     subtitleLabel->setProperty("role", "muted");
     subtitleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1326,7 +1335,7 @@ void KailleraPlaybackDialog::populatePlaybackList()
 
         // Column 3: Duration — count 0x12 records
         int frames = 0;
-        QStringList gameOptionLabels;
+        QStringList gameLabels;
         {
             char* scan = filebuf + headerSize;
             char* scanEnd = filebuf + len;
@@ -1369,11 +1378,11 @@ void KailleraPlaybackDialog::populatePlaybackList()
                 }
                 else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
                          type == n02::KREC_ROM_SETTINGS_RECORD || type == n02::KREC_GAME_FIXES_RECORD ||
-                         type == n02::KREC_JOIN_STATE_RECORD)
+                         type == n02::KREC_CHEATS_RECORD || type == n02::KREC_JOIN_STATE_RECORD)
                 {
                     // The match's starting save, game options, host's ROM
-                    // settings and game fixes, right after the header, and a
-                    // late joiner's state.
+                    // settings, game fixes and host's cheats, right after
+                    // the header, and a late joiner's state.
                     if (scan + 4 > scanEnd) break;
                     unsigned int slen = *(unsigned int*)scan;
                     scan += 4;
@@ -1383,8 +1392,15 @@ void KailleraPlaybackDialog::populatePlaybackList()
                         CoreDeserializeNetplayGameOptions(std::string(scan, slen), gameOptions))
                     {
                         for (const CoreNetplayGameOption& option : gameOptions.Options)
-                            gameOptionLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
-                                                                                QString::fromStdString(option.Label));
+                            gameLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
+                                                                  QString::fromStdString(option.Label));
+                    }
+                    std::vector<CoreCheat> cheats;
+                    if (type == n02::KREC_CHEATS_RECORD &&
+                        CoreDeserializeReplayCheats(std::string(scan, slen), cheats))
+                    {
+                        for (const CoreCheat& cheat : cheats)
+                            gameLabels << QString::fromStdString(cheat.Name).split('\\').last();
                     }
                     scan += slen;
                 }
@@ -1416,10 +1432,10 @@ void KailleraPlaybackDialog::populatePlaybackList()
         m_playbackTable->insertRow(row);
         m_playbackTable->setItem(row, 0, new QTableWidgetItem(dateStr));
         m_playbackTable->setItem(row, 1, new QTableWidgetItem(playersStr));
-        // A match played with game options names them: "Smash Remix 2.0.1 (Vanilla CSS)".
+        // A match played with game options or cheats names them: "Smash Remix 2.0.1 (Vanilla CSS)".
         QString gameStr = QString::fromUtf8(gameName);
-        if (!gameOptionLabels.isEmpty())
-            gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameOptionLabels.join(QStringLiteral(", ")));
+        if (!gameLabels.isEmpty())
+            gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameLabels.join(QStringLiteral(", ")));
         // (the column is narrow: cut short, the whole name shows as the
         // cell's tooltip, see PlaybackListDelegate)
         auto* gameItem = new QTableWidgetItem(gameStr);
