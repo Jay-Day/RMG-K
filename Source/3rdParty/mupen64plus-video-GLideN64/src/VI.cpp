@@ -1,6 +1,8 @@
 #include "GLideN64.h"
 #include <math.h>
 #include <cstring>
+#include <cstdio>
+#include <algorithm>
 #include "Types.h"
 #include "VI.h"
 #include "N64.h"
@@ -17,6 +19,7 @@
 #include "osal_keys.h"
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
+#include "FrameBufferSplit.h"
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include <Graphics/Context.h>
@@ -195,7 +198,8 @@ static void checkHotkeys()
 	}
 
 
-	if (osal_is_key_pressed(config.hotkeys.enabledKeys[Config::hkFBEmulation], 0x0001)) {
+	// RMG-K: the split frame buffer mode keeps frame buffer emulation on
+	if (!FBSplit_Enabled() && osal_is_key_pressed(config.hotkeys.enabledKeys[Config::hkFBEmulation], 0x0001)) {
 		config.frameBufferEmulation.enable = !config.frameBufferEmulation.enable;
 		dwnd().stop();
 		dwnd().start();

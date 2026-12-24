@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 #include "FrameBuffer.h"
@@ -8,6 +9,7 @@
 #include "N64.h"
 #include "RSP.h"
 #include "RDP.h"
+#include "gSP.h"
 #include "VI.h"
 #include "Textures.h"
 #include "Combiner.h"
@@ -19,6 +21,7 @@
 #include "FrameBufferInfo.h"
 #include "Log.h"
 #include "MemoryStatus.h"
+#include "FrameBufferSplit.h"
 
 #include "BufferCopy/ColorBufferToRDRAM.h"
 #include "BufferCopy/DepthBufferToRDRAM.h"
@@ -47,6 +50,7 @@ FrameBuffer::FrameBuffer()
 
 FrameBuffer::~FrameBuffer()
 {
+	// RMG-K split mode: the RDRAM under a chip picture stays no picture after the buffer goes
 	gfxContext.deleteFramebuffer(m_FBO);
 	gfxContext.deleteFramebuffer(m_depthFBO);
 	gfxContext.deleteFramebuffer(m_resolveFBO);
@@ -167,6 +171,7 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
 	m_cleared = false;
 	m_fingerprint = false;
 	m_swapCount = dwnd().getBuffersSwapCount();
+	m_fbsAllocSize = _size;
 
 	const u16 maxHeight = VI_GetMaxBufferHeight(_width);
 	_initTexture(_width, maxHeight, _format, _size, m_pTexture);
@@ -216,6 +221,12 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
 	m_clearParams.lry = _lry;
 }
 
+// RMG-K split mode: snapshot sampling (copyRdram, isValid): the first 16 words
+// (one cache line) of every 1024
+static const u32 kFbsChunkWords = 16;
+static const u32 kFbsChunkStep = 1024;
+static const u32 kFbsSampleMinBytes = 64 * 1024;
+
 void FrameBuffer::copyRdram()
 {
 	// With frame buffer emulation off nothing checks a buffer's validity
@@ -233,7 +244,10 @@ void FrameBuffer::copyRdram()
 	const u32 dataSize = stride * height;
 
 	// Auxiliary frame buffer
-	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0) {
+	// RMG-K split mode: no fingerprint in RDRAM. The snapshot below, which only
+	// reads RDRAM, decides validity instead: the buffer is invalid once the game
+	// changed the memory under it.
+	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0 && !FBSplit_Active()) {
 		// Write small amount of data to the start of the buffer.
 		// This is necessary for auxilary buffers: game can restore content of RDRAM when buffer is not needed anymore
 		// Thus content of RDRAM on moment of buffer creation will be the same as when buffer becomes obsolete.
@@ -659,6 +673,7 @@ void FrameBufferList::init()
 void FrameBufferList::destroy() {
 	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 	m_list.clear();
+	m_fbsHiddenKept.clear();
 	m_pCurrent = nullptr;
 	m_pCopy = nullptr;
 	m_overscan.destroy();
@@ -742,13 +757,19 @@ void FrameBufferList::removeIntersections()
 				iter->m_endAddress = m_pCurrent->m_startAddress - 1;
 				continue;
 			}
-			iter = m_list.erase(iter);
+			{
+				const auto next = std::next(iter);
+				iter = _fbsKeepHidden(iter) ? next : m_list.erase(iter);
+			}
 		} else if (m_pCurrent->m_startAddress <= iter->m_startAddress && m_pCurrent->m_endAddress >= iter->m_startAddress) { // {  [  }
 			if (isOverlapping(m_pCurrent, &(*iter))) {
 				m_pCurrent->m_endAddress = iter->m_startAddress - 1;
 				continue;
 			}
-			iter = m_list.erase(iter);
+			{
+				const auto next = std::next(iter);
+				iter = _fbsKeepHidden(iter) ? next : m_list.erase(iter);
+			}
 		}
 	} while (iter != m_list.begin());
 }
@@ -876,7 +897,10 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				m_pCurrent = nullptr;
 			}
 		} else if ((m_pCurrent->m_width != _width) ||
-					(m_pCurrent->m_size < _size) ||
+					// RMG-K split mode: a buffer whose texture was made for
+					// colour holds a larger pixel size as well (as it holds a
+					// smaller one below)
+					(m_pCurrent->m_size < _size && !(FBSplit_Active() && m_pCurrent->m_fbsAllocSize > G_IM_SIZ_8b)) ||
 					(m_pCurrent->m_scale != scaleX)) {
 			removeBuffer(m_pCurrent->m_startAddress);
 			m_pCurrent = nullptr;
@@ -887,7 +911,15 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				f32 fillColor[4];
 				gDPGetFillColor(fillColor);
 				wnd.getDrawer().clearColorBuffer(fillColor);
+				// RMG-K split mode: a buffer kept for a larger pixel size (above) is cleared like a new one and
+				// starts with a new one's height, as one made again would; otherwise its end could reach into
+				// the next buffer, which removeIntersections would then remove.
+				const bool larger = m_pCurrent->m_size < _size;
 				m_pCurrent->m_size = _size;
+				if (larger) {
+					m_pCurrent->m_height = _cfb ? VI.height : 1;
+					m_pCurrent->updateEndAddress();
+				}
 				m_pCurrent->m_pTexture->format = _format;
 				m_pCurrent->m_pTexture->size = _size;
 				if (m_pCurrent->m_pResolveTexture != nullptr) {
@@ -896,6 +928,18 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				}
 				if (m_pCurrent->m_copiedToRdram)
 					m_pCurrent->copyRdram();
+			}
+		}
+	}
+	// RMG-K split mode: the main buffer a hidden run removed comes back (fbsHiddenRunEnd, FrameBuffer.h)
+	if (m_pCurrent == nullptr && !_cfb && !m_fbsHiddenKept.empty()) {
+		for (auto it = m_fbsHiddenKept.begin(); it != m_fbsHiddenKept.end(); ++it) {
+			if (it->m_startAddress == _address && it->m_width == _width && it->m_size == _size) {
+				m_list.splice(m_list.begin(), m_fbsHiddenKept, it);
+				m_pCurrent = &m_list.front();
+				m_pCurrent->m_resolved = false;
+				gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
+				break;
 			}
 		}
 	}
@@ -968,9 +1012,39 @@ void FrameBufferList::removeBuffer(u32 _address )
 				m_pCurrent = nullptr;
 				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 			}
-			m_list.erase(iter);
+			if (!_fbsKeepHidden(iter))
+				m_list.erase(iter);
 			return;
 		}
+}
+
+// RMG-K split mode: see fbsHiddenRunEnd (FrameBuffer.h). A main colour buffer a hidden run removes goes aside
+bool FrameBufferList::_fbsKeepHidden(FrameBuffers::iterator _it)
+{
+	if (!FBSplit_InHiddenRun() || _it->m_isDepthBuffer || _it->m_cfb || m_fbsHiddenKept.size() >= 4 ||
+		!FBSplit_IsMain(_it->m_startAddress, _it->m_width, _it->m_size))
+		return false;
+	if (&(*_it) == m_pCurrent)
+		m_pCurrent = nullptr;
+	if (&(*_it) == m_pCopy)
+		m_pCopy = nullptr;
+	m_fbsHiddenKept.splice(m_fbsHiddenKept.end(), m_list, _it);
+	return true;
+}
+
+void FrameBufferList::fbsHiddenRunEnd()
+{
+	// the list ended: a kept buffer nothing took the place of goes back, the others go
+	while (!m_fbsHiddenKept.empty()) {
+		FrameBuffer & kept = m_fbsHiddenKept.front();
+		bool taken = false;
+		for (const FrameBuffer & b : m_list)
+			taken = taken || (b.m_startAddress <= kept.m_endAddress && b.m_endAddress >= kept.m_startAddress);
+		if (taken)
+			m_fbsHiddenKept.pop_front();
+		else
+			m_list.splice(m_list.end(), m_fbsHiddenKept, m_fbsHiddenKept.begin());
+	}
 }
 
 void FrameBufferList::removeBuffers(u32 _width)
@@ -1529,9 +1603,12 @@ void FrameBufferList::renderBuffer()
 	}
 
 	if (!rdpRes.vi_lowerfield) {
-		if (srcY0 > 0 && (pBuffer->m_width > 320 || pBuffer->m_height > 240))
+		const bool lineAbove = srcY0 > 0 && (pBuffer->m_width > 320 || pBuffer->m_height > 240);
+		if (lineAbove)
 			--srcY0;
-		if (dstY0 > 0)
+		// RMG-K split mode: up a line only together with the source, so each line of the buffer
+		// lands on its own line of the screen
+		if (dstY0 > 0 && (lineAbove || !FBSplit_Active()))
 			--dstY0;
 	}
 
@@ -1700,6 +1777,14 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
 {
 	if (m_pCurrent == nullptr)
 		return;
+
+	// RMG-K split mode: the fill stays on the GPU. Without the fill colour in
+	// RDRAM the clear check can't work, so the buffer is judged by a snapshot
+	// taken when the game leaves it (saveBuffer).
+	if (FBSplit_Active()) {
+		m_pCurrent->setDirty();
+		return;
+	}
 
 	if (config.frameBufferEmulation.copyFromRDRAM !=0 && !m_pCurrent->m_isDepthBuffer)
 		// Do not write to RDRAM color buffer if copyFromRDRAM enabled.

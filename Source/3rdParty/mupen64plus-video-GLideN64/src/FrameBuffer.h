@@ -32,6 +32,8 @@ struct FrameBuffer
 	void copyRdram();
 	void setDirty();
 	bool isValid(bool _forceCheck) const;
+	// RMG-K split mode: percent of the snapshot's words (sampled or all) that
+	// differ in RDRAM now; 100 when there is no snapshot
 	bool isAuxiliary() const;
 	CachedTexture * getColorFbTexture();
 	graphics::ObjectHandle getColorFbFbo();
@@ -58,6 +60,57 @@ struct FrameBuffer
 	bool m_isMainBuffer = false;
 	bool m_readable = false;
 	bool m_copied = false;
+	// RMG-K split mode log (FrameBufferSplit.cpp): frame and screen update of the last draw
+	u32 m_fbsLastDraw = 0;
+	u32 m_fbsCpuWrote = 0;	// split: the frame the CPU last wrote inside it (RmgkGfxLockCpuWrote)
+	u32 m_fbsLastDrawVi = 0;
+	// split: RDRAM page write stamp when the chip last drew it (left by a list;
+	// FBSplit_PagesStamp), 0 = none: texture loads judge staleness by it (gDP.cpp)
+	u32 m_fbsDrawnStamp = 0;
+	// split: the CPU does not run during one list or screen update
+	// (FBSplit_CallSerial), so one page query per buffer per call is enough: the
+	// call the stamp was taken in, and the written pages since m_fbsDrawnStamp
+	// (one byte per page from the buffer's first) for the call m_fbsStaleSerial
+	u32 m_fbsStampSerial = 0;
+	mutable u32 m_fbsStaleSerial = 0;
+	mutable u32 m_fbsStaleSince = 0;
+	mutable std::vector<u8> m_fbsStalePages;
+	mutable bool m_fbsStaleKnown = false;	// the query for m_fbsStalePages answered
+	// split: the VI (+1) a texture load last read the buffer (FBSplit_TexReadLately)
+	mutable u32 m_fbsTexReadVi = 0;
+	// split: the shown draws of the last list that drew it (m_fbsKindSerial): those that sampled a frame buffer
+	// texture, and the others (fills, plain textures). Only the former: a saved copy of a picture the chip drew
+	// (Ocarina of Time's pause-menu Link: the preview copied by texture rectangles), which the CPU may filter
+	// in place afterwards (FBSplit_SavedCopy)
+	u32 m_fbsKindSerial = 0;
+	u32 m_fbsFbTexDraws = 0;
+	u32 m_fbsOtherDraws = 0;
+	// RMG-K split mode: the pixel size the texture was made for, and whether
+	// m_RdramCopy holds every 16th word only (FrameBuffer.cpp)
+	// RMG-K drawn reads (FBDrawnRead.h): the native box the chip drew in frame m_drnFrame (union of the
+	// draws' scissor boxes, m_drnX1 0: none) and the call (FBSplit_CallSerial) of its last draw, with the box
+	// of that call's draws alone (m_drnS*): the CPU did not run since those, but it may have since the others
+	u32 m_drnFrame = 0;
+	u32 m_drnSerial = 0;
+	u16 m_drnX0 = 0, m_drnY0 = 0, m_drnX1 = 0, m_drnY1 = 0;
+	u16 m_drnSX0 = 0, m_drnSY0 = 0, m_drnSX1 = 0, m_drnSY1 = 0;
+	u16 m_fbsAllocSize = 0;
+	bool m_fbsSampled = false;
+	// RMG-K byte compare (FBByteCmp.h): the reference (RDRAM bytes as the game saw them, from m_startAddress;
+	// empty: none) and the row stride it was taken with; the box this call (m_bcBoxSerial) drew, native
+	// texels, m_bcX1 0: none
+	std::vector<u8> m_bcRef;
+	u32 m_bcStride = 0;
+	// RMG-K byte compare: one bit per 32-bit word of m_bcRef that a DMA or the RSP wrote (RmgkDmaWrites) since
+	// the reference took it: changed whatever its bytes (the same bytes written again included)
+	std::vector<u32> m_bcDma;
+	bool m_bcDmaAny = false;
+	u32 m_bcBoxSerial = 0;
+	u16 m_bcX0 = 0, m_bcY0 = 0, m_bcX1 = 0, m_bcY1 = 0;
+	bool m_bcBoxDropped = false;	// every draw of that box was a re-run's dropped draw (FBBc_NoteDraw)
+	// RMG-K diff-then-draw (FBBc_DiffAll): the core's page stamp of its last check (RmgkPagesCheck), 0: none
+	u32 m_bcCheckStamp = 0;
+	bool m_bcPending = false;	// diff-then-draw left changes undrawn (FBBc_DiffAll): its next drawn check compares every page
 
 	struct {
 		u32 uls = 0;
@@ -143,6 +196,12 @@ public:
 
 	void fillBufferInfo(void * _pinfo, u32 _size);
 
+	// RMG-K split mode, hidden runs (rollback re-runs, FBSplit_BeginHiddenRun): their draws into main buffers are
+	// dropped, so a main buffer they would remove (another width or size at its address: Ocarina of Time's pause
+	// draws Link into a 64-wide buffer at the main buffer's address) is kept aside and comes back when the list
+	// sets it as the colour image again, or at the list's end where nothing took its place.
+	void fbsHiddenRunEnd();
+
 	static FrameBufferList & get();
 
 private:
@@ -150,6 +209,7 @@ private:
 	FrameBufferList(const FrameBufferList &) = delete;
 
 	void removeIntersections();
+	bool _fbsKeepHidden(std::list<FrameBuffer>::iterator _it);
 
 	void _createScreenSizeBuffer();
 	void _renderScreenSizeBuffer();
@@ -188,6 +248,7 @@ private:
 
 	typedef std::list<FrameBuffer> FrameBuffers;
 	FrameBuffers m_list;
+	FrameBuffers m_fbsHiddenKept;	// RMG-K split mode: main buffers a hidden run removed (fbsHiddenRunEnd)
 	FrameBuffer * m_pCurrent;
 	FrameBuffer * m_pCopy;
 	u32 m_prevColorImageHeight;

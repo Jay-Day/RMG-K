@@ -7,6 +7,7 @@
 #include <Config.h>
 #include <N64.h>
 #include <VI.h>
+#include <FrameBufferSplit.h>
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -176,7 +177,7 @@ u32 RGBA32ToABGR32(u32 col, bool _fullAlpha)
 	return ((a << 24) | (b << 16) | (g << 8) | r);
 }
 
-void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha)
+void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha, bool _force, u32 _y0, bool _point)
 {
 	Cleaner cleaner(this);
 	const u32 address = m_pCurBuffer->m_startAddress;
@@ -231,7 +232,8 @@ void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha)
 	}
 
 	if (!FBInfo::fbInfo.isSupported()) {
-		if (bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable) {
+		// RMG-K split mode: nothing is written to RDRAM
+		if (bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable && !FBSplit_Active()) {
 			u32 totalBytes = (width * height) << m_pCurBuffer->m_size >> 1;
 			if (address + totalBytes > RDRAMSize + 1)
 				totalBytes = RDRAMSize + 1 - address;

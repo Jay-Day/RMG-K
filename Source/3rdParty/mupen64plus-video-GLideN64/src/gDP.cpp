@@ -21,6 +21,7 @@
 #include "Combiner.h"
 #include "Performance.h"
 #include "DisplayWindow.h"
+#include "FrameBufferSplit.h"
 #include <Graphics/Context.h>
 
 using namespace std;
@@ -176,6 +177,7 @@ void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 	gDP.colorImage.address = address;
 
 	frameBufferList().saveBuffer(address, static_cast<u16>(format), static_cast<u16>(size), static_cast<u16>(width), false);
+	FBSplit_OnColorImage(address, width, size);
 
 #ifdef DEBUG_DUMP
 	DebugMsg( DEBUG_NORMAL, "gDPSetColorImage( %s, %s, %i, 0x%08X );\n",
@@ -322,7 +324,6 @@ void gDPSetTile( u32 format, u32 size, u32 line, u32 tmem, u32 tile, u32 palette
 		if (nTile > gSP.texture.tile + 1) {
 			gDP.tiles[tile].textureMode = gDP.tiles[nTile].textureMode;
 			gDP.tiles[tile].loadType = gDP.tiles[nTile].loadType;
-			gDP.tiles[tile].frameBufferAddress = gDP.tiles[nTile].frameBufferAddress;
 			gDP.tiles[tile].imageAddress = gDP.tiles[nTile].imageAddress;
 		}
 	}
@@ -385,7 +386,7 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 	bool bRes = pBuffer != nullptr && pBuffer->m_readable;
 	while (bRes) {
 		if ((config.generalEmulation.hacks & hack_blurPauseScreen) != 0) {
-			if (gDP.colorImage.address == gDP.depthImageAddress && pBuffer->m_copiedToRdram) {
+			if (gDP.colorImage.address == gDP.depthImageAddress && pBuffer->m_copiedToRdram && !FBSplit_Active()) {
 				memcpy(RDRAM + gDP.depthImageAddress,
 					RDRAM + pBuffer->m_startAddress,
 					(pBuffer->m_width*pBuffer->m_height) << pBuffer->m_size >> 1);
@@ -438,11 +439,6 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 			break;
 		}
 
-		pBuffer->m_loadType = gDP.loadTile->loadType;
-		pBuffer->m_loadTileOrigin.uls = gDP.loadTile->uls;
-		pBuffer->m_loadTileOrigin.ult = gDP.loadTile->ult;
-		gDP.loadTile->frameBufferAddress = pBuffer->m_startAddress;
-		gDP.loadTile->textureMode = TEXTUREMODE_FRAMEBUFFER;
 		break;
 	}
 
@@ -451,7 +447,6 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 			gDPTile & curTile = gDP.tiles[nTile];
 			curTile.textureMode = gDP.loadTile->textureMode;
 			curTile.loadType = gDP.loadTile->loadType;
-			curTile.frameBufferAddress = gDP.loadTile->frameBufferAddress;
 			curTile.imageAddress = gDP.loadTile->imageAddress;
 		}
 	}

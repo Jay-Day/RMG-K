@@ -9,6 +9,7 @@
 #include "glsl_CombinerProgramImpl.h"
 #include "glsl_CombinerProgramUniformFactory.h"
 #include "GraphicsDrawer.h"
+#include "FrameBufferSplit.h"
 
 namespace {
 using namespace glsl;
@@ -1003,11 +1004,18 @@ class ShaderNoise : public ShaderPart
 public:
 	ShaderNoise(const opengl::GLInfo & _glinfo)
 	{
+		// RMG-K Enhanced frame buffer (split and lock modes): the noise is drawn per rendered pixel, as RT64 does,
+		// so upscaled noise effects (Paper Mario's Star Spirit dissolves) are fine-grained rather than native-size
+		// blocks punched out of sharp text. Plain GLideN64 (FBE on or off) keeps one value per native pixel
+		const char * coord = FBSplit_Enabled() ?
+			"  highp vec2 coord = floor(gl_FragCoord.xy);			\n" :
+			"  highp vec2 coord = floor(gl_FragCoord.xy/uScreenScale);\n";
 		m_part =
 			"uniform mediump float uNoiseSeed;						\n"
 			"lowp float snoise()									\n"
-			"{														\n"
-			"  highp vec2 coord = floor(gl_FragCoord.xy/uScreenScale);\n"
+			"{														\n";
+		m_part += coord;
+		m_part +=
 			"  highp vec3 p3 = vec3(uNoiseSeed, coord);				\n"
 			// hash13 from https://www.shadertoy.com/view/4djSRW
 			"  p3 = fract(p3 * .1031);								\n"

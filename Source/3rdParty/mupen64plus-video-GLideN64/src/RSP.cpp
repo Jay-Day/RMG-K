@@ -21,6 +21,7 @@
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
 #include "CameraSmooth.h"
+#include "FrameBufferSplit.h"
 
 using namespace std;
 
@@ -161,6 +162,7 @@ bool _canSkipDList(u32 * _segments)
 void RSP_SetSkipHiddenRendering(bool _skip)
 {
 	s_skipHiddenRendering = _skip;
+	FBSplit_HiddenFrame(_skip);
 	// RMG-K smooth camera: a re-simulated frame follows, i.e. a rollback
 	if (_skip && g_camSmoothMode != 0)
 		CamSmooth_NoteHidden();
@@ -318,14 +320,31 @@ void RSP_ProcessDList()
 			*REG.SP_STATUS |= 0x800;   // set sig4
 		}
 
+		// RMG-K split frame buffer mode (FrameBufferSplit.h): the buffers the VI
+		// showed recently are the main ones. Only reads registers.
+		FBSplit_NoteOrigin(*REG.VI_ORIGIN);
 		// RMG-K: nor does anybody see what is drawn while a resize waits for the
 		// next VI. Players resize at different times, so the same rule applies.
 		const bool unseen = s_skipHiddenRendering || dwnd().isResizeWindow();
 		const bool skipHidden = unseen && config.frameBufferEmulation.enable == 0;
-		if (s_skipRendering || skipHidden) {
+		// split mode: a hidden list is skipped the same way if it draws only
+		// into main buffers
+		const bool splitHidden = s_skipHiddenRendering && !skipHidden && FBSplit_Active();
+		if (s_skipRendering || skipHidden || splitHidden) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
-			if (_canSkipDList(segments)) {
+			bool canSkip, skip;
+			if (splitHidden) {
+				// split mode: the same walk, which also records what the
+				// list draws into
+				canSkip = FBSplit_WalkHidden(segments, &skip);
+			} else {
+				canSkip = _canSkipDList(segments);
+				skip = canSkip;
+			}
+			if (skip) {
+				if (FBSplit_LogOn())
+					FBSplit_LogList(splitHidden ? FBSplitList::HiddenSkipped : FBSplitList::HiddenSkippedOff);
 				// keep the segments the list set, for the next one
 				memcpy(gSP.segment, segments, sizeof(segments));
 				// what gDPFullSync does to the registers
@@ -340,6 +359,11 @@ void RSP_ProcessDList()
 			if (s_skipRendering)
 				++s_renderedDLists;
 		}
+		if (splitHidden)
+			FBSplit_BeginHiddenRun();
+		if (FBSplit_LogOn())
+			FBSplit_LogList(splitHidden ? FBSplitList::HiddenRun :
+				(s_skipHiddenRendering ? FBSplitList::HiddenFull : FBSplitList::Shown));
 	}
 
 	switch (GBI.getMicrocodeType()) {
@@ -357,6 +381,8 @@ void RSP_ProcessDList()
 		_ProcessDList();
 		break;
 	}
+	FBSplit_EndList();
+	FBSplit_NoteListDrawn();
 
 	if (RSP.infloop && REG.SP_STATUS) {
 		*REG.SP_STATUS &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);

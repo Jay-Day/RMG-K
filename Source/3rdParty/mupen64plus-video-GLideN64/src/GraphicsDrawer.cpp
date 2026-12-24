@@ -7,6 +7,7 @@
 #include "Graphics/Context.h"
 #include "DisplayWindow.h"
 #include "SoftwareRender.h"
+#include "FrameBufferSplit.h"
 #include "GraphicsDrawer.h"
 #include "Performance.h"
 #include "TextureFilterHandler.h"
@@ -853,6 +854,14 @@ bool GraphicsDrawer::_canDraw() const
 
 void GraphicsDrawer::drawTriangles()
 {
+	// RMG-K split mode, hidden frame: the draw goes to a main buffer, drop it
+	if (g_fbSplitDrop) {
+		if (triangles.num != 0)
+			frameBufferList().setBufferChanged(gDP.scissor.lry);
+		triangles.num = 0;
+		triangles.maxElement = 0;
+		return;
+	}
 	if (triangles.num == 0 || !_canDraw()) {
 		triangles.num = 0;
 		triangles.maxElement = 0;
@@ -902,6 +911,11 @@ void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModePara
 {
 	if (_numVtx == 0 || !_canDraw())
 		return;
+	if (g_fbSplitDrop) {
+		m_dmaVerticesNum = 0;
+		frameBufferList().setBufferChanged(gDP.scissor.lry);
+		return;
+	}
 
 	f32 maxY = 0;
 	for (u32 i = 0; i < _numVtx; ++i) {
@@ -956,6 +970,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
 {
 	if (_numVtx == 0 || !_canDraw())
 		return;
+	if (g_fbSplitDrop) {
+		m_dmaVerticesNum = 0;
+		frameBufferList().setBufferChanged(gDP.scissor.lry);
+		return;
+	}
 	_prepareDrawTriangle(DrawingState::Triangle);
 
 	Context::DrawTriangleParameters triParams;
@@ -1086,7 +1105,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 	m_texrectDrawer.draw();
 	m_statistics.lines++;
 
-	if (!_canDraw() || _width <= 0.0f)
+	if (!_canDraw() || _width <= 0.0f || g_fbSplitDrop)
 		return;
 
 	f32 lineWidth = _width;
@@ -1122,7 +1141,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
 	m_texrectDrawer.draw();
 	m_statistics.fillRects++;
 
-	if (!_canDraw())
+	if (!_canDraw() || g_fbSplitDrop)
 		return;
 
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
@@ -1347,6 +1366,14 @@ bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32
 
 void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 {
+	// RMG-K split mode, hidden frame: a texrect or background into a main buffer
+	// is dropped. The special handlers still run: some write RDRAM on the CPU in
+	// every mode, and a first run of the frame made those writes.
+	if (g_fbSplitDrop && (_params.texrectCmd || m_bBGMode)) {
+		if (_params.texrectCmd && texturedRectSpecial != nullptr)
+			texturedRectSpecial(_params);
+		return;
+	}
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 	m_drawingState = DrawingState::TexRect;
 	m_statistics.texRects++;

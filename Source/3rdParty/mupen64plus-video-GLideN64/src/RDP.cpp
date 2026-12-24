@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "DebugDump.h"
 #include "DisplayWindow.h"
+#include "FrameBufferSplit.h"
 
 void RDP_Unknown( u32 w0, u32 w1 )
 {

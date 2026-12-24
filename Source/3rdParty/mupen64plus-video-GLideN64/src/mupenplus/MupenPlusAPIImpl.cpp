@@ -2,6 +2,7 @@
 #include "../PluginAPI.h"
 #include "../GLideN64.h"
 #include "../Config.h"
+#include "../FrameBufferSplit.h"
 #include <DisplayWindow.h>
 
 #ifdef OS_WINDOWS
