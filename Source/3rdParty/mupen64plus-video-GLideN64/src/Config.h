@@ -141,6 +141,7 @@ struct Config
 		u32 copyToRDRAM;
 		u32 copyDepthToRDRAM;
 		u32 copyFromRDRAM;
+		u32 byteCompareLite;	// RMG-K, per-game ini only: no reference refresh, no CPU same-bytes page check
 
 		// FBInfo
 		u32 fbInfoSupported;

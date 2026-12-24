@@ -22,6 +22,7 @@
 #include "FrameBufferTransitions.h"
 #include "CameraSmooth.h"
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 
 using namespace std;
 
@@ -254,9 +255,28 @@ void RSP_CheckDLCounter()
 	}
 }
 
+// A list can wait at a branch to itself until the CPU writes the next commands there (RSP.infloop).
+// The game then has it looked at thousands of times a frame: where it waits, and the command there
+static u32 s_waitPC = 0, s_waitCmd[2];
+
+static
+void _listWaits()
+{
+	*REG.SP_STATUS &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);
+}
+
 void RSP_ProcessDList()
 {
 	FBSplit_NewCall();
+	FBBc_PullDma();	// RMG-K byte compare: what DMA and the RSP wrote since the last list
+	// still the same command: it would only wait again
+	if (RSP.infloop && s_waitPC != 0 && s_waitPC == RSP.PC[RSP.PCi] && !dwnd().isResizeWindow() &&
+		memcmp(s_waitCmd, RDRAM + s_waitPC, sizeof(s_waitCmd)) == 0) {
+		_listWaits();
+		return;
+	}
+	// RMG-K byte compare (FBByteCmp.h): the list's box in the current buffer, before the CPU runs again
+	struct BcListEnd { ~BcListEnd() { FBBc_ListEnd(); } } bcListEnd;
 	RSP.LLE = false;
 
 	if (ConfigOpen) {
@@ -264,6 +284,8 @@ void RSP_ProcessDList()
 		CheckInterrupts();
 		return;
 	}
+	// RMG-K diff-then-draw (FBByteCmp.h): what the CPU, DMA and RSP wrote over the buffers since, into their pictures
+	FBBc_DiffAll();
 
 	if (RSP.infloop) {
 		RSP.infloop = false;
@@ -393,7 +415,10 @@ void RSP_ProcessDList()
 	FBSplit_NoteListDrawn();
 
 	if (RSP.infloop && REG.SP_STATUS) {
-		*REG.SP_STATUS &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);
+		s_waitPC = GBI.getMicrocodeType() != ZSortBOSS && RSP.PC[RSP.PCi] + 8 <= RDRAMSize ? RSP.PC[RSP.PCi] : 0;
+		if (s_waitPC != 0)
+			memcpy(s_waitCmd, RDRAM + s_waitPC, sizeof(s_waitCmd));
+		_listWaits();
 		return;
 	}
 

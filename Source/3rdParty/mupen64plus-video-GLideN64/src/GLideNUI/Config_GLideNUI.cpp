@@ -33,6 +33,7 @@ void Config_DoConfig(void* parent)
 	if (config.generalEmulation.enableCustomSettings != 0)
 		LoadCustomRomSettings(strIniFolderPath, strSharedIniFolderPath, RSP.romname);
 	config.validate();
+	config.frameBufferEmulation.byteCompareLite = RmgkIniByteCompareLite(strSharedIniFolderPath, RSP.romname) != 0 ? 1 : 0;
 	FBTransitions_SettingsReloaded();
 	if (bRestart)
 		dwnd().restart();
@@ -58,4 +59,6 @@ void Config_LoadConfig()
 	config.validate();
 	// RMG-K lockstep: the store gate from the game's shipped ini entry only (FrameBufferSplit.h)
 	FBSplit_SetStoreGate(RmgkIniStoreGate(strSharedIniFolderPath, RSP.romname) != 0);
+	// RMG-K byte compare lite: the game's shipped ini entry only (Config.h)
+	config.frameBufferEmulation.byteCompareLite = RmgkIniByteCompareLite(strSharedIniFolderPath, RSP.romname) != 0 ? 1 : 0;
 }

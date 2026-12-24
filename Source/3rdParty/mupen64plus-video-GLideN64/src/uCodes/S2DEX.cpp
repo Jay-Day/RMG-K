@@ -14,6 +14,7 @@
 #include "DepthBuffer.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -908,6 +909,14 @@ bool _useOnePieceBgCode(u32 address, bool & fbImage)
 			pBuffer->m_size == pObjScaleBg->imageSiz &&
 			(!pBuffer->m_isDepthBuffer || pBuffer->m_changed) &&
 			(pObjScaleBg->imageFmt != G_IM_FMT_CI || pObjScaleBg->imageSiz != G_IM_SIZ_8b);
+		// RMG-K byte compare (FBByteCmp.h): the image's bytes against the buffer's reference; a changed image
+		// comes from RDRAM, and the buffer stays
+		if (fbImage && !pBuffer->m_cfb && FBBc_On()) {
+			const u32 imageAddress = RSP_SegmentToPhysical(pObjScaleBg->imagePtr);
+			const u32 bytes = ((pObjScaleBg->imageW >> 2) * (pObjScaleBg->imageH >> 2)) << pObjScaleBg->imageSiz >> 1;
+			if (FBBc_LoadChanged(pBuffer, imageAddress, bytes, 1, 0))
+				fbImage = false;
+		} else
 		if (fbImage && (pBuffer->m_cfb || !pBuffer->isValid(false))) {
 			frameBufferList().removeBuffer(pBuffer->m_startAddress);
 			fbImage = false;

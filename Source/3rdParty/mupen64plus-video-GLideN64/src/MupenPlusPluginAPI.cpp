@@ -185,6 +185,13 @@ EXPORT int CALL RmgkSplitStoreGate()
 	return FBSplit_StoreGateIni() ? 1 : 0;
 }
 
+// RMG-K lockstep: the core's draw records drawn over the pictures (the frontend's draw hook, on the
+// emulation thread before a shown list or the frame's UpdateScreen)
+EXPORT void CALL RmgkGfxLockTakeDraws()
+{
+	FBSplit_TakeDraws();
+}
+
 EXPORT void CALL RmgkGfxLockCpuWrote(const unsigned int * pages, int count)
 {
 	if (!FBSplit_Lock() || pages == nullptr || count <= 0)

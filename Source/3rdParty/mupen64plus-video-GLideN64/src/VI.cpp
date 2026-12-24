@@ -20,6 +20,7 @@
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include <Graphics/Context.h>
@@ -311,6 +312,9 @@ void VI_UpdateScreen()
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 		} else if (!FBInfo::fbInfo.isSupported() &&
 				 (config.generalEmulation.hacks & hack_RE2) == 0 &&
+				 // RMG-K diff-then-draw: a buffer with a reference gets every changed texel from RDRAM below
+				 // (FBBc_DiffShown): no sampled check, no whole-buffer copy
+				 !FBBc_Has(pBuffer) &&
 				 !pBuffer->isValid(true)) {
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 			if (config.frameBufferEmulation.copyToRDRAM == 0 && (config.generalEmulation.hacks & hack_subscreen) == 0)
@@ -370,6 +374,9 @@ void VI_UpdateScreen()
 			}
 			if (FBSplit_LogOn())
 				FBSplit_LogPresent(true, *REG.VI_ORIGIN, frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
+			// RMG-K diff-then-draw (FBByteCmp.h): what the CPU, DMA and RSP wrote into the presented buffer's RDRAM
+			// since the last list, over the chip's picture
+			FBBc_DiffShown(frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
 			frameBufferList().renderBuffer(earlyOrigin);
 			frameBufferList().clearBuffersChanged();
 			VI.lastOrigin = *REG.VI_ORIGIN;

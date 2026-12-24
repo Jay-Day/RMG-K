@@ -207,6 +207,7 @@ public:
 	FrameBuffer * findById(u32 _id);
 	FrameBuffer * findTmpBuffer(u32 _address);
 	FrameBuffer * getCurrent() const {return m_pCurrent;}
+	u32 fbsLastShown() const { return m_fbsLastShown; }	// split: start of the buffer the last present showed
 	void setCurrent(FrameBuffer * _pCurrent) { m_pCurrent = _pCurrent; }
 	void updateCurrentBufferEndAddress();
 	// RMG-K: _origin, if not 0, replaces VI_ORIGIN (split mode early presentation)
@@ -339,6 +340,7 @@ private:
 		u32 xScale = 0, hStart = 0;
 		bool valid = false;
 	} m_fbsLastRdp;
+	u32 m_fbsLastShown = 0;	// split: start of the buffer the last present showed
 };
 
 inline

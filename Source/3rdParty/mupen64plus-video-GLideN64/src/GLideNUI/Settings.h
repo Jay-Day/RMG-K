@@ -6,6 +6,7 @@ void writeSettings(const QString & _strIniFolder);
 void resetSettings(const QString & _strIniFolder);
 void loadCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName);
 bool rmgkIniStoreGate(const QString & _strSharedIniFolder, const char * _strRomName);
+bool rmgkIniByteCompareLite(const QString & _strSharedIniFolder, const char * _strRomName);
 void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName);
 QString getTranslationFile();
 QStringList getProfiles(const QString & _strIniFolder);

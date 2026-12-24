@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 #include "Config.h"
 #include "N64.h"
 #include "GBI.h"
@@ -1760,6 +1761,19 @@ u32 FBSplit_PagesStamp(u32 _start, u32 _end, u32 _since, u32 * _written)
 	return now;
 }
 
+ptr_RmgkPagesMark g_rmgkPagesMark = nullptr;
+ptr_RmgkPagesCheck g_rmgkPagesCheck = nullptr;
+
+u32 FBSplit_PagesMark(u32 _start, u32 _end)
+{
+	if (g_rmgkPagesMark == nullptr)
+		return FBSplit_PagesStamp(_start, _end, 0, nullptr);
+	if (_end < _start)
+		return 0;
+	const u32 first = _start >> 12;
+	return g_rmgkPagesMark(first, (_end >> 12) - first + 1);
+}
+
 u32 s_callSerial = 1;	// FBSplit_CallSerial
 
 void FBSplit_NewCall()
@@ -1772,9 +1786,93 @@ u32 FBSplit_CallSerial()
 	return s_callSerial;
 }
 
+bool FBSplit_SavedCopyBuffer(const FrameBuffer * _pBuffer)
+{
+	return FBSplit_Active() && _pBuffer != nullptr && !_pBuffer->m_isMainBuffer &&
+		_pBuffer->m_fbsFbTexDraws != 0 && _pBuffer->m_fbsOtherDraws == 0;
+}
+
+bool FBSplit_SavedCopy(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+{
+	// depth images included: a game may save a copy of its picture where the depth image lies and filter it there
+	// (Mickey's Speedway USA's pause: the race copied by texture rectangles, blurred in place by the CPU). A depth
+	// image that only depth clears and plain draws touched (Pokemon Stadium 2's title: textures the CPU put there)
+	// is no saved copy, and the stale-picture rule applies
+	if (!FBSplit_SavedCopyBuffer(_pBuffer))
+		return false;
+	if (gDP.textureImage.size != _pBuffer->m_size ||
+		(gDP.loadTile->loadType == LOADTYPE_TILE && gDP.textureImage.width != _pBuffer->m_width))
+		return false;
+	// a block load reads the copy only with its rows: from a row start, and either within one row or with the
+	// row length the load's dxt gives (2048 / 64-bit words per row, rounded up; or none). Otherwise it is other data
+	// put at that address (Mario Tennis's match results: banner text read with the copy's picture, wrong
+	// stride), and the stale and validity checks decide as for any buffer
+	if (gDP.loadTile->loadType == LOADTYPE_BLOCK) {
+		const u32 stride = _pBuffer->m_width << _pBuffer->m_size >> 1;
+		const u32 words = stride >> 3;
+		if (words == 0 || _address < _pBuffer->m_startAddress || (_address - _pBuffer->m_startAddress) % stride != 0)
+			return false;
+		const u32 dxt = gDP.loadInfo[gDP.loadTile->tmem].dxt;
+		if (_bytes > stride && dxt != 0 && dxt != (2048 + words - 1) / words)
+			return false;
+	}
+	if (s_log != nullptr) {
+		std::fprintf(s_log, "S fr=%u vi=%u saved_copy buf=%06x w=%u\n", s_frame, s_vi, _pBuffer->m_startAddress, _pBuffer->m_width);
+		_logLine();
+	}
+	return true;
+}
+
 bool FBSplit_TexReadLately(const FrameBuffer * _pBuffer)
 {
 	return _pBuffer->m_fbsTexReadVi != 0 && _pBuffer->m_fbsTexReadVi + kMainAgeFrames > s_vi;
+}
+
+const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer)
+{
+	if (g_rmgkPagesWrittenSince == nullptr || _pBuffer->m_fbsDrawnStamp == 0 || _pBuffer->m_endAddress < _pBuffer->m_startAddress)
+		return nullptr;
+	// one query of the whole buffer per list (the CPU does not run during one)
+	const u32 first = _pBuffer->m_startAddress >> 12;
+	const u32 count = (_pBuffer->m_endAddress >> 12) - first + 1;
+	if (count > 512)
+		return nullptr;
+	if (_pBuffer->m_fbsStaleSerial != s_callSerial || _pBuffer->m_fbsStaleSince != _pBuffer->m_fbsDrawnStamp ||
+		_pBuffer->m_fbsStalePages.size() != count) {
+		_pBuffer->m_fbsStalePages.assign(count, 0);
+		_pBuffer->m_fbsStaleKnown = g_rmgkPagesWrittenSince(first, count, _pBuffer->m_fbsDrawnStamp, _pBuffer->m_fbsStalePages.data()) != 0;
+		if (!_pBuffer->m_fbsStaleKnown)
+			_pBuffer->m_fbsStalePages.assign(count, 0);
+		_pBuffer->m_fbsStaleSerial = s_callSerial;
+		_pBuffer->m_fbsStaleSince = _pBuffer->m_fbsDrawnStamp;
+	}
+	return _pBuffer->m_fbsStaleKnown ? _pBuffer->m_fbsStalePages.data() : nullptr;
+}
+
+bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+{
+	if (_bytes == 0 || g_rmgkPagesWrittenSince == nullptr)
+		return false;
+	const u32 start = std::max(_address, _pBuffer->m_startAddress);
+	const u32 end = std::min(_address + _bytes - 1, _pBuffer->m_endAddress);
+	if (end < start)
+		return false;
+	const u32 first = _pBuffer->m_startAddress >> 12;
+	const u32 count = (_pBuffer->m_endAddress >> 12) - first + 1;
+	const u8 * pages = FBSplit_WrittenPages(_pBuffer);
+	if (pages == nullptr)
+		return false;
+	u32 written = 0;
+	for (u32 p = (start >> 12) - first; p <= (end >> 12) - first && p < count; ++p)
+		written += pages[p];
+	if (written == 0)
+		return false;
+	if (s_log != nullptr) {
+		std::fprintf(s_log, "S fr=%u vi=%u stale buf=%06x w=%u tex=%06x bytes=%u pages_written=%u\n", s_frame, s_vi,
+			_pBuffer->m_startAddress, _pBuffer->m_width, _address, _bytes, written);
+		_logLine();
+	}
+	return true;
 }
 
 static bool s_storeGate = false;
@@ -1796,6 +1894,55 @@ bool FBSplit_StoreGateIni()
 bool FBSplit_StoreGate()
 {
 	return FBSplit_StoreGateIni() && g_rmgkLockStoreOn() != 0;
+}
+
+// The core's draw records (RDRAM offset, bytes), taken and drawn: each buffer gets the pixels the records
+// touch, from RDRAM (through the lock view), over its picture at full alpha. The chip's later drawing covers
+// what it really covers. Records outside every buffer are dropped (the core journals inside listed buffers).
+void FBSplit_TakeDraws()
+{
+	if (!FBSplit_StoreGate())
+		return;
+	static std::vector<unsigned int> recs;
+	static std::vector<u32> addrs;
+	if (recs.size() < 2 * 4096)
+		recs.resize(2 * 4096);
+	for (int pass = 0; pass < 64; ++pass) {
+		const int n = g_rmgkLockTakeDraws(recs.data(), 4096);
+		if (n <= 0)
+			return;
+		FrameBuffer * pCur = nullptr;
+		addrs.clear();
+		const auto flush = [&]() {
+			if (pCur != nullptr && !addrs.empty()) {
+				std::sort(addrs.begin(), addrs.end());
+				addrs.erase(std::unique(addrs.begin(), addrs.end()), addrs.end());
+				RDRAMtoColorBuffer::get().copyCpuDraw(pCur, addrs);
+			}
+			addrs.clear();
+		};
+		for (int i = 0; i < n; ++i) {
+			const u32 dst = recs[i * 2], len = recs[i * 2 + 1];
+			FrameBuffer * pBuffer = frameBufferList().findBuffer(dst);
+			if (pBuffer == nullptr || pBuffer->m_isDepthBuffer || pBuffer->m_size < G_IM_SIZ_16b)
+				continue;
+			if (pBuffer != pCur) {
+				flush();
+				pCur = pBuffer;
+			}
+			const u32 px = pBuffer->m_size == G_IM_SIZ_16b ? 2 : 4;
+			for (u32 a = dst & ~(px - 1); a < dst + len; a += px)
+				if (a >= pBuffer->m_startAddress && a + px - 1 <= pBuffer->m_endAddress)
+					addrs.push_back(a);
+		}
+		flush();
+		if (s_log != nullptr) {
+			std::fprintf(s_log, "D fr=%u vi=%u draws=%d\n", s_frame, s_vi, n);
+			_logLine();
+		}
+		if (n < 4096)
+			return;
+	}
 }
 
 void FBSplit_LogText(const char * _text)

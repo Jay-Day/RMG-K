@@ -477,6 +477,25 @@ bool rmgkIniStoreGate(const QString & _strSharedIniFolder, const char * _strRomN
 	const bool on = sharedSettings.value("copyFromRDRAM", 0).toInt() == 1 || sharedSettings.value("fbInfoDisabled", 1).toInt() == 0;
 	sharedSettings.endGroup();
 	sharedSettings.endGroup();
+	return on;
+}
+
+// RMG-K byte compare lite: the game's own entry in the shipped per-game ini only (shared folder, as the
+// store gate above), so every player of the ROM draws the same way
+bool rmgkIniByteCompareLite(const QString & _strSharedIniFolder, const char * _strRomName)
+{
+	if (_strRomName == nullptr || _strRomName[0] == '\0')
+		return false;
+	QSettings sharedSettings(_strSharedIniFolder + "/" + strCustomSettingsFileName, QSettings::IniFormat);
+	const QString romName = _getRomName(_strRomName);
+	if (sharedSettings.childGroups().indexOf(romName) < 0)
+		return false;
+	sharedSettings.beginGroup(romName);
+	sharedSettings.beginGroup("frameBufferEmulation");
+	const bool on = sharedSettings.value("byteCompareLite", 0).toInt() == 1;
+	sharedSettings.endGroup();
+	sharedSettings.endGroup();
+	return on;
 }
 
 void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)

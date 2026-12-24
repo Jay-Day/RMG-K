@@ -132,3 +132,8 @@ EXPORT int CALL RmgkIniStoreGate(const wchar_t * _strSharedFileName, const char 
 {
 	return rmgkIniStoreGate(QString::fromWCharArray(_strSharedFileName), _romName) ? 1 : 0;
 }
+
+EXPORT int CALL RmgkIniByteCompareLite(const wchar_t * _strSharedFileName, const char * _romName)
+{
+	return rmgkIniByteCompareLite(QString::fromWCharArray(_strSharedFileName), _romName) ? 1 : 0;
+}

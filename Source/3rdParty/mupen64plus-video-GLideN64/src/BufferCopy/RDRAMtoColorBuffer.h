@@ -19,6 +19,10 @@ public:
 
 	void copyFromRDRAM(u32 _address, bool _bCFB);
 	void copyFromRDRAM(FrameBuffer * _pBuffer);
+	// RMG-K diff-then-draw (FBByteCmp.h) and lockstep draw records: the pixels at _addresses (sorted RDRAM
+	// addresses, one per pixel) from RDRAM over _pBuffer, opaque, point-sampled at native-pixel size; only the rows
+	// they lie in are uploaded and drawn (no RDRAM write)
+	void copyCpuDraw(FrameBuffer * _pBuffer, const std::vector<u32> & _addresses);
 
 	static RDRAMtoColorBuffer & get();
 

@@ -26,6 +26,7 @@
 #include "Log.h"
 #include "MemoryStatus.h"
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 #include "FBProv.h"
 
 #include "BufferCopy/ColorBufferToRDRAM.h"
@@ -56,6 +57,7 @@ FrameBuffer::FrameBuffer()
 FrameBuffer::~FrameBuffer()
 {
 	// RMG-K split mode: the RDRAM under a chip picture stays no picture after the buffer goes
+	FBBc_Gone(this);
 	gfxContext.deleteFramebuffer(m_FBO);
 	gfxContext.deleteFramebuffer(m_depthFBO);
 	gfxContext.deleteFramebuffer(m_resolveFBO);
@@ -258,6 +260,11 @@ void FrameBuffer::copyRdram()
 	// (isValid needs emulation on), so neither the fingerprint nor the snapshot
 	// is taken: the fingerprint wrote game memory only on frames that were drawn.
 	if (config.frameBufferEmulation.enable == 0)
+		return;
+	// RMG-K split mode: a buffer with a byte-compare reference is judged by it (diff-then-draw, FBByteCmp.h);
+	// nothing reads the snapshot (VI.cpp skips isValid for it). A buffer the VI origin made (m_cfb) keeps it for
+	// S2DEX's background check
+	if (FBBc_Has(this) && !m_cfb)
 		return;
 	const u32 stride = m_width << m_size >> 1;
 	const u32 height = _cutHeight(m_startAddress, m_height, stride);
@@ -781,6 +788,8 @@ void FrameBufferList::destroy() {
 	FBProv_Destroy();   // RMG-K provenance: its snapshots go while the context is current
 	m_list.clear();
 	m_fbsHiddenKept.clear();
+	FBBc_Reset();       // RMG-K byte compare: no gone references or watched pages outlive the list
+	FBBc_Release();     // RMG-K byte compare: the core drops its pointer to the page filter
 	m_pCurrent = nullptr;
 	m_pCopy = nullptr;
 	m_overscan.destroy();
@@ -1017,6 +1026,20 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 			m_pCurrent->copyRdram();
 		}
 
+		// RMG-K split mode: when the chip drew it, as an RDRAM page write stamp, for buffers
+		// that texture loads may read (gDP.cpp). Depth images too (Pokemon Stadium 2's title keeps
+		// textures under a cleared depth image). Main buffers only when texture loads read them
+		// lately (Mario Golf redraws its lower screen from an older main buffer).
+		// RMG-K byte compare (FBByteCmp.h): the reference takes RDRAM over the box this list drew; the page
+		// stamp stays as a second signal for texture loads (a CPU write of the same bytes, Dr. Mario 64)
+		FBBc_Refresh(m_pCurrent);
+		if (FBSplit_Active() && config.frameBufferEmulation.byteCompareLite == 0 &&
+			(FBSplit_TexReadLately(m_pCurrent) || !FBSplit_IsMain(m_pCurrent->m_startAddress, m_pCurrent->m_width, m_pCurrent->m_size)) &&
+			(m_pCurrent->m_fbsDrawnStamp == 0 || m_pCurrent->m_fbsStampSerial != FBSplit_CallSerial())) {
+			m_pCurrent->m_fbsDrawnStamp = FBSplit_PagesMark(m_pCurrent->m_startAddress, m_pCurrent->m_endAddress);
+			m_pCurrent->m_fbsStampSerial = FBSplit_CallSerial();
+		}
+
 		removeIntersections();
 	}
 
@@ -1129,6 +1152,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 		buffer.init(_address, _format, _size, _width, _cfb);
 		m_pCurrent = &buffer;
 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
+		FBBc_Created(m_pCurrent);	// RMG-K byte compare: the reference, as the seed took RDRAM
 		if (_cfb)
 			m_pCurrent->copyRdram();
 	}
@@ -1768,6 +1792,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 	if (pBuffer == nullptr)
 		return;
 	pBuffer->m_isMainBuffer = true;
+	m_fbsLastShown = pBuffer->m_startAddress;
 	m_overscan.setInputBuffer(pBuffer);
 
 	DisplayWindow & wnd = dwnd();

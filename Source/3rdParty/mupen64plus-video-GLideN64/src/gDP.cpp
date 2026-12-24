@@ -23,6 +23,7 @@
 #include "Performance.h"
 #include "DisplayWindow.h"
 #include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 #include "FBProv.h"
 #include <Graphics/Context.h>
 #include <vector>
@@ -458,7 +459,37 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 			break;
 		}
 
-		bRes = pBuffer->isValid(false);
+		// RMG-K split mode: RDRAM under the buffer never gets the chip's picture,
+		// so the snapshot cannot tell when the game puts other data there (DMA of
+		// the same bytes as before included). The texture is stale once anything
+		// wrote one of its pages after the chip drew the buffer: load it from
+		// RDRAM, and keep the buffer for its other parts.
+		pBuffer->m_fbsTexReadVi = FBSplit_Vi() + 1;
+		// RMG-K split mode: a saved copy (FBSplit_SavedCopy) keeps its picture after the CPU wrote it (a filter
+		// the game runs over the copy in place, on bytes that never held the picture here). The page stamp rule is for
+		// buffers the screen does not show: a main buffer can carry a stamp from before it was shown or from a window
+		// change's kept picture (Mario Tennis draws parts of its frame and reads them back)
+		const bool savedCopy = FBSplit_SavedCopy(pBuffer, _address, _bytes);
+		// RMG-K byte compare (FBByteCmp.h): any byte of the load that differs from the buffer's reference was
+		// written after the chip drew there, so RDRAM serves the load and the buffer stays for its other parts (in a
+		// shown list diff-then-draw has drawn such changes already; this decides rollback re-runs). A saved copy is
+		// served whatever the CPU wrote, and a same-bytes CPU write into a buffer that is not main is seen per page
+		// (the page stamps; Dr. Mario 64's 2P menu panels)
+		if (FBBc_On()) {
+			const bool tile = gDP.loadTile->loadType == LOADTYPE_TILE && gDP.loadTile->lrs >= gDP.loadTile->uls &&
+				gDP.loadTile->lrt >= gDP.loadTile->ult;
+			const u32 rowBytes = tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes;
+			const u32 rows = tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1;
+			if (!savedCopy && FBBc_LoadChanged(pBuffer, _address, rowBytes, rows, tile ? gDP.textureImage.bpl : 0) ||
+				(!savedCopy && pBuffer->m_fbsDrawnStamp != 0 &&
+				 !FBSplit_IsMain(pBuffer->m_startAddress, pBuffer->m_width, pBuffer->m_size) &&
+				 FBSplit_StaleTexture(pBuffer, _address, _bytes))) {
+				bRes = false;
+				break;
+			}
+			break;
+		}
+		bRes = savedCopy || pBuffer->isValid(false);
 		if (!bRes && pBuffer != fbList.getCurrent()) {
 			fbList.removeBuffer(pBuffer->m_startAddress);
 			break;

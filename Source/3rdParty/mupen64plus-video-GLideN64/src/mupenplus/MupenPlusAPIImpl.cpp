@@ -3,6 +3,8 @@
 #include "../GLideN64.h"
 #include "../Config.h"
 #include "../FrameBufferSplit.h"
+#include "../FBByteCmp.h"
+#include <cstdlib>
 #include <DisplayWindow.h>
 
 #ifdef OS_WINDOWS
@@ -100,6 +102,17 @@ m64p_error PluginAPI::PluginStartup(m64p_dynlib_handle _CoreLibHandle, void* Con
 	CoreVideo_GL_GetDefaultFramebuffer = (ptr_VidExt_GL_GetDefaultFramebuffer) DLSYM(_CoreLibHandle, "VidExt_GL_GetDefaultFramebuffer");
 
 	CoreGetVersion = (ptr_PluginGetVersion) DLSYM(_CoreLibHandle, "PluginGetVersion");
+
+	// RMG-K split mode: RDRAM page write stamps (FrameBufferSplit.h); null with other cores
+	g_rmgkPagesWrittenSince = (ptr_RmgkPagesWrittenSince) DLSYM(_CoreLibHandle, "RmgkPagesWrittenSince");
+	g_rmgkPagesMark = (ptr_RmgkPagesMark) DLSYM(_CoreLibHandle, "RmgkPagesMark");
+	g_rmgkPagesCheck = (ptr_RmgkPagesCheck) DLSYM(_CoreLibHandle, "RmgkPagesCheck");
+	g_rmgkDmaWrites = (ptr_RmgkDmaWrites) DLSYM(_CoreLibHandle, "RmgkDmaWrites");
+	g_rmgkDmaWatch = (ptr_RmgkDmaWatch) DLSYM(_CoreLibHandle, "RmgkDmaWatch");
+	// RMG-K lockstep draw records (FrameBufferSplit.h, FBSplit_TakeDraws)
+	g_rmgkLockTakeDraws = (ptr_RmgkLockTakeDraws) DLSYM(_CoreLibHandle, "RmgkLockTakeDraws");
+	g_rmgkLockPagePathSince = (ptr_RmgkLockPagePathSince) DLSYM(_CoreLibHandle, "RmgkLockPagePathSince");
+	g_rmgkLockStoreOn = (ptr_RmgkLockStoreOn) DLSYM(_CoreLibHandle, "RmgkLockStoreOn");
 
 #ifndef M64P_GLIDENUI
 	if (Config_SetDefault()) {

@@ -58,6 +58,7 @@ set(GLideN64_SOURCES
   FrameBufferTransitions.cpp
   FrameBufferSplit.cpp
   FBProv.cpp
+  FBByteCmp.cpp
   GBI.cpp
   gDP.cpp
   GLideN64.cpp
