@@ -1145,6 +1145,33 @@ CORE_EXPORT bool CoreClearCheats(void)
 
 CORE_EXPORT bool CoreSetNetplayCheats(const std::vector<CoreCheat>& cheats)
 {
+    // count the writes as the core expands repeat codes: a small list can
+    // ask for enough of them to exhaust a player's memory
+    size_t writeCount = 0;
+    for (const CoreCheat& cheat : cheats)
+    {
+        for (size_t i = 0; i < cheat.CheatCodes.size(); i++)
+        {
+            const uint32_t address = cheat.CheatCodes[i].Address;
+            if ((address & 0xFFFF0000) == 0x50000000 && i + 1 < cheat.CheatCodes.size())
+            {
+                writeCount += (address >> 8) & 0xFF;
+                i++;
+            }
+            else
+            {
+                writeCount++;
+            }
+        }
+    }
+
+    if (writeCount > 1000000)
+    {
+        l_NetplayCheats.clear();
+        CoreSetError("CoreSetNetplayCheats: the cheats add up to more than 1,000,000 writes");
+        return false;
+    }
+
     l_NetplayCheats = cheats;
     return true;
 }
