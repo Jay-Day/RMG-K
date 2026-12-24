@@ -9,6 +9,8 @@
 
 #ifdef NETPLAY
 
+#include "LobbyClient.hpp"
+
 #include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/GameOptions.hpp>
 
@@ -50,6 +52,38 @@ void removeCustomCodes(const QString& romFile, std::vector<CoreCheat>& cheats);
 QString patchKey(const QString& optionId, const QString& param);
 // Whether a game option comes from a pack in a config folder.
 bool isCustomOption(const QString& optionId);
+
+// Names come from strangers: one line of plain text, at most maxLength
+// characters, without control, direction or other invisible ones.
+QString cleanName(const QString& text, int maxLength);
+
+// The host's custom codes as entries of the room's option list, which every
+// lobby server passes on: a code each, the last one standing for all that
+// don't fit in places. plainNames: numbers for names, when the server
+// doesn't take the real ones.
+QList<LobbyClient::LobbyGameOption> codeEntries(const QList<Code>& codes, int places, bool plainNames);
+// Whether an entry of that list is such a code rather than a game option.
+bool isCodeEntry(const QString& id);
+
+// One line of what a player is asked about.
+struct Item
+{
+    QString Key;
+    QString Name;
+    bool Patch = false;
+    int Lines = 0;    // a code's, 0 when it isn't known
+    int More = 0;     // how many codes this one line stands for, 0 for one
+    qint64 Bytes = 0; // a patch's, 0 when it isn't known
+
+    bool operator==(const Item& other) const { return Key == other.Key && Name == other.Name; }
+};
+
+// What's custom in a room, by this PC's own files: codes first, then patches.
+QList<Item> customItems(const QString& romMd5, const QString& romFile,
+                        const QList<LobbyClient::LobbyGameOption>& options, const QString& presetId,
+                        const QList<LobbyClient::LobbyGameOption>& codes);
+// Fills in the size of the patches this PC has a file for. Reads the ROM.
+void measurePatches(const QString& romMd5, const QString& romFile, QList<Item>& items);
 
 // Whether every custom code and patch in what the host sent is among the
 // accepted keys.

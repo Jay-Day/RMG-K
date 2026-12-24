@@ -12,6 +12,7 @@
 #ifdef NETPLAY
 
 #include "RollbackLobbyDialog.hpp"
+#include "CustomContentDialog.hpp"
 #include "LobbyBrowsePanels.hpp"
 #include "LobbyConnectDialog.hpp"
 #include "LobbyTheme.hpp"
@@ -5226,6 +5227,7 @@ QString RollbackLobbyDialog::stateGlyph(const QString& state) const
 
 void RollbackLobbyDialog::onRoomListChanged()
 {
+    refreshContentRequest();
     refreshRoomWatchButton();
     refreshPlayerSpectatorChat();
     const bool connected = m_client->state() == LobbyClient::ConnectionState::Connected;
@@ -6147,6 +6149,11 @@ void RollbackLobbyDialog::tryJoinRoom(quint64 roomId, const std::optional<QStrin
         onRoomJoinFailed(summary.maxPlayers == summary.players ? QStringLiteral("full") : QStringLiteral("not_enough_seats"));
         return;
     }
+    // Custom codes and patches are accepted before entering the room; a yes
+    // comes back here.
+    if (askAboutContent(ContentUse::Join, roomId, suppliedPassword))
+        return;
+
     QString password = suppliedPassword.value_or(QString());
     if (summary.hasPassword && !suppliedPassword)
     {
@@ -6308,6 +6315,10 @@ void RollbackLobbyDialog::requestWatch(quint64 roomId, bool newWindow)
             tr("That match isn't streaming a live replay, so there's nothing to watch."));
         return;
     }
+    // Without the ROM there's nothing to ask: watching says it's missing.
+    if (!romPathForMatch(room.value()).isEmpty() &&
+        askAboutContent(newWindow ? ContentUse::WatchInWindow : ContentUse::Watch, roomId))
+        return;
     m_watchRequests.insert(room->matchId, room.value());
     if (newWindow)
         openViewerWindow(room.value());
@@ -6548,9 +6559,15 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         : CoreGameOptionsLegacyMaxOptions;
     m_roomGameOptionParams = roomState.value("gameOptionParams").toBool();
     m_roomGameOptions = LobbyClient::parseGameOptions(roomState.value("gameOptions"));
+    m_roomCustomCodes = LobbyClient::takeCustomCodes(m_roomGameOptions);
+    if (!iAmHost)
+        m_hostCodesMd5.clear();
+    else if (m_hostCodesMd5 != m_currentRoomMd5)
+        readHostCodes();
     m_roomGameOptionsPreset = LobbyClient::parseGameOptionsPreset(roomState.value("gameOptionsPreset"));
     if (!iAmHost || state != "waiting" ||
-        (m_roomGameOptions == m_sentGameOptions && m_roomGameOptionsPreset == m_sentGameOptionsPreset))
+        (m_roomGameOptions == m_sentGameOptions && m_roomGameOptionsPreset == m_sentGameOptionsPreset &&
+         gameOptionIds(m_roomCustomCodes) == m_sentCustomCodes))
         m_gameOptionsResync->stop();
     // Join limits are the host's too, and can change at any time.
     m_roomHasJoinLimits = roomState.contains("joinLimits");
@@ -6902,6 +6919,8 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     // The game settings, the seats or the last match may have changed what the
     // next match starts from; the room shows it once it's waiting.
     syncHostSaveChoice();
+    syncHostCodes();
+    askAboutRoomContent();
 
     // Start button gating (host-only): waiting, 2+ seated, every pair measured.
     // Re-resolve local Auto after seat changes too: a join/leave can change this
@@ -8143,6 +8162,7 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
     const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_currentRoomMd5);
     const QStringList ordered = catalog.ordered(ids);
     const QMap<QString, QString> orderedLists = catalog.listsFor(ordered, lists);
+    const QList<LobbyClient::LobbyGameOption> codes = hostCodeEntries(ordered.size());
     if (ordered.size() > gameOptionsLimit())
     {
         if (error)
@@ -8254,12 +8274,14 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
     // the current room settings while another preset is still in flight.
     const bool pending = m_gameOptionsResync->isActive();
     if (list == (pending ? m_sentGameOptions : m_roomGameOptions) &&
-        presetEntry == (pending ? m_sentGameOptionsPreset : m_roomGameOptionsPreset))
+        presetEntry == (pending ? m_sentGameOptionsPreset : m_roomGameOptionsPreset) &&
+        gameOptionIds(codes) == (pending ? m_sentCustomCodes : gameOptionIds(m_roomCustomCodes)))
     {
         updateGameOptionControls();
         return true;
     }
-    m_client->updateRoomGameOptions(list, presetEntry);
+    m_client->updateRoomGameOptions(list + codes, presetEntry);
+    m_sentCustomCodes = gameOptionIds(codes);
     m_sentGameOptions = list;
     m_sentGameOptionsPreset = presetEntry;
     m_sentSavedListNames = savedListNames;
@@ -8284,6 +8306,9 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
     const QMap<QString, QString> sentLists = m_sentSavedListNames;
     m_sentGameOptionsPreset = {};
     m_sentSavedListNames.clear();
+    // The same goes for the custom codes' names.
+    const bool codesRefused = !m_sentCustomCodes.isEmpty() && gameOptionIds(m_roomCustomCodes) != m_sentCustomCodes;
+    m_sentCustomCodes.clear();
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     const CoreGameOptionPresetInfo* sentPreset =
         sent.id.isEmpty() ? nullptr : GameSettingsCatalog::forRom(m_currentRoomMd5).preset(sent.id);
@@ -8297,8 +8322,16 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
             kept = kept || (option.id == it.key() && option.paramPresetLabel == it.value());
         listRefused = listRefused || !kept;
     }
-    if (iAmHost && m_currentRoomState == "waiting" && (presetRefused || listRefused))
+    if (iAmHost && m_currentRoomState == "waiting" && (presetRefused || listRefused || codesRefused))
     {
+        if (codesRefused && m_hostCodeNamesRefused)
+        {
+            m_hostCodesRefused = true;
+            appendChatSystemLine(CHANNEL_ROOM, tr("The lobby server didn't take your custom GameShark codes, so "
+                                                  "they're off in this room."),
+                                 QStringLiteral("error-warning-line"), Role::Warn);
+        }
+        m_hostCodeNamesRefused = m_hostCodeNamesRefused || codesRefused;
         if (named)
             m_refusedSavedNames.insert(sent.label);
         for (const QString& name : sentLists)
@@ -8308,6 +8341,231 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
             return;
     }
     updateGameOptionControls();
+    // Codes changed while the last list was on its way.
+    syncHostCodes();
+}
+
+void RollbackLobbyDialog::readHostCodes()
+{
+    const QString romFile = localRomPathForMd5(m_currentRoomMd5);
+    std::vector<CoreCheat> cheats;
+    QList<CustomContent::Code> codes;
+    if (!romFile.isEmpty() && CoreGetEnabledNetplayCheats(romFile.toStdU32String(), cheats))
+        codes = CustomContent::customCodes(romFile, cheats);
+    const auto same = [](const CustomContent::Code& a, const CustomContent::Code& b) {
+        return a.Key == b.Key && a.Name == b.Name;
+    };
+    if (m_hostCodesMd5 != m_currentRoomMd5 ||
+        !std::equal(codes.cbegin(), codes.cend(), m_hostCodes.cbegin(), m_hostCodes.cend(), same))
+    {
+        m_hostCodeNamesRefused = false;
+        m_hostCodesRefused = false;
+        m_hostCodesNoPlaceTold = false;
+    }
+    m_hostCodes = codes;
+    m_hostCodesMd5 = m_currentRoomMd5;
+}
+
+QList<LobbyClient::LobbyGameOption> RollbackLobbyDialog::hostCodeEntries(qsizetype gameOptions) const
+{
+    if (!m_roomGameOptionsOffered || m_hostCodesRefused)
+        return {};
+    return CustomContent::codeEntries(m_hostCodes, gameOptionsLimit() - int(gameOptions), m_hostCodeNamesRefused);
+}
+
+void RollbackLobbyDialog::syncHostCodes()
+{
+    if (!m_client || m_currentRoomId == 0 || m_currentRoomHostId != m_client->selfUserId() ||
+        m_currentRoomState != "waiting" || !m_roomGameOptionsOffered || matchTransportInProgress())
+        return;
+    // The last change is still on its way.
+    if (m_gameOptionsResync->isActive())
+        return;
+    const QList<LobbyClient::LobbyGameOption> entries = hostCodeEntries(m_roomGameOptions.size());
+    if (!m_hostCodes.isEmpty() && entries.isEmpty() && !m_hostCodesRefused && !m_hostCodesNoPlaceTold)
+    {
+        m_hostCodesNoPlaceTold = true;
+        appendChatSystemLine(CHANNEL_ROOM, tr("The room has as many game options on as it can hold, so your custom "
+                                              "GameShark codes are off. Turn an option off to use them."),
+                             QStringLiteral("error-warning-line"), Role::Warn);
+    }
+    if (gameOptionIds(entries) == gameOptionIds(m_roomCustomCodes))
+        return;
+    if (!publishGameOptions(gameOptionIds(m_roomGameOptions), gameOptionLists(m_roomGameOptions), nullptr,
+                            SavedGameSettings::isPresetId(m_roomGameOptionsPreset.id) ? m_roomGameOptionsPreset.id.mid(5)
+                                                                                      : QString(), false))
+        m_hostCodesRefused = true;
+}
+
+void RollbackLobbyDialog::cheatsChanged()
+{
+    if (!m_client || m_currentRoomId == 0 || m_currentRoomHostId != m_client->selfUserId())
+        return;
+    readHostCodes();
+    syncHostCodes();
+}
+
+QList<CustomContent::Item> RollbackLobbyDialog::contentToAccept(quint64 roomId) const
+{
+    QList<CustomContent::Item> items;
+    if (roomId == m_currentRoomId)
+    {
+        items = CustomContent::customItems(m_currentRoomMd5, localRomPathForMd5(m_currentRoomMd5), m_roomGameOptions,
+                                           m_roomGameOptionsPreset.id, m_roomCustomCodes);
+    }
+    else
+    {
+        const LobbyClient::LobbyRoomSummary room = m_client->rooms().value(roomId);
+        items = CustomContent::customItems(room.romMd5, romPathForMatch(room), room.gameOptions,
+                                           room.gameOptionsPreset.id, room.customCodes);
+    }
+    const QSet<QString> accepted = m_acceptedContent.value(roomId);
+    const bool all = std::all_of(items.cbegin(), items.cend(), [&accepted](const CustomContent::Item& item) {
+        return accepted.contains(item.Key);
+    });
+    return all ? QList<CustomContent::Item>() : items;
+}
+
+bool RollbackLobbyDialog::askAboutContent(ContentUse use, quint64 roomId, const std::optional<QString>& password)
+{
+    const QList<CustomContent::Item> items = contentToAccept(roomId);
+    if (items.isEmpty())
+        return false;
+    if (m_contentRequest.dialog && (m_contentRequest.use != use || m_contentRequest.roomId != roomId))
+        closeContentRequest();
+    m_contentRequest.use = use;
+    m_contentRequest.roomId = roomId;
+    m_contentRequest.password = password;
+    showContentRequest(items);
+    return true;
+}
+
+void RollbackLobbyDialog::showContentRequest(QList<CustomContent::Item> items)
+{
+    if (m_contentRequest.dialog && m_contentRequest.items == items)
+        return;
+    m_contentRequest.items = items;
+
+    const bool inRoom = m_contentRequest.use == ContentUse::InRoom;
+    const LobbyClient::LobbyRoomSummary room = m_client->rooms().value(m_contentRequest.roomId);
+    const QString md5 = inRoom ? m_currentRoomMd5 : room.romMd5;
+    CustomContent::measurePatches(md5, inRoom ? localRomPathForMd5(md5) : romPathForMatch(room), items);
+
+    CustomContentDialog* dialog = m_contentRequest.dialog;
+    if (!dialog)
+    {
+        dialog = new CustomContentDialog(inRoom ? roomDialogParent() : this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        m_contentRequest.dialog = dialog;
+        connect(dialog, &QDialog::finished, this, [this](int result) {
+            m_contentRequest.dialog = nullptr;
+            onContentAnswered(result == QDialog::Accepted);
+        });
+    }
+    dialog->setContent(room.name, inRoom ? m_currentRoomGame : room.romName,
+                       inRoom ? m_currentRoomHostName : room.hostName, items);
+    // Window-modal without a nested event loop: the room keeps going.
+    if (!dialog->isVisible())
+        dialog->open();
+}
+
+void RollbackLobbyDialog::closeContentRequest()
+{
+    if (!m_contentRequest.dialog)
+        return;
+    m_contentRequest.dialog->disconnect(this);
+    m_contentRequest.dialog->close();
+    m_contentRequest = ContentRequest{};
+}
+
+void RollbackLobbyDialog::refreshContentRequest()
+{
+    if (!m_contentRequest.dialog)
+        return;
+    const ContentUse use = m_contentRequest.use;
+    const quint64 roomId = m_contentRequest.roomId;
+    bool open = m_client->state() == LobbyClient::ConnectionState::Connected;
+    if (use == ContentUse::InRoom)
+    {
+        open = open && m_currentRoomId == roomId && m_currentRoomHostId != m_client->selfUserId();
+    }
+    else
+    {
+        const auto room = m_client->rooms().constFind(roomId);
+        const bool there = room != m_client->rooms().constEnd() &&
+            (use == ContentUse::Join || (room->broadcasting && room->matchId != 0));
+        if (open && !there)
+            appendChatSystemLine(CHANNEL_LOBBY, use == ContentUse::Join ? tr("The room closed.")
+                                                                        : tr("That live replay just ended."));
+        // A room this PC is alone in is left for the new one.
+        open = open && there && (use != ContentUse::Join || m_currentRoomId == 0 ||
+                                 (m_currentRoomId != roomId && aloneInRoom()));
+    }
+    if (!open)
+    {
+        closeContentRequest();
+        return;
+    }
+    const QList<CustomContent::Item> items = contentToAccept(roomId);
+    if (!items.isEmpty())
+    {
+        showContentRequest(items);
+        return;
+    }
+    // Turned off again: nothing left to ask, so the join or watch goes on.
+    const std::optional<QString> password = m_contentRequest.password;
+    closeContentRequest();
+    continueAfterContent(use, roomId, password);
+}
+
+void RollbackLobbyDialog::continueAfterContent(ContentUse use, quint64 roomId, const std::optional<QString>& password)
+{
+    if (use == ContentUse::InRoom)
+        return;
+    QTimer::singleShot(0, this, [this, use, roomId, password]() {
+        if (use == ContentUse::Join)
+            tryJoinRoom(roomId, password);
+        else
+            requestWatch(roomId, use == ContentUse::WatchInWindow);
+    });
+}
+
+void RollbackLobbyDialog::onContentAnswered(bool accepted)
+{
+    const ContentRequest request = m_contentRequest;
+    m_contentRequest = ContentRequest{};
+    if (accepted)
+    {
+        QSet<QString>& keys = m_acceptedContent[request.roomId];
+        for (const CustomContent::Item& item : request.items)
+            keys.insert(item.Key);
+        if (request.roomId == m_currentRoomId)
+            m_client->setAcceptedContent(keys);
+        continueAfterContent(request.use, request.roomId, request.password);
+    }
+    else if (request.use == ContentUse::InRoom && request.roomId == m_currentRoomId)
+    {
+        onLeaveRoomClicked();
+    }
+    else
+    {
+        // Another room's question may have replaced this room's.
+        askAboutRoomContent();
+    }
+}
+
+void RollbackLobbyDialog::askAboutRoomContent()
+{
+    // During a match the list can't change; what the host changes after it
+    // counts for the next one.
+    if (m_currentRoomId == 0 || m_currentRoomHostId == m_client->selfUserId() ||
+        m_emulationActive || m_awaitingEmulationStart)
+    {
+        refreshContentRequest();
+        return;
+    }
+    if (!askAboutContent(ContentUse::InRoom, m_currentRoomId))
+        refreshContentRequest();
 }
 
 void RollbackLobbyDialog::onSavedGameSettingsChanged()
@@ -8403,8 +8661,11 @@ void RollbackLobbyDialog::refreshStartButton()
     QStringList needMoreGameOptions;
     int fewestGameOptions = CoreGameOptionsMaxOptions;
     // With what the room's preset adds for the players seated (Teams at 4).
-    const int gameOptionCount = iAmHost ? int(matchGameOptionIds(seated).size()) : int(m_roomGameOptions.size());
-    const QString gameOptionNames = gameOptionsNames(m_currentRoomMd5, m_roomGameOptions, m_roomGameOptionsPreset);
+    // Custom codes take places in the same list.
+    const int gameOptionCount = int(m_roomCustomCodes.size()) +
+        (iAmHost ? int(matchGameOptionIds(seated).size()) : int(m_roomGameOptions.size()));
+    const QString gameOptionNames = m_roomGameOptions.isEmpty() ? tr("custom codes")
+        : gameOptionsNames(m_currentRoomMd5, m_roomGameOptions, m_roomGameOptionsPreset);
     if (gameOptionCount > 0)
     {
         for (const auto& s : m_seats)
@@ -8749,6 +9010,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         (m_lateJoin.role != LateJoinRole::Joiner || m_lateJoin.launched))
         abortLateJoin(QStringLiteral("game_closed"), true);
     refreshAdmitButtons();
+    askAboutRoomContent();
     // The room may have gone back to waiting before the game was closed.
     refreshRosterAdd();
     // Queued: joining can open a message box, and the main window is still
@@ -8916,6 +9178,19 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
 
 void RollbackLobbyDialog::onStartGameClicked()
 {
+    // Codes ticked since the room was told: the players are asked first.
+    if (m_currentRoomHostId == m_client->selfUserId() && m_roomGameOptionsOffered)
+    {
+        readHostCodes();
+        syncHostCodes();
+        const QList<LobbyClient::LobbyGameOption> entries = hostCodeEntries(m_roomGameOptions.size());
+        if (!entries.isEmpty() && gameOptionIds(entries) != gameOptionIds(m_roomCustomCodes))
+        {
+            appendChatSystemLine(CHANNEL_ROOM, tr("The other players are being asked about your custom codes. "
+                                                  "Start again in a moment."), QStringLiteral("time-line"));
+            return;
+        }
+    }
     // TODO: server-side ROOM_START handler not yet implemented; this currently
     // sends the request but won't do anything until we wire MATCH_BEGIN.
     m_client->startRoom();
@@ -9441,6 +9716,10 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_roomGameOptionParams = false;
     m_roomGameOptions.clear();
     m_roomGameOptionsPreset = {};
+    m_roomCustomCodes.clear();
+    m_hostCodes.clear();
+    m_hostCodesMd5.clear();
+    m_sentCustomCodes.clear();
     m_gameOptionsUserMax.clear();
     m_gameOptionsResync->stop();
     m_sentGameOptions.clear();
@@ -11409,7 +11688,7 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
     m_gameClosingDeadlineMs = 0;
     if (!reason.isEmpty())
     {
-        appendChatSystemLine(CHANNEL_ROOM, reason);
+        appendChatSystemLine(CHANNEL_ROOM, reason.toHtmlEscaped());
         CoreAddCallbackMessage(CoreDebugMessageType::Error, reason.toUtf8().constData());
     }
 
@@ -11721,9 +12000,17 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
                 QString("Game fixes: 0x%1 for this match").arg(gameFixes, 0, 16).toUtf8().constData());
         m_client->setPrematchGameFixes(gameFixes);
 
-        // Quick Match and older servers have no way to ask the other players
-        // about custom codes.
-        m_client->setPrematchLeaveOutCustomCodes(!m_roomGameOptionsOffered);
+        // Custom codes the room doesn't show stay out: in Quick Match and on
+        // older servers the other players can't be asked about them.
+        readHostCodes();
+        const QList<LobbyClient::LobbyGameOption> entries = hostCodeEntries(m_roomGameOptions.size());
+        const bool leaveOutCodes = !m_hostCodes.isEmpty() &&
+            (entries.isEmpty() || gameOptionIds(entries) != gameOptionIds(m_roomCustomCodes));
+        if (leaveOutCodes)
+            appendChatSystemLine(CHANNEL_ROOM, tr("Your custom GameShark codes are off for this match, because the "
+                                                  "other players can't be asked about them."),
+                                 QStringLiteral("error-warning-line"), Role::Warn);
+        m_client->setPrematchLeaveOutCustomCodes(leaveOutCodes);
     }
     m_client->setAcceptedContent(m_acceptedContent.value(m_currentRoomId));
     QString prematchError;

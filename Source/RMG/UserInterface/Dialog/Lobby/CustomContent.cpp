@@ -7,12 +7,15 @@
 #ifdef NETPLAY
 
 #include "CustomContent.hpp"
+#include "GameSettingsDialog.hpp"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QtEndian>
 
 #include <algorithm>
@@ -22,6 +25,22 @@ using namespace UserInterface::Dialog;
 namespace
 {
 const QString kMorePrefix = QStringLiteral("gs-more-");
+const QString kPatchPrefix = QStringLiteral("patch:");
+// The lobby server takes labels of up to 48 characters.
+constexpr int kMaxNameLength = 48;
+
+QString text(const char* source)
+{
+    return QCoreApplication::translate("UserInterface::Dialog::CustomContent", source);
+}
+
+// "gs-<lines>-<hash>" or "gs-more-<count>-<hash>".
+QRegularExpressionMatch matchCodeEntry(const QString& id)
+{
+    static const QRegularExpression pattern(
+        QRegularExpression::anchoredPattern(QStringLiteral("gs-(more-)?([1-9][0-9]{0,6})-[0-9a-f]{16}")));
+    return pattern.match(id);
+}
 
 // What a code does, as bytes: each line's address and value. Empty when it
 // can't run.
@@ -126,12 +145,169 @@ void CustomContent::removeCustomCodes(const QString& romFile, std::vector<CoreCh
 
 QString CustomContent::patchKey(const QString& optionId, const QString& param)
 {
-    return QStringLiteral("patch:%1:%2").arg(optionId, param);
+    return kPatchPrefix + optionId + QLatin1Char(':') + param;
 }
 
 bool CustomContent::isCustomOption(const QString& optionId)
 {
     return optionId.startsWith(QLatin1String("custom-"));
+}
+
+QString CustomContent::cleanName(const QString& text, int maxLength)
+{
+    QString name;
+    int length = 0;
+    int marks = 0;
+    bool space = false;
+    for (const uint c : text.toUcs4())
+    {
+        switch (QChar::category(c))
+        {
+        case QChar::Other_Control:
+        case QChar::Separator_Line:
+        case QChar::Separator_Paragraph:
+        case QChar::Separator_Space:
+            space = !name.isEmpty();
+            continue;
+        case QChar::Other_Format:
+        case QChar::Other_Surrogate:
+        case QChar::Other_PrivateUse:
+        case QChar::Other_NotAssigned:
+            continue;
+        case QChar::Mark_NonSpacing:
+        case QChar::Mark_Enclosing:
+            // Stacked accents would run into the lines above and below.
+            if (++marks > 2)
+                continue;
+            break;
+        default:
+            marks = 0;
+            break;
+        }
+        if (c == QChar::ReplacementCharacter)
+            continue;
+        if (length + (space ? 2 : 1) > maxLength)
+            break;
+        if (space)
+        {
+            name += QLatin1Char(' ');
+            length++;
+            space = false;
+        }
+        name += QChar::fromUcs4(c);
+        length++;
+    }
+    return name;
+}
+
+QList<LobbyClient::LobbyGameOption> CustomContent::codeEntries(const QList<Code>& codes, int places, bool plainNames)
+{
+    QList<LobbyClient::LobbyGameOption> entries;
+    if (places <= 0)
+        return entries;
+    const qsizetype single = codes.size() <= places ? codes.size() : places - 1;
+    for (qsizetype i = 0; i < single; i++)
+    {
+        QString name = plainNames ? QString() : cleanName(codes.at(i).Name, kMaxNameLength);
+        if (name.isEmpty())
+            name = QStringLiteral("Custom code %1").arg(i + 1);
+        entries.append({ codes.at(i).Key, name });
+    }
+    if (single < codes.size())
+        entries.append({ moreKey(codes.mid(single)), QStringLiteral("%1 custom codes").arg(codes.size() - single) });
+    return entries;
+}
+
+bool CustomContent::isCodeEntry(const QString& id)
+{
+    return matchCodeEntry(id).hasMatch();
+}
+
+QList<CustomContent::Item> CustomContent::customItems(const QString& romMd5, const QString& romFile,
+                                                      const QList<LobbyClient::LobbyGameOption>& options,
+                                                      const QString& presetId,
+                                                      const QList<LobbyClient::LobbyGameOption>& codes)
+{
+    QList<Item> items;
+    if (!codes.isEmpty())
+    {
+        QSet<QString> shipped;
+        for (const QByteArray& bytes : shippedCodes(romFile))
+            shipped.insert(codeKey(bytes));
+        for (const auto& code : codes)
+        {
+            const QRegularExpressionMatch match = matchCodeEntry(code.id);
+            if (!match.hasMatch() || shipped.contains(code.id))
+                continue;
+            Item item;
+            item.Key = code.id;
+            const int count = match.captured(2).toInt();
+            if (match.capturedLength(1) > 0)
+            {
+                item.More = count;
+                item.Name = (count == 1 ? text("%1 more code") : text("%1 more codes")).arg(count);
+            }
+            else
+            {
+                item.Lines = count;
+                item.Name = cleanName(code.label, kMaxNameLength);
+                if (item.Name.isEmpty())
+                    item.Name = text("Code without a name");
+            }
+            items.append(item);
+        }
+    }
+
+    if (options.isEmpty())
+        return items;
+    const std::vector<CoreGameOptionInfo> known = CoreGetGameOptions(romMd5.toStdString(), GameSettingsCatalog::language());
+    const auto findKnown = [&known](const QString& id) {
+        return std::find_if(known.begin(), known.end(), [&id](const CoreGameOptionInfo& info) {
+            return QString::fromStdString(info.Id) == id;
+        });
+    };
+    const auto add = [&](const QString& id, const QString& param, const QString& label) {
+        if (!isCustomOption(id))
+            return;
+        const auto own = findKnown(id);
+        Item item;
+        item.Key = patchKey(id, param);
+        item.Name = cleanName(own != known.end() ? QString::fromStdString(own->Label) : label, kMaxNameLength);
+        if (item.Name.isEmpty())
+            item.Name = id;
+        item.Patch = true;
+        items.append(item);
+    };
+    QStringList on;
+    for (const auto& option : options)
+    {
+        on << option.id;
+        add(option.id, option.param, option.label);
+    }
+    // A preset can add options for more players, which the room doesn't list.
+    for (const QString& id : GameSettingsCatalog::forRom(romMd5).matchOptions(on, presetId, 4))
+    {
+        if (!on.contains(id))
+            add(id, QString(), id);
+    }
+    return items;
+}
+
+void CustomContent::measurePatches(const QString& romMd5, const QString& romFile, QList<Item>& items)
+{
+    for (Item& item : items)
+    {
+        if (!item.Patch)
+            continue;
+        const QString id = item.Key.mid(kPatchPrefix.size()).section(QLatin1Char(':'), 0, 0);
+        const std::string param = item.Key.mid(kPatchPrefix.size() + id.size() + 1).toStdString();
+        std::map<std::string, std::string> lists;
+        if (!param.empty())
+            lists[id.toStdString()] = param;
+        CoreNetplayGameOptions resolved;
+        if (CoreResolveGameOptions(romFile.toStdU32String(), romMd5.toStdString(), { id.toStdString() }, lists, resolved))
+            item.Bytes = qint64(resolved.TotalPatchBytes());
+    }
 }
 
 bool CustomContent::isAccepted(const QString& romFile, const std::vector<CoreCheat>& cheats,

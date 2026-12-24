@@ -115,6 +115,9 @@ public:
     };
     // The "gameOptions" array of ROOM_STATE or a ROOM_LIST entry.
     static QList<LobbyGameOption> parseGameOptions(const QJsonValue& value);
+    // Takes the host's custom GameShark codes out of such a list, which
+    // carries them beside the options (CustomContent::codeEntries).
+    static QList<LobbyGameOption> takeCustomCodes(QList<LobbyGameOption>& options);
     // Their "gameOptionsPreset": the preset those options make up, the same
     // shape as an option; empty id for none (custom options, or a server from
     // before presets).
@@ -150,6 +153,8 @@ public:
         // and the preset they make up (empty id for none).
         QList<LobbyGameOption> gameOptions;
         LobbyGameOption gameOptionsPreset;
+        // The host's custom GameShark codes (takeCustomCodes).
+        QList<LobbyGameOption> customCodes;
     };
 
     struct LobbyMatchPeer

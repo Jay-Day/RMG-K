@@ -192,6 +192,8 @@ namespace
     // peer → host before the manifest: the pak of each seat the peer plays
     // (u8 count, then u8 slot + u8 CoreNetplayPak each)
     constexpr quint8 ANCHOR_OP_PREMATCH_SEAT_PAKS = 0x09;
+    // Instead of an ack: the player hasn't accepted the custom content.
+    constexpr quint8 ANCHOR_OP_PREMATCH_NOT_ACCEPTED = 0x0A;
 
     // Burst size for NAT punch-through. Defends against single-packet loss
     // and brief mapping-creation latency on consumer routers — NOT against
@@ -1943,6 +1945,7 @@ void LobbyClient::handleRoomList(const QJsonObject& data)
         r.maxPing      = m_maxPingLimitAllowed ? qMax(0, o.value("maxPing").toInt()) : 0;
         r.wiredOnly    = m_wiredOnlyLimitAllowed && o.value("wiredOnly").toBool();
         r.gameOptions  = parseGameOptions(o.value("gameOptions"));
+        r.customCodes  = takeCustomCodes(r.gameOptions);
         r.gameOptionsPreset = parseGameOptionsPreset(o.value("gameOptionsPreset"));
         for (const auto& n : o.value("playerNames").toArray())
             r.playerNames << n.toString();
@@ -4239,17 +4242,31 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             }
 
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QStringList notAccepted;
             for (const LobbyIcePacket& icePacket : LobbyIce::take_packets(LobbyIceChannel::Prematch))
             {
                 const QByteArray datagram(icePacket.data.data(), int(icePacket.data.size()));
-                if (datagram.size() < 5 || std::memcmp(datagram.constData(), ANCHOR_MAGIC, 4) != 0 ||
-                    static_cast<quint8>(datagram.at(4)) != ANCHOR_OP_PREMATCH_ACK)
+                if (datagram.size() < 5 || std::memcmp(datagram.constData(), ANCHOR_MAGIC, 4) != 0)
+                    continue;
+                const quint8 op = static_cast<quint8>(datagram.at(4));
+                if (op != ANCHOR_OP_PREMATCH_ACK && op != ANCHOR_OP_PREMATCH_NOT_ACCEPTED)
                     continue;
                 quint64 senderUserId = 0;
                 uint64_t ackHash = 0;
-                if (readPrematchSenderAndHash(datagram, senderUserId, ackHash) &&
-                    senderUserId == icePacket.peerUserId && ackHash == manifestHash)
-                    pendingAcks.remove(senderUserId);
+                if (!readPrematchSenderAndHash(datagram, senderUserId, ackHash) ||
+                    senderUserId != icePacket.peerUserId || ackHash != manifestHash)
+                    continue;
+                if (pendingAcks.remove(senderUserId) && op == ANCHOR_OP_PREMATCH_NOT_ACCEPTED)
+                    notAccepted << m_users.value(senderUserId).username;
+            }
+            if (!notAccepted.isEmpty())
+            {
+                error = notAccepted.size() == 1
+                    ? tr("The match didn't start: %1 hasn't accepted your custom codes or patches yet.")
+                          .arg(notAccepted.first())
+                    : tr("The match didn't start: %1 haven't accepted your custom codes or patches yet.")
+                          .arg(notAccepted.join(QStringLiteral(", ")));
+                return false;
             }
             QThread::msleep(10);
         }
@@ -4349,6 +4366,14 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             if (checkManifest(QByteArray::fromStdString(manifest), romFile, m_acceptedContent) ==
                 ManifestCheck::NotAccepted)
             {
+                // Told at once, the host doesn't wait for an ack.
+                const QByteArray refusal = buildPrematchPacket(
+                    ANCHOR_OP_PREMATCH_NOT_ACCEPTED, m_selfUserId, manifestHash);
+                for (int i = 0; i < 8; ++i)
+                {
+                    LobbyIce::send(host.userId, LobbyIceChannel::Prematch,
+                                   refusal.constData(), size_t(refusal.size()));
+                }
                 error = tr("The match can't start: it uses custom codes or patches you haven't accepted.");
                 return false;
             }
@@ -5531,6 +5556,18 @@ QList<LobbyClient::LobbyGameOption> LobbyClient::parseGameOptions(const QJsonVal
             options.append(option);
     }
     return options;
+}
+
+QList<LobbyClient::LobbyGameOption> LobbyClient::takeCustomCodes(QList<LobbyGameOption>& options)
+{
+    QList<LobbyGameOption> codes;
+    for (const LobbyGameOption& option : std::as_const(options))
+    {
+        if (CustomContent::isCodeEntry(option.id))
+            codes.append(option);
+    }
+    options.removeIf([](const LobbyGameOption& option) { return CustomContent::isCodeEntry(option.id); });
+    return codes;
 }
 
 LobbyClient::LobbyGameOption LobbyClient::parseGameOptionsPreset(const QJsonValue& value)

@@ -9,6 +9,7 @@
 
 #ifdef NETPLAY
 
+#include "CustomContent.hpp"
 #include "LobbyChallengeTray.hpp"
 #include "LobbyClient.hpp"
 #include "LobbyTheme.hpp"
@@ -66,6 +67,7 @@ class ChatTabBar;
 class ChatView;
 class ChipToggle;
 class CountryFlag;
+class CustomContentDialog;
 class DelayControl;
 class DropPanel;
 class ElidedLabel;
@@ -128,6 +130,8 @@ public:
     // so the lobby server stays in sync with the actual game lifecycle.
     void notifyEmulationStarted();
     void notifyEmulationFinished();
+    // The cheats dialog closed: a host's room hears about its custom codes.
+    void cheatsChanged();
     void refreshViewerOverlays();
 
     // Sends a room-channel chat message — used by the in-game chat overlay so
@@ -1237,6 +1241,19 @@ private:
     // The change last sent, while its ROOM_STATE hasn't come: a saved set's
     // or saved stage list's name that doesn't come back was refused. Refused
     // names go without a name for the rest of the session.
+    // Host: this PC's custom GameShark codes for the room's game. They go
+    // out with the room's options, so the other players are asked.
+    void readHostCodes();
+    QList<LobbyClient::LobbyGameOption> hostCodeEntries(qsizetype gameOptions) const;
+    // Tells the room again when it shows other codes than the host's.
+    void syncHostCodes();
+    QList<CustomContent::Code> m_hostCodes;
+    QString              m_hostCodesMd5;
+    // The server didn't take their names, or not even numbers for names.
+    bool                 m_hostCodeNamesRefused = false;
+    bool                 m_hostCodesRefused = false;
+    bool                 m_hostCodesNoPlaceTold = false;
+    QStringList          m_sentCustomCodes;
     QList<LobbyClient::LobbyGameOption> m_sentGameOptions;
     LobbyClient::LobbyGameOption m_sentGameOptionsPreset;
     // The saved stage lists' names in it (label by option id).
@@ -1425,10 +1442,37 @@ private:
     };
     PendingPingCheck m_pingCheck;
     void cancelPendingPingCheck();
+    // Asking about a room's custom codes and patches: before a join, before
+    // watching its match, and in the room when the host turns some on. One
+    // question at a time; it follows the room while it's open.
+    enum class ContentUse { InRoom, Join, Watch, WatchInWindow };
+    struct ContentRequest
+    {
+        ContentUse use = ContentUse::InRoom;
+        quint64 roomId = 0;
+        // A join's, already typed (tryJoinRoom).
+        std::optional<QString> password;
+        QList<CustomContent::Item> items;
+        QPointer<CustomContentDialog> dialog;
+    };
+    ContentRequest m_contentRequest;
+    // The room's custom content, all of it, or none once it's all accepted.
+    QList<CustomContent::Item> contentToAccept(quint64 roomId) const;
+    // Asks if there's anything to ask about; true while the answer is open.
+    // A yes goes on with the join or the watch.
+    bool askAboutContent(ContentUse use, quint64 roomId, const std::optional<QString>& password = std::nullopt);
+    void showContentRequest(QList<CustomContent::Item> items);
+    void refreshContentRequest();
+    void closeContentRequest();
+    void onContentAnswered(bool accepted);
+    void continueAfterContent(ContentUse use, quint64 roomId, const std::optional<QString>& password);
+    // In a room, not playing: asks about what this player hasn't accepted.
+    void askAboutRoomContent();
     // The custom codes and patches this player accepted, by room
     // (CustomContent keys).
     QHash<quint64, QSet<QString>> m_acceptedContent;
-    // The room of each match asked to be watched, until its stream begins.
+    // The room of each match asked to be watched. Entries stay until the connection
+    // ends.
     QHash<quint64, LobbyClient::LobbyRoomSummary> m_watchRequests;
     // Whether a live replay's settings may be used on this PC.
     LobbyClient::ManifestCheck checkSpectateManifest(quint64 matchId, const QByteArray& manifest) const;
@@ -1574,6 +1618,8 @@ private:
     bool m_roomGameOptionParams = false;
     QList<LobbyClient::LobbyGameOption> m_roomGameOptions;
     LobbyClient::LobbyGameOption m_roomGameOptionsPreset;
+    // The host's custom GameShark codes, sent in the same list.
+    QList<LobbyClient::LobbyGameOption> m_roomCustomCodes;
     QHash<quint64, int> m_gameOptionsUserMax;
     // The match's save as every player's game agrees on it. Kept after the
     // match, for Save As, until the next one starts.
