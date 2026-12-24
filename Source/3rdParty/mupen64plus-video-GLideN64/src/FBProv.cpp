@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <vector>
 #include "FBProv.h"
+#include "FBDrawnRead.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
 #include "N64.h"
@@ -594,6 +595,7 @@ FrameBuffer * FBProv_Compose(u32 _address, u32 _bytes)
 			gfxContext.blitFramebuffers(p);
 		}
 	}
+	FBDrawn_Forget(c);
 	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 	frameBufferList().setCurrentDrawBuffer();
 	++s_composed;

@@ -134,9 +134,10 @@ struct FrameBuffer
 	u32 m_bcCheckStamp = 0;
 	bool m_bcPending = false;	// diff-then-draw left changes undrawn (FBBc_DiffAll): its next drawn check compares every page
 
+	// plain frame buffer emulation (no load map, FBLoadMap_On): the last load's origin, for the texture offset
 	struct {
 		u32 uls = 0;
-		u32 ult = 0;;
+		u32 ult = 0;
 	} m_loadTileOrigin;
 	u32 m_loadType = LOADTYPE_BLOCK;
 	// RMG-K exact load mapping (FBLoadMap.h): names this buffer in TMEM tags and tiles, never reused
@@ -183,6 +184,7 @@ private:
 	bool _initSubTexture(u32 _t);
 	void _initCopyTexture();
 	CachedTexture * _copyFrameBufferTexture();
+	CachedTexture * _copyFrameBufferRect();
 	CachedTexture * _getSubTexture(u32 _t);
 	void _initColorFBTexture(int _width);
 	void _destroyColorFBTexure();

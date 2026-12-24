@@ -272,6 +272,7 @@ public:
 					} else {
 						pTile->frameBufferAddress = 0u;
 						pTile->fbFromCopy = 0;
+						pTile->fbBufId = 0;
 					}
 				}
 				aTexOffset[t][0] = fuls;

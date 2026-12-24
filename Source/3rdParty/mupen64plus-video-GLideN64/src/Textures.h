@@ -73,6 +73,9 @@ struct TextureCache
 	void activateMSDummy(u32 _t);
 	void update(u32 _t);
 	void toggleDumpTex();
+	// RMG-K split and lock modes: texel (_x, _y) of the tile bound to _t, decoded from TMEM as RGBA8 (red in the low
+	// byte). Not for 32-bit or YUV tiles
+	u32 texel(u32 _t, u32 _x, u32 _y) const;
 
 	static TextureCache & get();
 

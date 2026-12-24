@@ -16,6 +16,8 @@
 #include "PaletteTexture.h"
 #include "TextDrawer.h"
 #include "FrameBuffer.h"
+#include "FBDrawnRead.h"
+#include "FBLoadMap.h"
 #include "DepthBuffer.h"
 #include "FrameBufferInfo.h"
 #include "Config.h"
@@ -646,8 +648,17 @@ void GraphicsDrawer::_updateTextures() const
 	gSP.changed &= ~(CHANGED_TEXTURE);
 }
 
+// RMG-K exact load mapping: whether the draw's tiles sample a frame buffer (FBLoadMap_Resolve), before the combiner,
+// its uniforms or the texture cache read them
+static void _syncTiles()
+{
+	FBLoadMap_SyncTile(gSP.textureTile[0]);
+	FBLoadMap_SyncTile(gSP.textureTile[1]);
+}
+
 void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 {
+	_syncTiles();
 	CombinerInfo & cmbInfo = CombinerInfo::get();
 	cmbInfo.setPolygonMode(_drawingState);
 	cmbInfo.update();
@@ -1107,6 +1118,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 
 	if (!_canDraw() || _width <= 0.0f || g_fbSplitDrop)
 		return;
+	FBDrawn_Forget(frameBufferList().getCurrent());
 
 	f32 lineWidth = _width;
 	if (config.frameBufferEmulation.nativeResFactor == 0)
@@ -1143,6 +1155,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
 
 	if (!_canDraw() || g_fbSplitDrop)
 		return;
+	FBDrawn_ForgetRows(frameBufferList().getCurrent(), _uly, _lry + 1);
 
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 	gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
@@ -1365,16 +1378,25 @@ bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32
 	return (_address == 0x400 && _width == 64) || (_scissorXl == (16 << 2) && _scissorYl == (1 << 2));
 }
 
+static bool _runSpecialTexrect(const GraphicsDrawer::TexturedRectParams & _params)
+{
+	if (!_params.texrectCmd || texturedRectSpecial == nullptr)
+		return false;
+	// (some read TMEM or set tiles, some write RDRAM)
+	FBLoadMap_Settle();
+	return texturedRectSpecial(_params);
+}
+
 void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 {
 	// RMG-K split mode, hidden frame: a texrect or background into a main buffer
 	// is dropped. The special handlers still run: some write RDRAM on the CPU in
 	// every mode, and a first run of the frame made those writes.
 	if (g_fbSplitDrop && (_params.texrectCmd || m_bBGMode)) {
-		if (_params.texrectCmd && texturedRectSpecial != nullptr)
-			texturedRectSpecial(_params);
+		_runSpecialTexrect(_params);
 		return;
 	}
+	_syncTiles();
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 	m_drawingState = DrawingState::TexRect;
 	m_statistics.texRects++;
@@ -1394,7 +1416,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 			_updateStates(DrawingState::TexRect);
 		gfxContext.enable(enable::CULL_FACE, false);
 
-		if (_params.texrectCmd && texturedRectSpecial != nullptr && texturedRectSpecial(_params)) {
+		if (_runSpecialTexrect(_params)) {
 			gSP.changed |= CHANGED_GEOMETRYMODE | CHANGED_VIEWPORT;
 			return;
 		}
@@ -1584,6 +1606,9 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 	rectParams.vertices = m_rect;
 	rectParams.combiner = currentCombiner();
 	gfxContext.drawRects(rectParams);
+	// RMG-K drawn reads: a small flat rectangle's pixels, while the textures it was drawn with are bound
+	if (g_fbDrawnRects && _params.texrectCmd && !_params.flip && texturedRectSpecial == nullptr)
+		FBDrawn_NoteRect(_params.pBuffer, ulx, uly, lrx, lry, _params.s, _params.t, _params.dsdx, _params.dtdy);
 	if (g_debugger.isCaptureMode()) {
 		g_debugger.addRects(rectParams);
 	}
@@ -2014,6 +2039,7 @@ void GraphicsDrawer::_setSpecialTexrect() const
 		texturedRectSpecial = texturedRectPaletteMod;
 	else
 		texturedRectSpecial = nullptr;
+	FBDrawn_Allow(texturedRectSpecial != texturedRectPaletteMod);
 }
 
 void GraphicsDrawer::_initData(bool _keepCombiners)

@@ -27,7 +27,9 @@
 #include "MemoryStatus.h"
 #include "FrameBufferSplit.h"
 #include "FBByteCmp.h"
+#include "FBDrawnRead.h"
 #include "FBProv.h"
+#include "FBLoadMap.h"
 
 #include "BufferCopy/ColorBufferToRDRAM.h"
 #include "BufferCopy/DepthBufferToRDRAM.h"
@@ -46,6 +48,10 @@ FrameBuffer::FrameBuffer()
 	, m_ColorBufferFBO(0)
 	, m_pColorBufferTexture(nullptr)
 {
+	static u32 s_lmNext = 0;
+	m_lmId = ++s_lmNext;
+	if (m_lmId == 0)
+		m_lmId = ++s_lmNext;
 	m_pTexture = textureCache().addFrameBufferTexture(config.video.multisampling != 0 ?
 		textureTarget::TEXTURE_2D_MULTISAMPLE : textureTarget::TEXTURE_2D);
 	m_FBO = gfxContext.createFramebuffer();
@@ -58,6 +64,7 @@ FrameBuffer::~FrameBuffer()
 {
 	// RMG-K split mode: the RDRAM under a chip picture stays no picture after the buffer goes
 	FBBc_Gone(this);
+	FBDrawn_Forget(this);
 	gfxContext.deleteFramebuffer(m_FBO);
 	gfxContext.deleteFramebuffer(m_depthFBO);
 	gfxContext.deleteFramebuffer(m_resolveFBO);
@@ -161,6 +168,7 @@ bool FrameBuffer::isAuxiliary() const
 
 void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
 {
+	FBDrawn_Forget(this);
 	m_startAddress = _address;
 	m_width = _width;
 	m_height = _cfb ? VI.height : 1;
@@ -588,6 +596,43 @@ CachedTexture * FrameBuffer::_copyFrameBufferTexture()
 	return m_pFrameBufferCopyTexture;
 }
 
+// RMG-K destination fetch without a texture barrier: the texture rectangle's pixels (gDP.lastTexRectInfo) and one
+// around them, into the copy texture at the same place (not a whole copy: m_copied stays)
+CachedTexture * FrameBuffer::_copyFrameBufferRect()
+{
+	if (m_pFrameBufferCopyTexture == nullptr)
+		_initCopyTexture();
+
+	const f32 scale = m_scale;
+	const s32 w = static_cast<s32>(m_pTexture->width), h = static_cast<s32>(m_pTexture->height);
+	const s32 x0 = std::max(0, static_cast<s32>(std::floor(gDP.lastTexRectInfo.ulx * scale)) - 1);
+	const s32 y0 = std::max(0, static_cast<s32>(std::floor(gDP.lastTexRectInfo.uly * scale)) - 1);
+	const s32 x1 = std::min(w, static_cast<s32>(std::ceil(gDP.lastTexRectInfo.lrx * scale)) + 1);
+	const s32 y1 = std::min(h, static_cast<s32>(std::ceil(gDP.lastTexRectInfo.lry * scale)) + 1);
+	if (x1 <= x0 || y1 <= y0)
+		return m_pFrameBufferCopyTexture;
+
+	Context::BlitFramebuffersParams blitParams;
+	blitParams.readBuffer = m_FBO;
+	blitParams.drawBuffer = m_copyFBO;
+	blitParams.srcX0 = x0;
+	blitParams.srcY0 = y0;
+	blitParams.srcX1 = x1;
+	blitParams.srcY1 = y1;
+	blitParams.dstX0 = x0;
+	blitParams.dstY0 = y0;
+	blitParams.dstX1 = x1;
+	blitParams.dstY1 = y1;
+	blitParams.mask = blitMask::COLOR_BUFFER;
+	blitParams.filter = textureParameters::FILTER_NEAREST;
+
+	gfxContext.blitFramebuffers(blitParams);
+
+	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	frameBufferList().setCurrentDrawBuffer();
+	return m_pFrameBufferCopyTexture;
+}
+
 CachedTexture * FrameBuffer::getTexture(u32 _t)
 {
 	const bool getDepthTexture = m_isDepthBuffer &&
@@ -595,28 +640,41 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
 								 m_pDepthBuffer != nullptr &&
 								 (config.generalEmulation.hacks & hack_ZeldaMM) == 0;
 	CachedTexture *pTexture = getDepthTexture ? m_pDepthBuffer->m_pDepthBufferTexture : m_pTexture;
+	// RMG-K destination fetch (FBLoadMap_DstFetch): the shader reads each fragment's own pixel of this texture
+	const bool dstFetch = gSP.textureTile[_t]->dstFetch != 0 && !getDepthTexture && this == frameBufferList().getCurrent();
+	bool barrier = Context::TextureBarrier;
 
 	if (this == frameBufferList().getCurrent()) {
-		if (Context::TextureBarrier)
+		if (barrier)
 			gfxContext.textureBarrier();
 		else if (Context::BlitFramebuffer)
-			pTexture = getDepthTexture ? m_pDepthBuffer->copyDepthBufferTexture(this) : _copyFrameBufferTexture();
+			pTexture = getDepthTexture ? m_pDepthBuffer->copyDepthBufferTexture(this) :
+				dstFetch ? _copyFrameBufferRect() : _copyFrameBufferTexture();
 	}
 
-	const u32 shift = (gSP.textureTile[_t]->imageAddress - m_startAddress) >> (m_size - 1);
-	const u32 factor = m_width;
-	if (m_loadType == LOADTYPE_TILE) {
-		pTexture->offsetS = static_cast<f32>(m_loadTileOrigin.uls + (shift % factor));
-		pTexture->offsetT = static_cast<f32>(m_loadTileOrigin.ult + shift / factor);
+	if (!FBLoadMap_On()) {
+		// plain frame buffer emulation: the place of the tile's image address from the last load's origin (GLideN64)
+		const u32 shift = (gSP.textureTile[_t]->imageAddress - m_startAddress) >> (m_size - 1);
+		const u32 factor = m_width;
+		if (m_loadType == LOADTYPE_TILE) {
+			pTexture->offsetS = static_cast<f32>(m_loadTileOrigin.uls + (shift % factor));
+			pTexture->offsetT = static_cast<f32>(m_loadTileOrigin.ult + shift / factor);
+		} else {
+			pTexture->offsetS = static_cast<f32>(shift % factor);
+			pTexture->offsetT = static_cast<f32>(shift / factor);
+		}
 	} else {
-		pTexture->offsetS = static_cast<f32>(shift % factor);
-		pTexture->offsetT = static_cast<f32>(shift / factor);
+		// RMG-K exact load mapping (FBLoadMap.h): the tile's place in the buffer, from the TMEM tag of the load that
+		// filled it (a copy's seam padding included)
+		pTexture->offsetS = gSP.textureTile[_t]->fbOffsetS;
+		pTexture->offsetT = gSP.textureTile[_t]->fbOffsetT;
 	}
 	pTexture->hdRatioS = m_pTexture->hdRatioS;
 	pTexture->hdRatioT = m_pTexture->hdRatioT;
 
-	// (a lock copy is exactly the texture: no sub-texture, which could reach past the copy)
-	if (!getDepthTexture && !m_lockCopy && (gSP.textureTile[_t]->clamps == 0 || gSP.textureTile[_t]->clampt == 0))
+	// (a lock copy is exactly the texture: no sub-texture, which could reach past the copy; nor for a destination
+	// fetch, which reads the texture at the fragment's own place)
+	if (!getDepthTexture && !m_lockCopy && !dstFetch && (gSP.textureTile[_t]->clamps == 0 || gSP.textureTile[_t]->clampt == 0))
 		pTexture = _getSubTexture(_t);
 
 	pTexture->scaleS = m_scale / static_cast<f32>(pTexture->width);
@@ -786,6 +844,7 @@ void FrameBufferList::destroy() {
 	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 	FBLock_ClearCopies();
 	FBProv_Destroy();   // RMG-K provenance: its snapshots go while the context is current
+	FBLoadMap_Reset();  // RMG-K exact load mapping: the tags name these buffers
 	m_list.clear();
 	m_fbsHiddenKept.clear();
 	FBBc_Reset();       // RMG-K byte compare: no gone references or watched pages outlive the list
@@ -810,6 +869,45 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 		m_pCurrent->m_copiedToRdram = false;
 		m_pCurrent->m_fbsLastDraw = FBSplit_Frame();
 		m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+		// RMG-K drawn reads: where the chip drew (a draw a re-run drops never reaches the GPU)
+		if (!g_fbSplitDrop)
+			FBDrawn_ForgetDrawn(m_pCurrent, _maxY);
+		if (!g_fbSplitDrop && _fbTex != -2) {
+			FBDrawn_NoteDraw(m_pCurrent, _maxY);
+			FBBc_NoteDraw(m_pCurrent, _maxY);	// RMG-K byte compare: the box this list drew
+		} else if (_fbTex != -2) {
+			FBBc_NoteDraw(m_pCurrent, _maxY, true);	// a re-run's dropped draw: clears DMA bits only
+		}
+		// split: what kind of draw (shown frames only; a re-run's draws are dropped)
+		if (!g_fbSplitDrop && _fbTex != -2) {
+			if (m_pCurrent->m_fbsKindSerial != FBSplit_CallSerial()) {
+				m_pCurrent->m_fbsKindSerial = FBSplit_CallSerial();
+				m_pCurrent->m_fbsFbTexDraws = 0;
+				m_pCurrent->m_fbsOtherDraws = 0;
+			}
+			if (_fbTex < 0)
+				FBLoadMap_SyncTile(gSP.textureTile[0]);
+			const bool fbTex = _fbTex >= 0 ? _fbTex != 0 :
+				gDP.otherMode.cycleType != G_CYC_FILL && gSP.textureTile[0] != nullptr &&
+				gSP.textureTile[0]->textureMode == TEXTUREMODE_FRAMEBUFFER &&
+				// RMG-K load map: a buffer the tile still has, by id
+				(!FBLoadMap_On() || FBLock_TileBufferById(gSP.textureTile[0]->fbBufId, gSP.textureTile[0]->fbFromCopy != 0) != nullptr);
+			if (fbTex)
+				++m_pCurrent->m_fbsFbTexDraws;
+			else
+				++m_pCurrent->m_fbsOtherDraws;
+		}
+		// split mode: copies in the RDRAM the chip just drew (colour, and depth when it writes depth)
+		if (FBSplit_Lock() && !FBSplit_Hidden()) {
+			const u32 stride = gDP.colorImage.width << gDP.colorImage.size >> 1;
+			const u32 rows = _maxY > 0.0f ? static_cast<u32>(ceilf(_maxY)) : 0u;
+			if (stride != 0 && rows != 0) {
+				FBLock_ChipDrew(gDP.colorImage.address, gDP.colorImage.address + stride * rows - 1);
+				if (gDP.otherMode.depthUpdate != 0 && gDP.otherMode.cycleType < G_CYC_COPY && gDP.depthImageAddress != 0 &&
+					gDP.depthImageAddress != gDP.colorImage.address)
+					FBLock_ChipDrew(gDP.depthImageAddress, gDP.depthImageAddress + gDP.colorImage.width * 2 * rows - 1);
+			}
+		}
 		FBSplit_NoteDraw();
 	}
 }
@@ -1013,6 +1111,8 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 	bool bPrevIsDepth = false;
 
 	if (m_pCurrent != nullptr) {
+		if (m_pCurrent->m_startAddress != _address)
+			FBDrawn_Leave(m_pCurrent);
 		bPrevIsDepth = m_pCurrent->m_isDepthBuffer;
 		m_pCurrent->m_readable = true;
 		m_pCurrent->updateEndAddress();
@@ -1112,6 +1212,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				f32 fillColor[4];
 				gDPGetFillColor(fillColor);
 				wnd.getDrawer().clearColorBuffer(fillColor);
+				FBDrawn_Forget(m_pCurrent);
 				// RMG-K split mode: a buffer kept for a larger pixel size (above) is cleared like a new one and
 				// starts with a new one's height, as one made again would; otherwise its end could reach into
 				// the next buffer, which removeIntersections would then remove.
@@ -1346,6 +1447,7 @@ void FrameBuffer_Init()
 
 void FrameBuffer_Destroy()
 {
+	FBDrawn_Destroy();
 	RDRAMtoColorBuffer::get().destroy();
 	DepthBufferToRDRAM::get().destroy();
 	ColorBufferToRDRAM::get().destroy();
@@ -2031,6 +2133,7 @@ void FrameBuffer::fbsReleaseExtras()
 
 void FrameBuffer::fbsRescale(float _scale)
 {
+	FBDrawn_Forget(this);
 	CachedTexture * pOld = m_pTexture;
 	if (pOld == nullptr || _scale == m_scale || pOld->width == 0 || pOld->height == 0)
 		return;
@@ -2259,6 +2362,7 @@ static void _lockKeepBytes(FrameBuffer & _c)
 
 bool FrameBuffer::lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha)
 {
+	FBDrawn_Forget(this);
 	if (config.video.multisampling != 0 || !Context::BlitFramebuffer)
 		return false;
 	m_lockImage = false;
@@ -2612,6 +2716,7 @@ bool FrameBuffer::lockImageUpload(u32 _x, u32 _y, u32 _w, u32 _rows)
 // the staging texture's rectangle (uploaded before) into the image, at its scale
 void FrameBuffer::lockImageBlit(u32 _x, u32 _y, u32 _w, u32 _rows)
 {
+	FBDrawn_Forget(this);
 	if (s_lockStaging.empty())
 		return;
 	Context::BlitFramebuffersParams blitParams;
@@ -2666,6 +2771,7 @@ bool FrameBuffer::lockImageRam(u32 _x, u32 _y, u32 _w, u32 _rows)
 
 bool FrameBuffer::lockImageInit(const FrameBuffer & _src, u32 _base)
 {
+	FBDrawn_Forget(this);
 	if (config.video.multisampling != 0 || !Context::BlitFramebuffer || _src.m_pTexture == nullptr)
 		return false;
 	if ((_src.m_size != G_IM_SIZ_16b && _src.m_size != G_IM_SIZ_32b) || _src.m_width == 0 || _src.m_height == 0)
@@ -2707,6 +2813,7 @@ bool FrameBuffer::lockImageInit(const FrameBuffer & _src, u32 _base)
 
 bool FrameBuffer::lockImagePart(FrameBuffer & _src, u32 _x, u32 _y, u32 _w, u32 _rows, bool _alpha)
 {
+	FBDrawn_Forget(this);
 	if (_w == 0 || _rows == 0 || _x + _w > m_width || _y + _rows > m_height || _src.m_width != m_width ||
 		_src.m_size != m_size || _src.m_scale != m_scale || _y + _rows > _src.m_height || _src.m_pTexture == nullptr)
 		return false;

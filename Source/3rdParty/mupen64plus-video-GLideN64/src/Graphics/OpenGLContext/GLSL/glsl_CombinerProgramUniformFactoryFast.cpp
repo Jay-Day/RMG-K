@@ -226,6 +226,7 @@ public:
 						} else {
 							pTile->frameBufferAddress = 0;
 							pTile->fbFromCopy = 0;
+							pTile->fbBufId = 0;
 						}
 					}
 					uTexOffset[t].set(fuls, fult, _force);

@@ -9,7 +9,6 @@
 #include "glsl_CombinerProgramImpl.h"
 #include "glsl_CombinerProgramUniformFactory.h"
 #include "GraphicsDrawer.h"
-#include "FrameBufferSplit.h"
 
 namespace {
 using namespace glsl;
@@ -1002,19 +1001,15 @@ public:
 class ShaderNoise : public ShaderPart
 {
 public:
-	ShaderNoise(const opengl::GLInfo & _glinfo)
+	ShaderNoise(const opengl::GLInfo & _glinfo, bool _perPixel)
 	{
-		// RMG-K Enhanced frame buffer (split and lock modes): the noise is drawn per rendered pixel, as RT64 does,
-		// so upscaled noise effects (Paper Mario's Star Spirit dissolves) are fine-grained rather than native-size
-		// blocks punched out of sharp text. Plain GLideN64 (FBE on or off) keeps one value per native pixel
-		const char * coord = FBSplit_Enabled() ?
-			"  highp vec2 coord = floor(gl_FragCoord.xy);			\n" :
-			"  highp vec2 coord = floor(gl_FragCoord.xy/uScreenScale);\n";
 		m_part =
 			"uniform mediump float uNoiseSeed;						\n"
 			"lowp float snoise()									\n"
 			"{														\n";
-		m_part += coord;
+		m_part += _perPixel ?
+			"  highp vec2 coord = floor(gl_FragCoord.xy);			\n" :
+			"  highp vec2 coord = floor(gl_FragCoord.xy/uScreenScale);\n";
 		m_part +=
 			"  highp vec3 p3 = vec3(uNoiseSeed, coord);				\n"
 			// hash13 from https://www.shadertoy.com/view/4djSRW
@@ -1464,7 +1459,8 @@ CombinerProgramBuilderCommon::CombinerProgramBuilderCommon(const opengl::GLInfo 
 , m_fragmentCallN64Depth(new ShaderFragmentCallN64Depth(_glinfo))
 , m_fragmentRenderTarget(new ShaderFragmentRenderTarget(_glinfo))
 , m_shaderFragmentMainEnd(new ShaderFragmentMainEnd(_glinfo))
-, m_shaderNoise(new ShaderNoise(_glinfo))
+, m_shaderNoise(new ShaderNoise(_glinfo, false))
+, m_shaderPixelNoise(new ShaderNoise(_glinfo, true))
 , m_shaderDither(new ShaderDither(_glinfo))
 , m_shaderWriteDepth(new ShaderWriteDepth(_glinfo))
 , m_shaderCalcLight(new ShaderCalcLight(_glinfo))
@@ -1673,7 +1669,38 @@ void CombinerProgramBuilderCommon::_writeShaderCalcLight(std::stringstream& ssSh
 
 void CombinerProgramBuilderCommon::_writeShaderNoise(std::stringstream& ssShader)const
 {
-	 m_shaderNoise->write(ssShader);
+	 (CombinerProgramBuilder::s_pixelNoise ? m_shaderPixelNoise : m_shaderNoise)->write(ssShader);
+}
+
+// sampleMS is part of the same shaders as readTexMS
+static bool isOwnPixelMultisampled()
+{
+	return CombinerProgramBuilder::s_ownPixels && config.video.multisampling > 0 &&
+		(CombinerProgramBuilder::s_cycleType == G_CYC_COPY || CombinerProgramBuilder::s_textureConvert.useTextureFiltering());
+}
+
+void CombinerProgramBuilderCommon::_writeHeaderReadOwnPixel(std::stringstream& ssShader) const
+{
+	if (isOwnPixelMultisampled())
+		ssShader << "lowp vec4 sampleMS(in lowp sampler2DMS mstex, in mediump ivec2 ipos);\n";
+}
+
+void CombinerProgramBuilderCommon::_writeReadOwnPixel(std::stringstream& ssShader, u32 _tile) const
+{
+	if (!CombinerProgramBuilder::s_ownPixels)
+		return;
+	const std::string t(1, static_cast<char>('0' + _tile));
+	const std::string mode = "uFbMonochrome[" + t + "]", texel = "readtex" + t;
+	ssShader << "  if (" << mode << " > 3) {\n";
+	if (isOwnPixelMultisampled())
+		ssShader << "    if (uMSTexEnabled[" << t << "] != 0) " << texel << " = sampleMS(uMSTex" << t << ", ivec2(gl_FragCoord.xy));\n    else\n";
+	ssShader << "    " << texel << " = texelFetch(uTex" << t << ", ivec2(gl_FragCoord.xy), 0);\n"
+		// as a 16-bit texel: 5-bit colour and a one-bit alpha
+		"    if (" << mode << " == 4) {\n"
+		"      " << texel << ".rgb = floor(floor(" << texel << ".rgb * 255.0 + 0.5) / 8.0) / 31.0;\n"
+		"      " << texel << ".a = step(0.5 / 255.0, " << texel << ".a);\n"
+		"    }\n"
+		"  }\n";
 }
 
 void CombinerProgramBuilderCommon::_writeShaderDither(std::stringstream& ssShader)const

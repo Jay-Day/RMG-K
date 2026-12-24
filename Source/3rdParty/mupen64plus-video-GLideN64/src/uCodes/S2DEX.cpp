@@ -15,6 +15,7 @@
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
 #include "FBByteCmp.h"
+#include "FBLoadMap.h"
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -576,6 +577,7 @@ u16 _YUVtoRGBA(u8 y, u8 u, u8 v)
 static
 void _drawYUVImageToFrameBuffer(const ObjCoordinates & _objCoords)
 {
+	FBLoadMap_SettleTmem();
 	const u32 ulx = (u32)_objCoords.ulx;
 	const u32 uly = (u32)_objCoords.uly;
 	const u32 lrx = (u32)_objCoords.lrx;
@@ -659,6 +661,7 @@ void gSPSetSpriteTile(const uObjSprite *_pObjSprite)
 	const u32 w = std::max(_pObjSprite->imageW >> 5, 1);
 	const u32 h = std::max(_pObjSprite->imageH >> 5, 1);
 
+	FBLoadMap_SyncTile(&gDP.tiles[G_TX_RENDERTILE]);
 	gDP.tiles[G_TX_RENDERTILE].textureMode = TEXTUREMODE_NORMAL;
 	gDPSetTile( _pObjSprite->imageFmt, _pObjSprite->imageSiz, _pObjSprite->imageStride, _pObjSprite->imageAdrs, G_TX_RENDERTILE, _pObjSprite->imagePal, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 0, 0, 0, 0 );
 	gDPSetTileSize( G_TX_RENDERTILE, 0, 0, (w - 1) << 2, (h - 1) << 2 );
@@ -869,6 +872,7 @@ void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 	else
 		gSP.bgImage.scaleW = gSP.bgImage.scaleH = 1.0f;
 
+	FBLoadMap_SyncTile(&gDP.tiles[0]);
 	gDP.tiles[0].textureMode = TEXTUREMODE_BGIMAGE;
 	// RMG-K lockstep: a background drawn from a copy of the picture
 	FrameBuffer *pLockBg = _fbImage && FBSplit_Lock() ? _lockBg(gSP.bgImage.address, gSP.bgImage.width,

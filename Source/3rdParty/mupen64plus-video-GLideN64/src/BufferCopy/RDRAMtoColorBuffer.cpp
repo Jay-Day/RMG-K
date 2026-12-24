@@ -9,6 +9,7 @@
 #include <VI.h>
 #include <FrameBufferSplit.h>
 #include <FBByteCmp.h>
+#include <FBDrawnRead.h>
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -304,6 +305,7 @@ void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha, bool _forc
 	CombinerInfo::get().updateParameters();
 
 	gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_pCurBuffer->m_FBO);
+	FBDrawn_Forget(m_pCurBuffer);
 
 	gfxContext.enable(enable::SCISSOR_TEST, false);
 	GraphicsDrawer::TexturedRectParams texRectParams((float)x0, (float)y0, (float)width, (float)(y0 + height),

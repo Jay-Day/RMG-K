@@ -13,6 +13,7 @@
 #include "N64.h"
 #include "convert.h"
 #include "FrameBuffer.h"
+#include "FBLoadMap.h"
 #include "Config.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include "TextureFilterHandler.h"
@@ -2075,16 +2076,43 @@ void TextureCache::toggleDumpTex()
 	}
 }
 
+u32 TextureCache::texel(u32 _t, u32 _x, u32 _y) const
+{
+	const gDPTile & tile = *gSP.textureTile[_t];
+	const u32 tMemMask = gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF;
+	return ImageFormat::get().tlp[gDP.otherMode.textureLUT][tile.size][tile.format].Get32(
+		static_cast<u16>((tile.tmem + tile.line * _y) & tMemMask), static_cast<u16>(_x), static_cast<u16>((_y & 1) << 1),
+		static_cast<u8>(tile.palette));
+}
+
 void TextureCache::update(u32 _t)
 {
 	const gDPTile * pTile = gSP.textureTile[_t];
 	switch (pTile->textureMode) {
 	case TEXTUREMODE_BGIMAGE:
+		FBLoadMap_SettleTmem();
 		_updateBackground();
 		return;
 	case TEXTUREMODE_FRAMEBUFFER:
-		FrameBuffer_ActivateBufferTexture( _t, pTile->frameBufferAddress );
-		return;
+		if (!FBLoadMap_On()) {
+			// plain frame buffer emulation (GLideN64)
+			FrameBuffer_ActivateBufferTextureByAddress(_t, pTile->frameBufferAddress);
+			return;
+		}
+		if (FrameBuffer_ActivateBufferTexture( _t, pTile->fbBufId, pTile->fbFromCopy != 0 ))
+			return;
+		{
+			// RMG-K exact load mapping: the tile's buffer is gone (removed, or another made at its address): the tile is
+			// a normal one decoded from TMEM, so the shader's frame buffer texcoord rule and the draw counts no longer
+			// take it for a buffer texture
+			gDPTile & tile = *gSP.textureTile[_t];
+			tile.textureMode = TEXTUREMODE_NORMAL;
+			tile.frameBufferAddress = 0;
+			tile.fbFromCopy = 0;
+			tile.fbBufId = 0;
+			gDP.changed |= CHANGED_TILE;
+		}
+		break;
 	case TEXTUREMODE_FRAMEBUFFER_BG:
 		FrameBuffer_ActivateBufferTextureBG( _t, pTile->frameBufferAddress, pTile->fbFromCopy != 0 );
 		return;
@@ -2103,9 +2131,13 @@ void TextureCache::update(u32 _t)
 		gSP.textureTile[0] == gDP.loadTile &&
 		gDP.loadTile->loadType == LOADTYPE_BLOCK &&
 		gSP.textureTile[0]->tmem == gSP.textureTile[1]->tmem) {
+		FBLoadMap_SyncTile(gSP.textureTile[1]);
 		gSP.textureTile[0] = gSP.textureTile[1];
 		pTile = gSP.textureTile[_t];
 	}
+
+	// RMG-K exact load mapping: words a frame buffer served get its native picture before TMEM is decoded
+	FBLoadMap_Native(pTile);
 
 	TileSizes sizes;
 	_calcTileSizes(_t, sizes, gDP.loadTile);

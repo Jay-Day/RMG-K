@@ -16,6 +16,7 @@
 #include "VI.h"
 #include "FrameBuffer.h"
 #include "FrameBufferSplit.h"
+#include "FBLoadMap.h"
 #include "Config.h"
 #include "Log.h"
 #include "DisplayWindow.h"
@@ -2035,6 +2036,7 @@ void _loadSpriteImage(const uSprite *_pSprite)
 	gSP.bgImage.format = _pSprite->imageFmt;
 	gSP.bgImage.size = _pSprite->imageSiz;
 	gSP.bgImage.palette = 0;
+	FBLoadMap_SyncTile(&gDP.tiles[0]);
 	gDP.tiles[0].textureMode = TEXTUREMODE_BGIMAGE;
 	gSP.bgImage.imageX = _pSprite->imageX;
 	gSP.bgImage.imageY = _pSprite->imageY;

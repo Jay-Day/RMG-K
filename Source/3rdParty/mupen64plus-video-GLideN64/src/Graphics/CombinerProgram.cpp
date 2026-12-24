@@ -1,7 +1,6 @@
 #include <vector>
 #include "CombinerProgram.h"
 #include <Config.h>
-#include "FrameBufferSplit.h"
 
 namespace graphics {
 
@@ -23,8 +22,6 @@ namespace graphics {
 		vecOptions.push_back(config.generalEmulation.enableLegacyBlending);
 		vecOptions.push_back(config.generalEmulation.enableFragmentDepthWrite);
 		vecOptions.push_back(config.generalEmulation.enableInaccurateTextureCoordinates);
-		// RMG-K: split and lock modes draw noise per rendered pixel (ShaderNoise): their shaders differ
-		vecOptions.push_back(FBSplit_Enabled() ? 1 : 0);
 		u32 optionsSet = 0;
 		for (u32 i = 0; i < vecOptions.size(); ++i)
 			optionsSet |= vecOptions[i] << i;

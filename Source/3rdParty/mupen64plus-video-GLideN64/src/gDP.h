@@ -104,6 +104,8 @@ struct gDPTile
 	// buffer texel (texture texel of a copy) of the tile's texel (0, 0)
 	u32 fbBufId;
 	f32 fbOffsetS, fbOffsetT;
+	// RMG-K destination fetch (FBLoadMap_DstFetch): the texture rectangle being drawn reads, at each pixel, that pixel
+	u32 dstFetch;
 };
 
 struct gDPLoadTileInfo {

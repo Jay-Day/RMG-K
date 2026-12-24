@@ -151,6 +151,10 @@ public:
 				nFbMonochromeMode0 = 3;
 				nFbMonochromeMode1 = 3;
 			}
+			// RMG-K destination fetch (FBLoadMap_DstFetch): each fragment reads its own pixel (4: as a 16-bit texel, 5-bit
+			// colour and a one-bit alpha; 5: as a 32-bit one)
+			if (gSP.textureTile[0]->dstFetch != 0)
+				nFbMonochromeMode0 = gSP.textureTile[0]->size == G_IM_SIZ_16b ? 4 : 5;
 
 			nMSTex0Enabled = cache.current[0]->frameBufferTexture == CachedTexture::fbMultiSample ? 1 : 0;
 		}
@@ -162,6 +166,8 @@ public:
 			}
 			else if (gSP.textureTile[1]->size == G_IM_SIZ_16b && gSP.textureTile[1]->format == G_IM_FMT_IA)
 				nFbMonochromeMode1 = 2;
+			if (gSP.textureTile[1]->dstFetch != 0)
+				nFbMonochromeMode1 = gSP.textureTile[1]->size == G_IM_SIZ_16b ? 4 : 5;
 			nMSTex1Enabled = cache.current[1]->frameBufferTexture == CachedTexture::fbMultiSample ? 1 : 0;
 		}
 		uFbMonochrome.set(nFbMonochromeMode0, nFbMonochromeMode1, _force);
