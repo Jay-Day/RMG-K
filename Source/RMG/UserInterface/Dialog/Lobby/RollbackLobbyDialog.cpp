@@ -5268,6 +5268,7 @@ void RollbackLobbyDialog::onRoomListChanged()
                 catalogs.insert(r.romMd5, GameSettingsCatalog::forRom(r.romMd5));
             settings = browseGameSettings(r, *catalogs.constFind(r.romMd5));
         }
+        markModded(r, settings);
 
         const bool sameMd5 =
             !selectedMd5.isEmpty() && !r.romMd5.isEmpty() &&
@@ -7860,6 +7861,22 @@ QString RollbackLobbyDialog::gameOptionsTag(const QString& romMd5,
     return shown.size() == 1 ? gameOptionLabels(romMd5, shown).value(0)
                              : tr("Custom (%1)", "game settings that aren't a preset, with how many options are on")
                                    .arg(shown.size());
+}
+
+void RollbackLobbyDialog::markModded(const LobbyClient::LobbyRoomSummary& room, BrowseGameSettings& settings)
+{
+    const bool patched = std::any_of(room.gameOptions.cbegin(), room.gameOptions.cend(),
+        [](const LobbyClient::LobbyGameOption& option) { return CustomContent::isCustomOption(option.id); });
+    if (!patched && room.customCodes.isEmpty())
+        return;
+    settings.modded = true;
+    // The wrench stands for a custom pack's name, which is in the tip.
+    if (patched && !settings.hasRoster)
+        settings.tags.clear();
+    const QString details = settings.tip;
+    settings.tip = tr("The host uses codes or patches that don't come with RMG-K. You're asked before you join or watch.");
+    if (!details.isEmpty())
+        settings.tip += QLatin1Char('\n') + details;
 }
 
 QString RollbackLobbyDialog::gameOptionsNames(const QString& romMd5,
