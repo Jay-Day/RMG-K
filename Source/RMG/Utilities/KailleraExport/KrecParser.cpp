@@ -288,6 +288,13 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
 
             // a late joiner's record sets n02::KREC_PORT_JOINED in the player number
             constexpr int32_t kPortJoined = 0x100;
+            // and one that moves the paks n02::KREC_PAK_MAP
+            constexpr int32_t kPakMap = 0x10000;
+            if ((playerNumber & kPakMap) != 0)
+            {
+                outData.pakMaps.push_back({outData.totalInputFrames, playerNumber & 0xff});
+                continue;
+            }
             KrecPortChange change;
             change.record = outData.totalInputFrames;
             change.slot = playerNumber & ~kPortJoined;
@@ -310,7 +317,7 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += std::min(line.message.size() + 1, static_cast<size_t>(end - scan));
             outData.chat.push_back(std::move(line));
         }
-        else if (type == 0x16 || type == 0x17 || type == 0x18)
+        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x19)
         {
             uint32_t length = 0;
             if (scan + 4 > end)
@@ -323,7 +330,8 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             {
                 break;
             }
-            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions : outData.romSettings)
+            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions
+                : type == 0x18 ? outData.romSettings : outData.gameFixes)
                 .assign(reinterpret_cast<const char*>(scan), length);
             scan += length;
         }

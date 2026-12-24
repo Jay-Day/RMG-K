@@ -41,6 +41,23 @@ int GetPifReplayFrameIndex(void)
     return s_InputFrameIndex;
 }
 
+int GetPifReplayPakMap(void)
+{
+    int map = -1;
+    if (s_KrecData != nullptr && s_KrecData->sessionControllers)
+    {
+        for (const KrecPakMap& change : s_KrecData->pakMaps)
+        {
+            if (change.record > s_InputFrameIndex)
+            {
+                break;
+            }
+            map = change.map;
+        }
+    }
+    return map;
+}
+
 bool IsPifReplayFinished(void)
 {
     return s_ReplayFinished;

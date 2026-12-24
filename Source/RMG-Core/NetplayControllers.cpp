@@ -26,6 +26,8 @@ static constexpr unsigned char l_SerializedVersion = 1;
 static constexpr size_t        l_SerializedSize    = 8;
 // One memory pak's bytes in a rollback state (session_controllers.c).
 static constexpr uint32_t      l_MempakSize        = 0x8000;
+// The ports the paks are in (SESSION_PAK_PORTS_SIZE there).
+static constexpr uint32_t      l_PakPortsSize      = 8;
 
 //
 // Local Functions
@@ -287,7 +289,34 @@ uint32_t CoreGetSessionMempakStateBytes(void)
         return 0;
     }
     const auto mempaks = std::count(l_Session->Paks.begin(), l_Session->Paks.end(), CoreNetplayPak::Memory);
-    return mempaks == 0 ? 0 : static_cast<uint32_t>(sizeof(uint32_t) + mempaks * l_MempakSize);
+    return l_PakPortsSize + (mempaks == 0 ? 0 : static_cast<uint32_t>(sizeof(uint32_t) + mempaks * l_MempakSize));
+}
+
+int CoreGetSessionPakMap(void)
+{
+    using GetSessionPakMap = int (*)(void);
+    const auto getMap = get_core_symbol<GetSessionPakMap>("get_session_pak_map");
+    return getMap != nullptr ? getMap() : -1;
+}
+
+bool CoreSetSessionPakMap(int map)
+{
+    using SetSessionPakMap = int (*)(int);
+    const auto setMap = get_core_symbol<SetSessionPakMap>("set_session_pak_map");
+    return setMap != nullptr && setMap(map) != 0;
+}
+
+int CoreSwapPakMapPorts(int map, int portA, int portB)
+{
+    if (map < 0 || portA < 1 || portA > 4 || portB < 1 || portB > 4 || portA == portB)
+    {
+        return map;
+    }
+    const int shiftA = (portA - 1) * 2;
+    const int shiftB = (portB - 1) * 2;
+    const int pakA = (map >> shiftA) & 3;
+    const int pakB = (map >> shiftB) & 3;
+    return (map & ~((3 << shiftA) | (3 << shiftB))) | (pakB << shiftA) | (pakA << shiftB);
 }
 
 int CoreGetSessionRumbleMask(void)

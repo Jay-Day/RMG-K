@@ -86,5 +86,7 @@ set_pif_sync_callback;
 set_pif_sync_replay_players;
 set_session_controllers;
 get_session_rumble_mask;
+set_session_pak_map;
+get_session_pak_map;
 get_rom_database_paks;
 local: *; };

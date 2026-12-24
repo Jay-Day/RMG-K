@@ -22,6 +22,7 @@
 #include "NetplaySave.hpp"
 #include "NetplayControllers.hpp"
 #include "GameOptions.hpp"
+#include "GameFixes.hpp"
 #include "Error.hpp"
 #include "File.hpp"
 #include "Rom.hpp"
@@ -488,10 +489,31 @@ static bool pif_channel_has_lengths(const pif_channel& channel, uint8_t tx, uint
            (*channel.rx & 0x3f) == rx;
 }
 #endif
+#if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
+// A replay's port swaps move the paks as in its match: before the frame that
+// reads the input `ahead` of the next one. A no-op when they're there already.
+static void apply_playback_pak_map(int ahead)
+{
+    CoreNetplayControllers controllers;
+    if (!CoreIsKailleraPlaybackMode() || !CoreGetSessionControllers(controllers))
+    {
+        return;
+    }
+    const int map = n02::playbackPakMap(ahead);
+    if (map >= 0)
+    {
+        CoreSetSessionPakMap(map);
+    }
+}
+#endif
+
 // Frame callback function
 static void FrameCallback(unsigned int frameIndex)
 {
     s_CurrentFrame = frameIndex;
+#if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
+    apply_playback_pak_map(0);
+#endif
 #ifdef NETPLAY
     // Reset sync flag at the start of each new frame
     // This ensures we sync exactly once per frame regardless of PIF polling timing
@@ -877,6 +899,14 @@ static void KailleraPifSyncCallback(struct pif* pif)
             }
         } else {
             int num_received = ret / sizeof(uint32_t);
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            // A live replay that ran dry right at a port swap only learns of
+            // it with this input; otherwise the frame began with it.
+            if (inPlayback) {
+                apply_playback_pak_map(-1);
+            }
+#endif
 
             // Cache synced results for subsequent polls this frame and for writing to PIF
             s_CachedNumReceived = num_received;
@@ -1374,9 +1404,12 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         const std::string recorded = n02::playbackSaveData();
         const std::string recordedOptions = n02::playbackGameOptions();
         const std::string recordedRomSettings = n02::playbackRomSettings();
+        const std::string recordedFixes = n02::playbackGameFixes();
+        uint32_t replayFixes = 0;
         // The replay names its game options by id: this client's pack makes
         // their patches, for this ROM.
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
+            (!recordedFixes.empty() && !CoreDeserializeNetplayGameFixes(recordedFixes, replayFixes, true)) ||
             (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions, true)) ||
             (!replayOptions.IsEmpty() && (!CoreGetCurrentRomSettings(replayRom) ||
                                           !CoreResolveNetplayGameOptions(replayRom.MD5, replayOptions, true))) ||
@@ -1390,6 +1423,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         CoreSetNetplaySaveData(replaySave);
         CoreSetNetplayGameOptions(replayOptions);
+        // and its game fixes: none in a file from before them, or from a
+        // match that was played without them
+        CoreSetNetplayGameFixes(replayFixes);
         // A file that doesn't say which ROM settings its match ran on is from
         // a Kaillera server game or an older build, where each PC ran on its
         // own, so it replays on this PC's own as it always has.
@@ -1465,6 +1501,10 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         CoreCloseRom();
         return false;
     }
+
+    // Then the game fixes: offline the ones this PC has on, in a lobby match
+    // or its replay the ones that match was played with, else none.
+    CoreApplyGameFixes(!netplay, gameOptionsSession);
 
 #ifdef NETPLAY
 

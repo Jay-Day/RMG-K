@@ -28,6 +28,15 @@ static uint8_t l_mpk[SESSION_PORTS][MEMPAK_SIZE];
 static uint8_t l_mpk_boot[SESSION_PORTS][MEMPAK_SIZE];
 static uint32_t l_mpk_written = 0;
 
+/* Paks that moved (set_session_pak_map): the paks themselves (l_paks, l_mpk
+ * and the device's) stay with the port they began in. l_pak_from is that port
+ * for the pak each port has now, and l_pak_delay the commands it still
+ * answers without it. */
+enum { PAK_MOVE_DELAY = 20 };
+static uint8_t l_pak_from[SESSION_PORTS] = { 0, 1, 2, 3 };
+static uint8_t l_pak_delay[SESSION_PORTS];
+static uint8_t l_port_ids[SESSION_PORTS] = { 0, 1, 2, 3 };
+
 struct session_mpk_storage
 {
     uint8_t* data;
@@ -74,11 +83,46 @@ static const struct rumble_backend_interface l_isession_rumble =
     session_rumble_exec
 };
 
+/* Connects port i to the pak it has now, or none while it's on its way. */
+static void connect_session_pak(size_t i)
+{
+    struct game_controller* cont = &l_dev->controllers[i];
+    const size_t from = l_pak_from[i];
+    const unsigned char kind = ((int)from < l_ports && l_pak_delay[i] == 0) ? l_paks[from] : SESSION_PAK_NONE;
+
+    cont->pak = NULL;
+    cont->ipak = NULL;
+    if (kind == SESSION_PAK_MEMORY)
+    {
+        cont->pak = &l_dev->mempaks[from];
+        cont->ipak = &g_imempak;
+    }
+    else if (kind == SESSION_PAK_RUMBLE)
+    {
+        cont->pak = &l_dev->rumblepaks[from];
+        cont->ipak = &g_irumblepak;
+    }
+    /* only the status, which goes by the pak alone: a rollback state doesn't have it */
+    cont->flavor->reset(cont);
+}
+
+static void reset_session_pak_ports(void)
+{
+    size_t i;
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        l_pak_from[i] = (uint8_t)i;
+        l_pak_delay[i] = 0;
+    }
+}
+
 /* The session writes every controller read's buttons and stick itself
  * (pif.c), so the core's controller never asks the input plugin. */
 static m64p_error session_get_input(void* cin, uint32_t* input)
 {
-    (void)cin;
+    const uint8_t port = *(const uint8_t*)cin;
+    if (l_pak_delay[port] > 0 && --l_pak_delay[port] == 0)
+        connect_session_pak(port);
     *input = 0;
     return M64ERR_SUCCESS;
 }
@@ -114,10 +158,67 @@ EXPORT int CALL get_session_rumble_mask(void)
         return 0;
     for (i = 0; i < l_ports; ++i)
     {
-        if (l_paks[i] == SESSION_PAK_RUMBLE && l_dev->rumblepaks[i].state != 0)
+        const int from = l_pak_from[i];
+        if (from < l_ports && l_paks[from] == SESSION_PAK_RUMBLE && l_dev->rumblepaks[from].state != 0)
             mask |= 1 << i;
     }
     return mask;
+}
+
+EXPORT int CALL get_session_pak_map(void)
+{
+    int map = 0;
+    int i;
+
+    if (!l_active || l_dev == NULL)
+        return -1;
+    for (i = 0; i < SESSION_PORTS; ++i)
+        map |= l_pak_from[i] << (2 * i);
+    return map;
+}
+
+EXPORT int CALL set_session_pak_map(int map)
+{
+    uint8_t next[SESSION_PORTS];
+    uint8_t latches[SESSION_PORTS];
+    int seen = 0;
+    size_t i;
+
+    if (!l_active || l_dev == NULL || map < 0 || map > 0xff)
+        return 0;
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        next[i] = (uint8_t)((map >> (2 * i)) & 3);
+        seen |= 1 << next[i];
+        /* what the port's motor is doing now */
+        latches[i] = l_dev->rumblepaks[l_pak_from[i]].state;
+    }
+    if (seen != 0xf)
+        return 0;
+
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        const uint8_t from = l_pak_from[i];
+        const unsigned char had = (int)from < l_ports ? l_paks[from] : SESSION_PAK_NONE;
+        const unsigned char gets = (int)next[i] < l_ports ? l_paks[next[i]] : SESSION_PAK_NONE;
+        if (next[i] == from)
+            continue;
+        l_pak_from[i] = next[i];
+        if (had == gets && had != SESSION_PAK_MEMORY)
+        {
+            /* the same to the game: nothing is pulled, and a motor that's on
+             * stays on */
+            l_dev->rumblepaks[next[i]].state = latches[i];
+        }
+        else
+        {
+            l_dev->rumblepaks[next[i]].state = 0;
+            l_pak_delay[i] = PAK_MOVE_DELAY;
+        }
+        connect_session_pak(i);
+        DebugMessage(M64MSG_INFO, "Session controller %u now has the pak port %u began with", (unsigned int)i, (unsigned int)next[i]);
+    }
+    return 1;
 }
 
 int session_controllers_active(void)
@@ -156,6 +257,7 @@ int session_controllers_attach(struct device* dev,
 
     l_active = 0;
     l_dev = NULL;
+    reset_session_pak_ports();
     if (!l_requested)
         return 0;
 
@@ -190,7 +292,7 @@ int session_controllers_attach(struct device* dev,
         }
 
         init_game_controller(&dev->controllers[i], &g_netplay_controller_flavor,
-            NULL, &l_isession_input, pak, ipak);
+            &l_port_ids[i], &l_isession_input, pak, ipak);
         joybus_devices[i] = &dev->controllers[i];
         ijoybus_devices[i] = &g_ijoybus_device_controller;
 
@@ -209,6 +311,57 @@ void session_controllers_detach(void)
     l_requested = 0;
     l_dev = NULL;
     l_mpk_written = 0;
+    reset_session_pak_ports();
+}
+
+int session_pak_ports_moved(void)
+{
+    size_t i;
+
+    if (!l_active)
+        return 0;
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        if (l_pak_from[i] != i || l_pak_delay[i] != 0)
+            return 1;
+    }
+    return 0;
+}
+
+void session_pak_ports_save(uint8_t data[SESSION_PAK_PORTS_SIZE])
+{
+    memcpy(data, l_pak_from, SESSION_PORTS);
+    memcpy(data + SESSION_PORTS, l_pak_delay, SESSION_PORTS);
+}
+
+int session_pak_ports_valid(const uint8_t data[SESSION_PAK_PORTS_SIZE])
+{
+    int seen = 0;
+    size_t i;
+
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        if (data[i] >= SESSION_PORTS || data[SESSION_PORTS + i] > PAK_MOVE_DELAY)
+            return 0;
+        seen |= 1 << data[i];
+    }
+    return seen == 0xf;
+}
+
+void session_pak_ports_restore(const uint8_t* data)
+{
+    size_t i;
+
+    if (!l_active || l_dev == NULL || (data == NULL && !session_pak_ports_moved()))
+        return;
+    reset_session_pak_ports();
+    if (data != NULL)
+    {
+        memcpy(l_pak_from, data, SESSION_PORTS);
+        memcpy(l_pak_delay, data + SESSION_PORTS, SESSION_PORTS);
+    }
+    for (i = 0; i < SESSION_PORTS; ++i)
+        connect_session_pak(i);
 }
 
 uint32_t session_mempak_written_mask(void)

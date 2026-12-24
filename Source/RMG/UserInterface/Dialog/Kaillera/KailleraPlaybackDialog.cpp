@@ -1368,10 +1368,10 @@ void KailleraPlaybackDialog::populatePlaybackList()
                     scan += slen;
                 }
                 else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
-                         type == n02::KREC_ROM_SETTINGS_RECORD)
+                         type == n02::KREC_ROM_SETTINGS_RECORD || type == n02::KREC_GAME_FIXES_RECORD)
                 {
-                    // The match's starting save, game options and host's ROM
-                    // settings, right after the header.
+                    // The match's starting save, game options, host's ROM
+                    // settings and game fixes, right after the header.
                     if (scan + 4 > scanEnd) break;
                     unsigned int slen = *(unsigned int*)scan;
                     scan += 4;

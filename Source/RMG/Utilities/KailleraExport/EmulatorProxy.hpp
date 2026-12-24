@@ -306,6 +306,9 @@ public:
     // place of the input plugin's, before execute(). False when the core
     // can't.
     bool setSessionControllers(int ports, const unsigned char* paks);
+    // While it runs, between frames: the port each port's pak began in
+    // (session_controllers.h).
+    void setSessionPakMap(int map);
     void setPifCallback(pif_sync_callback_t callback);
     void setFrameCallback(m64p_frame_callback callback);
     m64p_error execute();
@@ -338,6 +341,7 @@ private:
     using ConfigSetParameterFn = m64p_error (*)(m64p_handle, const char*, m64p_type, const void*);
     using SetPifSyncCallbackFn = void (*)(pif_sync_callback_t);
     using SetSessionControllersFn = void (*)(int, int, const unsigned char*);
+    using SetSessionPakMapFn = int (*)(int);
     using ReadScreen2Fn = void (*)(void* dest, int* width, int* height, int front);
 
     CoreStartupFn m_CoreStartup = nullptr;
@@ -349,6 +353,7 @@ private:
     ConfigSetParameterFn m_ConfigSetParameter = nullptr;
     SetPifSyncCallbackFn m_SetPifCallback = nullptr;
     SetSessionControllersFn m_SetSessionControllers = nullptr;
+    SetSessionPakMapFn m_SetSessionPakMap = nullptr;
     ReadScreen2Fn m_ReadScreen2 = nullptr;
 
     bool m_RomOpen = false;

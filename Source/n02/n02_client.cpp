@@ -148,6 +148,7 @@ static char recording_header_names[4][32];
 static char recording_port_names[4][32];
 static int recording_local_player = 0;
 static bool recording_repeat_ports = false;
+static int recording_pak_map = n02::KREC_PAK_MAP_START;
 
 // Set while a rollback lobby match owns the capture (recordingOpen). The
 // Kaillera state machine closes its recording whenever it sits idle, and an
@@ -238,6 +239,9 @@ static std::string playback_game_options;
 static std::string recording_rom_settings;
 static std::string playback_rom_settings;
 static bool playback_knows_rom_settings = false;
+// And the match's game fixes.
+static std::string recording_game_fixes;
+static std::string playback_game_fixes;
 
 // Local saving and live streaming are independent destinations for the same
 // replay bytes. A stream-only session never opens a file or creates a directory.
@@ -321,9 +325,15 @@ static void close_kaillera_recording() {
 // Emulation thread: write one port change as a 0x14 record (nick\0, then the
 // player number) to the stream and the local file.
 static void write_port_change(int slot, const char* name, bool joined) {
-    // A drop of the recording's own player ends playback in every reader.
-    if (slot < 1 || slot > 4 || (!joined && slot == recording_local_player))
+    if (slot < 1 || slot > 4)
         return;
+    // A drop of the recording's own port ends playback in every reader. After
+    // a port swap someone else may play there; their drop only clears its name.
+    if (!joined && slot == recording_local_player)
+    {
+        joined = true;
+        name = "";
+    }
     char nick[32] = {};
     if (name)
         strncpy(nick, name, sizeof(nick) - 1);
@@ -336,6 +346,15 @@ static void write_port_change(int slot, const char* name, bool joined) {
         memcpy(recording_port_names[slot - 1], nick, sizeof(nick));
     else
         memset(recording_port_names[slot - 1], 0, sizeof(nick));
+}
+
+// Emulation thread: the match's paks by port (see recordingWritePakMap).
+static void write_pak_map(int map) {
+    const int value = n02::KREC_PAK_MAP | (map & 0xFF);
+    RecordingBuffer.put_char(0x14);
+    RecordingBuffer.put_char(0);
+    RecordingBuffer.put_bytes((char*)&value, 4);
+    RecordingBuffer.write();
 }
 
 static void drain_recording_ports() {
@@ -527,8 +546,9 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
-        // ROM settings, file only (see recordingSetSaveData,
-        // recordingSetGameOptions and recordingSetRomSettings).
+        // ROM settings, then its game fixes, file only (see
+        // recordingSetSaveData, recordingSetGameOptions,
+        // recordingSetRomSettings and recordingSetGameFixes).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
@@ -536,6 +556,8 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_GAME_OPTIONS_RECORD, recording_game_options);
             if (!recording_rom_settings.empty())
                 writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
+            if (!recording_game_fixes.empty())
+                writeFileRecord(n02::KREC_GAME_FIXES_RECORD, recording_game_fixes);
         }
         // Then its controllers' paks, after all of those
         // (recordingSetControllers).
@@ -552,6 +574,7 @@ static void openRecordingFile(const char* appName, const char* game, int player,
     }
     memcpy(recording_header_names, recording_player_names, sizeof(recording_header_names));
     memcpy(recording_port_names, recording_player_names, sizeof(recording_port_names));
+    recording_pak_map = n02::KREC_PAK_MAP_START;
     recording_local_player = player;
     recording_repeat_ports = false;
     recording_active.store(captureEnabled, std::memory_order_release);
@@ -675,6 +698,12 @@ public:
         char name[32];
     };
     std::vector<PortEvent> portEvents;
+    // Likewise the records that move the paks (KREC_PAK_MAP).
+    struct PakMapEvent {
+        int frame;
+        int map;
+    };
+    std::vector<PakMapEvent> pakMapEvents;
     char headerNames[4][32] = {};
 
     void reset_all() {
@@ -685,6 +714,7 @@ public:
         malformed = false;
         frameIndex.clear(); currentFrameIdx = 0;
         portEvents.clear();
+        pakMapEvents.clear();
         memset(headerNames, 0, sizeof(headerNames));
     }
 
@@ -857,7 +887,10 @@ static void scanFrames() {
             event.frame = static_cast<int>(pb.frameIndex.size());
             memcpy(&event.playernb, d + z, 4);
             strncpy(event.name, d + scan + 1, sizeof(event.name) - 1);
-            pb.portEvents.push_back(event);
+            if (event.playernb & n02::KREC_PAK_MAP)
+                pb.pakMapEvents.push_back({event.frame, event.playernb & 0xFF});
+            else
+                pb.portEvents.push_back(event);
             scan = z + 4;
         } else if (t == 0x08) {
             size_t z = find_record_str_end(d, scan + 1, n, MAX_RECORD_NICK_BYTES, pb.malformed);
@@ -933,6 +966,8 @@ static int player_MPV(void* values, int size) {
             char playernick[100];
             pb.load_str(playernick, 100);
             int pn = pb.load_int();
+            if (pn & n02::KREC_PAK_MAP)
+                continue; // see playbackPakMap
             if (pn & n02::KREC_PORT_JOINED) {
                 // A late joiner took the port (see recordingQueuePortChange).
                 const int slot = pn & ~n02::KREC_PORT_JOINED;
@@ -1026,10 +1061,12 @@ static bool player_play(const char* fn) {
         return false;
     }
     // A lobby match's starting save, then its game options, then its host's
-    // ROM settings, when it had them, come right after the header.
+    // ROM settings, then its game fixes, when it had them, come right after
+    // the header.
     playback_save_data.clear();
     playback_game_options.clear();
     playback_rom_settings.clear();
+    playback_game_fixes.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
     // Its controllers' paks, when it had them, come after all of those.
@@ -1040,6 +1077,7 @@ static bool player_play(const char* fn) {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
         { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
+        { n02::KREC_GAME_FIXES_RECORD, &playback_game_fixes },
     };
     for (const auto& [type, contents] : leadRecords) {
         if (pb.pos + 5 > pb.size() || static_cast<unsigned char>(pb.data[pb.pos]) != type)
@@ -1391,6 +1429,13 @@ void recordingRepeatPortChanges() {
         recording_repeat_ports = true;
 }
 
+void recordingWritePakMap(int map) {
+    if (!recording_active.load(std::memory_order_acquire))
+        return;
+    recording_pak_map = map & 0xFF;
+    write_pak_map(recording_pak_map);
+}
+
 void recordingWriteInputs(const void* values, int size) {
     if (!recording_active.load(std::memory_order_acquire) || values == nullptr || size <= 0) {
         return;
@@ -1413,6 +1458,8 @@ void recordingWriteInputs(const void* values, int size) {
             if (memcmp(ports[i], recording_header_names[i], sizeof(ports[i])) != 0)
                 write_port_change(i + 1, ports[i], ports[i][0] != 0);
         }
+        if (recording_pak_map != n02::KREC_PAK_MAP_START)
+            write_pak_map(recording_pak_map);
     }
 }
 
@@ -1459,6 +1506,10 @@ void recordingSetGameOptions(const std::string& gameOptions) {
 
 void recordingSetRomSettings(const std::string& romSettings) {
     recording_rom_settings = romSettings;
+}
+
+void recordingSetGameFixes(const std::string& gameFixes) {
+    recording_game_fixes = gameFixes;
 }
 
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
@@ -1594,6 +1645,20 @@ int playbackNumPlayers() {
     return numplayers;
 }
 
+int playbackPakMap(int ahead) {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    if (!player_playing)
+        return -1;
+    const PlayBackBufferC& pb = PlayBackBuffer;
+    int map = pb.streaming ? -1 : KREC_PAK_MAP_START;
+    for (const auto& event : pb.pakMapEvents) {
+        if (event.frame > pb.currentFrameIdx + ahead)
+            break;
+        map = event.map;
+    }
+    return map;
+}
+
 std::string playbackSaveData() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_save_data;
@@ -1612,6 +1677,11 @@ bool playbackKnowsRomSettings() {
 std::string playbackRomSettings() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_rom_settings;
+}
+
+std::string playbackGameFixes() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_game_fixes;
 }
 
 bool playbackIsStream() {

@@ -42,6 +42,20 @@ EXPORT void CALL set_session_controllers(int enabled, int ports, const unsigned 
 /* Bit i set: port i has a rumble pak that the game has switched on. */
 EXPORT int CALL get_session_rumble_mask(void);
 
+/* Which pak each port has, as the port it was in when the run began: bits
+ * 2i and 2i+1 for port i. Identity until paks move. */
+enum { SESSION_PAK_MAP_IDENTITY = 0xE4 };
+
+/* Move the run's paks to these ports, contents and all. Every machine (and a
+ * replay) must do it at the same frame boundary, on the emulation thread. A
+ * port whose pak changes has none for its next 20 commands, like the pak
+ * switch offline, so the game sees one pulled and the other plugged in; two
+ * rumble paks trade places unnoticed. Rollback states carry the map. Setting
+ * the map in effect does nothing. Returns 0 when it can't. */
+EXPORT int CALL set_session_pak_map(int map);
+/* The map in effect, or -1 without session controllers. */
+EXPORT int CALL get_session_pak_map(void);
+
 /* The paks the ROM database lets a game have, its entry found the way
  * open_rom finds it (the MD5, 32 hex digits, then the header's CRCs): bit 0
  * a memory pak, bit 1 a rumble pak. Both for a game it doesn't have
@@ -68,6 +82,15 @@ size_t session_mempak_size(void);
 /* Load: `data` holds the bytes of each port in `mask`, lowest port first.
  * A port written now but not in `mask` goes back to how the run began. */
 void session_mempak_restore(uint32_t mask, const uint8_t* data);
+
+/* Rollback states: which pak each port has, once any has moved, and how long
+ * the ports they moved to still have none. */
+enum { SESSION_PAK_PORTS_SIZE = 8 };
+int session_pak_ports_moved(void);
+void session_pak_ports_save(uint8_t data[SESSION_PAK_PORTS_SIZE]);
+int session_pak_ports_valid(const uint8_t data[SESSION_PAK_PORTS_SIZE]);
+/* Load: NULL for a state from before any pak moved. */
+void session_pak_ports_restore(const uint8_t* data);
 
 #ifdef __cplusplus
 }

@@ -52,6 +52,7 @@ set(RMG_CORE_SOURCES
     NetplaySave.cpp
     NetplayControllers.cpp
     GameOptions.cpp
+    GameFixes.cpp
     StageList.cpp
     String.cpp
     Volume.cpp

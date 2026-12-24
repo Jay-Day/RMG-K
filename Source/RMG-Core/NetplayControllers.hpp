@@ -24,7 +24,8 @@ struct CoreNetplayControllers
 {
     // The match's ports (1-4), its seats. The ports past them read as absent.
     int Ports = 0;
-    // What each port has plugged in.
+    // What each port has plugged in when the game starts. A port swap moves
+    // the paks along with their players.
     std::array<CoreNetplayPak, 4> Paks{};
 
     // Spelled out: RMG and the plugins include this header as C++17.
@@ -87,8 +88,17 @@ bool CoreApplyRomDatabaseToOpenRomControllers(CoreNetplayControllers& controller
 // emulates these controllers in the run, or the input plugin's as always
 // (nullopt). False when this core can't (then it runs on the input plugin's).
 bool CoreApplySessionControllers(const std::optional<CoreNetplayControllers>& controllers);
-// Bytes a rollback state needs for the session's memory paks at most.
+// Bytes a rollback state needs for the session's memory paks, and the ports
+// its paks are in, at most.
 uint32_t CoreGetSessionMempakStateBytes(void);
+// Emulation thread, between frames: which pak each port has, 2 bits per port
+// from port 1's lowest: the port (0-3) the pak was in when the game started.
+// The paks follow their players in a port swap; every PC must move them at
+// the same frame. The map is -1 without session controllers.
+int CoreGetSessionPakMap(void);
+bool CoreSetSessionPakMap(int map);
+// map with the paks of two ports (1-4) traded.
+int CoreSwapPakMapPorts(int map, int portA, int portB);
 // Bit per port: its rumble pak is on. 0 without session controllers.
 int CoreGetSessionRumbleMask(void);
 #endif // CORE_INTERNAL

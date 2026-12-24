@@ -96,10 +96,13 @@ static const int rollback_state_flag_has_extra_ram = 1 << 7;
 enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
 /* A netplay session's memory paks the game has written (session_controllers.c):
- * u32 port mask, then each port's 32 KB, the last section (after the extra RAM
- * and the sections of bits 8 and 9, which are kept for the RSP HLE state and
- * the cheat VI counter). Older loaders skip it. */
+ * u32 port mask, then each port's 32 KB, after the extra RAM and the sections
+ * of bits 8 and 9, which are kept for the RSP HLE state and the cheat VI
+ * counter. Older loaders skip it. */
 static const int rollback_state_flag_has_session_mempaks = 1 << 10;
+/* Which port has which of its paks, once a port swap moved any (8 bytes,
+ * session_pak_ports_save): the last section. */
+static const int rollback_state_flag_has_session_pak_ports = 1 << 11;
 static const size_t rollback_tlb_lut_size = 0x100000 * sizeof(uint32_t) * 2;
 static const unsigned char pj64_magic[4] = { 0xC8, 0xA6, 0xD8, 0x23 };
 
@@ -391,6 +394,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_session_mempaks = 0;
     uint32_t rollback_session_mempak_mask = 0;
     const unsigned char *rollback_session_mempak_data = NULL;
+    int rollback_has_session_pak_ports = 0;
+    const unsigned char *rollback_session_pak_ports_data = NULL;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
     const unsigned char *rollback_sram_data = NULL;
@@ -467,6 +472,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
                 rollback_has_session_mempaks = (rollback_header[4] & rollback_state_flag_has_session_mempaks) != 0;
+                rollback_has_session_pak_ports = (rollback_header[4] & rollback_state_flag_has_session_pak_ports) != 0;
             }
         }
         else
@@ -785,8 +791,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             return 0;
         }
     }
-    /* A rollback state's last section: a netplay session's memory paks (read
-     * here, after every section read above). */
+    /* A rollback state's last sections: a netplay session's memory paks, then
+     * the ports its paks are in (read here, after every section read above). */
     if (memory_data != NULL && rollback_has_session_mempaks)
     {
         size_t mempaks = 0;
@@ -806,6 +812,20 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         memory_offset += sizeof(rollback_session_mempak_mask);
         rollback_session_mempak_data = memory_data + memory_offset;
         memory_offset += mempaks * session_mempak_size();
+    }
+    if (memory_data != NULL && rollback_has_session_pak_ports)
+    {
+        if (memory_size - memory_offset < SESSION_PAK_PORTS_SIZE ||
+            !session_pak_ports_valid(memory_data + memory_offset))
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback controller pak data is damaged.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        rollback_session_pak_ports_data = memory_data + memory_offset;
+        memory_offset += SESSION_PAK_PORTS_SIZE;
     }
 
     if (f != NULL)
@@ -1656,6 +1676,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     {
         session_mempak_restore(rollback_session_mempak_data != NULL ? rollback_session_mempak_mask : 0,
                                rollback_session_mempak_data);
+        session_pak_ports_restore(rollback_session_pak_ports_data);
     }
     if (rollback_has_save_generation)
     {
@@ -2325,6 +2346,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     uint64_t rollback_save_start = 0;
     uint32_t rollback_session_mempak_mask = 0;
     size_t rollback_session_mempaks = 0;
+    int rollback_session_pak_ports = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
     uint64_t rollback_save_rdram_end = 0;
@@ -2397,6 +2419,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_session_mempak_mask = session_mempak_written_mask();
         for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
             rollback_session_mempaks += (rollback_session_mempak_mask >> i) & 1;
+        rollback_session_pak_ports = session_pak_ports_moved();
     }
     if (rollback_buffer_save)
         rollback_extra_ram_size = extra_ram_size(dev);
@@ -2426,6 +2449,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += AI_DMA_FIFO_SIZE * sizeof(uint32_t);
     if (rollback_session_mempak_mask != 0)
         save->size += sizeof(uint32_t) + rollback_session_mempaks * session_mempak_size();
+    if (rollback_session_pak_ports)
+        save->size += SESSION_PAK_PORTS_SIZE;
     if (rollback_extra_ram_size != 0)
         save->size += sizeof(uint32_t) + rollback_extra_ram_size;
     allocation_size = save->size;
@@ -2913,7 +2938,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
-    /* The last section: a netplay session's memory paks (after every section
+    /* The last sections: a netplay session's memory paks (after every section
      * written above; its time counts in the finalize stat). */
     if (rollback_session_mempak_mask != 0)
     {
@@ -2926,6 +2951,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
                 PUTARRAY(session_mempak_data((size_t)i), curr, uint8_t, session_mempak_size());
             }
         }
+    }
+    /* and the ports its paks are in, once any has moved */
+    if (rollback_session_pak_ports)
+    {
+        uint8_t pak_ports[SESSION_PAK_PORTS_SIZE];
+        session_pak_ports_save(pak_ports);
+        PUTARRAY(pak_ports, curr, uint8_t, SESSION_PAK_PORTS_SIZE);
     }
 
     if (rollback_buffer_save)
@@ -2953,6 +2985,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_header[5] = (int)main_get_save_generation();
         if (rollback_session_mempak_mask != 0)
             rollback_header[4] |= rollback_state_flag_has_session_mempaks;
+        if (rollback_session_pak_ports)
+            rollback_header[4] |= rollback_state_flag_has_session_pak_ports;
 
         if (rollback_save_buffer_checksum != NULL)
             *rollback_save_buffer_checksum = 0;
