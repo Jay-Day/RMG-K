@@ -109,6 +109,27 @@ int mem_base_rdram_tracked(void* mem_base);
 int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset);
 int mem_base_rdram_reset_written(void* mem_base);
 
+/* Per-page write stamps for the graphics plugin (picture only; RmgkPagesWrittenSince).
+ * Off until the first call: then every page counts as written once. Each reset
+ * above (whose calls and order are unchanged) stamps the pages it fetched; a call
+ * stamps the pages of its range written since the last reset that no call saw yet,
+ * then sets out[i] (if out) to whether page first + i has a stamp newer than
+ * since. Returns the stamp for "now", 0 when RDRAM writes are not tracked. */
+uint32_t mem_base_pages_written_since(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out);
+/* As mem_base_pages_written_since without out, for a stamp the plugin compares later
+ * writes with (when the chip drew): it also takes the range's written pages out of the
+ * OS tracking, so a write after it in the same frame gets a newer stamp. Those pages
+ * stay owed to mem_base_rdram_written_pages until its next reset (same pages, same
+ * order for the delta saves as without marks). */
+uint32_t mem_base_pages_mark(void* mem_base, uint32_t first, uint32_t count);
+/* Both in one: as mem_base_pages_mark (a later write gets a newer stamp), and out[i] as
+ * mem_base_pages_written_since sets it (for the plugin's per-list check of its buffers). */
+uint32_t mem_base_pages_check(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out);
+/* Once the stamps are in use, RDRAM stays locked in memory (see mb_lock_pages). Making pages
+ * inaccessible unlocks them, and an all-zero one then counts as written at its next read: call
+ * this on the emulation thread once they are open again, before anything reads them. */
+void mem_base_rdram_relock(void* mem_base, uint32_t first, uint32_t count);
+
 void read_with_bp_checks(void* opaque, uint32_t address, uint32_t* value);
 void write_with_bp_checks(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 

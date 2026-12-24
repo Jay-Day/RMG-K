@@ -29,6 +29,7 @@
 #include "device/pif/pif.h"
 #include "device/r4300/r4300_core.h"
 #include "device/rcp/mi/mi_controller.h"
+#include "device/rcp/rdp/fb.h"
 #include "device/rcp/ri/ri_controller.h"
 #include "device/rdram/rdram.h"
 #include "main/savestates.h"
@@ -69,6 +70,7 @@ static void copy_pif_rdram(struct si_controller* si)
         for(i = 0; i < (PIF_RAM_SIZE / 4); ++i) {
             dram[i] = tohl(pif_ram[i]);
         }
+        rmgk_dma_note(rdram_dram_address(dram_addr), PIF_RAM_SIZE);	/* RMG-K: picture only (fb.h) */
     }
 }
 

@@ -22,6 +22,8 @@
 #ifndef HLE_EXTERNAL_H
 #define HLE_EXTERNAL_H
 
+#include <stdint.h>
+
 #if defined(__GNUC__)
 #define ATTR_FMT(fmtpos, attrpos) __attribute__ ((format (printf, fmtpos, attrpos)))
 #else
@@ -41,6 +43,9 @@ void HleProcessAlistList(void* user_defined);
 void HleProcessRdpList(void* user_defined);
 void HleShowCFB(void* user_defined);
 int HleForwardTask(void* user_defined);
+
+/* RMG-K (picture only): the HLE wrote RDRAM [address, address + length) itself */
+void HleDramWrote(void* user_defined, uint32_t address, uint32_t length);
 
 #endif
 

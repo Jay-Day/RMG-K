@@ -98,6 +98,82 @@ void post_framebuffer_write(struct fb* fb, uint32_t address, uint32_t length)
 }
 
 
+/* RMG-K DMA write ranges (fb.h). Sequence n lives at l_dma[n % RMGK_DMA_RING]. */
+enum { RMGK_DMA_RING = 16384 };
+static struct rmgk_dma_range l_dma[RMGK_DMA_RING];
+static uint32_t l_dma_seq = 0;      /* newest noted */
+static uint32_t l_dma_read = 0;     /* newest the plugin read: never extended after */
+static int l_dma_on = 0;
+static const unsigned char* l_dma_watch = NULL;
+static uint32_t l_dma_watch_pages = 0;
+
+void rmgk_dma_watch(const unsigned char* pages, uint32_t count)
+{
+    l_dma_watch = pages;
+    l_dma_watch_pages = count;
+    /* NULL: the plugin lets go of its filter (ROM close, shutdown): nothing is noted until its next read,
+     * and the core keeps no pointer into a library that may be unloaded */
+    if (pages == NULL)
+        l_dma_on = 0;
+}
+
+int rmgk_dma_watch_get(const unsigned char** pages, uint32_t* count)
+{
+    *pages = l_dma_watch;
+    *count = l_dma_watch_pages;
+    return l_dma_on;
+}
+
+void rmgk_dma_note(uint32_t start, uint32_t length)
+{
+    struct rmgk_dma_range* last;
+    if (!l_dma_on || length == 0)
+        return;
+    start &= 0xffffff;
+    if (l_dma_watch != NULL && l_dma_watch_pages != 0)
+    {
+        uint32_t p = start >> 12;
+        uint32_t e = (start + length - 1) >> 12;
+        int any = 0;
+        if (e >= l_dma_watch_pages)
+            e = l_dma_watch_pages - 1;
+        for (; p <= e && !any; ++p)
+            any = l_dma_watch[p] != 0;
+        if (!any)
+            return;
+    }
+    /* a write that continues the newest unread range extends it (HLE RSP pictures, row by row) */
+    last = &l_dma[l_dma_seq % RMGK_DMA_RING];
+    if (l_dma_seq > l_dma_read && start >= last->start && start <= last->start + last->length) {
+        const uint32_t end = start + length;
+        if (end > last->start + last->length)
+            last->length = end - last->start;
+        return;
+    }
+    ++l_dma_seq;
+    l_dma[l_dma_seq % RMGK_DMA_RING].start = start;
+    l_dma[l_dma_seq % RMGK_DMA_RING].length = length;
+}
+
+uint32_t rmgk_dma_read(uint32_t since, struct rmgk_dma_range* out, uint32_t max, uint32_t* now)
+{
+    uint32_t n = 0;
+    l_dma_on = 1;
+    if (since > l_dma_seq || l_dma_seq - since > RMGK_DMA_RING) {
+        *now = l_dma_seq;
+        l_dma_read = l_dma_seq;
+        return UINT32_MAX;
+    }
+    while (since < l_dma_seq && n < max) {
+        ++since;
+        out[n++] = l_dma[since % RMGK_DMA_RING];
+    }
+    *now = since;
+    if (since > l_dma_read)
+        l_dma_read = since;
+    return n;
+}
+
 void init_fb(struct fb* fb,
              struct memory* mem,
              struct rdram* rdram,
@@ -106,6 +182,10 @@ void init_fb(struct fb* fb,
     fb->mem = mem;
     fb->rdram = rdram;
     fb->r4300 = r4300;
+    /* RMG-K DMA ranges: a new ROM starts with none noted and no filter of the last session's plugin */
+    l_dma_on = 0;
+    l_dma_watch = NULL;
+    l_dma_watch_pages = 0;
 }
 
 void poweron_fb(struct fb* fb)
