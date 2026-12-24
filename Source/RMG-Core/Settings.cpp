@@ -461,6 +461,10 @@ static l_Setting get_setting(SettingsID settingId)
         // hosts. Matches and replays play with their own match's, whatever this is.
         setting = {SETTING_SECTION_CORE, "GameFixes", true};
         break;
+    case SettingsID::Core_EnhancedFrameBuffer:
+        // This PC's choice, read once at program start (CoreInit).
+        setting = {SETTING_SECTION_CORE, "EnhancedFrameBuffer", true};
+        break;
 
     case SettingsID::Core_RandomizeInterrupt:
         setting = {SETTING_SECTION_M64P, "RandomizeInterrupt", true};

@@ -703,6 +703,14 @@
             <source>Directories</source>
             <translation>保存先</translation>
         </message>
+        <message>
+            <source>Enhanced frame buffer</source>
+            <translation>拡張フレームバッファ</translation>
+        </message>
+        <message>
+            <source>Shows screen effects that need frame buffer emulation, online too, without desyncs. Replaces GLideN64&apos;s own frame buffer setting. Takes effect after a restart.</source>
+            <translation>フレームバッファエミュレーションが必要な画面効果を、オンラインでも同期ずれなしで表示します。GLideN64のフレームバッファ設定は、この設定に置き換わります。再起動後に反映されます。</translation>
+        </message>
     </context>
     <context>
         <name>MainWindow</name>

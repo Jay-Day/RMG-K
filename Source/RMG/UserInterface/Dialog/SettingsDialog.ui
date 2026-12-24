@@ -968,6 +968,16 @@ GLideN64 and paraLLEl-RDP only.</string>
                    </widget>
                   </item>
                   <item>
+                   <widget class="QCheckBox" name="enhancedFrameBufferCheckBox">
+                    <property name="toolTip">
+                     <string>Shows screen effects that need frame buffer emulation, online too, without desyncs. Replaces GLideN64's own frame buffer setting. Takes effect after a restart.</string>
+                    </property>
+                    <property name="text">
+                     <string>Enhanced frame buffer</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
                    <widget class="QCheckBox" name="netplayCameraSmoothingCheckBox">
                     <property name="toolTip">
                      <string>Eases the Smash 64 camera after rollbacks instead of jumping. Only changes what your screen shows. Off when frame buffer emulation is on.</string>

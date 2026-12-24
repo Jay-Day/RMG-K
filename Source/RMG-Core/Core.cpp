@@ -30,6 +30,10 @@
 #include <cstring>
 #include <cstdlib>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 //
 // Local Variables
 //
@@ -72,6 +76,35 @@ static bool config_override_user_dirs(void)
     }
 
     return ret == M64ERR_SUCCESS;
+}
+
+// The Enhanced frame buffer is switched on by variables that the core and the
+// graphics plugin read once. If any of them is already set, all stay as they are.
+// Only builds with netplay pass the copies on to the plugin.
+static void apply_enhanced_frame_buffer_setting(void)
+{
+#if defined(_WIN32) && defined(NETPLAY)
+    static const char* const names[] = {"RMGK_FBSPLIT", "RMGK_FBLOCK", "RMGK_FBLIGHT"};
+
+    if (!CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer))
+    {
+        return;
+    }
+
+    for (const char* name : names)
+    {
+        if (std::getenv(name) != nullptr)
+        {
+            return;
+        }
+    }
+
+    for (const char* name : names)
+    {
+        _putenv_s(name, "1");
+        SetEnvironmentVariableA(name, "1");
+    }
+#endif // _WIN32 && NETPLAY
 }
 
 //
@@ -180,6 +213,7 @@ CORE_EXPORT bool CoreInit(void)
     }
 
     CoreReadRomHeaderAndSettingsCache();
+    apply_enhanced_frame_buffer_setting();
     return true;
 }
 
