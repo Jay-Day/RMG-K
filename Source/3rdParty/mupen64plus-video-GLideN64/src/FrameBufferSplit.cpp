@@ -12,9 +12,21 @@
 #include "gSP.h"
 #include "RSP.h"
 #include "FrameBuffer.h"
+#include "DepthBuffer.h"
+#include "FBLoadMap.h"
+#include "FBProv.h"
+#include "FBRewind.h"
+#include "DisplayWindow.h"
+#include "GraphicsDrawer.h"
+#include "Combiner.h"
+#include <Graphics/CombinerProgram.h>
 #include "VI.h"
 #include "BufferCopy/RDRAMtoColorBuffer.h"
 #include <algorithm>
+#include <atomic>
+#include <climits>
+#include <map>
+#include <vector>
 #include "uCodes/F3D.h"
 #include "uCodes/F3DEX.h"
 #include "uCodes/F3DEX2.h"
@@ -45,6 +57,9 @@ void L3DEX2_Line3D(u32 w0, u32 w1);
 void F3DZEX2_Branch_W(u32 w0, u32 w1);
 
 bool g_fbSplitDrop = false;
+bool g_fbSplitWatchDepth = false;
+bool g_fbSplitClearOwed = false;
+bool g_fbSplitWatchDraws = false;
 const unsigned char* g_fbLockArmed = nullptr;
 const unsigned char* g_fbLockShadow = nullptr;
 u32 g_fbLockPages = 0;
@@ -497,6 +512,7 @@ void FBSplit_HiddenFrame(bool _start)
 		s_inHidden = true;
 	} else if (s_inHidden) {
 		_taskHiddenFrame(false);
+		dwnd().setSwapsBack(0);
 		s_inHidden = false;
 		++s_frame;
 	}
@@ -584,6 +600,9 @@ struct CmdKey {
 	GBIFunc cmd[256];
 	u32 dl, enddl, moveword, ucode, selectdl, branchz, branchw, culldl, half1;
 };
+// the tables of each microcode that ran, for a scan that meets a switch to it
+struct UcodeTab { bool valid, f3dex2; u32 stackSize, selectdl; u8 act[256], rec[256]; };
+std::map<u32, UcodeTab> s_ucodeTabs;
 CmdKey s_cmdKey;
 u8 s_act[256] = {};
 u8 s_rec[256] = {};
@@ -648,6 +667,194 @@ bool _texReadRecently(u32 _address)
 	return false;
 }
 
+// What each frame's lists take from pictures and make off screen, to compare a frame's runs. An entry: what kind in the
+// top bits, the target (0: a main buffer), the age of the source in lists, and its address
+enum : u64 { useCopy = 1, useOffScreen, useMain, useDraw };
+struct UsesDrawn { u32 address, list; };
+struct FrameUses {
+	int frame = -1;
+	bool hadLast = false;
+	u32 lists = 0, failed = 0, lastLists = 0;
+	std::vector<UsesDrawn> drawn;
+	std::vector<u64> uses, last;	// this run's and the last one's
+};
+const int kUseFrames = 16;
+const int kUseBack = 8;		// sources older than this many frames count as old
+FrameUses s_uses[kUseFrames];
+int s_usesRun = -1;			// the frame that runs, -1: nothing is recorded
+std::vector<u64> s_listUses;
+u32 s_listSeen[64];			// texture addresses looked at in this list
+int s_usesAsk = -1;			// the first frame to draw, by the lists scanned in this re-run
+bool s_usesAskOn = false;	// they are asked
+
+void _usesList()
+{
+	s_listUses.clear();
+	std::fill(std::begin(s_listSeen), std::end(s_listSeen), 0xffffffffu);
+	FrameUses & e = s_uses[s_usesRun % kUseFrames];
+	++e.lists;
+	++e.failed;	// until _usesDone
+}
+
+// lists since the last draw into the buffer, 255: older or not known
+u32 _usesAge(u32 _address)
+{
+	u32 lists = 0;
+	for (int f = s_usesRun; f >= 0 && f > s_usesRun - kUseBack; --f) {
+		const FrameUses & e = s_uses[f % kUseFrames];
+		if (e.frame != f)
+			break;
+		for (size_t i = e.drawn.size(); i-- > 0;)
+			if (e.drawn[i].address == _address)
+				return std::min<u32>(lists + e.lists - e.drawn[i].list, 254);
+		lists += e.lists;
+	}
+	return 255;
+}
+
+void _usesRead(const Target & _t, u32 _address)
+{
+	const u32 key = _address ^ _t.address << 1;
+	u32 & seen = s_listSeen[(_address >> 4) & 63];
+	if (seen == key)
+		return;
+	seen = key;
+	const u64 dst = _t.main ? 0 : _t.address;
+	u32 start = 0;
+	if (FBLock_CopyAt(_address, &start)) {
+		s_listUses.push_back(useCopy << 60 | dst << 32 | start >> 3);
+		return;
+	}
+	if (FBProv_Holds(_address)) {
+		s_listUses.push_back(useCopy << 60 | dst << 32 | (_address & ~0xfffu) >> 3);
+		return;
+	}
+	const FrameBuffer * p = frameBufferList().findBuffer(_address);
+	if (p == nullptr || p->m_startAddress == _t.address)
+		return;
+	start = p->m_startAddress;
+	const bool main = FBSplit_IsMain(start, p->m_width, p->m_size);
+	u32 age = 255;
+	for (u32 i = 0; i < s_scan.numTargets; ++i)
+		if (s_scan.t[i].address == start && _draws(s_scan.t[i]))
+			age = 0;	// drawn in this list
+	if (age != 0)
+		age = _usesAge(start);
+	s_listUses.push_back((main ? useMain : useOffScreen) << 60 | dst << 32 | age << 21 | (main ? 0 : start >> 3));
+}
+
+u32 _usesTarget(u64 _use)
+{
+	return static_cast<u32>(_use >> 32) & 0xffffff;
+}
+
+// the frame that drew the source of something frame _frame made, or that frame
+int _usesSource(int _frame, u64 _use)
+{
+	const u64 kind = _use >> 60;
+	const u32 age = static_cast<u32>(_use) >> 21 & 0xff;
+	if (kind == useCopy || kind == useDraw || age == 0 || age >= 254)
+		return _frame;
+	u32 lists = 0;
+	for (int f = _frame - 1; f >= 0 && f > _frame - kUseBack; --f) {
+		const FrameUses & e = s_uses[f % kUseFrames];
+		if (e.frame != f)
+			break;
+		lists += f == s_usesRun ? e.lastLists : e.lists;
+		if (lists >= age)
+			return f;
+	}
+	return _frame;
+}
+
+void _usesDone(const Scan & _s, bool _ok)
+{
+	FrameUses & e = s_uses[s_usesRun % kUseFrames];
+	if (_ok)
+		--e.failed;
+	for (u32 i = 0; i < _s.numTargets; ++i) {
+		const Target & t = _s.t[i];
+		if (!_draws(t))
+			continue;
+		e.drawn.push_back({ t.address, e.lists });
+		if (!t.main && !_depthClearOnly(t))
+			s_listUses.push_back(useDraw << 60 | u64(t.address) << 32);
+	}
+	std::sort(s_listUses.begin(), s_listUses.end());
+	s_listUses.erase(std::unique(s_listUses.begin(), s_listUses.end()), s_listUses.end());
+	// a skipped list makes something off screen its last run did not
+	for (size_t i = 0; s_usesAskOn && _ok && i < s_listUses.size(); ++i) {
+		const u64 use = s_listUses[i];
+		if (_usesTarget(use) == 0 || (e.hadLast && std::find(e.last.begin(), e.last.end(), use) != e.last.end()))
+			continue;
+		const int from = _usesSource(s_usesRun, use);
+		if (s_usesAsk < 0 || from < s_usesAsk) {
+			s_usesAsk = from;
+			if (s_log != nullptr)
+				std::fprintf(s_log, "X new frame=%d from=%d %u.%06x\n", s_usesRun, from, static_cast<u32>(use >> 60), _usesTarget(use));
+		}
+	}
+	e.uses.insert(e.uses.end(), s_listUses.begin(), s_listUses.end());
+}
+
+void _usesForget()
+{
+	if (s_usesRun >= 0)
+		for (FrameUses & e : s_uses)
+			e = FrameUses();
+	s_usesRun = s_usesAsk = -1;
+	s_usesAskOn = false;
+}
+
+void _usesFrame(int _frame)
+{
+	s_usesRun = _frame;
+	FrameUses & e = s_uses[_frame % kUseFrames];
+	e.hadLast = e.frame == _frame;
+	e.lastLists = e.hadLast ? e.lists : 0;
+	e.last.swap(e.uses);
+	e.uses.clear();
+	e.drawn.clear();
+	e.frame = _frame;
+	e.lists = e.failed = 0;
+}
+
+// The first frame of the re-run whose picture goes into something off screen that the three frames with lists before did
+// not make; INT_MAX: none
+int _oneTimeFrom(int _first, int _last)
+{
+	int from = INT_MAX;
+	for (int f = _first; f <= _last; ++f) {
+		const FrameUses & e = s_uses[f % kUseFrames];
+		if (e.frame != f)
+			continue;
+		for (const u64 use : f == s_usesRun ? e.last : e.uses) {	// (that one just started again)
+			const u32 target = _usesTarget(use);
+			if (target == 0)
+				continue;
+			int seen = 0;
+			bool made = false;
+			for (int g = f - 1; g >= 0 && g > f - kUseFrames + 1 && seen < 3 && !made; --g) {
+				const FrameUses & o = s_uses[g % kUseFrames];
+				if (o.frame != g)
+					break;
+				seen += (g == s_usesRun ? o.lastLists : o.lists) != 0 ? 1 : 0;
+				for (const u64 v : g == s_usesRun ? o.last : o.uses)
+					made = made || _usesTarget(v) == target;
+			}
+			if (made)
+				continue;
+			const int source = std::max(_usesSource(f, use), _first);
+			if (source < from) {
+				from = source;
+				if (s_log != nullptr)
+					std::fprintf(s_log, "X once frame=%d from=%d %u.%06x\n", f, from, static_cast<u32>(use >> 60), target);
+			}
+		}
+	}
+	return from;
+}
+
 bool _splitCanSkip(const Scan & _s)
 {
 	if (_s.unknown)
@@ -673,6 +880,45 @@ bool _splitCanSkip(const Scan & _s)
 
 } // namespace
 
+// the current microcode's tables are kept by its type
+void FBSplit_NoteUcode()
+{
+	const u32 type = GBI.getMicrocodeType();
+	bool f3dex2 = false;
+	switch (type) {
+	case F3D: case F3DEX: case F3DEX095: case L3D: case L3DEX: case S2DEX_1_03: case S2DEX_1_05: case S2DEX_1_07:
+		break;
+	case F3DEX2: case L3DEX2: case S2DEX2: case F3DZEX2OOT: case F3DZEX2MM:
+		f3dex2 = true;
+		break;
+	default:
+		return;
+	}
+	if (s_ucodeTabs.count(type) != 0)
+		return;
+	_updateCmdTables();
+	UcodeTab & t = s_ucodeTabs[type];
+	memcpy(t.act, s_act, sizeof(t.act));
+	memcpy(t.rec, s_rec, sizeof(t.rec));
+	// the command numbers kept from another microcode name other commands here: what runs decides
+	t.selectdl = 0x100;
+	for (u32 i = 0; i < 256; ++i) {
+		const GBIFunc f = GBI.cmd[i];
+		if (f == S2DEX_Select_DL)
+			t.selectdl = i;
+		const bool stops = f == F3DEX_CullDL || f == F3D_CullDL || f == F3DEX_Branch_Z || f == F3DZEX2_Branch_W;
+		if ((t.act[i] == cUcode && f != S2DEX_Select_DL && f != F3DEX_Load_uCode) || (t.act[i] == cTopStop && !stops))
+			t.act[i] = t.rec[i];
+		else if (f == F3DEX_Load_uCode || f == S2DEX_Select_DL)
+			t.act[i] = cUcode;
+		else if (stops)
+			t.act[i] = cTopStop;
+	}
+	t.f3dex2 = f3dex2;
+	t.stackSize = GBI.PCStackSize;
+	t.valid = true;
+}
+
 // The walk of _canSkipDList, step for step (its result and its _segments are reproduced exactly),
 // recording colour images and draws. A branch inside a call, which _canSkipDList steps over, is also
 // followed as a call for the record only, so both outcomes are recorded. Anything the record can't
@@ -681,6 +927,17 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 {
 	*_splitSkip = false;
 	s_scanFresh = false;
+	const bool keep = FBSplit_Recording();
+	if (keep)
+		_usesList();
+	// a list whose texture rectangles, backgrounds or YUV sprites may write game memory is not skipped
+	const bool writers = texrectsWriteRDRAM();
+	const bool yuvWrites = (config.generalEmulation.hacks & hack_Ogre64) != 0;
+	auto isS2dex = [](u32 _type) { return _type == S2DEX_1_03 || _type == S2DEX_1_05 || _type == S2DEX_1_07 || _type == S2DEX2; };
+	bool s2dex = isS2dex(GBI.getMicrocodeType());
+	bool writes = s2dex && yuvWrites;
+	u32 ciAddress = gDP.colorImage.address, ciWidth = gDP.colorImage.width, ciSize = gDP.colorImage.size;
+	u32 scissorXl = static_cast<u32>(gDP.scissor.xl), scissorYl = static_cast<u32>(gDP.scissor.yl);
 	bool f3dex2;
 	switch (GBI.getMicrocodeType()) {
 	case F3D:
@@ -733,7 +990,16 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 	u32 steps = 0;
 	bool canSkip = false;
 	bool recOn = !s.unknown;	// the record goes on
-	const u32 stackSize = GBI.PCStackSize;
+	u32 stackSize = GBI.PCStackSize;
+	const u8 * tabAct = s_act;
+	const u8 * tabRec = s_rec;
+	u32 selectdl = G_SELECT_DL;
+	const auto ownTab = s_ucodeTabs.find(GBI.getMicrocodeType());
+	if (keep && ownTab != s_ucodeTabs.end()) {
+		tabAct = ownTab->second.act;
+		tabRec = ownTab->second.rec;
+		selectdl = ownTab->second.selectdl;
+	}
 	const u32 branchStackSize = std::min<u32>(GBI.PCStackSize, sizeof(pc) / sizeof(pc[0]));
 
 	// the record gives up; inside a followed branch, the branch is left
@@ -772,7 +1038,22 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 		const u32 cmd = _SHIFTR(w0, 24, 8);
 		pc[depth] += 8;
 
-		u8 act = s_act[cmd];
+		if (writers && !writes) {
+			if (cmd == G_SETCIMG) {
+				ciAddress = segAddr(seg, w1);
+				ciWidth = _SHIFTR(w0, 0, 12) + 1;
+				ciSize = _SHIFTR(w0, 19, 2);
+			} else if (cmd == G_SETSCISSOR) {
+				scissorXl = _SHIFTR(w1, 12, 12);
+				scissorYl = _SHIFTR(w1, 0, 12);
+			} else if (tabRec[cmd] == rBranch)
+				writes = true;	// it may go on with another colour image or scissor
+			else if (cmd == G_TEXRECT || cmd == G_TEXRECTFLIP || s2dex)
+				writes = texrectsWriteRDRAM(ciAddress, ciWidth, ciSize, scissorXl, scissorYl);
+		}
+		u8 act = tabAct[cmd];
+		if (act == rHalf1)
+			half1 = w1;
 		if (act == rNone) {
 			// most commands
 			if (cmd == G_RDPFULLSYNC && recOn) {
@@ -827,6 +1108,22 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 					previous = cmd;
 				continue;
 			case cUcode:
+				if (keep && !inBranch && cmd != selectdl) {
+					const u32 type = GBI.findMicrocodeType(w1, half1, static_cast<u16>(_SHIFTR(w0, 0, 16) + 1));
+					const auto tab = s_ucodeTabs.find(type);
+					if (tab != s_ucodeTabs.end() && tab->second.valid) {
+						s2dex = isS2dex(type);
+						writes = writes || (s2dex && yuvWrites);
+						tabAct = tab->second.act;
+						tabRec = tab->second.rec;
+						f3dex2 = tab->second.f3dex2;
+						stackSize = tab->second.stackSize;
+						selectdl = tab->second.selectdl;
+						if (depth == 0)
+							previous = cmd;
+						continue;
+					}
+				}
 				if (!inBranch)
 					return false;
 				FBS_GIVE_UP("ucode-load");
@@ -835,7 +1132,7 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 				if (depth == 0)
 					return false;
 				// inside a call: what the record does with it
-				act = s_rec[cmd];
+				act = tabRec[cmd];
 				break;
 			}
 		}
@@ -847,6 +1144,11 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 			if (act == rNone) {
 			} else if (act <= rOther) {
 				++pCur->n[act - 1];
+				if (keep && act == rBgSprite) {	// a background's image
+					const u32 bg = segAddr(seg, w1);
+					if (bg + 20 <= RDRAMSize)
+						_usesRead(*pCur, segAddr(seg, *(u32*)&RDRAM[bg + 16]));
+				}
 				if (act - 1 != kOther && numDrewSince < 8 &&
 					(numDrewSince == 0 || drewSince[numDrewSince - 1] != pCur->address))
 					drewSince[numDrewSince++] = pCur->address;
@@ -872,6 +1174,18 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 					break;
 				}
 				case rSetCImg:
+					if (keep) {
+						// a colour image set before
+						const u32 address = segAddr(seg, w1);
+						Target * p = nullptr;
+						for (u32 i = 0; i < s.numTargets && p == nullptr; ++i)
+							if (s.t[i].address == address && s.t[i].width == _SHIFTR(w0, 0, 12) + 1 && s.t[i].size == _SHIFTR(w0, 19, 2) && !s.t[i].implicit)
+								p = &s.t[i];
+						if (p != nullptr) {
+							pCur = p;
+							break;
+						}
+					}
 					_addTarget(s, segAddr(seg, w1), _SHIFTR(w0, 0, 12) + 1, _SHIFTR(w0, 19, 2), _SHIFTR(w0, 21, 3), zimg, false);
 					if (s.unknown)
 						FBS_GIVE_UP("targets");
@@ -890,6 +1204,8 @@ bool FBSplit_WalkHidden(u32 * _segments, bool * _splitSkip)
 				case rLoad:
 					if (logTex)
 						_noteTexLoad(s, timg);
+					if (keep)
+						_usesRead(*pCur, timg);
 					break;
 				case rHalf1:
 					half1 = w1;
@@ -905,7 +1221,9 @@ done:
 	s_scanFresh = true;
 	s_walkSteps = steps;
 	s_walkBranchSteps = branchTotal;
-	*_splitSkip = canSkip && _splitCanSkip(s);
+	if (keep)
+		_usesDone(s, canSkip && !s.unknown);
+	*_splitSkip = canSkip && !writes && (FBSplit_StandsRerun() ? !s.unknown : _splitCanSkip(s));
 	return canSkip;
 }
 
@@ -942,10 +1260,648 @@ void FBSplit_LogList(FBSplitList _what)
 	_logLine();
 }
 
+namespace {
+// Records of the last frames (FBSplit_SetFrame), more than the longest rollback. A frame's entry is reused when
+// the frame kRunFrames later runs; a break in the shown frames' numbers (a new session) drops them all.
+const u32 kRunFrames = 16;
+struct FrameRecord {
+	int frame;		// -1: none
+	u32 swaps;			// DisplayWindow::getBuffersSwapCount when it was shown
+	u64 clears;			// clears of a depth image, 8 bits for each of the first 8 lists
+	u64 clearsUsed;		// those whose depth an off-screen draw used, also in a later frame
+	u32 clearAddress[64];
+};
+FrameRecord s_records[kRunFrames];
+int s_runFrame = -1;		// the frame that runs
+int s_shownFrame = -1;		// the last shown one
+bool s_runKnown = false;	// a re-run of a frame with a record
+u32 s_runList = 0;			// its lists so far, skipped ones too
+u32 s_listClears = 0;		// this list's depth clears so far
+bool s_clearLeftOut = false;
+// the last fills with the depth clear colour, by address: their frame and bits, whether another colour image was set
+// since, and whether the address is known to be a depth image (a game may fill it first and set it afterwards)
+struct OpenClear { u32 address; int frame; u64 bits; bool done, depth; };
+const u32 kOpenClears = 4;
+OpenClear s_openClears[kOpenClears] = {};
+u32 s_numOpen = 0;
+u32 s_owedAddress = 0;		// the depth clear left out last (g_fbSplitClearOwed)
+u64 s_owedBit = 0;
+// re-runs that draw (FBSplit_FullRerun)
+const int kReadFrames = 16;	// frames a read of a main buffer keeps them on
+const int kKeepFrames = 11;	// frames whose first pictures are kept: the longest rollback and one
+const int kLeadFrames = 4;	// frames a redo starts early: the buffers' pictures from before it are redrawn too
+bool s_rerunStarted = false;	// a re-run frame ran since the last shown one
+bool s_fullRerun = false;
+bool s_standsRerun = false;	// the re-run draws from s_drawFrom on only, and what its frames before made stands
+int s_drawFrom = INT_MAX;
+const int kPlainFrames = 60;	// frames without such re-runs after a list that can't be scanned
+int s_scanFailed = -1000;	// the last frame with one
+bool s_redo = false;		// the next re-run is a redo (FBSplit_TakeRedrawFrame)
+int s_mainRead = -1000;		// the last frame that read a main buffer
+int s_keepFrom = -1;		// the pictures before each frame's draws are kept since this one (-1: not)
+std::atomic<bool> s_sessionOver{ false };	// the session's kept pictures go at the next list, with the context current
+int s_droppedFrom = -1;		// the first frame of the last re-run that dropped draws
+int s_redrawFrom = -1;		// a picture was taken from draws dropped since this frame
+int s_askedFrom = -1;		// the last one FBSplit_TakeRedrawFrame gave
+int s_heldFrom = -1;		// the frame that drew the picture the VI holds, its draws dropped
+u32 s_heldId = 0;			// its FrameBuffer::m_lmId
+bool s_heldDue = false;		// no new picture came when the game's drawing interval was over
+bool s_heldAsked = false;	// drawn again since the last re-run that dropped draws
+bool s_heldOver = false;	// s_heldFrom's picture is gone: a wrong guess drew over it
+int s_overAsked = -1;		// the last frame drawn again for that
+int s_heldStood = -1;		// the frame of the last picture left out by skipped re-runs that was drawn again
+int s_stoodShown = -1;		// the shown frame before the last re-run that left out s_heldStood's draws, -1: none since
+const int kMainFrames = 32;
+int s_stoodFrames[kMainFrames];	// the last frames, those whose last run was a skipped re-run (FBSplit_StandsRerun)
+int s_mainFrames[kMainFrames];	// the last frames, those that drew into a main buffer, else -1
+const int kStopFrames = 7;	// frames without a picture between scenes: the game has not stopped yet
+int s_ranFrames[kMainFrames];	// the same for the last run of each frame, with the draws a re-run left out
+bool s_heldRedo = false;	// the redo is only for the held picture
+bool s_showAgain = false;	// FBSplit_TakeShowAgain
+u32 s_rerunSerial = 0;		// re-run frames that drew
+u32 s_lastRead[4] = {};		// the last call, buffer and sources noted
+
+FrameRecord & _record(int _frame)
+{
+	return s_records[static_cast<u32>(_frame) % kRunFrames];
+}
+
+bool _isMain(const FrameBuffer * _pBuffer)
+{
+	return FBSplit_IsMain(_pBuffer->m_startAddress, _pBuffer->m_width, _pBuffer->m_size);
+}
+
+int _lastMainDraw(int _before, const int * _frames = s_mainFrames)
+{
+	for (int f = _before; f >= 0 && f > _before - kMainFrames; --f)
+		if (_frames[f % kMainFrames] == f)
+			return f;
+	return -1;
+}
+
+// frames between the game's last pictures: the longest of the last four steps
+int _drawInterval(int _last, const int * _frames = s_mainFrames)
+{
+	int longest = 1;
+	for (int i = 0; i < 4 && _last >= 0; ++i) {
+		const int before = _lastMainDraw(_last - 1, _frames);
+		if (before >= 0)
+			longest = std::max(longest, _last - before);
+		_last = before;
+	}
+	return longest;
+}
+
+void _noteMainDraw()
+{
+	if (s_runFrame >= 0 && frameBufferList().fbsDrewMain(s_runFrame))
+		s_mainFrames[s_runFrame % kMainFrames] = s_ranFrames[s_runFrame % kMainFrames] = s_runFrame;
+}
+
+bool _standsOn()
+{
+	return FBSplit_Active() && s_usesRun >= 0 && s_shownFrame - s_scanFailed > kPlainFrames;
+}
+
+// Were the lists of the frame that ends all scanned? If not, this re-run has to draw from it on
+void _checkScans()
+{
+	if (s_usesRun < 0 || s_uses[s_usesRun % kUseFrames].failed == 0)
+		return;
+	s_scanFailed = std::max(s_scanFailed, s_usesRun);
+	if (s_usesAskOn && (s_usesAsk < 0 || s_usesRun < s_usesAsk)) {
+		s_usesAsk = s_usesRun;
+		if (s_log != nullptr)
+			std::fprintf(s_log, "X fail frame=%d from=%d\n", s_usesRun, s_usesRun);
+	}
+}
+
+// the frames of the re-run from _frame on draw
+void _startDrawing(int _frame)
+{
+	s_fullRerun = true;
+	if (s_keepFrom >= 0) {
+		const int from = std::max(FBRewind_Restore(_frame), s_keepFrom);
+		if (s_log != nullptr)
+			std::fprintf(s_log, "K frame=%d from=%d\n", _frame, from);
+	} else
+		FBRewind_Clear();
+	if (s_keepFrom < 0 || s_keepFrom > _frame)
+		s_keepFrom = _frame;
+	// what was drawn since and did not go back is not what the game had here
+	frameBufferList().fbsNoteLost(_frame, s_standsRerun);
+}
+
+// The re-runs from _frame on start: do they draw for real?
+void _startRerun(int _frame)
+{
+	s_rerunStarted = true;
+	s_standsRerun = !s_redo && _standsOn();
+	s_fullRerun = false;
+	s_drawFrom = s_standsRerun ? _oneTimeFrom(_frame, s_shownFrame) : INT_MAX;
+	if (s_standsRerun ? s_drawFrom <= _frame : FBSplit_Active() && (s_redo || s_mainRead + kReadFrames >= _frame))
+		_startDrawing(_frame);
+	else if (!s_standsRerun) {
+		FBRewind_Clear();
+		s_keepFrom = -1;
+		s_droppedFrom = _frame;
+		s_heldAsked = false;
+		frameBufferList().fbsNoteLost(_frame, false);
+	}
+	if (s_droppedFrom < _frame - static_cast<int>(kRunFrames))
+		s_droppedFrom = _frame;
+}
+
+// the redo, if any, is over
+void _endRedo()
+{
+	if (s_redo && s_heldRedo) {
+		// drawn again, or no frame draws it any more: another redo would not change it
+		FrameBuffer * p = frameBufferList().findById(s_heldId);
+		if (p != nullptr)
+			p->m_fbsLost = p->m_fbsStands = false;
+	} else if (s_redo) {
+		// what it did not draw again stays as it is
+		frameBufferList().fbsTakeLost();
+		s_droppedFrom = -1;
+	}
+	s_redo = s_heldRedo = false;
+}
+
+const FrameBuffer * _tileBuffer(u32 _t)
+{
+	const gDPTile * t = gSP.textureTile[_t];
+	const graphics::CombinerProgram * pCombiner = currentCombiner();
+	if (t == nullptr || pCombiner == nullptr || !pCombiner->usesTile(_t))
+		return nullptr;
+	if (t->textureMode == TEXTUREMODE_FRAMEBUFFER_BG)
+		return frameBufferList().findBuffer(gSP.bgImage.address);
+	if (t->textureMode != TEXTUREMODE_FRAMEBUFFER)
+		return nullptr;
+	if (!FBLoadMap_On())
+		return frameBufferList().findBuffer(t->frameBufferAddress);
+	// a copy the CPU made is drawn from a snapshot, which a re-run does not change
+	return t->fbFromCopy != 0 ? nullptr : frameBufferList().findById(t->fbBufId);
+}
+
+bool _drops(u32 _address, u32 _width, u32 _size)
+{
+	return FBSplit_IsMain(_address, _width, _size);
+}
+}
+
+static bool _usesDepth()
+{
+	return (gDP.otherMode.depthCompare != 0 || gDP.otherMode.depthUpdate != 0) && gDP.otherMode.cycleType < G_CYC_COPY;
+}
+
+static void _taskRerunFrame(int _frame);
+namespace { void _taskCycle(u32 _viOrigin); }
+static int _lastBeforeGuess(int _wait);
+
+static void _nextList()
+{
+	++s_runList;
+	s_listClears = 0;
+}
+
+// whether draws into this colour image may use the depth of the last clears and are no main buffer's
+static void _watchDepth(u32 _address, u32 _width, u32 _size)
+{
+	g_fbSplitWatchDepth = s_numOpen != 0 && s_runFrame >= 0 && !s_runKnown &&
+		_address != gDP.depthImageAddress && !FBSplit_IsMain(_address, _width, _size);
+}
+
+static void _endSession()
+{
+	if (s_sessionOver.exchange(false))
+		FBSplit_ForgetKept();
+}
+
+void FBSplit_SetFrame(int _frame)
+{
+	if (!s_enabled)
+		return;
+	_checkScans();
+	if (_frame < 0 || !FBSplit_Active())
+		_usesForget();
+	else
+		_usesFrame(_frame);
+	const bool back = _frame <= s_runFrame;	// another rollback before a frame was shown
+	s_runFrame = _frame;
+	s_runKnown = false;
+	s_runList = s_listClears = 0;
+	s_clearLeftOut = false;
+	g_fbSplitWatchDepth = false;
+	g_fbSplitClearOwed = false;
+	if (_frame < 0) {
+		s_standsRerun = false;
+		s_scanFailed = -1000;
+		std::fill(std::begin(s_mainFrames), std::end(s_mainFrames), -1);
+		std::fill(std::begin(s_ranFrames), std::end(s_ranFrames), -1);
+		std::fill(std::begin(s_stoodFrames), std::end(s_stoodFrames), -1);
+		s_numOpen = 0;
+		s_shownFrame = -1;
+		s_sessionOver = true;
+		s_rerunStarted = s_fullRerun = s_redo = g_fbSplitWatchDraws = false;
+		s_mainRead = -1000;
+		s_keepFrom = s_droppedFrom = s_redrawFrom = s_heldFrom = -1;
+		s_heldAsked = s_heldRedo = s_showAgain = false;
+		s_heldStood = s_stoodShown = -1;
+		return;
+	}
+	FrameRecord & r = _record(_frame);
+	s_ranFrames[_frame % kMainFrames] = -1;
+	if (s_inHidden) {
+		_taskRerunFrame(_frame);
+		if (s_rerunStarted && back)
+			_endRedo();
+		if (!s_rerunStarted || back)
+			_startRerun(_frame);
+		else if (s_standsRerun && !s_fullRerun && _frame >= s_drawFrom)
+			_startDrawing(_frame);
+		s_usesAskOn = FBSplit_StandsRerun();
+		s_stoodFrames[_frame % kMainFrames] = s_usesAskOn ? _frame : -1;
+		if (!FBSplit_StandsRerun() || r.frame != _frame)
+			s_mainFrames[_frame % kMainFrames] = -1;
+		if (s_log != nullptr)
+			std::fprintf(s_log, "R frame=%d draws=%d redo=%d\n", _frame, s_fullRerun ? 1 : 0, s_redo ? 1 : 0);
+		if (s_fullRerun) {
+			++s_rerunSerial;
+			dwnd().setSwapsBack(0);
+			if (r.frame == _frame && s_shownFrame >= _frame)
+				dwnd().setSwapsBack(dwnd().getBuffersSwapCount() - r.swaps);
+		}
+		if (!s_fullRerun && r.frame == _frame && s_shownFrame >= _frame) {
+			s_runKnown = true;
+			g_fbSplitWatchDraws = false;
+			return;
+		}
+	} else {
+		if (s_shownFrame < 0 || _frame != s_shownFrame + 1) {
+			for (FrameRecord & o : s_records)
+				o.frame = -1;
+			_endSession();
+			// a running match goes on in a new session: no rollback of it reaches what was kept or drawn before
+			if (s_keepFrom >= 0)
+				FBSplit_ForgetKept();
+			frameBufferList().fbsNewSession();
+			std::fill(std::begin(s_stoodFrames), std::end(s_stoodFrames), -1);
+			s_scanFailed = -1000;
+			_usesForget();
+			if (FBSplit_Active())
+				_usesFrame(_frame);
+			s_numOpen = 0;
+			s_mainRead = -1000;
+			s_droppedFrom = s_redrawFrom = s_heldFrom = s_heldStood = s_stoodShown = s_overAsked = -1;
+		}
+		s_mainFrames[_frame % kMainFrames] = s_stoodFrames[_frame % kMainFrames] = -1;
+		_endRedo();
+		s_shownFrame = _frame;
+		r.swaps = dwnd().getBuffersSwapCount();
+		s_rerunStarted = s_fullRerun = s_standsRerun = s_usesAskOn = false;
+	}
+	r.frame = _frame;
+	r.clears = r.clearsUsed = 0;
+	// the pictures before this frame's draws are kept while the game reads main buffers
+	g_fbSplitWatchDraws = FBSplit_Active() && ((s_fullRerun && !s_heldRedo) || s_mainRead + kReadFrames >= _frame);
+	if (g_fbSplitWatchDraws) {
+		if (s_keepFrom < 0)
+			s_keepFrom = _frame;
+		FBRewind_Trim(_frame - kKeepFrames);
+	} else if (s_keepFrom >= 0) {
+		FBRewind_Clear();
+		s_keepFrom = -1;
+	}
+	_watchDepth(gDP.colorImage.address, gDP.colorImage.width, gDP.colorImage.size);
+}
+
+void FBSplit_ForgetKept()
+{
+	FBRewind_Clear();
+	s_keepFrom = -1;
+}
+
+int FBSplit_RunFrame()
+{
+	return s_runFrame;
+}
+
+bool FBSplit_Recording()
+{
+	return s_usesRun >= 0 && FBSplit_Active();
+}
+
+bool FBSplit_StandsRerun()
+{
+	return s_standsRerun && !s_fullRerun && s_inHidden;
+}
+
+// the buffer has the whole picture the first run of its last frame drew
+static bool _standsWhole(const FrameBuffer & _b)
+{
+	return !_b.m_fbsLost && _b.m_fbsFrame == _b.m_fbsStandsFrame;
+}
+
+bool FBSplit_KeepScreen(const FrameBuffer * _pBuffer, bool _cpuWrote)
+{
+	if (_pBuffer == nullptr || !_pBuffer->m_fbsStands || _cpuWrote || s_inHidden || s_runList != 0 || !_standsOn())
+		return false;
+	const int last = _lastMainDraw(s_runFrame);
+	if (last < 0)
+		return false;
+	// then what the frame's first run drew is shown, or it waits until it is drawn again (FBSplit_NoteShownBuffer)
+	const int over = s_runFrame - last - _drawInterval(last);
+	const bool keep = over < 0 || (over < 2 && !(s_heldAsked && _pBuffer->m_fbsStandsFrame == s_heldStood) && !_standsWhole(*_pBuffer));
+	// the game has shown its buffer all the same: that cycle of lists ends here
+	if (keep && FBSplit_Active())
+		_taskCycle(*REG.VI_ORIGIN);
+	return keep;
+}
+
+void FBSplit_NoteDropped(FrameBuffer * _pBuffer)
+{
+	if (s_runFrame >= 0 && _isMain(_pBuffer))
+		s_ranFrames[s_runFrame % kMainFrames] = s_runFrame;
+	_pBuffer->m_fbsStands = FBSplit_StandsRerun();
+	if (_pBuffer->m_fbsStands) {
+		// drawn again already: once more when the re-runs no longer reach it
+		if (s_runFrame == s_heldStood)
+			s_stoodShown = s_shownFrame;
+		_pBuffer->m_fbsStandsFrame = s_runFrame;
+		// it is the one its run before drew here, or a later one
+		if (_pBuffer->m_fbsFrame >= s_runFrame)
+			return;
+		s_droppedFrom = s_droppedFrom < 0 ? s_runFrame : std::min(s_droppedFrom, s_runFrame);
+	}
+	_pBuffer->m_fbsFrame = s_runFrame;
+	_pBuffer->m_fbsLost = true;
+}
+
+bool FBSplit_FullRerun()
+{
+	return s_fullRerun && s_inHidden;
+}
+
+u32 FBSplit_PictureSerial()
+{
+	return s_shownVi + s_rerunSerial;
+}
+
+int FBSplit_TakeRedrawFrame(int _oldest)
+{
+	_checkScans();
+	// what a skipped list made new: its first frame's own pictures are kept, or the buffers' pictures are redrawn too
+	const int asked = s_redo ? -1 : s_usesAsk;
+	const bool exact = asked >= 0 && (s_redrawFrom < 0 || asked <= s_redrawFrom) && s_keepFrom >= 0 && s_keepFrom <= asked &&
+		s_runFrame - asked < kKeepFrames;
+	s_usesAsk = -1;
+	if (asked >= 0)
+		s_redrawFrom = s_redrawFrom < 0 ? asked : std::min(s_redrawFrom, asked);
+	const int from = s_redrawFrom;
+	s_askedFrom = from;
+	// a held picture waits for the game's next one, while it can still be drawn again
+	const int held = s_heldOver && s_heldFrom < _oldest ? -1 : s_heldDue || s_heldFrom <= _oldest ? s_heldFrom : -1;
+	if (s_heldOver && held >= 0)
+		s_overAsked = held;
+	s_heldOver = false;
+	s_redrawFrom = s_heldFrom = -1;
+	if ((from < 0 && held < 0) || !FBSplit_Active())
+		return -1;
+	s_showAgain = s_showAgain || held >= 0;
+	s_heldAsked = s_heldAsked || held >= 0;
+	if (held >= 0) {
+		s_heldStood = held;
+		s_stoodShown = -1;
+	}
+	s_heldRedo = from < 0;
+	s_redo = true;
+	s_rerunStarted = false;
+	return from < 0 ? held : (exact ? from : std::max(0, from - kLeadFrames));
+}
+
+void FBSplit_NoteShownBuffer(const FrameBuffer * _pBuffer)
+{
+	s_heldOver = false;
+	// the game has stopped at another picture than the wrong guess shown: that is drawn again once, at the latest while
+	// its state is still there, but in the buffer shown only when the guess may go (_guessGone)
+	const int over = _pBuffer == nullptr || s_inHidden || !_standsOn() || !FBSplit_Active() ? -1 : _lastBeforeGuess(0);
+	if (over >= 0 && over != s_overAsked && _pBuffer->m_fbsFrame > over && !(_pBuffer->m_fbsStands && _pBuffer->m_fbsStandsFrame == over) &&
+		(_lastBeforeGuess(kStopFrames) >= 0 || _pBuffer->m_fbsStandsFrame != over)) {
+		s_heldFrom = over;
+		s_heldId = _pBuffer->m_lmId;
+		s_heldDue = _lastBeforeGuess(kStopFrames) >= 0;
+		s_heldOver = true;
+		return;
+	}
+	const bool stands = _pBuffer != nullptr && _pBuffer->m_fbsStands && _standsOn();
+	if (_pBuffer == nullptr || (!stands && (!_pBuffer->m_fbsLost || s_droppedFrom < 0)) || s_inHidden || s_runFrame < 0 ||
+		!FBSplit_Active() || frameBufferList().fbsDrewMain(s_runFrame))
+		return;
+	const bool again = stands && (_pBuffer->m_fbsStandsFrame != s_heldStood || (s_stoodShown >= 0 && s_stoodShown + 1 < s_runFrame));
+	if (s_heldAsked && !again)
+		return;
+	const int last = _lastMainDraw(s_runFrame);
+	s_heldId = _pBuffer->m_lmId;
+	s_heldFrom = stands ? _pBuffer->m_fbsStandsFrame : _pBuffer->m_fbsFrame >= 0 ? _pBuffer->m_fbsFrame : s_droppedFrom;
+	s_heldDue = last < 0 || s_runFrame - last >= _drawInterval(last) + (stands && _standsWhole(*_pBuffer) ? 1 : 0) || s_runFrame - s_heldFrom >= kKeepFrames;
+	// the game has drawn a newer one since and shows that next
+	if (stands && !s_heldDue && _pBuffer->m_fbsStandsFrame < last)
+		s_heldFrom = -1;
+	if (s_log != nullptr)
+		std::fprintf(s_log, "H frame=%d buf=%06x from=%d due=%d\n", s_runFrame, _pBuffer->m_startAddress, s_heldFrom, s_heldDue ? 1 : 0);
+}
+
+bool FBSplit_TakeShowAgain()
+{
+	const bool again = s_showAgain;
+	s_showAgain = false;
+	return again;
+}
+
+void FBSplit_RedrawNotRun()
+{
+	if (!s_redo)
+		return;
+	s_redo = s_heldRedo = s_heldAsked = s_showAgain = false;
+	// it is still wanted, unless its frames are too old by now
+	if (s_askedFrom >= 0 && s_runFrame - s_askedFrom < static_cast<int>(kRunFrames))
+		s_redrawFrom = s_askedFrom;
+}
+
+void FBSplit_BeforeDraws(FrameBuffer * _pBuffer, bool _new)
+{
+	if (_pBuffer == nullptr || g_fbSplitDrop || s_hiddenRun || s_runFrame < 0 || _pBuffer->m_fbsFrame == s_runFrame)
+		return;
+	if (g_fbSplitWatchDraws && _pBuffer->m_fbsKeptFrame != s_runFrame) {
+		_pBuffer->m_fbsKeptFrame = s_runFrame;
+		FBRewind_Keep(*_pBuffer, s_runFrame, _new);
+	}
+	// A new picture replaces what was lost. It is no new one when the last frame drew into the buffer too and the
+	// VI has not come to it
+	const u32 origin = *REG.VI_ORIGIN & 0xFFFFFF;
+	if (_pBuffer->m_fbsFrame != s_runFrame - 1 || (origin >= _pBuffer->m_startAddress && origin <= _pBuffer->m_endAddress))
+		_pBuffer->m_fbsLost = false;
+	if (!_pBuffer->m_fbsLost)
+		_pBuffer->m_fbsStands = false;
+}
+
+void FBSplit_BeforeDepth(bool _clear)
+{
+	const FrameBuffer * pUser = frameBufferList().getCurrent();
+	DepthBuffer * pDepth = pUser != nullptr ? pUser->m_pDepthBuffer : nullptr;
+	if (pDepth == nullptr || s_runFrame < 0 || pDepth->m_fbsFrame == s_runFrame || (!_clear && !_usesDepth()))
+		return;
+	FBRewind_KeepDepth(*pDepth, *pUser, s_runFrame, _clear);
+}
+
+void FBSplit_NoteMainRead(const FrameBuffer & _src, u32 _framesBack)
+{
+	if (s_runFrame < 0 || !FBSplit_Active() || !_isMain(&_src))
+		return;
+	if (s_log != nullptr) {
+		const FrameBuffer * pDst = frameBufferList().getCurrent();
+		std::fprintf(s_log, "M frame=%d src=%06x lost=%d dst=%06x\n", s_runFrame, _src.m_startAddress, _src.m_fbsLost ? 1 : 0,
+			pDst != nullptr ? pDst->m_startAddress : 0);
+	}
+	s_mainRead = std::max(s_mainRead, s_runFrame - (s_inHidden ? 0 : static_cast<int>(_framesBack)));
+	// this frame may draw over the picture next
+	if (!g_fbSplitWatchDraws && (!s_inHidden || s_fullRerun)) {
+		g_fbSplitWatchDraws = true;
+		if (s_keepFrom < 0)
+			s_keepFrom = s_runFrame;
+	}
+	// a copy only a skipped re-run frame made, or a list that is never skipped took a picture there
+	const int of = s_runFrame - (s_inHidden ? 0 : static_cast<int>(_framesBack));
+	if (!s_redo && of >= 0 && s_stoodFrames[of % kMainFrames] == of) {
+		s_redrawFrom = s_redrawFrom >= 0 ? std::min(s_redrawFrom, of) : of;
+		return;
+	}
+	// taken from a picture a re-run did not draw: the frames since are run once more (FBSplit_TakeRedrawFrame)
+	if (s_redo || s_droppedFrom < 0 || (!_src.m_fbsLost && !(s_inHidden && !s_fullRerun)))
+		return;
+	// an earlier re-run than the last one may have dropped them
+	const int from = _src.m_fbsLost && _src.m_fbsFrame >= 0 ? std::min(s_droppedFrom, _src.m_fbsFrame) : s_droppedFrom;
+	s_redrawFrom = s_redrawFrom >= 0 ? std::min(s_redrawFrom, from) : from;
+}
+
+void FBSplit_NoteBufferRead()
+{
+	const FrameBuffer * pDst = frameBufferList().getCurrent();
+	if (s_runFrame < 0 || pDst == nullptr || !FBSplit_Active())
+		return;
+	const FrameBuffer * pSrc[2] = { _tileBuffer(0), _tileBuffer(1) };
+	const u32 key[4] = { FBSplit_CallSerial(), pDst->m_lmId, pSrc[0] != nullptr ? pSrc[0]->m_lmId : 0, pSrc[1] != nullptr ? pSrc[1]->m_lmId : 0 };
+	if (std::memcmp(key, s_lastRead, sizeof(key)) == 0)
+		return;
+	std::memcpy(s_lastRead, key, sizeof(key));
+	for (const FrameBuffer * p : pSrc)
+		if (p != nullptr && p != pDst)
+			FBSplit_NoteMainRead(*p, 0);
+}
+
+// an off-screen draw used the depth of this clear
+static void _noteUsed(const OpenClear & _o)
+{
+	FrameRecord & r = _record(_o.frame);
+	if (r.frame == _o.frame)
+		r.clearsUsed |= _o.bits;
+}
+
+bool FBSplit_LeaveOutDepthClear()
+{
+	s_clearLeftOut = false;
+	if (s_runFrame < 0 || !FBSplit_Active())
+		return false;
+	const u32 index = s_runList < 8 && s_listClears < 8 ? s_runList * 8 + s_listClears : 64;
+	const u64 bit = index < 64 ? u64(1) << index : 0;
+	++s_listClears;
+	const u32 address = gDP.colorImage.address;
+	FrameRecord & r = _record(s_runFrame);
+	if (s_runKnown) {
+		// (the re-run may have other clears than the first run: only the same one is left out)
+		s_clearLeftOut = s_hiddenRun && (r.clears & bit) != 0 && (r.clearsUsed & bit) == 0 && r.clearAddress[index] == address;
+		if (s_clearLeftOut) {
+			g_fbSplitClearOwed = true;
+			s_owedAddress = address;
+			s_owedBit = bit;
+		} else if (address == s_owedAddress)
+			g_fbSplitClearOwed = false;
+		return s_clearLeftOut;
+	}
+	if (index < 64)
+		r.clearAddress[index] = address;
+	OpenClear * pOpen = nullptr;
+	for (u32 i = 0; i < s_numOpen; ++i)
+		if (s_openClears[i].address == address)
+			pOpen = &s_openClears[i];
+	if (pOpen == nullptr && s_numOpen < kOpenClears) {
+		pOpen = &s_openClears[s_numOpen++];
+		pOpen->frame = -1;
+	}
+	if (pOpen == nullptr) {
+		// the oldest one goes if it is an earlier frame's, and a re-run repeats it
+		pOpen = std::min_element(s_openClears, s_openClears + kOpenClears,
+			[](const OpenClear & _a, const OpenClear & _b) { return _a.frame < _b.frame; });
+		if (pOpen->frame == s_runFrame)
+			return false;	// not recorded, so a re-run repeats it
+		_noteUsed(*pOpen);
+		pOpen->frame = -1;
+	}
+	OpenClear & o = *pOpen;
+	if (o.frame != s_runFrame)
+		o = { address, s_runFrame, 0, false, false };
+	if (o.done)
+		o.bits = 0;
+	o.done = false;
+	o.bits |= bit;
+	o.depth = o.depth || address == gDP.depthImageAddress;
+	if (o.depth)
+		r.clears |= bit;
+	return false;
+}
+
+void FBSplit_OnDepthImage(u32 _address)
+{
+	if (s_runKnown || s_runFrame < 0)
+		return;
+	for (u32 i = 0; i < s_numOpen; ++i) {
+		OpenClear & o = s_openClears[i];
+		if (o.address == _address && o.frame == s_runFrame && !o.depth) {
+			o.depth = true;
+			_record(s_runFrame).clears |= o.bits;
+		}
+	}
+}
+
+bool FBSplit_DepthClearLeftOut()
+{
+	return s_clearLeftOut;
+}
+
+void FBSplit_NoteDepthUse()
+{
+	if (!_usesDepth())
+		return;
+	for (u32 i = 0; i < s_numOpen; ++i) {
+		if (s_openClears[i].address == gDP.depthImageAddress)
+			_noteUsed(s_openClears[i]);
+	}
+}
+
+void FBSplit_MakeOwedDepthClear()
+{
+	if (!_usesDepth() || gDP.depthImageAddress != s_owedAddress)
+		return;
+	g_fbSplitClearOwed = false;
+	_record(s_runFrame).clearsUsed |= s_owedBit;
+	dwnd().getDrawer().clearDepthBuffer();
+}
+
 void FBSplit_BeginHiddenRun()
 {
 	s_hiddenRun = true;
-	g_fbSplitDrop = FBSplit_IsMain(gDP.colorImage.address, gDP.colorImage.width, gDP.colorImage.size);
+	g_fbSplitDrop = _drops(gDP.colorImage.address, gDP.colorImage.width, gDP.colorImage.size);
 }
 
 void FBSplit_EndList()
@@ -954,6 +1910,8 @@ void FBSplit_EndList()
 		frameBufferList().fbsHiddenRunEnd();
 	s_hiddenRun = false;
 	g_fbSplitDrop = false;
+	_noteMainDraw();
+	_nextList();
 }
 
 bool FBSplit_InHiddenRun()
@@ -964,13 +1922,18 @@ bool FBSplit_InHiddenRun()
 void FBSplit_OnColorImage(u32 _address, u32 _width, u32 _size)
 {
 	if (s_hiddenRun)
-		g_fbSplitDrop = FBSplit_IsMain(_address, _width, _size);
+		g_fbSplitDrop = _drops(_address, _width, _size);
+	// the depth of the last clears: do draws into a buffer that is not a main one use it (FBSplit_NoteDepthUse)
+	if (!s_runKnown)
+		for (u32 i = 0; i < s_numOpen; ++i)
+			s_openClears[i].done = s_openClears[i].done || s_openClears[i].address != _address;
+	_watchDepth(_address, _width, _size);
 }
 
 namespace {
 // Early presentation: the colour image at the last full sync of a shown list,
 // and per main buffer the sequence number of its last finish.
-struct Finished { u32 address, width, size, seq, vi; bool readAfter; };
+struct Finished { u32 address, width, size, seq, vi; bool readAfter; int frame; bool gone; };
 Finished s_cand = {};
 // the last finished colour image of any kind, for an origin no list drew into
 Finished s_any = {};
@@ -1060,6 +2023,7 @@ const u32 kTaskEvents = 256;
 struct TaskRerun {
 	bool active = false;
 	bool lost = false;		// too many events: the counts stay as they are
+	int from = 0;			// the first of its frames
 	u32 frames = 0;
 	u32 numEvents = 0;
 	TaskEvent events[kTaskEvents];
@@ -1269,8 +2233,24 @@ void _taskRerunEvent(u32 _address, bool _frameEnd, bool _main = true)
 	r.events[r.numEvents++] = { _address, _frameEnd, _main };
 }
 
+// keeps the counts as they are after the shown screen update _vi
+void _taskKeep(u32 _vi)
+{
+	TaskSnap & sn = s_taskSnaps[_vi % kTaskSnaps];
+	sn.shownVi = _vi;
+	sn.valid = true;
+	std::memcpy(sn.counts, s_taskCount, sizeof(s_taskCount));
+	std::memcpy(sn.countsNew, s_taskNew, sizeof(s_taskNew));
+	sn.stall = s_taskStall;
+	sn.tasksPerFrame = s_tasksPerFrame;
+	sn.lowCycles = s_taskLowCycles;
+	sn.cyclePos = s_taskCyclePos;
+	std::memcpy(sn.cycles, s_taskCycles, sizeof(s_taskCycles));
+}
+
 // the first shown work after a run of hidden frames: rewind the counts to the frame the rollback loaded and
-// count the hidden frames' lists and cycles into them
+// count the hidden frames' lists and cycles into them. The next rollback may load one of these frames, so they
+// replace what was kept of the first run.
 void _taskRerunApply()
 {
 	TaskRerun & r = s_taskRerun;
@@ -1303,7 +2283,7 @@ void _taskRerunApply()
 				_stallEnd(vi);
 				_taskCycleCount(tasks);
 			}
-			++vi;
+			_taskKeep(++vi);
 		} else if (e.main)
 			_taskList(*_taskSlot(e.address, true), vi);
 		else
@@ -1337,8 +2317,43 @@ static void _taskHiddenFrame(bool _start)
 	}
 }
 
+// the hidden frame that starts is _frame: when an older state was loaded again before a frame was shown, what the
+// hidden frames from there on counted goes, so every frame counts once
+static void _taskRerunFrame(int _frame)
+{
+	TaskRerun & r = s_taskRerun;
+	if (!r.active)
+		return;
+	if (r.frames == 0 || _frame <= r.from) {
+		r.from = _frame;
+		r.frames = r.numEvents = 0;
+		r.lost = false;
+		return;
+	}
+	const u32 keep = static_cast<u32>(_frame - r.from);
+	if (keep >= r.frames)
+		return;
+	u32 ends = 0, i = 0;
+	while (i < r.numEvents && ends < keep)
+		ends += r.events[i++].frameEnd ? 1 : 0;
+	r.numEvents = i;
+	r.frames = keep;
+}
+
 void FBSplit_TaskHiddenSkipped()
 {
+	_nextList();
+	// not scanned: it may have drawn
+	if (!s_scanFresh && s_runFrame >= 0)
+		s_ranFrames[s_runFrame % kMainFrames] = s_runFrame;
+	// the main buffers it would have drawn into hold another picture
+	for (u32 i = 0; s_scanFresh && i < s_scan.numTargets; ++i) {
+		const Target & t = s_scan.t[i];
+		FrameBuffer * p = t.main && !t.isZ && _draws(t) ? frameBufferList().getBuffer(t.address) : nullptr;
+		if (p != nullptr)
+			FBSplit_NoteDropped(p);
+	}
+	_noteMainDraw();
 	// a hidden list skipped whole: the main buffers its full syncs finished, as a shown list counts them
 	if (!s_inHidden || !s_scanFresh)
 		return;
@@ -1449,6 +2464,17 @@ void FBSplit_NoteDraw()
 		s_drawn[s_numDrawn++] = address;
 }
 
+// the last frame the game drew, if only a wrong guess drew the newest finished picture (s_cand) and the game has
+// drawn nothing since for longer than between its last pictures and than _wait frames, else -1
+static int _lastBeforeGuess(int _wait)
+{
+	const int frame = s_cand.frame;
+	if (frame < 0 || frame >= s_runFrame || s_runFrame - frame >= kMainFrames || s_ranFrames[frame % kMainFrames] == frame)
+		return -1;
+	const int last = _lastMainDraw(s_runFrame, s_ranFrames);
+	return last < frame && last >= 0 && s_runFrame - last > std::max(_wait, _drawInterval(last, s_ranFrames)) ? last : -1;
+}
+
 void FBSplit_NoteFullSync()
 {
 	bool drawn = false;
@@ -1481,13 +2507,13 @@ void FBSplit_NoteFullSync()
 	const u32 address = gDP.colorImage.address;
 	if (address == gDP.depthImageAddress)
 		return;
-	s_any = { address, gDP.colorImage.width, gDP.colorImage.size, 0, s_vi, false };
+	s_any = { address, gDP.colorImage.width, gDP.colorImage.size, 0, s_vi, false, s_runFrame, false };
 	if (!FBSplit_IsMain(address, gDP.colorImage.width, gDP.colorImage.size)) {
 		if (_screenSized(gDP.colorImage.width, gDP.colorImage.size))
 			_taskNewList(address, s_shownVi);
 		return;
 	}
-	s_cand = { address, gDP.colorImage.width, gDP.colorImage.size, ++s_finishSeq, s_vi, false };
+	s_cand = { address, gDP.colorImage.width, gDP.colorImage.size, ++s_finishSeq, s_vi, false, s_runFrame, false };
 	TaskCount * tc = _taskSlot(address, true);
 	_taskList(*tc, s_shownVi);
 	u32 slot = 0;
@@ -1504,10 +2530,16 @@ void FBSplit_NoteFullSync()
 
 namespace {
 // the buffer shown at the last screen update with a drawn picture, and the
-// screen update its last draw was at
-struct Shown { u32 address, drawVi, vi; };
+// screen update and session frame (-1: none) its last draw was at
+struct Shown { u32 address, drawVi, vi; int frame; };
 Shown s_shown = {};
 bool s_holdScreen = false;	// FBSplit_TakeHoldScreen
+
+// the buffer still holds the picture drawn at the screen update _drawVi, or a re-run drew that frame's again
+bool _stillHolds(const FrameBuffer & _b, u32 _drawVi, int _frame)
+{
+	return _b.m_fbsLastDrawVi == _drawVi || (_frame >= 0 && _b.m_fbsFrame == _frame && !_b.m_fbsLost);
+}
 
 void _noteShown(u32 _origin)
 {
@@ -1515,7 +2547,20 @@ void _noteShown(u32 _origin)
 	if (p == nullptr || p->m_fbsLastDrawVi == 0)
 		s_shown = {};
 	else
-		s_shown = { p->m_startAddress, p->m_fbsLastDrawVi, s_vi };
+		s_shown = { p->m_startAddress, p->m_fbsLastDrawVi, s_vi, p->m_fbsFrame };
+}
+
+// Only a wrong guess drew the newest finished picture, and the origin holds the last one the game did draw. Until
+// the game has stopped the guess stays, as the game may only draw a frame later.
+bool _guessGone(const FrameBuffer * _pOrigin)
+{
+	if (s_cand.gone)
+		return true;
+	const int last = _lastBeforeGuess(kStopFrames);
+	if (last < 0)
+		return false;
+	s_cand.gone = _pOrigin->m_fbsFrame == last && !_pOrigin->m_fbsLost;
+	return s_cand.gone;
 }
 
 // Never a step back: frame buffer emulation off always shows what lists drew
@@ -1526,13 +2571,15 @@ u32 _noStepBack(u32 _early, u32 _viOrigin)
 {
 	if (s_shown.address == 0 || s_shown.vi + 1 != s_vi)
 		return _early;
+	if (s_cand.gone && s_shown.address == s_cand.address && s_shown.drawVi == s_cand.vi)
+		return _early;
 	const FrameBuffer * pChosen = frameBufferList().findBuffer(_early != 0 ? _early : (_viOrigin & 0xFFFFFF));
 	if (pChosen == nullptr || pChosen->m_fbsLastDrawVi == 0 || pChosen->m_fbsLastDrawVi >= s_shown.drawVi)
 		return _early;
 	FrameBuffer * pPrev = frameBufferList().findBuffer(s_shown.address);
 	if (pPrev == nullptr || pPrev->m_startAddress != s_shown.address || pPrev->m_width != pChosen->m_width)
 		return _early;
-	if (pPrev->m_fbsLastDrawVi != s_shown.drawVi) {
+	if (!_stillHolds(*pPrev, s_shown.drawVi, s_shown.frame)) {
 		s_holdScreen = !s_originSwitched;
 		return _early;
 	}
@@ -1555,11 +2602,14 @@ u32 _newestWhole(u32 _viOrigin, const FrameBuffer * _pOrigin, u32 _originSeq)
 		// drawn before the origin's, by lists that were not noted
 		if (_originSeq == 0 && _pOrigin->m_fbsLastDrawVi >= f.vi)
 			continue;
+		// only a wrong guess drew it
+		if (f.frame >= 0 && f.frame < s_runFrame && s_runFrame - f.frame < kMainFrames && s_ranFrames[f.frame % kMainFrames] != f.frame)
+			continue;
 		if (!FBSplit_IsMain(f.address, f.width, f.size) || !_tasksComplete(f.address))
 			continue;
 		const FrameBuffer * p = frameBufferList().findBuffer(f.address);
 		if (p == nullptr || p->m_startAddress != f.address || p->m_width != _pOrigin->m_width || p->m_size != _pOrigin->m_size ||
-			p->m_width != f.width || p->m_size != f.size || p->m_fbsLastDrawVi != f.vi)
+			p->m_width != f.width || p->m_size != f.size || !_stillHolds(*p, f.vi, f.frame))
 			continue;
 		pBest = &f;
 		pBuffer = p;
@@ -1608,6 +2658,8 @@ u32 _earlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin)
 		return no('n');
 	if (s_cand.address == _pOrigin->m_startAddress)
 		return no('s');		// the origin is the newest
+	if (_guessGone(_pOrigin))
+		return no('g');
 	const u32 originSeq = _finishedSeq(_pOrigin->m_startAddress);
 	if (originSeq == 0) {
 		// the origin buffer wasn't finished by a list: the candidate is newer
@@ -1698,6 +2750,7 @@ void FBSplit_NoteListDrawn()
 {
 	s_lastListFrame = s_frame;
 	s_lastListVi = s_vi;
+	_endSession();
 }
 
 void FBSplit_LogPresent(bool _fbe, u32 _origin, const FrameBuffer * _pBuffer)
@@ -1739,16 +2792,7 @@ void FBSplit_EndVi()
 		s_unpaced = false;
 		s_paceSwaps = 0;
 		++s_shownVi;
-		TaskSnap & sn = s_taskSnaps[s_shownVi % kTaskSnaps];
-		sn.shownVi = s_shownVi;
-		sn.valid = true;
-		std::memcpy(sn.counts, s_taskCount, sizeof(s_taskCount));
-		std::memcpy(sn.countsNew, s_taskNew, sizeof(s_taskNew));
-		sn.stall = s_taskStall;
-		sn.tasksPerFrame = s_tasksPerFrame;
-		sn.lowCycles = s_taskLowCycles;
-		sn.cyclePos = s_taskCyclePos;
-		std::memcpy(sn.cycles, s_taskCycles, sizeof(s_taskCycles));
+		_taskKeep(s_shownVi);
 	}
 }
 

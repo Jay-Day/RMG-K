@@ -33,8 +33,11 @@ public:
 	f32 getScaleX() const { return m_scaleX; }
 	f32 getScaleY() const { return m_scaleY; }
 	f32 getAdjustScale() const { return m_adjustScale; }
-	u32 getBuffersSwapCount() const { return m_buffersSwapCount; }
+	u32 getBuffersSwapCount() const { return m_buffersSwapCount - m_swapsBack; }
+	// RMG-K split mode: a frame that is run and drawn again counts as when it was shown (noise, checks once a frame)
 	void noteKeptScreen() { ++m_buffersSwapCount; }	// a screen update that keeps the last picture counts too
+	void noteShownAgain() { --m_buffersSwapCount; }	// one that shows it drawn again does not
+	void setSwapsBack(u32 _swaps) { m_swapsBack = _swaps; }
 	u32 getWidth() const { return m_width; }
 	u32 getHeight() const { return m_height; }
 	u32 getScreenWidth() const { return m_screenWidth; }
@@ -79,6 +82,7 @@ protected:
 	bool m_bAdjustScreen = false;
 
 	u32 m_buffersSwapCount = 0;
+	u32 m_swapsBack = 0;
 	u32 m_width = 0;
 	u32 m_height = 0;
 	u32 m_heightOffset = 0;

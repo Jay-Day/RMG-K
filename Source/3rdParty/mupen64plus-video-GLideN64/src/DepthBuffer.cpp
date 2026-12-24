@@ -9,6 +9,7 @@
 #include "DepthBuffer.h"
 #include "VI.h"
 #include "Config.h"
+#include "FrameBufferSplit.h"
 #include "DebugDump.h"
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -396,6 +397,15 @@ void DepthBufferList::setCleared(bool _cleared)
 		iter->m_cleared = _cleared;
 }
 
+void DepthBufferList::fbsForgetFrames(int _frame)
+{
+	for (DepthBuffer & b : m_list)
+		if (b.m_fbsFrame >= _frame) {
+			b.m_fbsFrame = -1;
+			b.m_fbsFromClear = false;
+		}
+}
+
 DepthBuffer * DepthBufferList::findBuffer(u32 _address)
 {
 	for (DepthBuffers::iterator iter = m_list.begin(); iter != m_list.end(); ++iter)
@@ -479,8 +489,11 @@ void DepthBufferList::saveBuffer(u32 _address)
 
 void DepthBufferList::clearBuffer()
 {
-	if (m_pCurrent != nullptr)
+	if (m_pCurrent != nullptr) {
 		m_pCurrent->m_cleared = true;
+		if (g_fbSplitWatchDraws)
+			FBSplit_BeforeDepth(true);
+	}
 
 	if (config.frameBufferEmulation.enable == 0 || config.frameBufferEmulation.N64DepthCompare == Config::dcDisable) {
 		gfxContext.clearDepthBuffer();

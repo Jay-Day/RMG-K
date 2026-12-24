@@ -78,6 +78,7 @@ namespace graphics {
 		virtual s32 getMaxMSAALevel() = 0;
 		virtual bool isError() const = 0;
 		virtual bool isFramebufferError() const = 0;
+		virtual bool isFramebufferComplete(ObjectHandle _fbo) const = 0;
 	};
 
 }

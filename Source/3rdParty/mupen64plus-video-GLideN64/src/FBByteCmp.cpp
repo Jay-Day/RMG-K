@@ -278,7 +278,7 @@ void FBBc_PullDma()
 		// were flagged and its draws cleared them; the re-run writes the same bytes again (other bytes are caught by
 		// the byte compare), so its ranges flag no main buffer
 		static std::vector<u8> s_skip;
-		const bool hidden = FBSplit_Hidden();
+		const bool hidden = FBSplit_Hidden() && !FBSplit_FullRerun();
 		if (hidden) {
 			s_skip.clear();
 			for (const FrameBuffer * b : s_refs)
@@ -648,7 +648,7 @@ void FBBc_DiffAll()
 {
 	// byteCompareLite (per-game ini, games whose CPU never draws into its buffers, e.g. Smash): no diff-then-draw
 	// (here or FBBc_DiffShown); texture loads from buffers still compare their bytes (gDP.cpp)
-	if (!FBBc_On() || FBSplit_Hidden() || s_refs.empty() || config.frameBufferEmulation.byteCompareLite != 0)
+	if (!FBBc_On() || (FBSplit_Hidden() && !FBSplit_FullRerun()) || s_refs.empty() || config.frameBufferEmulation.byteCompareLite != 0)
 		return;
 	FBBc_PullDma();
 	// one page check per run of buffers (sorted by address, gaps under 1 MB joined)

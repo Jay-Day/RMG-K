@@ -876,6 +876,37 @@ CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
     return true;
 }
 
+CORE_EXPORT void CorePluginsSetGfxSessionFrame(int frame)
+{
+    using SetSessionFrame = void (CALL *)(int);
+    const auto setSessionFrame = reinterpret_cast<SetSessionFrame>(CorePluginsGetGfxSymbol("RmgkSetSessionFrame"));
+    if (setSessionFrame != nullptr)
+    {
+        setSessionFrame(frame);
+    }
+}
+
+CORE_EXPORT int CorePluginsGetGfxRerunDraws(void)
+{
+    const auto rerunDraws = reinterpret_cast<int (CALL *)(void)>(CorePluginsGetGfxSymbol("RmgkRerunDraws"));
+    return rerunDraws != nullptr ? rerunDraws() : 0;
+}
+
+CORE_EXPORT int CorePluginsTakeGfxRedrawFrame(int oldest)
+{
+    const auto takeRedrawFrame = reinterpret_cast<int (CALL *)(int)>(CorePluginsGetGfxSymbol("RmgkTakeRedrawFrame"));
+    return takeRedrawFrame != nullptr ? takeRedrawFrame(oldest) : -1;
+}
+
+CORE_EXPORT void CorePluginsGfxRedrawNotRun(void)
+{
+    const auto redrawNotRun = reinterpret_cast<void (CALL *)(void)>(CorePluginsGetGfxSymbol("RmgkRedrawNotRun"));
+    if (redrawNotRun != nullptr)
+    {
+        redrawNotRun();
+    }
+}
+
 CORE_EXPORT void* CorePluginsGetGfxSymbol(const char* name)
 {
     auto& plugin = get_plugin(CorePluginType::Gfx);

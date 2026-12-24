@@ -163,6 +163,7 @@ namespace opengl {
 		bool isError() const override;
 
 		bool isFramebufferError() const override;
+		bool isFramebufferComplete(graphics::ObjectHandle _fbo) const override;
 
 	private:
 		std::unique_ptr<CachedFunctions> m_cachedFunctions;

@@ -590,6 +590,12 @@ bool ContextImpl::isError() const
 	return Utils::isGLError();
 }
 
+bool ContextImpl::isFramebufferComplete(graphics::ObjectHandle _fbo) const
+{
+	m_cachedFunctions->getCachedBindFramebuffer()->bind(graphics::bufferTarget::DRAW_FRAMEBUFFER, _fbo);
+	return glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
 bool ContextImpl::isFramebufferError() const
 {
 	return Utils::isFramebufferError();

@@ -86,6 +86,13 @@ struct FrameBuffer
 	u32 m_fbsLastDraw = 0;
 	u32 m_fbsCpuWrote = 0;	// split: the frame the CPU last wrote inside it (RmgkGfxLockCpuWrote)
 	u32 m_fbsLastDrawVi = 0;
+	// split: the last session frame that drew into it (-1: none), and whether a re-run dropped draws since, so the
+	// picture is not the one the game drew (FBSplit_NoteMainRead)
+	int m_fbsFrame = -1;
+	bool m_fbsLost = false;
+	bool m_fbsStands = false;	// a re-run left out draws into it, and what it holds stays (FBSplit_KeepScreen)
+	int m_fbsStandsFrame = -1;	// the last frame whose draws were left out so
+	int m_fbsKeptFrame = -1;	// the last frame whose first picture was kept (FBRewind.h)
 	// split: RDRAM page write stamp when the chip last drew it (left by a list;
 	// FBSplit_PagesStamp), 0 = none: texture loads judge staleness by it (gDP.cpp)
 	u32 m_fbsDrawnStamp = 0;
@@ -244,6 +251,12 @@ public:
 	// draws Link into a 64-wide buffer at the main buffer's address) is kept aside and comes back when the list
 	// sets it as the colour image again, or at the list's end where nothing took its place.
 	void fbsHiddenRunEnd();
+	// the main buffers drawn into in frame _frame or later do not hold what they held when it started
+	// (_stands: until they are drawn again, what they hold stays)
+	void fbsNoteLost(int _frame, bool _stands);
+	void fbsTakeLost();	// no buffer counts as lost any more
+	void fbsNewSession();	// frame numbers start again: what the buffers hold was drawn before them all
+	bool fbsDrewMain(int _frame) const;	// frame _frame drew into a main buffer
 	// the screen update after the one that restored buffers, plus one (0 none): the rebuild sets every
 	// gDP.changed bit, the CPU frame buffer write too, and that update would copy RDRAM over the restored
 	// picture of the shown buffer (black in split mode, whose RDRAM never gets the picture)
@@ -400,6 +413,7 @@ u32 FBLock_CopyGen();
 void FBLock_Uncover(u32 _start, u32 _bytes);
 // image parts handed over next come from _back frames before the shown one
 void FBLock_StampBack(u32 _back);
+u32 FBLock_StampedBack();
 void FBLock_ClearCopies();
 // a window change (the GL context stays): the copies outlive the rebuild (hold before, restore after)
 void FBLock_HoldCopies();

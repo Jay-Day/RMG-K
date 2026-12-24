@@ -837,6 +837,10 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
 {
 	m_texrectDrawer.draw();
+	if (g_fbSplitClearOwed)
+		FBSplit_MakeOwedDepthClear();
+	if (g_fbSplitWatchDraws)
+		FBSplit_BeforeDepth(false);
 
 	if ((m_modifyVertices & MODIFY_XY) != 0)
 		gSP.changed &= ~CHANGED_VIEWPORT;
@@ -1131,6 +1135,10 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 		return;
 	}
 
+	if (g_fbSplitClearOwed)
+		FBSplit_MakeOwedDepthClear();
+	if (g_fbSplitWatchDraws)
+		FBSplit_BeforeDepth(false);
 	if ((triangles.vertices[_v0].modify & MODIFY_XY) != 0)
 		gSP.changed &= ~CHANGED_VIEWPORT;
 	if (gSP.changed || gDP.changed)
@@ -1145,6 +1153,8 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 	correctLineVerticesColor(vertexBuf, triangles.vertices[_flag]);
 
 	gfxContext.drawLine(lineWidth, vertexBuf);
+	if (g_fbSplitWatchDepth)
+		FBSplit_NoteDepthUse();
 	dropRenderState();
 }
 
@@ -1410,6 +1420,10 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 	} else {
 		if (!m_texrectDrawer.isEmpty())
 			m_texrectDrawer.draw();
+		if (g_fbSplitClearOwed)
+			FBSplit_MakeOwedDepthClear();
+		if (g_fbSplitWatchDraws)
+			FBSplit_BeforeDepth(false);
 		gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 		gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
 		if (_params.texrectCmd && (gSP.changed | gDP.changed) != 0)
@@ -1438,6 +1452,8 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 			bUseHdTexture |= cache.current[i]->bHDTexture;
 		}
 	}
+	if (bUseFbTexture)
+		FBSplit_NoteBufferRead();
 	const bool bUseTexrectDrawer = m_bBGMode || ((config.graphics2D.enableNativeResTexrects != 0)
 		&& bUseBilinear
 		&& pCurrentCombiner->usesTexture()

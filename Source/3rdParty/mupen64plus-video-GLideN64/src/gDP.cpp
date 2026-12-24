@@ -278,6 +278,7 @@ void gDPSetDepthImage( u32 address )
 {
 	address = RSP_SegmentToPhysical( address );
 	gDP.depthImageAddress = address;
+	FBSplit_OnDepthImage(address);
 	depthBufferList().saveBuffer(address);
 
 	DebugMsg( DEBUG_NORMAL, "gDPSetDepthImage( 0x%08X );\n", gDP.depthImageAddress );
@@ -1183,6 +1184,12 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 		// Game may use depth texture as auxilary color texture. Example: Mario Tennis
 		// If color is not depth clear color, that is most likely the case
 		if (gDP.fillColor.color == DepthClearColor) {
+			// RMG-K split mode: a rollback's re-run drops the draws that would fill the depth again
+			if (FBSplit_LeaveOutDepthClear()) {
+				frameBufferList().setBufferChanged(f32(lry), -2);
+				gSP.tri_num += 2;
+				return;
+			}
 			depthBuffer = dbFound;
 			if (config.generalEmulation.enableFragmentDepthWrite == 0) {
 				drawer.clearDepthBuffer();
@@ -1191,6 +1198,11 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 				depthBufferList().setCleared(true);
 		}
 	} else if (gDP.fillColor.color == DepthClearColor && gDP.otherMode.cycleType == G_CYC_FILL) {
+		if (FBSplit_LeaveOutDepthClear()) {
+			frameBufferList().setBufferChanged(f32(lry));
+			gSP.tri_num += 2;
+			return;
+		}
 		depthBuffer = dbFound;
 		depthBufferList().saveBuffer(gDP.colorImage.address);
 		if (config.generalEmulation.enableFragmentDepthWrite == 0 ||

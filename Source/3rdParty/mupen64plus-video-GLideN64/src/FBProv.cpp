@@ -95,13 +95,14 @@ void dropSlot(u32 _s)
 // shown frame); -1 none
 int slotFor(u32 _srcStart)
 {
-	const u32 vi = FBSplit_ShownVi();
+	const u32 vi = FBSplit_PictureSerial();
 	for (u32 s = 0; s < kSlots; ++s)
 		if (s_slots[s] && s_slots[s]->live && s_slots[s]->bufStart == _srcStart && s_slots[s]->vi == vi)
 			return static_cast<int>(s);
 	FrameBuffer * pSrc = frameBufferList().getBuffer(_srcStart);
 	if (pSrc == nullptr || pSrc->m_pTexture == nullptr || pSrc->m_size != G_IM_SIZ_16b || pSrc->m_width == 0 || pSrc->m_height == 0)
 		return -1;
+	FBSplit_NoteMainRead(*pSrc, FBLock_StampedBack());
 	// a free slot (no entries name it), else the oldest
 	int pick = -1;
 	for (u32 s = 0; s < kSlots && pick < 0; ++s)
@@ -235,6 +236,12 @@ void FBProv_ChipDrew(u32 _start, u32 _end)
 	done[next] = { _start, _end };
 	next ^= 1;
 	FBProv_Clear(_start, _end + 1 - _start);
+}
+
+bool FBProv_Holds(u32 _address)
+{
+	const auto it = s_pages.find(_address >> 12);
+	return it != s_pages.end() && it->second->e[(_address & 0xfff) >> 1] != 0;
 }
 
 void FBProv_Reset()

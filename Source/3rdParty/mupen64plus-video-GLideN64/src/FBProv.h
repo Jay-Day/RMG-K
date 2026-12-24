@@ -15,6 +15,7 @@ struct FrameBuffer;
 u32 FBProv_Add(u32 _srcStart, u32 _dst, u32 _src, u32 _len, u32 _rows, s32 _ds, s32 _ss);
 // the game wrote [_start, _start + _bytes) with something else (a dropped or refused copy): no provenance there
 void FBProv_Clear(u32 _start, u32 _bytes);
+bool FBProv_Holds(u32 _address);	// the map has a picture for the texel there
 // the chip drew into [_start, _end]: what the map holds there is no longer the picture
 void FBProv_ChipDrew(u32 _start, u32 _end);
 // a new session or ROM: everything goes

@@ -298,6 +298,8 @@ namespace graphics {
 		bool isError() const;
 
 		bool isFramebufferError() const;
+		// false too when there was no memory for one of its textures
+		bool isFramebufferComplete(ObjectHandle _fbo) const;
 
 		static bool Multisampling;
 		static bool BlitFramebuffer;

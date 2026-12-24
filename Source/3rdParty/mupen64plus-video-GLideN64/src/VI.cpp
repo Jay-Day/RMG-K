@@ -337,6 +337,17 @@ void VI_UpdateScreen()
 			break;
 		}
 
+		// RMG-K split mode: a re-run left out what this buffer should hold: the last picture stays
+		if (bNeedSwap && FBSplit_KeepScreen(pBuffer, bCFB)) {
+			bNeedSwap = false;
+			wnd.noteKeptScreen();
+		}
+		// RMG-K split mode: the held picture was drawn again (FrameBufferSplit.h)
+		if (FBSplit_TakeShowAgain() && !bNeedSwap) {
+			bNeedSwap = true;
+			wnd.noteShownAgain();
+		}
+
 		if (bNeedSwap) {
 			// RMG-K split mode: no buffer at the origin, but a picture a list
 			// just finished to show (FrameBufferSplit.h): no buffer from RDRAM
@@ -373,6 +384,7 @@ void VI_UpdateScreen()
 			const u32 earlyOrigin = splitNoOrigin != 0 ? splitNoOrigin : FBSplit_EarlyOrigin(*REG.VI_ORIGIN, pShown);
 			// the last picture stays on the screen
 			if (splitNoOrigin == 0 && FBSplit_TakeHoldScreen()) {
+				FBSplit_NoteShownBuffer(nullptr);
 				wnd.noteKeptScreen();
 				VI.lastOrigin = *REG.VI_ORIGIN;
 				return;
@@ -383,8 +395,11 @@ void VI_UpdateScreen()
 			// since the last list, over the chip's picture
 			FBBc_DiffShown(frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
 			frameBufferList().renderBuffer(earlyOrigin);
+			FBSplit_NoteShownBuffer(frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
 			frameBufferList().clearBuffersChanged();
 			VI.lastOrigin = *REG.VI_ORIGIN;
+		} else {
+			FBSplit_NoteShownBuffer(pBuffer);
 		}
 	} else {
 		bool bNeedRender = false;

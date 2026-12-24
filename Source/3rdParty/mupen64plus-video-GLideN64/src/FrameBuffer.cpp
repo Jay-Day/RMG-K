@@ -29,6 +29,7 @@
 #include "FBByteCmp.h"
 #include "FBDrawnRead.h"
 #include "FBProv.h"
+#include "FBRewind.h"
 #include "FBLoadMap.h"
 
 #include "BufferCopy/ColorBufferToRDRAM.h"
@@ -845,6 +846,7 @@ void FrameBufferList::destroy() {
 	FBLock_ClearCopies();
 	FBProv_Destroy();   // RMG-K provenance: its snapshots go while the context is current
 	FBLoadMap_Reset();  // RMG-K exact load mapping: the tags name these buffers
+	FBSplit_ForgetKept();
 	m_list.clear();
 	m_fbsHiddenKept.clear();
 	FBBc_Reset();       // RMG-K byte compare: no gone references or watched pages outlive the list
@@ -868,7 +870,13 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 		m_pCurrent->m_changed = true;
 		m_pCurrent->m_copiedToRdram = false;
 		m_pCurrent->m_fbsLastDraw = FBSplit_Frame();
-		m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+		// (a re-run that draws leaves it: the picture belongs to the same screen update as before)
+		if (!FBSplit_FullRerun() || m_pCurrent->m_fbsLastDrawVi == 0)
+			m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+		if (g_fbSplitDrop)
+			FBSplit_NoteDropped(m_pCurrent);
+		else
+			m_pCurrent->m_fbsFrame = FBSplit_RunFrame();
 		// RMG-K drawn reads: where the chip drew (a draw a re-run drops never reaches the GPU)
 		if (!g_fbSplitDrop)
 			FBDrawn_ForgetDrawn(m_pCurrent, _maxY);
@@ -896,9 +904,15 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 				++m_pCurrent->m_fbsFbTexDraws;
 			else
 				++m_pCurrent->m_fbsOtherDraws;
+			// (rectangles note theirs in GraphicsDrawer::drawTexturedRect)
+			if (_fbTex < 0 && (fbTex || (gDP.otherMode.cycleType == G_CYC_2CYCLE && gSP.textureTile[1] != nullptr &&
+				gSP.textureTile[1]->textureMode == TEXTUREMODE_FRAMEBUFFER)))
+				FBSplit_NoteBufferRead();
+			if (g_fbSplitWatchDepth)
+				FBSplit_NoteDepthUse();
 		}
 		// split mode: copies in the RDRAM the chip just drew (colour, and depth when it writes depth)
-		if (FBSplit_Lock() && !FBSplit_Hidden()) {
+		if (FBSplit_Lock() && (!FBSplit_Hidden() || FBSplit_FullRerun())) {
 			const u32 stride = gDP.colorImage.width << gDP.colorImage.size >> 1;
 			const u32 rows = _maxY > 0.0f ? static_cast<u32>(ceilf(_maxY)) : 0u;
 			if (stride != 0 && rows != 0) {
@@ -1209,6 +1223,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 			m_pCurrent->m_resolved = false;
 			gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
 			if (m_pCurrent->m_size != _size) {
+				FBSplit_BeforeDraws(m_pCurrent);
 				f32 fillColor[4];
 				gDPGetFillColor(fillColor);
 				wnd.getDrawer().clearColorBuffer(fillColor);
@@ -1260,14 +1275,17 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 
 	if (_address == gDP.depthImageAddress)
 		depthBufferList().saveBuffer(_address);
-	else
+	else {
 		attachDepthBuffer();
+		FBSplit_BeforeDraws(m_pCurrent, bNew);
+	}
 
 	DebugMsg( DEBUG_NORMAL, "FrameBuffer_SaveBuffer( 0x%08X )\n", _address);
 
 	if (m_pCurrent->isAuxiliary() &&
 		m_pCurrent->m_pDepthBuffer != nullptr &&
 		bPrevIsDepth &&
+		!FBSplit_DepthClearLeftOut() &&
 		(config.generalEmulation.hacks&hack_LoadDepthTextures) == 0) {
 		// N64 games may use partial depth buffer clear for aux buffers
 		// It will not work for GL, so we have to force clear depth buffer for aux buffer
@@ -1324,7 +1342,7 @@ void FrameBufferList::removeBuffer(u32 _address )
 // RMG-K split mode: see fbsHiddenRunEnd (FrameBuffer.h). A main colour buffer a hidden run removes goes aside
 bool FrameBufferList::_fbsKeepHidden(FrameBuffers::iterator _it)
 {
-	if (!FBSplit_InHiddenRun() || _it->m_isDepthBuffer || _it->m_cfb || m_fbsHiddenKept.size() >= 4 ||
+	if (!FBSplit_InHiddenRun() || _it->m_isDepthBuffer || _it->m_cfb ||
 		!FBSplit_IsMain(_it->m_startAddress, _it->m_width, _it->m_size))
 		return false;
 	if (&(*_it) == m_pCurrent)
@@ -1348,6 +1366,40 @@ void FrameBufferList::fbsHiddenRunEnd()
 		else
 			m_list.splice(m_list.end(), m_fbsHiddenKept, m_fbsHiddenKept.begin());
 	}
+}
+
+void FrameBufferList::fbsNoteLost(int _frame, bool _stands)
+{
+	for (FrameBuffer & b : m_list)
+		if (b.m_fbsFrame >= _frame) {
+			b.m_fbsLost = true;
+			b.m_fbsStands = _stands;
+			b.m_fbsStandsFrame = b.m_fbsFrame;
+			b.m_fbsFrame = b.m_fbsKeptFrame = -1;
+		}
+	depthBufferList().fbsForgetFrames(_frame);
+}
+
+void FrameBufferList::fbsTakeLost()
+{
+	for (FrameBuffer & b : m_list)
+		b.m_fbsLost = b.m_fbsStands = false;
+}
+
+void FrameBufferList::fbsNewSession()
+{
+	fbsTakeLost();
+	for (FrameBuffer & b : m_list)
+		b.m_fbsFrame = b.m_fbsStandsFrame = b.m_fbsKeptFrame = -1;
+	depthBufferList().fbsForgetFrames(0);
+}
+
+bool FrameBufferList::fbsDrewMain(int _frame) const
+{
+	for (const FrameBuffer & b : m_list)
+		if (b.m_fbsFrame == _frame && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
+			return true;
+	return false;
 }
 
 void FrameBufferList::removeBuffers(u32 _width)
@@ -2512,6 +2564,8 @@ u32 FBLock_SnapshotSources()
 	return n;
 }
 
+// image parts are stamped with the shown count of the frame their record came from
+static u32 s_lockStampBack = 0;
 // From the active snapshot, else from the live buffer (lockstep: called right after
 // the shown frame, when the live buffers hold the picture the game read). A copy at the same
 // destination with the same size is redrawn in place (no allocation).
@@ -2557,6 +2611,7 @@ bool FBLock_AddCopy(u32 _srcAddress, u32 _dest, u32 _width, u32 _rows, u32 _srcX
 		return false;
 	}
 	++s_lockCopyGen;
+	FBSplit_NoteMainRead(*pSrc, s_lockStampBack);
 	return true;
 }
 
@@ -2577,8 +2632,6 @@ static const u32 kLockRefreshBudget = 1024;
 static const u32 kLockImageGap = 30;
 static const u32 kLockImageIdle = 600;
 static u32 s_lockRefreshFrame = 0xffffffff, s_lockRefreshRuns = 0;
-// image parts are stamped with the shown count of the frame their record came from
-static u32 s_lockStampBack = 0;
 static u32 _lockStamp()
 {
 	const u32 now = FBSplit_ShownVi();
@@ -2587,6 +2640,10 @@ static u32 _lockStamp()
 void FBLock_StampBack(u32 _back)
 {
 	s_lockStampBack = _back;
+}
+u32 FBLock_StampedBack()
+{
+	return s_lockStampBack;
 }
 // image rows refreshed from RDRAM in one shown frame, loads and uncovers alike;
 // false past the budget (the caller drops the image)
@@ -2970,6 +3027,7 @@ bool FBLock_AddImagePart(u32 _srcAddress, u32 _base, u32 _x, u32 _y, u32 _w, u32
 		}
 	}
 	++s_lockCopyGen;
+	FBSplit_NoteMainRead(*pSrc, s_lockStampBack);
 	return img->lockImagePart(*pSrc, _x, _y, _w, _rows, _alpha);
 }
 
@@ -3152,6 +3210,16 @@ void FBLock_Uncover(u32 _start, u32 _bytes)
 			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
 		it = next;
 	}
+}
+
+bool FBLock_CopyAt(u32 _address, u32 * _start)
+{
+	for (const FrameBuffer & c : s_lockCopies)
+		if (_address >= c.m_startAddress && _address <= c.m_endAddress) {
+			*_start = c.m_startAddress;
+			return true;
+		}
+	return false;
 }
 
 FrameBuffer * FBLock_GetCopy(u32 _start)

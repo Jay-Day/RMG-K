@@ -123,6 +123,22 @@ bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped = nullptr, 
 // when the plugin can't.
 bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 
+// Tells the graphics plugin the rollback session's number of the frame about to run, shown or
+// re-simulated, so it knows a frame it already drew. -1 when the session ends.
+void CorePluginsSetGfxSessionFrame(int frame);
+
+// the re-run frame about to run (CorePluginsSetGfxSessionFrame): 1 it draws for real, 2 its lists are skipped and what
+// its run before drew and copied stands, 0 its draws are dropped
+int CorePluginsGetGfxRerunDraws(void);
+
+// the frame to re-run from once more, drawing, or -1: a picture was taken
+// from draws a re-run had dropped, or the game holds one. oldest: the first
+// frame that can still run again
+int CorePluginsTakeGfxRedrawFrame(int oldest);
+
+// those frames could not be run
+void CorePluginsGfxRedrawNotRun(void);
+
 // A function the graphics plugin exports by that name, or nullptr.
 void* CorePluginsGetGfxSymbol(const char* name);
 

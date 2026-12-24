@@ -231,6 +231,16 @@ constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
 std::vector<PendingGekkoSave> g_GekkoPendingSaves;
+// The last frames as they ran: their input and the storage their state went to (redraw_frames).
+struct RanGekkoFrame
+{
+    int frame = -1;
+    std::vector<unsigned char> input;
+    PendingGekkoSave save;
+};
+std::array<RanGekkoFrame, 32> g_GekkoRanFrames;
+int g_GekkoLastLoadFrame = -1;
+int g_GekkoShownFrame = -1;
 // This session's saves: delta states or full ones, and GekkoNet's buffer size
 // for them (configure_gekko_state_storage).
 bool g_GekkoDeltaSaves = false;
@@ -2316,6 +2326,8 @@ std::map<uint32_t, std::array<uint32_t, 6>> g_ProvSent;
 using DListHookFn = void (*)(void);
 using SetDListHookFn = void (*)(DListHookFn);
 SetDListHookFn g_SetDListHook = nullptr;
+using RunDrawsFn = void (*)(int);
+RunDrawsFn g_RunDraws = nullptr;    // the core delivers at list starts in a hidden frame too
 std::map<uint32_t, std::array<uint32_t, 7>> g_Mid;
 void dl_start();
 // store-site learning (draw records): the core's store gate from the plugin's per-game ini
@@ -2470,6 +2482,7 @@ bool enabled()
     g_State = 1;
     // list-start delivery: copies reach the plugin before the list that may draw over their source
     g_SetDListHook = reinterpret_cast<SetDListHookFn>(core("RmgkLockSetDListHook"));   // may be absent
+    g_RunDraws = reinterpret_cast<RunDrawsFn>(core("RmgkLockRunDraws"));   // may be absent
     g_Mid.clear();
     if (g_SetDListHook != nullptr)
     {
@@ -2680,8 +2693,14 @@ int withdraw_mid(int frame, const std::vector<uint32_t>& rects, int fresh)
     return withdrawn;
 }
 
+// a re-run that draws (run_hidden): its copies are drawn from the pictures it draws
+int g_HiddenFrame = -1;
+// re-run frames whose lists the plugin skipped because what they made before stands (run_hidden): so do its copies
+std::set<int> g_StandingFrames;
+
 void draw(int frame, bool mid = false)
 {
+    const bool hidden = g_HiddenFrame >= 0;
     using clock = std::chrono::steady_clock;
     static std::vector<uint32_t> rects;
     static std::vector<uint32_t> pass_out(7 * 1024);   // filled by the core; never cleared (most frames have none)
@@ -2878,7 +2897,7 @@ void draw(int frame, bool mid = false)
             // the game wrote these texels with something that is not the picture this frame: a copy or image
             // of an earlier frame there must not keep showing. Shown frame's own records only: a rollback
             // re-run can drop what the first run vouched for, and a PC that rolls back must keep what others keep
-            if (static_cast<int>(r[0]) == frame)
+            if (static_cast<int>(r[0]) == frame && !hidden)
             {
                 uncover(r, rows, static_cast<int32_t>(r[5]));
                 g_Drawn.erase(dst);
@@ -2900,11 +2919,27 @@ void draw(int frame, bool mid = false)
                 continue;
             }
         }
+        // a skipped re-run frame's copy stays as that frame's run before made it, if that one made it too
+        if (i < fresh && static_cast<int>(r[0]) < frame && g_StandingFrames.count(static_cast<int>(r[0])) != 0)
+        {
+            const auto made = [&](const std::map<uint32_t, std::array<uint32_t, 6>>& map)
+            {
+                const auto it = map.find(dst);
+                return it != map.end() && static_cast<int>(it->second[0]) >= static_cast<int>(r[0]);
+            };
+            if (made(g_Drawn) || made(g_ProvSent))
+            {
+                kept++;
+                continue;
+            }
+        }
         // the plugin stamps this record's image parts with the shown count of the frame it
         // came from (frames back from the shown one), so the image rules run alike at any rollback depth
         if (g_Stamp != nullptr)
         {
-            g_Stamp(static_cast<unsigned int>(std::max(0, frame - static_cast<int>(r[0]))));
+            // (in a re-run the shown count is still that of the last shown frame)
+            const int now = hidden ? std::max(g_Frame, frame) + (mid ? 1 : 0) : frame;
+            g_Stamp(static_cast<unsigned int>(std::max(0, now - static_cast<int>(r[0]))));
         }
         // the same copy of the same frame (a re-run that changed nothing) keeps its picture;
         // a new frame's copy is drawn from the picture shown now, even where it looks alike
@@ -3006,7 +3041,7 @@ void draw(int frame, bool mid = false)
         {
             g_Drawn.erase(r[1]);
             refused++;
-            if (i < fresh && static_cast<int>(r[0]) == frame)
+            if (i < fresh && static_cast<int>(r[0]) == frame && !hidden)
             {
                 // nothing of an earlier frame stays there (shown frame only)
                 uncover(r, static_cast<int>(r[4] & 0x3fffffffu), ds);
@@ -3107,7 +3142,7 @@ void dl_start()
     {
         return;
     }
-    draw(g_Frame, true);
+    draw(g_HiddenFrame >= 0 ? g_HiddenFrame : g_Frame, true);
 }
 
 // a shown frame starts
@@ -3145,13 +3180,65 @@ void prepare()
     (void)enabled();
 }
 
-// a hidden frame (a rollback's re-run of frame) starts: its copies replace the first run's
-void run_hidden(int frame)
+// a hidden frame (a rollback's re-run of frame) starts: its copies replace the first run's.
+// draws: 1 it draws into the main buffers, so its copies are drawn as it runs, as in a shown frame, 2 its lists are
+// skipped and what its run before made stands
+void run_hidden(int frame, int draws)
 {
-    if (enabled())
+    if (!enabled())
     {
-        g_RunFrame(frame);
+        return;
     }
+    while (!g_StandingFrames.empty() && *g_StandingFrames.begin() < frame - 40)
+    {
+        g_StandingFrames.erase(g_StandingFrames.begin());
+    }
+    if (draws == 2)
+    {
+        g_StandingFrames.insert(frame);
+    }
+    else
+    {
+        g_StandingFrames.erase(frame);
+    }
+    if (g_State == 1 && draws == 1)
+    {
+        // the first run's copies are not this one's, even where they look alike
+        const auto undo = [frame](auto& map)
+        {
+            for (auto it = map.begin(); it != map.end();)
+            {
+                it = static_cast<int>(it->second[0]) >= frame ? map.erase(it) : std::next(it);
+            }
+        };
+        undo(g_Drawn);
+        undo(g_ProvSent);
+        g_Mid.clear();
+        g_Retry.erase(std::remove_if(g_Retry.begin(), g_Retry.end(), [frame](const auto& retry) {
+            return static_cast<int>(retry.first[0]) >= frame;
+        }), g_Retry.end());
+        g_HiddenFrame = frame;
+        if (g_RunDraws != nullptr)
+        {
+            g_RunDraws(1);
+        }
+    }
+    g_RunFrame(frame);
+}
+
+// the hidden frame ended
+void after_hidden()
+{
+    if (g_HiddenFrame < 0)
+    {
+        return;
+    }
+    if (g_RunDraws != nullptr)
+    {
+        g_RunDraws(0);
+    }
+    draw(g_HiddenFrame);
+    g_HiddenFrame = -1;
 }
 
 // the shown frame ended
@@ -3203,6 +3290,9 @@ void reset()
         g_SetView(nullptr, nullptr, 0);
     }
     g_SetDListHook = nullptr;
+    g_RunDraws = nullptr;
+    g_HiddenFrame = -1;
+    g_StandingFrames.clear();
     g_SetDrawHook = nullptr;
     g_TakeDraws = nullptr;
     g_Mid.clear();
@@ -3260,6 +3350,7 @@ void restart_frames()
     }
     g_Drawn.clear();
     g_ProvSent.clear();
+    g_StandingFrames.clear();
     g_Mid.clear();
     // refused copies are still tried again, as ones from before frame 0
     for (auto& retry : g_Retry)
@@ -3388,6 +3479,18 @@ bool save_gekko_state(const PendingGekkoSave& save)
         *save.checksum = static_cast<unsigned int>(state.checksum);
     }
     CoreNetplaySaveTrackStateSaved(save.frame);
+    for (RanGekkoFrame& ran : g_GekkoRanFrames)
+    {
+        // the storage goes from frame to frame
+        if (ran.save.state == save.state)
+        {
+            ran.save = {};
+        }
+        if (ran.frame == save.frame && state.len > 0)
+        {
+            ran.save = save;
+        }
+    }
 
     g_GekkoLastSaveStateUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4361,6 +4464,13 @@ bool latch_gekko_input(const GekkoGameEvent* event)
     // one entry per PIF poll) and silently desyncs the .krec.
     g_GekkoLatchedFrame = event->data.adv.frame;
     g_GekkoLatchedRunningAhead = event->data.adv.running_ahead;
+    if (!event->data.adv.running_ahead && event->data.adv.frame >= 0)
+    {
+        RanGekkoFrame& ran = g_GekkoRanFrames[static_cast<size_t>(event->data.adv.frame) % g_GekkoRanFrames.size()];
+        ran.frame = event->data.adv.frame;
+        ran.input = g_GekkoLatchedInput;
+        ran.save = {};
+    }
 
     if (g_GekkoLogEnabled &&
         (g_GekkoLogFrames < kGekkoMaxLoggedFrames || g_GekkoLatchedInput != g_GekkoLastLatchedInput))
@@ -5018,6 +5128,9 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     g_GekkoLatchedFrame = -1;
     g_GekkoLatchedRunningAhead = false;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
     reset_live_settings(localDelay, predictionWindow);
     lag_meter_new_session(remotes);
 
@@ -5508,6 +5621,118 @@ int run_join_hold()
 }
 #endif // NETPLAY
 
+// Runs a frame of a rollback's re-run. It is never shown: the frame that ends the update draws the picture, so its
+// display lists need no drawing, except where the plugin says so. RMGK_ROLLBACK_RENDER=1 keeps drawing them, to
+// compare.
+bool run_hidden_frame(int frame)
+{
+    static const bool keepRendering = []()
+    {
+        const char* value = std::getenv("RMGK_ROLLBACK_RENDER");
+        return value != nullptr && value[0] == '1';
+    }();
+    const bool skipRendering = !keepRendering && CorePluginsSetGfxSkipHiddenRendering(true);
+    CorePluginsSetGfxSessionFrame(frame);
+    fblock::run_hidden(frame, skipRendering ? CorePluginsGetGfxRerunDraws() : 0);
+    const bool ranFrame = CoreRollbackRunFrame(CoreFrameOutput_None);
+    fblock::after_hidden();
+    if (skipRendering)
+    {
+        CorePluginsSetGfxSkipHiddenRendering(false);
+    }
+    return ranFrame;
+}
+
+// A frame took a picture from a main buffer whose draws a re-run had dropped: the frames up to last, which just
+// ran, run once more with the input they had, and draw this time. The emulator ends in the state it was in.
+bool redraw_frames(int last)
+{
+    // no frame to go up to yet (a rollback with no new frame after it): the request stays for the next call
+    if (last < 0 || g_GekkoLastLoadFrame < 0)
+    {
+        return true;
+    }
+    const auto ranAt = [](int frame) -> RanGekkoFrame&
+    {
+        return g_GekkoRanFrames[static_cast<size_t>(frame) % g_GekkoRanFrames.size()];
+    };
+    int oldest = -1;    // the first frame with a state before it; the next save takes that state's place
+    for (int frame = last - 1; frame >= 0 && ranAt(frame).frame == frame; frame--)
+    {
+        if (ranAt(frame).save.state != nullptr)
+        {
+            oldest = frame + 1;
+        }
+    }
+    const int first = CorePluginsTakeGfxRedrawFrame(oldest);
+    if (first < 0)
+    {
+        return true;
+    }
+    // the newest state kept before it, else the oldest one there is
+    int from = last;
+    for (int frame = last - 1; frame >= 0 && ranAt(frame).frame == frame && from >= first; frame--)
+    {
+        if (ranAt(frame).save.state != nullptr)
+        {
+            from = frame;
+        }
+    }
+    bool loaded = false;
+    for (; from < last && !loaded; from++)
+    {
+        const PendingGekkoSave& save = ranAt(from).save;
+        if (save.state == nullptr)
+        {
+            continue;
+        }
+        CoreRollbackState state;
+        state.buffer = save.state;
+        state.len = static_cast<int>(*save.stateLen);
+        state.frame = from;
+        loaded = CoreRollbackLoadGameState(state);
+    }
+    if (!loaded)
+    {
+        CorePluginsGfxRedrawNotRun();
+        return true;
+    }
+
+    const std::vector<unsigned char> latchedInput = g_GekkoLatchedInput;
+    const bool hasLatchedInput = g_GekkoHasLatchedInput;
+    const int latchedFrame = g_GekkoLatchedFrame;
+    bool ok = true;
+    for (int frame = from; frame <= last && ok; frame++)
+    {
+        RanGekkoFrame& ran = ranAt(frame);
+        g_GekkoLatchedInput = ran.input;
+        g_GekkoHasLatchedInput = true;
+        g_GekkoLatchedFrame = -1;    // recorded when it ran first
+        ok = run_hidden_frame(frame);
+        CoreNetplaySaveTrackStateSaved(frame);
+        if (ok && ran.save.state != nullptr)
+        {
+            // the load dropped the states after it
+            CoreRollbackState state;
+            ok = g_GekkoDeltaSaves
+                ? CoreRollbackSaveDeltaStateInto(state, ran.save.state, static_cast<int>(g_GekkoStateCapacity), frame)
+                : CoreRollbackSaveGameStateInto(state, ran.save.state, static_cast<int>(g_GekkoStateCapacity), frame);
+            if (ok)
+            {
+                *ran.save.stateLen = static_cast<unsigned int>(state.len);
+            }
+        }
+    }
+    g_GekkoLatchedInput = latchedInput;
+    g_GekkoHasLatchedInput = hasLatchedInput;
+    g_GekkoLatchedFrame = latchedFrame;
+    if (!ok)
+    {
+        write_gekko_stall_log("redraw_frames result=fail");
+    }
+    return ok;
+}
+
 // The controllers (0-3) whose rumble is on for a rumble pak of the session's
 // (NetplayControllers.hpp).
 int g_GekkoRumbleControllers = 0;
@@ -5609,6 +5834,12 @@ int rollback_execute_begin_frame(void* userData)
     // lockstep's session start (list files, code patching) runs before the first pacing wait, not
     // after it; later frames return at once
     fblock::prepare();
+    // the last shown frame took a picture from draws a rollback had dropped
+    if (!redraw_frames(g_GekkoShownFrame))
+    {
+        write_gekko_log("begin_frame result=fail reason=redraw");
+        return 0;
+    }
     if (g_GekkoStopRequested.load(std::memory_order_relaxed))
     {
         write_gekko_log("begin_frame result=stop_requested");
@@ -5927,6 +6158,7 @@ int rollback_execute_begin_frame(void* userData)
                 {
                     return 0;
                 }
+                g_GekkoLastLoadFrame = event->data.load.frame;
                 summaryLoadUs += g_GekkoLastLoadStateUs;
                 break;
             case GekkoAdvanceEvent:
@@ -5959,23 +6191,7 @@ int rollback_execute_begin_frame(void* userData)
                     const auto runFrameBeginTime = timingEnabled
                         ? std::chrono::steady_clock::now()
                         : std::chrono::steady_clock::time_point{};
-                    // A re-simulated frame is never shown: the frame that ends
-                    // this update draws the picture, so its display lists
-                    // need no drawing. RMGK_ROLLBACK_RENDER=1 keeps drawing
-                    // them, to compare.
-                    static const bool keepRendering = []()
-                    {
-                        const char* value = std::getenv("RMGK_ROLLBACK_RENDER");
-                        return value != nullptr && value[0] == '1';
-                    }();
-                    const bool skipRendering =
-                        !keepRendering && CorePluginsSetGfxSkipHiddenRendering(true);
-                    fblock::run_hidden(event->data.adv.frame);
-                    const bool ranFrame = CoreRollbackRunFrame(CoreFrameOutput_None);
-                    if (skipRendering)
-                    {
-                        CorePluginsSetGfxSkipHiddenRendering(false);
-                    }
+                    const bool ranFrame = run_hidden_frame(event->data.adv.frame);
                     if (!ranFrame)
                     {
                         write_gekko_log("advance_frame result=fail reason=run_frame");
@@ -6096,6 +6312,10 @@ int rollback_execute_begin_frame(void* userData)
                 break;
             }
         }
+        if (summaryLoadCount > 0 && !redraw_frames(visibleInputFrame - 1))
+        {
+            return 0;
+        }
         if (summaryLoadCount > loadsBefore)
         {
             g_LagMeter.rollbackUs += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -6187,7 +6407,9 @@ int rollback_execute_begin_frame(void* userData)
             lag_meter_frame(summaryLoadCount, summaryRollbackAdvanceCount);
             g_LobbyTiming.frameDepth = summaryRollbackAdvanceCount;
             write_gekko_log("begin_frame result=real_frame");
+            CorePluginsSetGfxSessionFrame(visibleInputFrame);
             fblock::arm_shown(visibleInputFrame);
+            g_GekkoShownFrame = visibleInputFrame;
             return 1;
         }
 
@@ -6405,6 +6627,9 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     if (g_GekkoLogEnabled)
     {
@@ -6739,6 +6964,9 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     g_GekkoLatchedInput.assign(static_cast<size_t>(players * inputSize), 0);
     g_GekkoHasLatchedInput = false;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     if (g_GekkoLogEnabled)
     {
@@ -6854,6 +7082,9 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     for (int player = 1; player <= players; player++)
     {
@@ -6996,6 +7227,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoHasLatchedInput = false;
     g_GekkoLatchedFrame = -1;
     g_GekkoLatchedRunningAhead = false;
+    CorePluginsSetGfxSessionFrame(-1);
     fblock::reset();
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // Flush any remaining frames still inside the rollback window at teardown.
@@ -7010,6 +7242,9 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
     // Reset spectate keyframe capture state for the next session.
     g_GekkoKeyframeRequested.store(false, std::memory_order_relaxed);
     g_GekkoKeyframePending = false;

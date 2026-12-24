@@ -377,6 +377,11 @@ bool Context::isError() const
 	return m_impl->isError();
 }
 
+bool Context::isFramebufferComplete(ObjectHandle _fbo) const
+{
+	return m_impl->isFramebufferComplete(_fbo);
+}
+
 bool Context::isFramebufferError() const
 {
 	return m_impl->isFramebufferError();

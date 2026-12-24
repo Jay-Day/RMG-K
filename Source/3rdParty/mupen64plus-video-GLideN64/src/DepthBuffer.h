@@ -25,6 +25,9 @@ struct DepthBuffer
 	u32 m_address = 0;
 	u32 m_width = 0;
 	bool m_cleared = false;
+	// RMG-K split mode: the last session frame that used it, and whether that began with a clear (FBRewind.h)
+	int m_fbsFrame = -1;
+	bool m_fbsFromClear = false;
 
 	CachedTexture *m_pDepthBufferTexture = nullptr;
 
@@ -63,6 +66,7 @@ public:
 	void removeBuffer(u32 _address);
 	void clearBuffer();
 	void setCleared(bool _cleared);
+	void fbsForgetFrames(int _frame);	// RMG-K split mode: frame _frame and later run again
 	DepthBuffer *findBuffer(u32 _address);
 	DepthBuffer * getCurrent() const {return m_pCurrent;}
 

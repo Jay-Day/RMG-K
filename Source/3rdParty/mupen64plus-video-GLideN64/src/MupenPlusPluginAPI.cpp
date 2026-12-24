@@ -216,6 +216,33 @@ EXPORT void CALL RmgkSetSkipHiddenRendering(int skip)
 	RSP_SetSkipHiddenRendering(skip != 0);
 }
 
+// RMG-K: the session's number of the frame about to run, also when a rollback runs it again
+// (after RmgkSetSkipHiddenRendering); -1 when the session ends
+EXPORT void CALL RmgkSetSessionFrame(int frame)
+{
+	FBSplit_SetFrame(frame);
+}
+
+// RMG-K: 1 when the re-run frame about to run (RmgkSetSessionFrame) draws its main buffers for real, 2 when its lists
+// are skipped and what its run before drew and copied stands
+EXPORT int CALL RmgkRerunDraws()
+{
+	return FBSplit_FullRerun() ? 1 : (FBSplit_StandsRerun() ? 2 : 0);
+}
+
+// RMG-K: the session frame to re-run from once more, now drawing, because a picture was taken from a main buffer
+// whose draws a re-run had dropped, or the VI holds one; -1: none. oldest: the first frame that can still run again
+EXPORT int CALL RmgkTakeRedrawFrame(int oldest)
+{
+	return FBSplit_TakeRedrawFrame(oldest);
+}
+
+// RMG-K: the frames RmgkTakeRedrawFrame asked for could not be run
+EXPORT void CALL RmgkRedrawNotRun()
+{
+	FBSplit_RedrawNotRun();
+}
+
 // RMG-K: where a waiting display list goes on, which the core keeps in rollback
 // states (see RSP_SaveListState). The size is 0 while no list waits, and a load
 // of 0 bytes says so. Save returns the bytes written, load 1 when it took the

@@ -51,6 +51,56 @@ void FBSplit_EndList();
 bool FBSplit_InHiddenRun();
 void FBSplit_OnColorImage(u32 _address, u32 _width, u32 _size);
 
+// A rollback's re-run drops the draws into main buffers, and leaves out the depth clears only main buffers used, as
+// nothing would fill the depth again (each session frame records them; a frame without a record is re-run as a
+// whole). While the game takes pictures from its main buffers, as a texture or by the CPU, a re-run draws everything
+// instead, from the pictures the buffers held when its first frame started (FBRewind.h). When a frame turns out to
+// take a picture whose draws were dropped, the frontend runs the frames since once more, drawing
+// (FBSplit_TakeRedrawFrame).
+// The session frame about to run, shown or hidden (after FBSplit_HiddenFrame); -1: no session
+void FBSplit_SetFrame(int _frame);
+// Each frame's lists are scanned for what they take from pictures into something off screen. A re-run then draws only
+// from the first frame on that made such a picture once: the three frames with lists before did not make it, so it may
+// stay, taken with a wrong guess. Its other lists are skipped whole, and what the frame's run before drew and copied
+// stands. A list that makes something its last run did not has the frames run once more, drawing. After a list that
+// can't be scanned, re-runs go by the rule above for a while.
+bool FBSplit_Recording();		// this frame's lists are to be scanned (FBSplit_WalkHidden)
+bool FBSplit_StandsRerun();		// this re-run frame is skipped, and what its run before made stands
+void FBSplit_NoteUcode();		// a microcode became the current one
+// The screen update of a frame without lists would show a buffer whose draws a re-run left out: the last picture stays
+// until the game's next one is due. _cpuWrote: the CPU wrote what the buffer shows
+bool FBSplit_KeepScreen(const FrameBuffer * _pBuffer, bool _cpuWrote);
+void FBSplit_NoteDropped(FrameBuffer * _pBuffer);	// a re-run left out draws into this main buffer
+bool FBLock_CopyAt(u32 _address, u32 * _start);	// a copy the CPU made that holds the address
+void FBSplit_ForgetKept();	// the frame buffers go: so do the pictures kept of them (FBRewind.h)
+// a draw into the current buffer sampled a frame buffer texture
+void FBSplit_NoteBufferRead();
+// a picture was taken from a buffer in this frame, or _framesBack frames ago
+void FBSplit_NoteMainRead(const FrameBuffer & _src, u32 _framesBack);
+int FBSplit_RunFrame();		// the session frame that runs, -1: no session
+bool FBSplit_FullRerun();	// a re-run that draws into main buffers is going on
+u32 FBSplit_PictureSerial();	// changes with each shown frame and each re-run frame that draws
+// The frame to re-run from once more, or -1; the next re-run then draws. _oldest: the first frame that can still run
+// again
+int FBSplit_TakeRedrawFrame(int _oldest);
+// The VI shows this buffer. When a re-run dropped its draws and the game holds the picture longer than it takes to
+// draw the next one, the frames from the one that drew it are run once more too
+void FBSplit_NoteShownBuffer(const FrameBuffer * _pBuffer);
+bool FBSplit_TakeShowAgain();	// the shown buffer was drawn again: present it even if the origin did not change
+void FBSplit_RedrawNotRun();	// the frontend could not run it: nothing was drawn, and it is asked for again
+extern bool g_fbSplitWatchDraws;	// the pictures before each frame's draws are kept
+void FBSplit_BeforeDraws(FrameBuffer * _pBuffer, bool _new = false);	// the buffer became the colour image
+void FBSplit_BeforeDepth(bool _clear);	// a draw into the current buffer is about to use its depth, or clear it
+// the colour image is about to be filled with the depth clear colour: true when the re-run leaves it out
+bool FBSplit_LeaveOutDepthClear();
+void FBSplit_OnDepthImage(u32 _address);
+bool FBSplit_DepthClearLeftOut();	// the last one was
+extern bool g_fbSplitWatchDepth;	// a draw into the current buffer may use depth of a noted clear
+void FBSplit_NoteDepthUse();
+extern bool g_fbSplitClearOwed;		// the re-run left out a depth clear
+// before a draw that reaches the GPU: makes a depth clear that was left out when the draw uses that depth after all
+void FBSplit_MakeOwedDepthClear();
+
 // A texture load found a frame buffer (CheckForFrameBufferTexture). The depth
 // image drawn as a colour image only matters for the picture if it is read as
 // a texture; on a hidden frame, a list whose only other target is a depth image
