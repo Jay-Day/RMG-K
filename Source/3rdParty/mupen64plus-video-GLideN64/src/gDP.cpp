@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "GLideN64.h"
 #include "N64.h"
 #include "GBI.h"
@@ -939,7 +940,10 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 	if (gDP.otherMode.cycleType == G_CYC_FILL)
 		frameBufferList().fillRDRAM(ulx, uly, lrx, lry);
 
-	frameBufferList().setBufferChanged(f32(lry));
+	// RMG-K split mode: a depth clear through the depth image as colour image is no draw of a picture there
+	// (FBSplit_SavedCopy: Mickey's Speedway USA clears it every frame while its pause shows the copy it saved there)
+	frameBufferList().setBufferChanged(f32(lry),
+		depthBuffer != dbNone && gDP.depthImageAddress == gDP.colorImage.address ? -2 : -1);
 
 	DebugMsg( DEBUG_NORMAL, "gDPFillRectangle #%i- #%i ( %i, %i, %i, %i );\n", gSP.tri_num, gSP.tri_num +1, ulx, uly, lrx, lry );
 	gSP.tri_num += 2;
@@ -1032,10 +1036,13 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 		drawer.correctTexturedRectParams(params);
 	drawer.drawTexturedRect(params);
 
+	// RMG-K split mode: whether the rectangle sampled a frame buffer texture (its own tile, not the restored one)
+	const int fbTex = gDP.otherMode.cycleType != G_CYC_FILL && gSP.textureTile[0] != nullptr &&
+		gSP.textureTile[0]->textureMode == TEXTUREMODE_FRAMEBUFFER ? 1 : 0;
 	gSP.textureTile[0] = textureTileOrg[0];
 	gSP.textureTile[1] = textureTileOrg[1];
 
-	frameBufferList().setBufferChanged(lry);
+	frameBufferList().setBufferChanged(lry, fbTex);
 
 	if (flip)
 		DebugMsg( DEBUG_NORMAL, "gDPTextureRectangleFlip( %f, %f, %f, %f, %i, %f, %f, %f, %f);\n",
@@ -1072,6 +1079,8 @@ void gDPFullSync()
 	dwnd().getDrawer().dropRenderState();
 
 	frameBufferList().updateCurrentBufferEndAddress();
+	// RMG-K split mode: the colour image is finished (early presentation)
+	FBSplit_NoteFullSync();
 
 	FrameBuffer * pCurrentBuffer = frameBufferList().getCurrent();
 	if (pCurrentBuffer != nullptr)

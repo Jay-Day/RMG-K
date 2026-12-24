@@ -56,6 +56,30 @@ void FBSplit_OnColorImage(u32 _address, u32 _width, u32 _size);
 // not read as a texture recently is skipped.
 void FBSplit_NoteTexRead(u32 _bufferAddress);
 
+
+// Early presentation. gDPFullSync of a shown list notes the colour image as finished. At a screen
+// update, FBSplit_EarlyOrigin returns the origin to show instead of VI_ORIGIN (the same offset into
+// the newest finished main buffer), or 0 to show VI_ORIGIN (see the checks in FrameBufferSplit.cpp).
+// A picture drawn before the one shown at the last screen update is never shown after it. When lists draw over
+// that one already and no newer picture is whole, the screen stays as it is (FBSplit_TakeHoldScreen), unless the
+// game went to another picture itself.
+void FBSplit_NoteFullSync();
+// a hidden list was skipped whole after FBSplit_WalkHidden (early presentation counts it for the re-run)
+void FBSplit_TaskHiddenSkipped();
+void FBSplit_NoteDraw();		// FrameBufferList::setBufferChanged: a draw into the colour image
+u32 FBSplit_EarlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin);
+bool FBSplit_TakeHoldScreen();	// after FBSplit_EarlyOrigin: this screen update presents nothing
+// No buffer at VI_ORIGIN (VI.cpp calls it before making one from RDRAM): the
+// origin of a whole picture finished at this or the previous screen update to
+// show instead, or 0. When it returns an origin, no buffer is made.
+u32 FBSplit_EarlyNoOrigin();
+// The origin early presentation chose does not fit its buffer (the picture would read past the
+// buffer's texture): the screen update shows the VI origin instead (renderBuffer), never dropping
+// the buffer the lists drew
+void FBSplit_EarlyFellBack(u32 _viOrigin);
+// A window change (the buffers are made again): early presentation's per-buffer list counts restart
+void FBSplit_WindowChanged();
+
 // Presents (split log). _shown: the buffer shown, if not the origin's.
 void FBSplit_LogPresent(bool _fbe, u32 _origin, const FrameBuffer * _pBuffer);
 void FBSplit_NoteListDrawn();

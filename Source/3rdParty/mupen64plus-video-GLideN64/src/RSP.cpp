@@ -52,6 +52,11 @@ void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered)
 		*_rendered = s_renderedDLists.exchange(0);
 }
 
+bool RSP_SkipRenderingOn()
+{
+	return s_skipRendering.load(std::memory_order_relaxed);
+}
+
 // Walks the task's display list the way _ProcessDList does, without drawing,
 // and reports whether its top level ends with gDPFullSync. Calls are followed
 // for the segments they set (_segments is updated); a conditional inside a call
@@ -343,6 +348,8 @@ void RSP_ProcessDList()
 				skip = canSkip;
 			}
 			if (skip) {
+				if (splitHidden)
+					FBSplit_TaskHiddenSkipped();
 				if (FBSplit_LogOn())
 					FBSplit_LogList(splitHidden ? FBSplitList::HiddenSkipped : FBSplitList::HiddenSkippedOff);
 				// keep the segments the list set, for the next one

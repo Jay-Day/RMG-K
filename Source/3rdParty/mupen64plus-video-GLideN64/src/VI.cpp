@@ -266,6 +266,11 @@ static void checkHotkeys()
 
 void VI_UpdateScreen()
 {
+	// RMG-K split frame buffer mode (FrameBufferSplit.h): counts the screen
+	// update when it ends, and notes the origin as a main buffer
+	struct SplitViEnd { ~SplitViEnd() { FBSplit_EndVi(); } } splitViEnd;
+	FBSplit_NoteOrigin(*REG.VI_ORIGIN);
+
 	if (VI.lastOrigin == -1) // Workaround for Mupen64Plus issue with initialization
 		gfxContext.isError();
 
@@ -327,7 +332,10 @@ void VI_UpdateScreen()
 		}
 
 		if (bNeedSwap) {
-			if (bCFB) {
+			// RMG-K split mode: no buffer at the origin, but a picture a list
+			// just finished to show (FrameBufferSplit.h): no buffer from RDRAM
+			const u32 splitNoOrigin = pBuffer == nullptr && FBSplit_Active() ? FBSplit_EarlyNoOrigin() : 0;
+			if (bCFB && splitNoOrigin == 0) {
 				if (pBuffer == nullptr || pBuffer->m_width != VI.width) {
 					if (!bVIUpdated) {
 						VI_UpdateSize();
@@ -347,7 +355,22 @@ void VI_UpdateScreen()
 				}
 				FrameBuffer_CopyFromRDRAM(*REG.VI_ORIGIN & 0xffffff, bCFB);
 			}
-			frameBufferList().renderBuffer();
+			// RMG-K split mode: early presentation, never for a picture the
+			// CPU wrote into a drawn buffer; when no buffer was at the origin,
+			// only the rule for buffers no list drew into applies
+			FrameBuffer * pShown = FBSplit_Active() ? frameBufferList().findBuffer(*REG.VI_ORIGIN & 0xffffff) : nullptr;
+			if (bCFB && (pBuffer != nullptr || (pShown != nullptr && pShown->m_fbsLastDrawVi != 0)))
+				pShown = nullptr;
+			const u32 earlyOrigin = splitNoOrigin != 0 ? splitNoOrigin : FBSplit_EarlyOrigin(*REG.VI_ORIGIN, pShown);
+			// the last picture stays on the screen
+			if (splitNoOrigin == 0 && FBSplit_TakeHoldScreen()) {
+				wnd.noteKeptScreen();
+				VI.lastOrigin = *REG.VI_ORIGIN;
+				return;
+			}
+			if (FBSplit_LogOn())
+				FBSplit_LogPresent(true, *REG.VI_ORIGIN, frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
+			frameBufferList().renderBuffer(earlyOrigin);
 			frameBufferList().clearBuffersChanged();
 			VI.lastOrigin = *REG.VI_ORIGIN;
 		}
@@ -364,8 +387,11 @@ void VI_UpdateScreen()
 			bNeedRender = (gDP.changed & CHANGED_COLORBUFFER) != 0;
 			break;
 		}
-		if (bNeedRender)
+		if (bNeedRender) {
+			if (FBSplit_LogOn())
+				FBSplit_LogPresent(false, *REG.VI_ORIGIN, nullptr);
 			frameBufferList().renderBuffer();
+		}
 
 		gDP.changed &= ~CHANGED_COLORBUFFER;
 		VI.lastOrigin = *REG.VI_ORIGIN;

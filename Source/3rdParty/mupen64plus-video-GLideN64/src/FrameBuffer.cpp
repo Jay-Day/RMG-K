@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <memory>
 #include "FrameBuffer.h"
 #include "DepthBuffer.h"
 #include "N64.h"
@@ -668,6 +669,7 @@ void FrameBufferList::init()
 	 m_prevColorImageHeight = 0;
 	 m_overscan.init();
 	 m_rdpUpdate.init();
+	 m_fbsLastRdp.valid = false;
 }
 
 void FrameBufferList::destroy() {
@@ -679,7 +681,7 @@ void FrameBufferList::destroy() {
 	m_overscan.destroy();
 }
 
-void FrameBufferList::setBufferChanged(f32 _maxY)
+void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 {
 	gDP.colorImage.changed = TRUE;
 	gDP.colorImage.height = max(gDP.colorImage.height, static_cast<u32>(_maxY));
@@ -692,6 +694,9 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
 		m_pCurrent->m_cfb = false;
 		m_pCurrent->m_changed = true;
 		m_pCurrent->m_copiedToRdram = false;
+		m_pCurrent->m_fbsLastDraw = FBSplit_Frame();
+		m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+		FBSplit_NoteDraw();
 	}
 }
 
@@ -1546,7 +1551,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
 	drawer.copyTexturedRect(blitParams);
 }
 
-void FrameBufferList::renderBuffer()
+void FrameBufferList::renderBuffer(u32 _origin)
 {
 	if (g_debugger.isDebugMode()) {
 		g_debugger.draw();
@@ -1559,15 +1564,33 @@ void FrameBufferList::renderBuffer()
 	}
 
 	RdpUpdateResult rdpRes;
+	u32 viXScaleReg = *REG.VI_X_SCALE;
+	u32 viHStartReg = *REG.VI_H_START;
 	if (!m_rdpUpdate.update(rdpRes)) {
-		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
-		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
-		dwnd().swapBuffers();
-		if (m_pCurrent != nullptr)
-			gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_pCurrent->m_FBO);
-		return;
+		// RMG-K split mode: the VI shows no picture (video off), but a list finished a newer
+		// picture than the origin's (early presentation chose it, _origin): show it with the
+		// last VI geometry that had a picture, as frame buffer emulation off would.
+		if (_origin != 0 && FBSplit_Active() && m_fbsLastRdp.valid) {
+			rdpRes = m_fbsLastRdp.res;
+			viXScaleReg = m_fbsLastRdp.xScale;
+			viHStartReg = m_fbsLastRdp.hStart;
+		} else {
+			gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+			gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+			dwnd().swapBuffers();
+			if (m_pCurrent != nullptr)
+				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_pCurrent->m_FBO);
+			return;
+		}
+	} else if (FBSplit_Active()) {
+		m_fbsLastRdp.res = rdpRes;
+		m_fbsLastRdp.xScale = viXScaleReg;
+		m_fbsLastRdp.hStart = viHStartReg;
+		m_fbsLastRdp.valid = true;
 	}
 
+	if (_origin != 0)
+		rdpRes.vi_origin = _origin;
 	FrameBuffer *pBuffer = findBuffer(rdpRes.vi_origin);
 	if (pBuffer == nullptr)
 		return;
@@ -1639,12 +1662,12 @@ void FrameBufferList::renderBuffer()
 	for (const auto & f : postProcessor.getPostprocessingList())
 		pFilteredBuffer = f(postProcessor, pFilteredBuffer);
 
-	const f32 viScaleX = _FIXED2FLOAT(_SHIFTR(*REG.VI_X_SCALE, 0, 12), 10);
+	const f32 viScaleX = _FIXED2FLOAT(_SHIFTR(viXScaleReg, 0, 12), 10);
 	const f32 srcScaleX = pFilteredBuffer->m_scale;
 	const f32 dstScaleX = m_overscan.getDrawingWidth() / (640 * viScaleX);
 	const s32 hx0 = static_cast<s32>(rdpRes.vi_h_start + rdpRes.vi_minhpass);
 	const s32 h0 = (rdpRes.vi_ispal ? 128 : 108);
-	const s32 hEnd = _SHIFTR(*REG.VI_H_START, 0, 10);
+	const s32 hEnd = _SHIFTR(viHStartReg, 0, 10);
 	const s32 hx1 = max(0, h0 + 640 - hEnd + static_cast<s32>(rdpRes.vi_maxhpass));
 	//const s32 hx1 = hx0 + rdpRes.vi_hres;
 	dstX0 = static_cast<s32>((hx0 * viScaleX + f32(XoffsetRight)) * dstScaleX);
@@ -1659,6 +1682,13 @@ void FrameBufferList::renderBuffer()
 						static_cast<s32>((srcWidth + XoffsetLeft - XoffsetRight) * srcScaleX) - cutright,
 						min(static_cast<s32>(srcY1*srcScaleY), static_cast<s32>(pBufferTexture->height)) };
 	if (srcCoord[2] > pBufferTexture->width || srcCoord[3] > pBufferTexture->height) {
+		// RMG-K split mode: an origin early presentation chose that does not fit the buffer
+		// the lists drew: the VI origin is shown as without it, and the drawn buffer stays
+		if (_origin != 0 && FBSplit_Active()) {
+			FBSplit_EarlyFellBack(*REG.VI_ORIGIN);
+			renderBuffer(0);
+			return;
+		}
 		removeBuffer(pBuffer->m_startAddress);
 		return;
 	}

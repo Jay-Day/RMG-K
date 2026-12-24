@@ -33,6 +33,7 @@ public:
 	f32 getScaleY() const { return m_scaleY; }
 	f32 getAdjustScale() const { return m_adjustScale; }
 	u32 getBuffersSwapCount() const { return m_buffersSwapCount; }
+	void noteKeptScreen() { ++m_buffersSwapCount; }	// a screen update that keeps the last picture counts too
 	u32 getWidth() const { return m_width; }
 	u32 getHeight() const { return m_height; }
 	u32 getScreenWidth() const { return m_screenWidth; }

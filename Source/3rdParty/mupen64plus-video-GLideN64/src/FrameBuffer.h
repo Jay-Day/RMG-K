@@ -184,8 +184,11 @@ public:
 	FrameBuffer * getCurrent() const {return m_pCurrent;}
 	void setCurrent(FrameBuffer * _pCurrent) { m_pCurrent = _pCurrent; }
 	void updateCurrentBufferEndAddress();
-	void renderBuffer();
-	void setBufferChanged(f32 _maxY);
+	// RMG-K: _origin, if not 0, replaces VI_ORIGIN (split mode early presentation)
+	void renderBuffer(u32 _origin = 0);
+	// _fbTex (RMG-K split mode): 1 the draw samples a frame buffer texture, 0 it does not, -1 from the current tile,
+	// -2 a depth clear of the depth image used as colour image (no picture drawn: the kinds of draws stay)
+	void setBufferChanged(f32 _maxY, int _fbTex = -1);
 	void clearBuffersChanged();
 	void setCurrentDrawBuffer() const;
 	void fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry);
@@ -287,6 +290,14 @@ private:
 		bool oldlowerfield = false;
 		s32 emucontrolsvicurrent = -1;
 	} m_rdpUpdate;
+
+	// RMG-K split mode: the VI geometry of the last screen update that had a
+	// picture, for a picture a list just finished while the VI shows none
+	struct {
+		RdpUpdateResult res;
+		u32 xScale = 0, hStart = 0;
+		bool valid = false;
+	} m_fbsLastRdp;
 };
 
 inline
