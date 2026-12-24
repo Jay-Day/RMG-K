@@ -39,6 +39,28 @@ struct FrameBuffer
 	graphics::ObjectHandle getColorFbFbo();
 	const u8 * readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync);
 	void cleanUp();
+	// RMG-K window change (FrameBufferList::fbsHoldBuffers): the textures made when needed go before the
+	// rebuild frees them; fbsRescale makes the texture again at _scale with its picture
+	void fbsReleaseExtras();
+	void fbsRescale(float _scale);
+	bool lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha);
+	// lock images (see FrameBuffer.cpp)
+	bool lockImageInit(const FrameBuffer & _src, u32 _base);
+	bool lockImagePart(FrameBuffer & _src, u32 _x, u32 _y, u32 _w, u32 _rows, bool _alpha);
+	bool lockImageRam(u32 _x, u32 _y, u32 _w, u32 _rows);
+	bool lockImageUpload(u32 _x, u32 _y, u32 _w, u32 _rows);
+	void lockImageBlit(u32 _x, u32 _y, u32 _w, u32 _rows);
+	void lockImageKeep(u32 _t, u32 _n);
+	bool lockStagingFit(u32 _width, u32 _height);
+	std::vector<u8> m_lockBytes;   // lock copy: the destination's RDRAM bytes when it was drawn
+	std::vector<u8> m_lockCover;   // lock image: 1 where a texel is the picture's, 0 where it is RDRAM's
+	bool m_lockImage = false;
+	u32 m_lockPartFrame = 0;   // lock image: the frame its last part came
+	u32 m_lockUsedFrame = 0;   // lock image: the frame it last served a load or took a part (expiry)
+	bool m_lockCopy = false;
+	bool m_lockAllocated = false;   // lock copy: texture and FBO set up (reused when the size matches)
+	u32 m_lockPadLeft = 0;   // picture texels kept left of / above the copy
+	u32 m_lockPadTop = 0;
 
 	u32 m_startAddress = 0;
 	u32 m_endAddress = 0;
@@ -117,6 +139,8 @@ struct FrameBuffer
 		u32 ult = 0;;
 	} m_loadTileOrigin;
 	u32 m_loadType = LOADTYPE_BLOCK;
+	// RMG-K exact load mapping (FBLoadMap.h): names this buffer in TMEM tags and tiles, never reused
+	u32 m_lmId = 0;
 
 	graphics::ObjectHandle m_FBO;
 	CachedTexture *m_pTexture = nullptr;
@@ -180,6 +204,7 @@ public:
 	void clearDepthBuffer(DepthBuffer * _pDepthBuffer);
 	FrameBuffer * findBuffer(u32 _startAddress);
 	FrameBuffer * getBuffer(u32 _startAddress);
+	FrameBuffer * findById(u32 _id);
 	FrameBuffer * findTmpBuffer(u32 _address);
 	FrameBuffer * getCurrent() const {return m_pCurrent;}
 	void setCurrent(FrameBuffer * _pCurrent) { m_pCurrent = _pCurrent; }
@@ -199,11 +224,27 @@ public:
 
 	void fillBufferInfo(void * _pinfo, u32 _size);
 
+	// RMG-K lockstep: the main colour buffers, five words each
+	// (start, end, width, height, size); returns how many
+	u32 lockMainBuffers(u32 * _out, u32 _max) const;
+	void lockCpuWrote(const u32 * _pages, u32 _count);
+
+	// RMG-K window change (DisplayWindow::changeWindow, resizeWindow): the GL context stays, but every
+	// buffer and cached texture is made again. fbsHoldBuffers (before) takes every buffer out of the list
+	// with its texture and FBO; fbsRestoreBuffers (after) puts them back, each texture made again at the
+	// new scale with its picture. Frame buffer emulation modes only, no multisampling; GPU only.
+	void fbsHoldBuffers();
+	void fbsRestoreBuffers();
+	void fbsDropHeld();
 	// RMG-K split mode, hidden runs (rollback re-runs, FBSplit_BeginHiddenRun): their draws into main buffers are
 	// dropped, so a main buffer they would remove (another width or size at its address: Ocarina of Time's pause
 	// draws Link into a 64-wide buffer at the main buffer's address) is kept aside and comes back when the list
 	// sets it as the colour image again, or at the list's end where nothing took its place.
 	void fbsHiddenRunEnd();
+	// the screen update after the one that restored buffers, plus one (0 none): the rebuild sets every
+	// gDP.changed bit, the CPU frame buffer write too, and that update would copy RDRAM over the restored
+	// picture of the shown buffer (black in split mode, whose RDRAM never gets the picture)
+	static u32 fbsRestoredVi;
 
 	static FrameBufferList & get();
 
@@ -318,7 +359,55 @@ void FrameBuffer_CopyFromRDRAM(u32 address, bool bUseAlpha);
 void FrameBuffer_AddAddress(u32 address, u32 _size);
 bool FrameBuffer_CopyDepthBuffer(u32 address);
 bool FrameBuffer_CopyDepthBufferChunk(u32 address);
-void FrameBuffer_ActivateBufferTexture(u32 t, u32 _frameBufferAddress);
-void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress);
+// RMG-K lockstep: copies of the picture that game code made in RDRAM,
+// drawn from a full-resolution snapshot of the frame buffer they came from.
+// A copy is used only while RDRAM at its address still holds what lockstep
+// found there (sampled).
+u32 FBLock_SnapshotSources();
+// Snapshots kept under an id (FBLock_SnapshotSources uses id 0). While one is in
+// use, the main buffers and the copies' sources are the snapshot's.
+u32 FBLock_Snapshot(u32 _id);
+bool FBLock_UseSnapshot(u32 _id);
+FrameBuffer * FBLock_SnapshotBuffer(u32 _address);
+bool FBLock_AddCopy(u32 _srcAddress, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha = false);
+// part of a lock image: the picture's rectangle (_x, _y, _w, _rows) that the game copied to
+// _base + the same offset (same row stride as the picture's buffer); _alpha: its 5551 alpha forced on
+bool FBLock_AddImagePart(u32 _srcAddress, u32 _base, u32 _x, u32 _y, u32 _w, u32 _rows, bool _alpha);
+void FBLock_KeepCopies(const u32 * _ranges, u32 _count);
+// _imageBytes, _imageWidth: a background's bytes, and the row width a tile load needs, for lock images
+FrameBuffer * FBLock_FindCopy(u32 _address, u32 _bytes, u32 _imageBytes = 0, u32 _imageWidth = 0, bool _imagesOnly = false);
+FrameBuffer * FBLock_GetCopy(u32 _start);
+// the buffer a tile in frame buffer mode samples: a copy at the address, else, for a tile loaded from a copy
+// (_fromCopy), that copy if it was retired in this frame or nothing; else the list's buffer
+FrameBuffer * FBLock_TileBuffer(u32 _address, bool _fromCopy);
+// RMG-K exact load mapping: the buffer (a copy when _fromCopy, retired ones of this frame included) of id _id, or nullptr
+FrameBuffer * FBLock_TileBufferById(u32 _id, bool _fromCopy);
+// RMG-K provenance (FBProv.cpp): the copy list's entry for a composed copy of [_start, _end] (a plain copy of
+// exactly that range is reused, else a new one is added at the end), and dropping one that failed
+FrameBuffer * FBLock_AdoptCopy(u32 _start, u32 _end);
+void FBLock_DropCopy(FrameBuffer * _c);
+// split mode: the chip drew into RDRAM [_start, _end] on a shown frame: copies there go
+void FBLock_ChipDrew(u32 _start, u32 _end);
+// RMG-K provenance, composition from copies (FBProv.cpp): the plain 16-bit copies that meet [_lo, _hi)
+// (at most _max), and a count that changes whenever a copy or image is added
+u32 FBLock_PlainCopiesIn(u32 _lo, u32 _hi, FrameBuffer ** _out, u32 _max);
+u32 FBLock_CopyGen();
+// RDRAM [_start, _start + _bytes) holds no copy of the picture now
+void FBLock_Uncover(u32 _start, u32 _bytes);
+// image parts handed over next come from _back frames before the shown one
+void FBLock_StampBack(u32 _back);
+void FBLock_ClearCopies();
+// a window change (the GL context stays): the copies outlive the rebuild (hold before, restore after)
+void FBLock_HoldCopies();
+void FBLock_RestoreCopies();
+void FBLock_ReapCopies();
+u32 FBLock_CopyCount();
+
+// _fromCopy: the tile was loaded from a copy of the picture (gDPTile::fbFromCopy, FBLock_TileBuffer)
+// RMG-K exact load mapping: the buffer of id _bufId (FBLoadMap.h); false: none, decode the tile from TMEM
+bool FrameBuffer_ActivateBufferTexture(u32 t, u32 _bufId, bool _fromCopy = false);
+// plain frame buffer emulation (no load map): the buffer at the tile's frameBufferAddress (GLideN64)
+void FrameBuffer_ActivateBufferTextureByAddress(u32 t, u32 _frameBufferAddress);
+void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress, bool _fromCopy = false);
 
 #endif

@@ -10,6 +10,7 @@ EXPORT bool CALL RunConfig(void* parent, const wchar_t * _strFileName, const wch
 EXPORT int CALL RunAbout(const wchar_t * _strFileName);
 EXPORT void CALL LoadConfig(const wchar_t * _strFileName, const wchar_t * _strSharedFileName);
 EXPORT void CALL LoadCustomRomSettings(const wchar_t * _strFileName, const wchar_t * _strSharedFileName, const char * _romName);
+EXPORT int CALL RmgkIniStoreGate(const wchar_t * _strSharedFileName, const char * _romName);
 
 #if defined(__cplusplus)
 }

@@ -1320,6 +1320,7 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
 		if (gDP.textureImage.width == 64) {
 			gDPTile & curTile = gDP.tiles[0];
 			curTile.frameBufferAddress = 0;
+			curTile.fbFromCopy = 0;
 			curTile.textureMode = TEXTUREMODE_NORMAL;
 			textureCache().update(0);
 			currentCombiner()->update(false);

@@ -74,6 +74,10 @@ static bool _smashNeedsFrameBuffer()
 
 static bool _canForce()
 {
+	// split frame buffer mode: decided from the user's own settings, as with
+	// frame buffer emulation off
+	if (FBSplit_Enabled())
+		return FBSplit_TransitionsCanForce();
 	return config.frameBufferEmulation.enable == 0 &&
 		config.frameBufferEmulation.enableForTransitions != 0 &&
 		// N64-style depth compare can't work with multisampled buffers (Config::validate)

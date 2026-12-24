@@ -13,6 +13,7 @@
 #include "DebugDump.h"
 #include "DepthBuffer.h"
 #include "FrameBuffer.h"
+#include "FrameBufferSplit.h"
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -832,6 +833,14 @@ void gSPObjSubMatrix(u32 mtx)
 	DebugMsg(DEBUG_NORMAL, "gSPObjSubMatrix\n");
 }
 
+// RMG-K lockstep: the lock copy a background of these bytes is drawn from
+static
+FrameBuffer * _lockBg(u32 _address, u32 _width, u32 _height, u32 _size)
+{
+	// lock images only (they check every byte of the background and apply its offset)
+	return FBLock_FindCopy(_address, 0, (_width * _height) << _size >> 1, _width, true);
+}
+
 static
 void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 {
@@ -860,10 +869,14 @@ void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 		gSP.bgImage.scaleW = gSP.bgImage.scaleH = 1.0f;
 
 	gDP.tiles[0].textureMode = TEXTUREMODE_BGIMAGE;
+	// RMG-K lockstep: a background drawn from a copy of the picture
+	FrameBuffer *pLockBg = _fbImage && FBSplit_Lock() ? _lockBg(gSP.bgImage.address, gSP.bgImage.width,
+		gSP.bgImage.height, gSP.bgImage.size) : nullptr;
 
-	if (_fbImage) {
-		FrameBuffer *pBuffer = frameBufferList().findBuffer(gSP.bgImage.address);
+	FrameBuffer *pBuffer = _fbImage ? (pLockBg != nullptr ? pLockBg : frameBufferList().findBuffer(gSP.bgImage.address)) : nullptr;
+	if (pBuffer != nullptr) {   // no buffer found again: the plain background path
 		gDP.tiles[0].frameBufferAddress = pBuffer->m_startAddress;
+		gDP.tiles[0].fbFromCopy = pBuffer == pLockBg ? 1U : 0U;
 		gDP.tiles[0].textureMode = TEXTUREMODE_FRAMEBUFFER_BG;
 		gDP.tiles[0].loadType = LOADTYPE_TILE;
 		gDP.changed |= CHANGED_TMEM;
@@ -881,6 +894,15 @@ bool _useOnePieceBgCode(u32 address, bool & fbImage)
 	fbImage = false;
 	if (config.frameBufferEmulation.enable != 0) {
 		uObjScaleBg *pObjScaleBg = (uObjScaleBg*)&RDRAM[address];
+		if (FBSplit_Lock()) {
+			const u32 imageW = pObjScaleBg->imageW >> 2, imageH = pObjScaleBg->imageH >> 2;
+			FrameBuffer *pLockBg = _lockBg(RSP_SegmentToPhysical(pObjScaleBg->imagePtr), imageW - imageW % 2,
+				imageH - imageH % 2, pObjScaleBg->imageSiz);
+			if (pLockBg != nullptr && pLockBg->m_size == pObjScaleBg->imageSiz && pObjScaleBg->imageFmt != G_IM_FMT_CI) {
+				fbImage = true;
+				return true;
+			}
+		}
 		FrameBuffer *pBuffer = frameBufferList().findBuffer(RSP_SegmentToPhysical(pObjScaleBg->imagePtr));
 		fbImage = pBuffer != nullptr &&
 			pBuffer->m_size == pObjScaleBg->imageSiz &&

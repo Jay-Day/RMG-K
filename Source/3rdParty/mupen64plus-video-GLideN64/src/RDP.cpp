@@ -571,6 +571,7 @@ inline u32 READ_RDP_DATA(u32 address)
 
 void RDP_ProcessRDPList()
 {
+	FBSplit_NewCall();	// RMG-K split mode (FrameBufferSplit.h)
 	if (ConfigOpen) {
 		dp_current = dp_end;
 		gDPFullSync();

@@ -4,6 +4,7 @@
 #include "../PluginAPI.h"
 #include "../GLideNUI/GLideNUI.h"
 #include "../FrameBufferTransitions.h"
+#include "../FrameBufferSplit.h"
 #include <DisplayWindow.h>
 
 
@@ -55,4 +56,6 @@ void Config_LoadConfig()
 	if (config.generalEmulation.enableCustomSettings != 0)
 		LoadCustomRomSettings(strIniFolderPath, strSharedIniFolderPath, RSP.romname);
 	config.validate();
+	// RMG-K lockstep: the store gate from the game's shipped ini entry only (FrameBufferSplit.h)
+	FBSplit_SetStoreGate(RmgkIniStoreGate(strSharedIniFolderPath, RSP.romname) != 0);
 }

@@ -28,6 +28,7 @@ void FBSplit_SetTransitionsForced(bool _on);
 
 // Frames: shown screen updates and hidden (re-simulated) frames.
 void FBSplit_HiddenFrame(bool _start);
+bool FBSplit_Hidden();		// a rollback re-run (hidden frame) is in progress
 void FBSplit_EndVi();		// end of every screen update
 u32 FBSplit_Frame();
 u32 FBSplit_ShownVi();	// screen updates of shown frames only (not rollback re-runs)
@@ -80,6 +81,54 @@ void FBSplit_EarlyFellBack(u32 _viOrigin);
 // A window change (the buffers are made again): early presentation's per-buffer list counts restart
 void FBSplit_WindowChanged();
 
+// RDRAM page write stamps from the core (RmgkPagesWrittenSince, picture only):
+// anything that wrote a page (CPU, DMA, RSP, state loads) stamps it; the plugin
+// never writes RDRAM in split mode. FBSplit_PagesStamp returns the stamp for now
+// over the bytes [_start, _end] and, if _written, how many of their pages were
+// written after _since. 0: unknown (other core, untracked, no rollback session).
+typedef unsigned int (*ptr_RmgkPagesWrittenSince)(unsigned int _first, unsigned int _count, unsigned int _since, unsigned char * _out);
+extern ptr_RmgkPagesWrittenSince g_rmgkPagesWrittenSince;
+u32 FBSplit_PagesStamp(u32 _start, u32 _end, u32 _since, u32 * _written);
+// The stamp for "the chip drew [_start, _end] now" (a buffer's m_fbsDrawnStamp): as
+// FBSplit_PagesStamp, but a CPU write to those pages later in the same frame is newer than it
+// (RmgkPagesMark; FBSplit_PagesStamp's per-frame stamps with an older core)
+typedef unsigned int (*ptr_RmgkPagesMark)(unsigned int _first, unsigned int _count);
+extern ptr_RmgkPagesMark g_rmgkPagesMark;
+// both in one (RmgkPagesCheck): the written pages since _since, and a later write reads as newer than the
+// stamp returned; nullptr with an older core
+typedef unsigned int (*ptr_RmgkPagesCheck)(unsigned int _first, unsigned int _count, unsigned int _since, unsigned char * _out);
+extern ptr_RmgkPagesCheck g_rmgkPagesCheck;
+u32 FBSplit_PagesMark(u32 _start, u32 _end);
+void FBSplit_LogText(const char * _text);	// one line in the split log, when it is on
+// A texture load of [_address, _address + _bytes) from _pBuffer: true when
+// anything wrote one of its RDRAM pages after the chip drew the buffer
+// (m_fbsDrawnStamp). Logs each such load.
+bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
+// The buffer's pages (one byte each from its first page) anything wrote after m_fbsDrawnStamp, 1 = written;
+// nullptr when not known (no stamp, no answer, over 512 pages). Valid until the next call (FBSplit_CallSerial)
+const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer);
+// A serial that changes at the start of every display list, RDP list and
+// screen update: the CPU does not run within one, so RDRAM page stamps taken
+// in it stay true until the next (one page query per buffer per call)
+void FBSplit_NewCall();
+u32 FBSplit_CallSerial();
+
+// Lockstep store gate (RMGK_FBLOCK): on only when the game's shipped per-game ini entry asks for
+// frame buffer reads (copyFromRDRAM=1 or fbInfoDisabled=0), never from the user's settings, so every
+// player of a ROM agrees. The core then journals the CPU's stores into the picture, and
+// FBSplit_TakeDraws draws those pixels from RDRAM over the buffers' pictures at full alpha.
+// FBSplit_StoreGateIni: the ini's answer; FBSplit_StoreGate: that, and the session learns draw sites.
+void FBSplit_SetStoreGate(bool _on);
+bool FBSplit_StoreGateIni();
+bool FBSplit_StoreGate();
+void FBSplit_TakeDraws();
+typedef int (*ptr_RmgkLockTakeDraws)(unsigned int * _out, int _max);
+typedef unsigned int (*ptr_RmgkLockPagePathSince)(unsigned int _first, unsigned int _count, unsigned int _since, unsigned char * _out);
+typedef int (*ptr_RmgkLockStoreOn)(void);
+extern ptr_RmgkLockTakeDraws g_rmgkLockTakeDraws;
+extern ptr_RmgkLockPagePathSince g_rmgkLockPagePathSince;
+extern ptr_RmgkLockStoreOn g_rmgkLockStoreOn;
+
 // Presents (split log). _shown: the buffer shown, if not the origin's.
 void FBSplit_LogPresent(bool _fbe, u32 _origin, const FrameBuffer * _pBuffer);
 void FBSplit_NoteListDrawn();
@@ -96,3 +145,15 @@ bool FBSplit_SavedCopy(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
 bool FBSplit_SavedCopyBuffer(const FrameBuffer * _pBuffer);
 // split mode: a texture load read the buffer within the main buffer age (kMainAgeFrames VIs)
 bool FBSplit_TexReadLately(const FrameBuffer * _pBuffer);
+
+// RMG-K lockstep's plugin side (RMGK_FBLOCK=1, read once, only with the split
+// mode; see rmgk_gekko.cpp): the transitions hack stays off and the frontend
+// asks for the main colour buffers (RmgkGfxLockMainBuffers).
+bool FBSplit_Lock();
+// The core keeps the main colour buffers' RDRAM pages inaccessible between
+// frames (lockstep's read trigger). The plugin reads those buffers through
+// g_fbLockArmed / g_fbLockShadow (RmgkGfxLockSetView): an armed page's bytes are
+// in the core's shadow copy, at the same offset. Null when lockstep is off.
+extern const unsigned char* g_fbLockArmed;
+extern const unsigned char* g_fbLockShadow;
+extern u32 g_fbLockPages;

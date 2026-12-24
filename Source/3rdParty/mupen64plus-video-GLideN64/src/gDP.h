@@ -98,6 +98,12 @@ struct gDPTile
 	u16 loadHeight;
 	u32 imageAddress;
 	u32 frameBufferAddress;
+	// RMG-K lockstep: frameBufferAddress names a copy of the picture (FBLock_TileBuffer)
+	u32 fbFromCopy;
+	// RMG-K exact load mapping (FBLoadMap.h): the buffer (FrameBuffer::m_lmId, 0: by frameBufferAddress) and the
+	// buffer texel (texture texel of a copy) of the tile's texel (0, 0)
+	u32 fbBufId;
+	f32 fbOffsetS, fbOffsetT;
 };
 
 struct gDPLoadTileInfo {

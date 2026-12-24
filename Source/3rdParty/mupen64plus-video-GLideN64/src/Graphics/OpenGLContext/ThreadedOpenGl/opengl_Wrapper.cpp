@@ -193,6 +193,14 @@ namespace opengl {
 			ptrDepthMask(flag);
 	}
 
+	void FunctionWrapper::wrColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
+	{
+		if (m_threaded_wrapper)
+			executeCommand(GlColorMaskCommand::get(red, green, blue, alpha));
+		else
+			ptrColorMask(red, green, blue, alpha);
+	}
+
 	void FunctionWrapper::wrDisable(GLenum cap)
 	{
 		if (m_threaded_wrapper)

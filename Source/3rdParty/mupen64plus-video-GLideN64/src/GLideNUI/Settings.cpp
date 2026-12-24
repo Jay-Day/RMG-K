@@ -461,6 +461,24 @@ void loadCustomRomSettings(const QString & _strIniFolder, const QString & _strSh
 	config.version = CONFIG_VERSION_CURRENT;
 }
 
+// RMG-K lockstep store gate: the game's own entry in the shipped per-game ini (shared folder only: never the
+// user's settings or the user's own per-game file, so every player of the ROM gets the same answer) asks for
+// frame buffer reads from RDRAM (copyFromRDRAM=1 or fbInfoDisabled=0)
+bool rmgkIniStoreGate(const QString & _strSharedIniFolder, const char * _strRomName)
+{
+	if (_strRomName == nullptr || _strRomName[0] == '\0')
+		return false;
+	QSettings sharedSettings(_strSharedIniFolder + "/" + strCustomSettingsFileName, QSettings::IniFormat);
+	const QString romName = _getRomName(_strRomName);
+	if (sharedSettings.childGroups().indexOf(romName) < 0)
+		return false;
+	sharedSettings.beginGroup(romName);
+	sharedSettings.beginGroup("frameBufferEmulation");
+	const bool on = sharedSettings.value("copyFromRDRAM", 0).toInt() == 1 || sharedSettings.value("fbInfoDisabled", 1).toInt() == 0;
+	sharedSettings.endGroup();
+	sharedSettings.endGroup();
+}
+
 void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)
 {
 	Config origConfig;

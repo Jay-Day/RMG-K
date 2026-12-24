@@ -62,6 +62,7 @@ extern PFNGLCLEARCOLORPROC ptrClearColor;
 extern PFNGLCULLFACEPROC ptrCullFace;
 extern PFNGLDEPTHFUNCPROC ptrDepthFunc;
 extern PFNGLDEPTHMASKPROC ptrDepthMask;
+extern PFNGLCOLORMASKPROC ptrColorMask;
 extern PFNGLDISABLEPROC ptrDisable;
 extern PFNGLENABLEPROC ptrEnable;
 extern PFNGLPOLYGONOFFSETPROC ptrPolygonOffset;
@@ -217,6 +218,7 @@ void initGLFunctions();
 #define glCullFace(...) opengl::FunctionWrapper::wrCullFace(__VA_ARGS__)
 #define glDepthFunc(...) opengl::FunctionWrapper::wrDepthFunc(__VA_ARGS__)
 #define glDepthMask(...) opengl::FunctionWrapper::wrDepthMask(__VA_ARGS__)
+#define glColorMask(...) opengl::FunctionWrapper::wrColorMask(__VA_ARGS__)
 #define glDisable(...) opengl::FunctionWrapper::wrDisable(__VA_ARGS__)
 #define glEnable(...) opengl::FunctionWrapper::wrEnable(__VA_ARGS__)
 #define glPolygonOffset(...) opengl::FunctionWrapper::wrPolygonOffset(__VA_ARGS__)

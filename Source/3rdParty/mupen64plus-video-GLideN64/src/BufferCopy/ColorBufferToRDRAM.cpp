@@ -45,7 +45,10 @@ bool ColorBufferToRDRAM::_prepareCopy(u32& _startAddress)
 	if (VI.width == 0)
 		return false;
 
-	FrameBuffer * pBuffer = frameBufferList().findBuffer(_startAddress);
+	// lockstep run from a snapshot reads the snapshot's picture
+	FrameBuffer * pBuffer = FBLock_SnapshotBuffer(_startAddress);
+	if (pBuffer == nullptr)
+		pBuffer = frameBufferList().findBuffer(_startAddress);
 	if (pBuffer == nullptr || pBuffer->m_isOBScreen)
 		return false;
 

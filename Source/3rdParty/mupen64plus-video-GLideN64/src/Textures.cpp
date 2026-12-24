@@ -838,6 +838,22 @@ void TextureCache::removeFrameBufferTexture(CachedTexture * _pTexture)
 	}
 }
 
+void TextureCache::holdFrameBufferTexture(CachedTexture * _pTexture)
+{
+	if (_pTexture == nullptr)
+		return;
+	FBTextures::node_type node = m_fbTextures.extract(u32(_pTexture->name));
+	if (!node.empty())
+		m_heldFbTextures.push_back(std::move(node));
+}
+
+void TextureCache::restoreHeldTextures()
+{
+	for (FBTextures::node_type & node : m_heldFbTextures)
+		m_fbTextures.insert(std::move(node));
+	m_heldFbTextures.clear();
+}
+
 CachedTexture * TextureCache::addFrameBufferTexture(graphics::Parameter _target)
 {
 	ObjectHandle texName(gfxContext.createTexture(_target));
@@ -2070,7 +2086,7 @@ void TextureCache::update(u32 _t)
 		FrameBuffer_ActivateBufferTexture( _t, pTile->frameBufferAddress );
 		return;
 	case TEXTUREMODE_FRAMEBUFFER_BG:
-		FrameBuffer_ActivateBufferTextureBG( _t, pTile->frameBufferAddress );
+		FrameBuffer_ActivateBufferTextureBG( _t, pTile->frameBufferAddress, pTile->fbFromCopy != 0 );
 		return;
 	}
 

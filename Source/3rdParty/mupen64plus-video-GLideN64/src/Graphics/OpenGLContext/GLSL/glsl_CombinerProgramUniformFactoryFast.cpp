@@ -5,6 +5,7 @@
 #include <DisplayWindow.h>
 #include <Debugger.h>
 #include <FrameBuffer.h>
+#include <FrameBufferSplit.h>
 
 #include <cmath>
 
@@ -214,7 +215,9 @@ public:
 					float fuls = pTile->fuls;
 					float fult = pTile->fult;
 					if (pTile->frameBufferAddress > 0) {
-						FrameBuffer * pBuffer = frameBufferList().getBuffer(pTile->frameBufferAddress);
+						// RMG-K lockstep: the buffer or copy of the picture the tile was loaded from, as the texture
+						// bound for it (FBLock_TileBuffer); a copy is no buffer of the list
+						FrameBuffer * pBuffer = pTile->fbBufId != 0 ? FBLock_TileBufferById(pTile->fbBufId, pTile->fbFromCopy != 0) : FBLock_TileBuffer(pTile->frameBufferAddress, pTile->fbFromCopy != 0);	// RMG-K load map: by id
 						if (pBuffer != nullptr) {
 							if (pTile->masks > 0 && pTile->clamps == 0)
 								fuls = float(pTile->uls % (1 << pTile->masks));
@@ -222,6 +225,7 @@ public:
 								fult = float(pTile->ult % (1 << pTile->maskt));
 						} else {
 							pTile->frameBufferAddress = 0;
+							pTile->fbFromCopy = 0;
 						}
 					}
 					uTexOffset[t].set(fuls, fult, _force);

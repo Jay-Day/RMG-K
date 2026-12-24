@@ -222,6 +222,42 @@ private:
 	GLenum m_func;
 };
 
+class GlColorMaskCommand : public OpenGlCommand
+{
+public:
+	GlColorMaskCommand() :
+		OpenGlCommand(false, false, "glColorMask")
+	{
+	}
+
+	static std::shared_ptr<OpenGlCommand> get(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
+	{
+		static int poolId = OpenGlCommandPool::get().getNextAvailablePool();
+		auto ptr = getFromPool<GlColorMaskCommand>(poolId);
+		ptr->set(red, green, blue, alpha);
+		return ptr;
+	}
+
+	void commandToExecute() override
+	{
+		ptrColorMask(m_red, m_green, m_blue, m_alpha);
+	}
+
+private:
+	void set(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
+	{
+		m_red = red;
+		m_green = green;
+		m_blue = blue;
+		m_alpha = alpha;
+	}
+
+	GLboolean m_red;
+	GLboolean m_green;
+	GLboolean m_blue;
+	GLboolean m_alpha;
+};
+
 class GlDepthMaskCommand : public OpenGlCommand
 {
 public:

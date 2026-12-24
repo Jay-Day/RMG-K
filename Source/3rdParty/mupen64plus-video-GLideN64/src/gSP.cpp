@@ -15,6 +15,7 @@
 #include "CRC.h"
 #include "VI.h"
 #include "FrameBuffer.h"
+#include "FrameBufferSplit.h"
 #include "Config.h"
 #include "Log.h"
 #include "DisplayWindow.h"
@@ -2041,13 +2042,17 @@ void _loadSpriteImage(const uSprite *_pSprite)
 
 	if (config.frameBufferEmulation.enable != 0)
 	{
-		FrameBuffer *pBuffer = frameBufferList().findBuffer(gSP.bgImage.address);
+		FrameBuffer *pBuffer = FBSplit_Lock() ? FBLock_FindCopy(gSP.bgImage.address, 0,
+			(gSP.bgImage.width * gSP.bgImage.height) << gSP.bgImage.size >> 1, gSP.bgImage.width) : nullptr;
+		if (pBuffer == nullptr)
+			pBuffer = frameBufferList().findBuffer(gSP.bgImage.address);
 		if (pBuffer != nullptr) {
 			if (pBuffer->m_cfb) {
 				frameBufferList().removeBuffer(pBuffer->m_startAddress);
 				return;
 			}
 			gDP.tiles[0].frameBufferAddress = pBuffer->m_startAddress;
+			gDP.tiles[0].fbFromCopy = 0U;
 			gDP.tiles[0].textureMode = TEXTUREMODE_FRAMEBUFFER_BG;
 			gDP.tiles[0].loadType = LOADTYPE_TILE;
 			gDP.changed |= CHANGED_TMEM;

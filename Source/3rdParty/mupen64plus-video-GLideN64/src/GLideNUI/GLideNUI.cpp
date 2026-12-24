@@ -127,3 +127,8 @@ EXPORT void CALL LoadCustomRomSettings(const wchar_t * _strFileName, const wchar
 {
 	loadCustomRomSettings(QString::fromWCharArray(_strFileName), QString::fromWCharArray(_strSharedFileName), _romName);
 }
+
+EXPORT int CALL RmgkIniStoreGate(const wchar_t * _strSharedFileName, const char * _romName)
+{
+	return rmgkIniStoreGate(QString::fromWCharArray(_strSharedFileName), _romName) ? 1 : 0;
+}

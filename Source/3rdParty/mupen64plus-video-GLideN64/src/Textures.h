@@ -62,8 +62,14 @@ struct TextureCache
 	void clear();
 	CachedTexture * addFrameBufferTexture(graphics::Parameter _target);
 	void removeFrameBufferTexture(CachedTexture * _pTexture);
+	// RMG-K split mode: frame buffer textures kept through a window change (the GL context stays):
+	// held out of the cache while it is destroyed, then put back (the textures keep their addresses)
+	void holdFrameBufferTexture(CachedTexture * _pTexture);
+	void restoreHeldTextures();
 	void activateTexture(u32 _t, CachedTexture *_pTexture);
 	void activateDummy(u32 _t);
+	// RMG-K: the dummy texture bound and made current (a frame buffer texture that no longer exists)
+	void activateDummyCurrent(u32 _t) { activateDummy(_t); current[_t] = m_pDummy; }
 	void activateMSDummy(u32 _t);
 	void update(u32 _t);
 	void toggleDumpTex();
@@ -105,6 +111,7 @@ private:
 	Textures m_textures;
 	Texture_Locations m_lruTextureLocations;
 	FBTextures m_fbTextures;
+	std::vector<FBTextures::node_type> m_heldFbTextures;
 	CachedTexture * m_pDummy;
 	CachedTexture * m_pMSDummy;
 	u32 m_hits, m_misses;

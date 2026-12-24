@@ -177,6 +177,22 @@ void ContextImpl::setBlendColor(f32 _red, f32 _green, f32 _blue, f32 _alpha)
 	m_cachedFunctions->getCachedBlendColor()->setBlendColor(_red, _green, _blue, _alpha);
 }
 
+void ContextImpl::clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha)
+{
+	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
+	enableScissor->enable(true);
+	m_cachedFunctions->getCachedScissor()->setScissor(_x, _y, _width, _height);
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+	if (m_glInfo.isGLES2) {
+		m_cachedFunctions->getCachedClearColor()->setClearColor(0.0f, 0.0f, 0.0f, _alpha);
+		glClear(GL_COLOR_BUFFER_BIT);
+	} else {
+		GLfloat values[4] = {0.0f, 0.0f, 0.0f, _alpha};
+		glClearBufferfv(GL_COLOR, 0, values);
+	}
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
 void ContextImpl::clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha)
 {
 	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);

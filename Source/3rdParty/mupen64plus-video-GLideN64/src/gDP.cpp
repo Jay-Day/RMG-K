@@ -23,7 +23,19 @@
 #include "Performance.h"
 #include "DisplayWindow.h"
 #include "FrameBufferSplit.h"
+#include "FBProv.h"
 #include <Graphics/Context.h>
+#include <vector>
+#include <cstring>
+
+// Lockstep (FrameBufferSplit.h): the bytes [_address, _address + _bytes) as the
+// game sees them. RDRAM itself unless the range touches a page the core keeps
+// inaccessible; then a copy that takes those pages from the core's shadow, so
+// the load takes no fault. _address becomes the index into what is returned
+// (same alignment within 8 bytes).
+static const u8 * _rdramView(u32 & _address, u32 _bytes)
+{
+}
 
 using namespace std;
 
@@ -378,14 +390,26 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 {
 	gDP.loadTile->textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadTile->frameBufferAddress = 0U;
+	gDP.loadTile->fbFromCopy = 0U;
 	gDP.changed |= CHANGED_TMEM;
 	if (!config.frameBufferEmulation.enable)
 		return false;
 
 	FrameBufferList & fbList = frameBufferList();
-	FrameBuffer *pBuffer = fbList.findBuffer(_address);
+	// RMG-K lockstep: a load that lies inside a copy of the picture
+	FrameBuffer *pBuffer = FBSplit_Lock() ? FBLock_FindCopy(_address, _bytes, 0,
+		gDP.loadTile->loadType == LOADTYPE_TILE ? gDP.textureImage.width : 0) : nullptr;
+	// RMG-K provenance (FBProv.h): no copy holds the load: one composed from the provenance map
+	if (pBuffer == nullptr && FBSplit_Lock())
+		pBuffer = FBProv_Compose(_address, _bytes);
+	const bool lockCopy = pBuffer != nullptr;
+	if (!lockCopy)
+		pBuffer = fbList.findBuffer(_address);
+	// RMG-K split frame buffer mode: which buffers are read as textures
+	if (pBuffer != nullptr && !lockCopy)
+		FBSplit_NoteTexRead(pBuffer->m_startAddress);
 	bool bRes = pBuffer != nullptr && pBuffer->m_readable;
-	while (bRes) {
+	while (bRes && !lockCopy) {
 		if ((config.generalEmulation.hacks & hack_blurPauseScreen) != 0) {
 			if (gDP.colorImage.address == gDP.depthImageAddress && pBuffer->m_copiedToRdram && !FBSplit_Active()) {
 				memcpy(RDRAM + gDP.depthImageAddress,

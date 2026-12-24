@@ -65,6 +65,7 @@ namespace opengl {
 		static void wrCullFace(GLenum mode);
 		static void wrDepthFunc(GLenum func);
 		static void wrDepthMask(GLboolean flag);
+		static void wrColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
 		static void wrDisable(GLenum cap);
 		static void wrEnable(GLenum cap);
 		static void wrDisablei(GLenum target, GLuint index);

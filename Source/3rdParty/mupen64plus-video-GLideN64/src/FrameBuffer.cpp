@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
+#include <list>
+#include <map>
 #include <memory>
 #include "FrameBuffer.h"
 #include "DepthBuffer.h"
@@ -23,6 +26,7 @@
 #include "Log.h"
 #include "MemoryStatus.h"
 #include "FrameBufferSplit.h"
+#include "FBProv.h"
 
 #include "BufferCopy/ColorBufferToRDRAM.h"
 #include "BufferCopy/DepthBufferToRDRAM.h"
@@ -226,6 +230,26 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
 // (one cache line) of every 1024
 static const u32 kFbsChunkWords = 16;
 static const u32 kFbsChunkStep = 1024;
+
+// Lockstep: a word of RDRAM, from the core's shadow copy where the
+// core keeps the page inaccessible (FrameBufferSplit.h)
+static inline u32 _lockWord(u32 _address)
+{
+	const u32 page = _address >> 12;
+	if (page < g_fbLockPages && g_fbLockArmed[page])
+		return *reinterpret_cast<const u32*>(g_fbLockShadow + _address);
+	return *reinterpret_cast<const u32*>(RDRAM + _address);
+}
+// The words [_address, _address + _words * 4) as the game sees them, when they lie in one
+// page (one lookup for the run); else nullptr. Shadow and RDRAM share offsets.
+static inline const u32 * _lockRun(u32 _address, u32 _words)
+{
+	const u32 page = _address >> 12;
+	if (_words == 0 || ((_address + _words * 4 - 1) >> 12) != page)
+		return nullptr;
+	const u8 * base = page < g_fbLockPages && g_fbLockArmed[page] ? g_fbLockShadow : RDRAM;
+	return reinterpret_cast<const u32*>(base + _address);
+}
 static const u32 kFbsSampleMinBytes = 64 * 1024;
 
 void FrameBuffer::copyRdram()
@@ -265,7 +289,38 @@ void FrameBuffer::copyRdram()
 		m_fingerprint = true;
 		return;
 	}
+	// RMG-K split mode: a large buffer keeps one word in 64 only. The snapshot
+	// only judges whether the game changed the memory, which in split mode
+	// decides nothing but the picture.
+	m_fbsSampled = FBSplit_Active() && dataSize >= kFbsSampleMinBytes;
+	if (m_fbsSampled) {
+		const u32 chunks = dataSize / (4 * kFbsChunkStep);
+		m_RdramCopy.resize(chunks * kFbsChunkWords * 4);
+		const u32 * pSrc = reinterpret_cast<const u32*>(RDRAM) + (m_startAddress >> 2);
+		u32 * pDst = reinterpret_cast<u32*>(m_RdramCopy.data());
+		if (g_fbLockArmed != nullptr) {
+			for (u32 i = 0; i < chunks; ++i) {
+				const u32 at = m_startAddress + i * kFbsChunkStep * 4;
+				if (const u32 * run = _lockRun(at, kFbsChunkWords)) {
+					memcpy(pDst + i * kFbsChunkWords, run, kFbsChunkWords * 4);
+					continue;
+				}
+				for (u32 j = 0; j < kFbsChunkWords; ++j)
+					pDst[i * kFbsChunkWords + j] = _lockWord(at + j * 4);
+			}
+			return;
+		}
+		for (u32 i = 0; i < chunks; ++i)
+			memcpy(pDst + i * kFbsChunkWords, pSrc + i * kFbsChunkStep, kFbsChunkWords * 4);
+		return;
+	}
 	m_RdramCopy.resize(dataSize);
+	if (g_fbLockArmed != nullptr) {
+		u32 * pDst = reinterpret_cast<u32*>(m_RdramCopy.data());
+		for (u32 i = 0; i < (dataSize >> 2); ++i)
+			pDst[i] = _lockWord(m_startAddress + i * 4);
+		return;
+	}
 	memcpy(m_RdramCopy.data(), RDRAM + m_startAddress, dataSize);
 }
 
@@ -296,6 +351,24 @@ bool FrameBuffer::isValid(bool _forceCheck) const
 		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
 		const u32 * dst = pData + start;
 		u32 wrongPixels = 0;
+		if (g_fbLockArmed != nullptr) {
+			u32 row = start;
+			for (s32 y = m_clearParams.uly; y < lry; ++y) {
+				const u32 first = row + static_cast<u32>(m_clearParams.ulx);
+				const u32 words = m_clearParams.lrx > m_clearParams.ulx ? static_cast<u32>(m_clearParams.lrx - m_clearParams.ulx) : 0;
+				if (const u32 * run = _lockRun(first << 2, words)) {
+					for (u32 x = 0; x < words; ++x)
+						if ((run[x] & 0xFFFEFFFE) != testColor)
+							++wrongPixels;
+				} else {
+					for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
+						if ((_lockWord((row + static_cast<u32>(x)) << 2) & 0xFFFEFFFE) != testColor)
+							++wrongPixels;
+					}
+				}
+				row += ci_width_in_dwords;
+			}
+		} else
 		for (s32 y = m_clearParams.uly; y < lry; ++y) {
 			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
 				if ((dst[x] & 0xFFFEFFFE) != testColor)
@@ -308,9 +381,25 @@ bool FrameBuffer::isValid(bool _forceCheck) const
 			//check if our fingerprint is still there
 			u32 start = m_startAddress >> 2;
 			for (u32 i = 0; i < 4; ++i)
-				if ((pData[start++] & 0xFFFEFFFE) != (fingerprint[i] & 0xFFFEFFFE))
+				if ((_lockWord((start++) << 2) & 0xFFFEFFFE) != (fingerprint[i] & 0xFFFEFFFE))
 					return false;
 			return true;
+	} else if (!m_RdramCopy.empty() && m_fbsSampled) {
+		// RMG-K split mode: the sampled words, same 1% threshold
+		const u32 * pCopy = reinterpret_cast<const u32* >(m_RdramCopy.data());
+		const u32 samples = static_cast<u32>(m_RdramCopy.size()) >> 2;
+		const u32 * pRam = pData + (m_startAddress >> 2);
+		u32 wrongPixels = 0;
+		u32 at = m_startAddress;
+		for (u32 i = 0; i < samples; i += kFbsChunkWords, pRam += kFbsChunkStep, pCopy += kFbsChunkWords, at += kFbsChunkStep * 4) {
+			const u32 * run = g_fbLockArmed != nullptr ? _lockRun(at, kFbsChunkWords) : pRam;
+			for (u32 j = 0; j < kFbsChunkWords; ++j) {
+				const u32 word = run != nullptr ? run[j] : _lockWord(at + j * 4);
+				if ((word & 0xFFFEFFFE) != (pCopy[j] & 0xFFFEFFFE))
+					++wrongPixels;
+			}
+		}
+		return wrongPixels < samples / 100;
 	} else if (!m_RdramCopy.empty()) {
 		const u32 * const pCopy = reinterpret_cast<const u32* >(m_RdramCopy.data());
 		const u32 size = static_cast<u32>(m_RdramCopy.size());
@@ -318,7 +407,9 @@ bool FrameBuffer::isValid(bool _forceCheck) const
 		u32 start = m_startAddress >> 2;
 		u32 wrongPixels = 0;
 		for (u32 i = 0; i < size_dwords; ++i) {
-			if ((pData[start++] & 0xFFFEFFFE) != (pCopy[i] & 0xFFFEFFFE))
+			const u32 word = g_fbLockArmed != nullptr ? _lockWord(start << 2) : pData[start];
+			++start;
+			if ((word & 0xFFFEFFFE) != (pCopy[i] & 0xFFFEFFFE))
 				++wrongPixels;
 		}
 		return wrongPixels < size / 400; // threshold level 1% of dwords
@@ -517,7 +608,8 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
 	pTexture->hdRatioS = m_pTexture->hdRatioS;
 	pTexture->hdRatioT = m_pTexture->hdRatioT;
 
-	if (!getDepthTexture && (gSP.textureTile[_t]->clamps == 0 || gSP.textureTile[_t]->clampt == 0))
+	// (a lock copy is exactly the texture: no sub-texture, which could reach past the copy)
+	if (!getDepthTexture && !m_lockCopy && (gSP.textureTile[_t]->clamps == 0 || gSP.textureTile[_t]->clampt == 0))
 		pTexture = _getSubTexture(_t);
 
 	pTexture->scaleS = m_scale / static_cast<f32>(pTexture->width);
@@ -548,6 +640,17 @@ CachedTexture * FrameBuffer::getTextureBG()
 
 	pTexture->offsetS = gSP.bgImage.imageX;
 	pTexture->offsetT = gSP.bgImage.imageY;
+	if (m_lockImage) {
+		// a background inside a lock image starts at its own place in it
+		const u32 texel = (gSP.bgImage.address - m_startAddress) >> (m_size - 1);
+		pTexture->offsetS += static_cast<f32>(texel % m_width);
+		pTexture->offsetT += static_cast<f32>(texel / m_width);
+	}
+	if (m_lockCopy) {
+		// a lock copy's texture starts m_lockPad texels before the copy
+		pTexture->offsetS += static_cast<f32>(m_lockPadLeft);
+		pTexture->offsetT += static_cast<f32>(m_lockPadTop);
+	}
 	return pTexture;
 }
 
@@ -674,6 +777,8 @@ void FrameBufferList::init()
 
 void FrameBufferList::destroy() {
 	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	FBLock_ClearCopies();
+	FBProv_Destroy();   // RMG-K provenance: its snapshots go while the context is current
 	m_list.clear();
 	m_fbsHiddenKept.clear();
 	m_pCurrent = nullptr;
@@ -716,12 +821,80 @@ void FrameBufferList::setCurrentDrawBuffer() const
 		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_list.back().m_FBO);
 }
 
+// the main colour buffers as lockstep found them, before its run could draw into
+// them: snapshots by id (id 0: RmgkGfxLockSnapshotSources), and the one in use
+static std::map<u32, std::list<FrameBuffer>> s_lockSnaps;
+static std::list<FrameBuffer> * s_lockActive = nullptr;
+
+u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
+{
+	u32 n = 0;
+	if (s_lockActive != nullptr) {
+		// lockstep run from a snapshot: the buffers as they were when it was taken
+		for (const FrameBuffer & b : *s_lockActive) {
+			if (n >= _max)
+				break;
+			const u32 stride = b.m_width << b.m_size >> 1;
+			_out[n * 5 + 0] = b.m_startAddress;
+			_out[n * 5 + 1] = b.m_startAddress + stride * b.m_height;
+			_out[n * 5 + 2] = b.m_width;
+			_out[n * 5 + 3] = b.m_height;
+			_out[n * 5 + 4] = b.m_size;
+			++n;
+		}
+		return n;
+	}
+	for (const FrameBuffer & b : m_list) {
+		if (n >= _max)
+			break;
+		if (b.m_isDepthBuffer || b.m_width == 0 || b.m_height == 0 || b.m_pTexture == nullptr)
+			continue;
+		if (!FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
+			continue;
+		// only a buffer drawn lately holds a picture: the screen may point at
+		// one nothing draws (after a reset), whose RAM the game uses otherwise.
+		// Age in screen updates: hidden re-runs draw nothing and must not age it.
+		if (b.m_fbsLastDraw == 0 || FBSplit_Vi() - b.m_fbsLastDrawVi > 120)
+			continue;
+		// nor one the CPU wrote inside since: its RAM may be data now (with the
+		// lockstep store gate the CPU draws into its buffers: they stay listed)
+		if (b.m_fbsCpuWrote != 0 && b.m_fbsCpuWrote >= b.m_fbsLastDraw && !FBSplit_StoreGate())
+			continue;
+		const u32 stride = b.m_width << b.m_size >> 1;
+		_out[n * 5 + 0] = b.m_startAddress;
+		_out[n * 5 + 1] = b.m_startAddress + stride * b.m_height;
+		_out[n * 5 + 2] = b.m_width;
+		_out[n * 5 + 3] = b.m_height;
+		_out[n * 5 + 4] = b.m_size;
+		++n;
+	}
+	return n;
+}
+
+void FrameBufferList::lockCpuWrote(const u32 * _pages, u32 _count)
+{
+	for (FrameBuffer & b : m_list)
+		for (u32 i = 0; i < _count; ++i)
+			if (b.m_startAddress <= (_pages[i] << 12) + 0xFFF && b.m_endAddress >= (_pages[i] << 12)) {
+				b.m_fbsCpuWrote = FBSplit_Frame();
+				break;
+			}
+}
+
 FrameBuffer * FrameBufferList::findBuffer(u32 _startAddress)
 {
 	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
 		if (iter->m_startAddress <= _startAddress && iter->m_endAddress >= _startAddress) // [  {  ]
 			return &(*iter);
 	}
+	return nullptr;
+}
+
+FrameBuffer * FrameBufferList::findById(u32 _id)
+{
+	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter)
+		if (iter->m_lmId == _id)
+			return &(*iter);
 	return nullptr;
 }
 
@@ -1846,30 +2019,994 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
 	m_pCurrent->setBufferClearParams(gDP.fillColor.color, ulx, uly, lrx, lry);
 }
 
-void FrameBuffer_ActivateBufferTexture(u32 t, u32 _frameBufferAddress)
-{
-	FrameBuffer * pBuffer = frameBufferList().getBuffer(_frameBufferAddress);
-	if (pBuffer == nullptr)
-		return;
+// ---- RMG-K lockstep: copies drawn from full-resolution snapshots ----
 
-	CachedTexture *pTexture = pBuffer->getTexture(t);
-	if (pTexture == nullptr)
+static std::list<FrameBuffer> s_lockCopies;
+static const size_t kLockMaxCopies = 1024;
+static u32 s_lockCopyGen = 0;   // FBLock_CopyGen: bumped when a copy or image is added
+// copies dropped in the middle of a display list (FBLock_FindCopy): no longer matched, but their
+// textures stay alive until the next frame starts (FBLock_ReapCopies), in case a tile or the
+// texture cache still refers to one
+static std::list<FrameBuffer> s_lockDead;
+
+// The bytes [_from, _from + _n) as the game sees them: pages the core keeps inaccessible are read
+// from its copy, so the plugin never faults on them.
+static void _lockReadRdram(u8 * _out, u32 _from, u32 _n)
+{
+	while (_n > 0) {
+		const u32 page = _from >> 12;
+		const u32 k = std::min<u32>(_n, ((page + 1) << 12) - _from);
+		const bool shadow = g_fbLockArmed != nullptr && page < g_fbLockPages && g_fbLockArmed[page] != 0;
+		memcpy(_out, (shadow ? g_fbLockShadow : RDRAM) + _from, k);
+		_out += k; _from += k; _n -= k;
+	}
+}
+
+
+// A copy stands for the destination's bytes as they were when it was drawn: it is used
+// for a texture load only while the loaded bytes are still exactly those.
+static void _lockKeepBytes(FrameBuffer & _c)
+{
+	const u32 end = std::min(_c.m_endAddress, static_cast<u32>(RDRAMSize));
+	if (_c.m_startAddress > end) {
+		_c.m_lockBytes.clear();
 		return;
+	}
+	_c.m_lockBytes.resize(end + 1 - _c.m_startAddress);
+	_lockReadRdram(_c.m_lockBytes.data(), _c.m_startAddress, end + 1 - _c.m_startAddress);
+}
+
+bool FrameBuffer::lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha)
+{
+	if (config.video.multisampling != 0 || !Context::BlitFramebuffer)
+		return false;
+	m_lockImage = false;
+	m_lockCover.clear();
+	m_startAddress = _dest;
+	m_width = _width;
+	m_height = _rows;
+	m_size = _src.m_size;
+	m_scale = _src.m_scale;
+	m_cfb = false;
+	m_readable = true;
+	m_lockCopy = true;
+	updateEndAddress();
+	// one texel of the picture on each side, where the picture has it: filtering at the copy's edge reads the
+	// picture's neighbours (no dark grid between Mario Kart's course-screen pieces).
+	// rows that run past the picture's right edge go on at the left of the next row, as RDRAM holds them
+	// (Mario Golf copies 64-texel tiles from x = 8 in steps of 64: the last ones read 8 texels of the next row);
+	// such a copy has no seam texels
+	const bool wrap = _srcX + _width > _src.m_width;
+	const u32 pad = wrap ? 0 : 1;
+	if (wrap && (_flip || _srcX >= _src.m_width || _width > _src.m_width || _srcY + _rows + 1 > _src.m_height))
+		return false;
+	const u32 padLeft = std::min(pad, _srcX);
+	const u32 padRight = _srcX + _width < _src.m_width ? std::min(pad, _src.m_width - (_srcX + _width)) : 0;
+	const u32 srcHeight = _src.m_height;
+	const u32 padTop = _flip ? (_srcY + 1 < srcHeight ? std::min(pad, srcHeight - 1 - _srcY) : 0) : std::min(pad, _srcY);
+	const u32 padBottom = _flip ? (_srcY + 1 >= _rows ? std::min(pad, _srcY + 1 - _rows) : 0)
+	                            : (_srcY + _rows < srcHeight ? std::min(pad, srcHeight - (_srcY + _rows)) : 0);
+	m_lockPadLeft = padLeft;
+	m_lockPadTop = padTop;
+	const u16 texW = static_cast<u16>(static_cast<u32>(static_cast<f32>(_width + padLeft + padRight) * m_scale));
+	const u16 texH = static_cast<u16>(static_cast<u32>(static_cast<f32>(_rows + padTop + padBottom) * m_scale));
+	// a copy redrawn at the same place and size keeps its texture and FBO: only the blit runs
+	const bool reuse = m_lockAllocated && m_pTexture->width == texW && m_pTexture->height == texH &&
+		m_pTexture->format == _src.m_pTexture->format && m_pTexture->size == _src.m_pTexture->size;
+	if (!reuse) {
+	_initTexture(static_cast<u16>(_width + padLeft + padRight), static_cast<u16>(_rows + padTop + padBottom),
+	             _src.m_pTexture->format, _src.m_pTexture->size, m_pTexture);
+	_setAndAttachTexture(m_FBO, m_pTexture, 0, false);
+	m_lockAllocated = true;
+	}
+	if (!reuse) {
+		// a copy is small: sampling past its edge must not wrap to the other side
+		Context::TexParameters texParams;
+		texParams.handle = m_pTexture->name;
+		texParams.target = textureTarget::TEXTURE_2D;
+		texParams.textureUnitIndex = textureIndices::Tex[0];
+		texParams.minFilter = textureParameters::FILTER_NEAREST;
+		texParams.magFilter = textureParameters::FILTER_NEAREST;
+		texParams.wrapS = textureParameters::WRAP_CLAMP_TO_EDGE;
+		texParams.wrapT = textureParameters::WRAP_CLAMP_TO_EDGE;
+		gfxContext.setTextureParameters(texParams);
+	}
+
+	Context::BlitFramebuffersParams blitParams;
+	blitParams.readBuffer = _src.m_FBO;
+	blitParams.drawBuffer = m_FBO;
+	blitParams.srcX0 = static_cast<s32>((_srcX - padLeft) * m_scale);
+	blitParams.srcX1 = static_cast<s32>((_srcX + _width + padRight) * m_scale);
+	blitParams.dstX0 = 0;
+	blitParams.dstX1 = m_pTexture->width;
+	if (_flip) {
+		// destination rows go up the screen: row 0 is source row _srcY
+		blitParams.srcY0 = static_cast<s32>((_srcY + 1 - _rows - padBottom) * m_scale);
+		blitParams.srcY1 = static_cast<s32>((_srcY + 1 + padTop) * m_scale);
+		blitParams.dstY0 = m_pTexture->height;
+		blitParams.dstY1 = 0;
+	} else {
+		blitParams.srcY0 = static_cast<s32>((_srcY - padTop) * m_scale);
+		blitParams.srcY1 = static_cast<s32>((_srcY + _rows + padBottom) * m_scale);
+		blitParams.dstY0 = 0;
+		blitParams.dstY1 = m_pTexture->height;
+	}
+	blitParams.mask = blitMask::COLOR_BUFFER;
+	blitParams.filter = textureParameters::FILTER_NEAREST;
+	if (wrap) {
+		const u32 first = _src.m_width - _srcX;	// texels in the first row's part
+		blitParams.srcX1 = static_cast<s32>(_src.m_width * m_scale);
+		blitParams.dstX1 = static_cast<s32>(first * m_scale);
+		gfxContext.blitFramebuffers(blitParams);
+		blitParams.srcX0 = 0;
+		blitParams.srcX1 = static_cast<s32>((_width - first) * m_scale);
+		blitParams.srcY0 = static_cast<s32>((_srcY + 1) * m_scale);
+		blitParams.srcY1 = static_cast<s32>((_srcY + 1 + _rows) * m_scale);
+		blitParams.dstX0 = static_cast<s32>(first * m_scale);
+		blitParams.dstX1 = m_pTexture->width;
+	}
+	gfxContext.blitFramebuffers(blitParams);
+	if (_alpha) {
+		// the game stored these texels with bit 0 (the 5551 alpha) forced on
+		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_FBO);
+		gfxContext.clearColorAlpha(0, 0, m_pTexture->width, m_pTexture->height, 1.0f);
+		gDP.changed |= CHANGED_SCISSOR;
+	}
+	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	frameBufferList().setCurrentDrawBuffer();
+	_lockKeepBytes(*this);
+	return true;
+}
+
+u32 FBLock_Snapshot(u32 _id)
+{
+	std::list<FrameBuffer> * keepActive = s_lockActive;
+	s_lockActive = nullptr;    // the live buffers
+	std::list<FrameBuffer> & snap = s_lockSnaps[_id];
+	if (keepActive == &snap)
+		keepActive = nullptr;
+	snap.clear();
+	u32 buffers[16 * 5];
+	const u32 count = frameBufferList().lockMainBuffers(buffers, 16);
+	for (u32 i = 0; i < count; ++i) {
+		FrameBuffer * pSrc = frameBufferList().getBuffer(buffers[i * 5]);
+		if (pSrc == nullptr || pSrc->m_pTexture == nullptr)
+			continue;
+		snap.emplace_back();
+		if (!snap.back().lockCopyFrom(*pSrc, pSrc->m_startAddress, pSrc->m_width, pSrc->m_height, 0, 0, false, false))
+			snap.pop_back();
+	}
+	s_lockActive = keepActive;
+	const u32 n = static_cast<u32>(snap.size());
+	if (n == 0)
+		s_lockSnaps.erase(_id);
+	return n;
+}
+
+bool FBLock_UseSnapshot(u32 _id)
+{
+	const auto it = s_lockSnaps.find(_id);
+	s_lockActive = it != s_lockSnaps.end() ? &it->second : nullptr;
+	return s_lockActive != nullptr;
+}
+
+FrameBuffer * FBLock_SnapshotBuffer(u32 _address)
+{
+	if (s_lockActive == nullptr)
+		return nullptr;
+	for (FrameBuffer & b : *s_lockActive)
+		if (_address >= b.m_startAddress && _address <= b.m_endAddress)
+			return &b;
+	return nullptr;
+}
+
+u32 FBLock_SnapshotSources()
+{
+	const u32 n = FBLock_Snapshot(0);
+	FBLock_UseSnapshot(0);
+	return n;
+}
+
+// From the active snapshot, else from the live buffer (lockstep: called right after
+// the shown frame, when the live buffers hold the picture the game read). A copy at the same
+// destination with the same size is redrawn in place (no allocation).
+bool FBLock_AddCopy(u32 _srcAddress, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha)
+{
+	FrameBuffer * pSrc = nullptr;
+	if (s_lockActive != nullptr) {
+		for (FrameBuffer & b : *s_lockActive)
+			if (b.m_startAddress == _srcAddress)
+				pSrc = &b;
+	} else {
+		pSrc = frameBufferList().getBuffer(_srcAddress);
+	}
+	if (pSrc == nullptr || pSrc->m_pTexture == nullptr || _width == 0 || _rows == 0)
+		return false;
+	// a row past the right edge goes on at the left of the next row (FrameBuffer::lockCopyFrom), once at most
+	if (_srcX >= pSrc->m_width || _width > pSrc->m_width || (_flip ? _srcY + 1 < _rows : _srcY + _rows > pSrc->m_height))
+		return false;
+	if (_srcX + _width > pSrc->m_width && (_flip || _srcY + _rows + 1 > pSrc->m_height))
+		return false;
+	const u32 end = _dest + ((_width * _rows) << pSrc->m_size >> 1) - 1;
+	auto same = s_lockCopies.end();
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end(); ++it)
+		if (!it->m_lockImage && it->m_startAddress == _dest && it->m_width == _width && it->m_height == _rows && it->m_size == pSrc->m_size)
+			same = it;
+	// copies it overlaps go to the dead list: their textures are freed when the next frame starts
+	// (FBLock_ReapCopies), never while a texture unit may still be current on one
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (it != same && it->m_startAddress <= end && it->m_endAddress >= _dest)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+		it = next;
+	}
+	if (same == s_lockCopies.end()) {
+		// each copy is a texture, and each load looks through all of them: the oldest goes
+		if (s_lockCopies.size() >= kLockMaxCopies)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, s_lockCopies.begin());
+		s_lockCopies.emplace_back();
+		same = std::prev(s_lockCopies.end());
+	}
+	if (!same->lockCopyFrom(*pSrc, _dest, _width, _rows, _srcX, _srcY, _flip, _alpha)) {
+		s_lockDead.splice(s_lockDead.end(), s_lockCopies, same);
+		return false;
+	}
+	++s_lockCopyGen;
+	return true;
+}
+
+// ---- lock images ----
+// A game may copy a picture into another buffer of the same layout, row by row and over several frames
+// (Paper Mario's pause background). Such copies (destination = source + one fixed offset) become parts of
+// one lock image the size of the buffer: the picture where the game copied it (m_lockCover 1), RDRAM's
+// texels elsewhere. A load inside the image is served when at least half of its texels are the picture's
+// (kLockImageMostly). A texel the game writes later is RDRAM's again.
+
+static std::list<FrameBuffer> s_lockStaging;   // a native-size texture for RDRAM's texels (freed with the copies)
+static const u32 kLockImageMostly = 2;          // served when covered texels * 2 >= the load's texels
+static const u32 kLockImageMaxRuns = 256;       // more changed runs than this in one load: the image goes
+// changed runs refreshed per frame over all images; past it the image that needs more goes
+static const u32 kLockRefreshBudget = 1024;
+// a part after this many frames without one starts the image over (an earlier scene's
+// texels are RDRAM's again); an image that neither served a load nor took a part for kLockImageIdle frames goes
+static const u32 kLockImageGap = 30;
+static const u32 kLockImageIdle = 600;
+static u32 s_lockRefreshFrame = 0xffffffff, s_lockRefreshRuns = 0;
+// image parts are stamped with the shown count of the frame their record came from
+static u32 s_lockStampBack = 0;
+static u32 _lockStamp()
+{
+	const u32 now = FBSplit_ShownVi();
+	return now >= s_lockStampBack ? now - s_lockStampBack : 0;
+}
+void FBLock_StampBack(u32 _back)
+{
+	s_lockStampBack = _back;
+}
+// image rows refreshed from RDRAM in one shown frame, loads and uncovers alike;
+// false past the budget (the caller drops the image)
+static bool _lockRefreshBudget(u32 _runs)
+{
+	const u32 frame = FBSplit_ShownVi();
+	if (frame != s_lockRefreshFrame) {
+		s_lockRefreshFrame = frame;
+		s_lockRefreshRuns = 0;
+	}
+	s_lockRefreshRuns += _runs;
+	return s_lockRefreshRuns <= kLockRefreshBudget;
+}
+static void _lockUnbind(const std::list<FrameBuffer> & _list);
+
+// An image keeps its RDRAM bytes from its base rounded down to a word (m_lockBytes[0] is that word's first
+// host byte). A 16-bit texel's bytes sit at its N64 address xor 2 in host RDRAM (words are byte-swapped);
+// 16-bit images may start at a halfword (base % 4 == 2), 32-bit ones at a word.
+static inline u32 _lockTexelHost(u32 _base, u32 _t, u32 _bpp)
+{
+	return _bpp == 2 ? (((_base + _t * 2) ^ 2) - (_base & ~3U)) : _t * 4;
+}
+// the whole words holding texels [_t0, _t1]: [*_a0, *_a1) in m_lockBytes
+static inline void _lockTexelWords(u32 _base, u32 _t0, u32 _t1, u32 _bpp, u32 * _a0, u32 * _a1)
+{
+	*_a0 = ((_base & 3U) + _t0 * _bpp) & ~3U;
+	*_a1 = ((_base & 3U) + (_t1 + 1) * _bpp + 3) & ~3U;
+}
+
+// the staging texture as it is (false: it must grow; under GL texture storage it is replaced)
+bool FrameBuffer::lockStagingFit(u32 _width, u32 _height)
+{
+	if (m_lockAllocated && m_width >= _width && m_height >= _height)
+		return true;
+	if (m_lockAllocated)
+		return false;
+	m_width = std::max(m_width, _width);
+	m_height = std::max(m_height, _height);
+	m_scale = 1.0f;
+	m_size = G_IM_SIZ_32b;
+	m_startAddress = 0;
+	_initTexture(static_cast<u16>(m_width), static_cast<u16>(m_height), G_IM_FMT_RGBA, G_IM_SIZ_32b, m_pTexture);
+	_setAndAttachTexture(m_FBO, m_pTexture, 0, false);
+	m_lockAllocated = true;
+	return true;
+}
+
+static u32 _lockTexelRgba(const u8 * _bytes, u32 _offset, u32 _size)
+{
+	u32 r, g, b, a;
+	if (_size == G_IM_SIZ_16b) {
+		u16 c;
+		memcpy(&c, _bytes + (_offset ^ 2), 2);
+		r = (c >> 11) & 31;
+		g = (c >> 6) & 31;
+		b = (c >> 1) & 31;
+		r = (r << 3) | (r >> 2);   // as the texture cache converts 5 bits (Five2Eight)
+		g = (g << 3) | (g >> 2);
+		b = (b << 3) | (b >> 2);
+		a = (c & 1) != 0 ? 0xFF : 0;
+	} else {
+		u32 c;
+		memcpy(&c, _bytes + _offset, 4);
+		r = (c >> 24) & 0xFF;
+		g = (c >> 16) & 0xFF;
+		b = (c >> 8) & 0xFF;
+		a = c & 0xFF;
+	}
+	return (a << 24) | (b << 16) | (g << 8) | r;
+}
+
+// RDRAM's texels of the rectangle (as the game sees them) into the staging texture, at native size
+bool FrameBuffer::lockImageUpload(u32 _x, u32 _y, u32 _w, u32 _rows)
+{
+	if (_w == 0 || _rows == 0 || _x + _w > m_width || _y + _rows > m_height)
+		return false;
+	const FramebufferTextureFormats & fbTexFormats = gfxContext.getFramebufferTextureFormats();
+	if (u32(fbTexFormats.colorType) != u32(datatype::UNSIGNED_BYTE))
+		return false;
+	if (!s_lockStaging.empty() && !s_lockStaging.front().lockStagingFit(m_width, m_height)) {
+		// a larger image than the staging texture's: a new one (no re-init of fixed storage)
+		const u32 w = std::max(s_lockStaging.front().m_width, m_width), h = std::max(s_lockStaging.front().m_height, m_height);
+		_lockUnbind(s_lockStaging);
+		s_lockStaging.clear();
+		s_lockStaging.emplace_back();
+		if (!s_lockStaging.front().lockStagingFit(w, h))
+			return false;
+	}
+	if (s_lockStaging.empty())
+		s_lockStaging.emplace_back();
+	FrameBuffer & st = s_lockStaging.front();
+	if (!st.lockStagingFit(m_width, m_height))
+		return false;
+	const u32 bpp = m_size == G_IM_SIZ_32b ? 4 : 2;
+	const u32 stride = m_width * bpp;
+	static std::vector<u8> row;
+	static std::vector<u32> texels;
+	texels.resize(static_cast<size_t>(_w) * _rows);
+	row.resize(_w * bpp + 8);
+	for (u32 r = 0; r < _rows; ++r) {
+		const u32 from = m_startAddress + (_y + r) * stride + _x * bpp;
+		const u32 aligned = from & ~3U;
+		const u32 n = ((from - aligned) + _w * bpp + 3) & ~3U;
+		if (aligned + n > RDRAMSize + 1)
+			return false;
+		_lockReadRdram(row.data(), aligned, n);
+		for (u32 i = 0; i < _w; ++i)
+			texels[r * _w + i] = _lockTexelRgba(row.data(), (from - aligned) + i * bpp, m_size);
+	}
+	Context::UpdateTextureDataParams updateParams;
+	updateParams.handle = st.m_pTexture->name;
+	updateParams.textureUnitIndex = textureIndices::Tex[0];
+	updateParams.x = _x;
+	updateParams.y = _y;
+	updateParams.width = _w;
+	updateParams.height = _rows;
+	updateParams.format = fbTexFormats.colorFormat;
+	updateParams.internalFormat = fbTexFormats.colorInternalFormat;
+	updateParams.dataType = fbTexFormats.colorType;
+	updateParams.data = texels.data();
+	gfxContext.update2DTexture(updateParams);
+	// the upload bound the staging texture to unit 0: the cache binds its own again at the next use
+	textureCache().activateDummyCurrent(0);
+	return true;
+}
+
+// the staging texture's rectangle (uploaded before) into the image, at its scale
+void FrameBuffer::lockImageBlit(u32 _x, u32 _y, u32 _w, u32 _rows)
+{
+	if (s_lockStaging.empty())
+		return;
+	Context::BlitFramebuffersParams blitParams;
+	blitParams.readBuffer = s_lockStaging.front().m_FBO;
+	blitParams.drawBuffer = m_FBO;
+	blitParams.srcX0 = static_cast<s32>(_x);
+	blitParams.srcX1 = static_cast<s32>(_x + _w);
+	blitParams.srcY0 = static_cast<s32>(_y);
+	blitParams.srcY1 = static_cast<s32>(_y + _rows);
+	blitParams.dstX0 = static_cast<s32>(static_cast<f32>(_x) * m_scale);
+	blitParams.dstX1 = static_cast<s32>(static_cast<f32>(_x + _w) * m_scale);
+	blitParams.dstY0 = static_cast<s32>(static_cast<f32>(_y) * m_scale);
+	blitParams.dstY1 = static_cast<s32>(static_cast<f32>(_y + _rows) * m_scale);
+	blitParams.mask = blitMask::COLOR_BUFFER;
+	blitParams.filter = textureParameters::FILTER_NEAREST;
+	gfxContext.blitFramebuffers(blitParams);
+	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	frameBufferList().setCurrentDrawBuffer();
+}
+
+// the RDRAM bytes of texels [_t, _t + _n) as they are now, each at its own host offset
+void FrameBuffer::lockImageKeep(u32 _t, u32 _n)
+{
+	const u32 bpp = m_size == G_IM_SIZ_32b ? 4 : 2;
+	if (_n == 0)
+		return;
+	u32 a0, a1;
+	_lockTexelWords(m_startAddress, _t, _t + _n - 1, bpp, &a0, &a1);
+	a1 = std::min<u32>(a1, static_cast<u32>(m_lockBytes.size()));
+	if (a1 <= a0)
+		return;
+	static std::vector<u8> now;
+	now.resize(a1 - a0);
+	_lockReadRdram(now.data(), (m_startAddress & ~3U) + a0, a1 - a0);
+	for (u32 t = _t; t < _t + _n; ++t) {
+		const u32 o = _lockTexelHost(m_startAddress, t, bpp);
+		if (o >= a0 && o + bpp <= a1)
+			memcpy(m_lockBytes.data() + o, now.data() + (o - a0), bpp);
+	}
+}
+
+// RDRAM's texels of the rectangle (as the game sees them) into the image, at its scale
+bool FrameBuffer::lockImageRam(u32 _x, u32 _y, u32 _w, u32 _rows)
+{
+	if (!lockImageUpload(_x, _y, _w, _rows))
+		return false;
+	lockImageBlit(_x, _y, _w, _rows);
+	for (u32 r = 0; r < _rows; ++r)
+		lockImageKeep((_y + r) * m_width + _x, _w);
+	return true;
+}
+
+bool FrameBuffer::lockImageInit(const FrameBuffer & _src, u32 _base)
+{
+	if (config.video.multisampling != 0 || !Context::BlitFramebuffer || _src.m_pTexture == nullptr)
+		return false;
+	if ((_src.m_size != G_IM_SIZ_16b && _src.m_size != G_IM_SIZ_32b) || _src.m_width == 0 || _src.m_height == 0)
+		return false;
+	// bytes kept in whole words; a 16-bit image may start at a halfword
+	const u32 align = _src.m_size == G_IM_SIZ_32b ? 3U : 1U;
+	const u32 bytes = ((_base & 3U) + ((_src.m_width * _src.m_height) << _src.m_size >> 1) + 3) & ~3U;
+	if ((_base & align) != 0 || (_base & ~3U) + bytes > RDRAMSize + 1)
+		return false;
+	m_lockCopy = true;
+	m_lockImage = true;
+	m_lockPartFrame = m_lockUsedFrame = _lockStamp();
+	m_startAddress = _base;
+	m_width = _src.m_width;
+	m_height = _src.m_height;
+	m_size = _src.m_size;
+	m_scale = _src.m_scale;
+	m_cfb = false;
+	m_readable = true;
+	m_lockPadLeft = 0;
+	m_lockPadTop = 0;
+	updateEndAddress();
+	_initTexture(static_cast<u16>(m_width), static_cast<u16>(m_height), _src.m_pTexture->format, _src.m_pTexture->size, m_pTexture);
+	_setAndAttachTexture(m_FBO, m_pTexture, 0, false);
+	m_lockAllocated = true;
+	Context::TexParameters texParams;
+	texParams.handle = m_pTexture->name;
+	texParams.target = textureTarget::TEXTURE_2D;
+	texParams.textureUnitIndex = textureIndices::Tex[0];
+	texParams.minFilter = textureParameters::FILTER_NEAREST;
+	texParams.magFilter = textureParameters::FILTER_NEAREST;
+	texParams.wrapS = textureParameters::WRAP_CLAMP_TO_EDGE;
+	texParams.wrapT = textureParameters::WRAP_CLAMP_TO_EDGE;
+	gfxContext.setTextureParameters(texParams);
+	m_lockCover.assign(static_cast<size_t>(m_width) * m_height, 0);
+	m_lockBytes.assign(bytes, 0);
+	return lockImageRam(0, 0, m_width, m_height);
+}
+
+bool FrameBuffer::lockImagePart(FrameBuffer & _src, u32 _x, u32 _y, u32 _w, u32 _rows, bool _alpha)
+{
+	if (_w == 0 || _rows == 0 || _x + _w > m_width || _y + _rows > m_height || _src.m_width != m_width ||
+		_src.m_size != m_size || _src.m_scale != m_scale || _y + _rows > _src.m_height || _src.m_pTexture == nullptr)
+		return false;
+	const s32 x0 = static_cast<s32>(static_cast<f32>(_x) * m_scale);
+	const s32 x1 = static_cast<s32>(static_cast<f32>(_x + _w) * m_scale);
+	const s32 y0 = static_cast<s32>(static_cast<f32>(_y) * m_scale);
+	const s32 y1 = static_cast<s32>(static_cast<f32>(_y + _rows) * m_scale);
+	Context::BlitFramebuffersParams blitParams;
+	blitParams.readBuffer = _src.m_FBO;
+	blitParams.drawBuffer = m_FBO;
+	blitParams.srcX0 = x0;
+	blitParams.srcX1 = x1;
+	blitParams.srcY0 = y0;
+	blitParams.srcY1 = y1;
+	blitParams.dstX0 = x0;
+	blitParams.dstX1 = x1;
+	blitParams.dstY0 = y0;
+	blitParams.dstY1 = y1;
+	blitParams.mask = blitMask::COLOR_BUFFER;
+	blitParams.filter = textureParameters::FILTER_NEAREST;
+	gfxContext.blitFramebuffers(blitParams);
+	if (_alpha) {
+		// the game stored these texels with bit 0 (the 5551 alpha) forced on
+		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_FBO);
+		gfxContext.clearColorAlpha(x0, y0, x1 - x0, y1 - y0, 1.0f);
+		gDP.changed |= CHANGED_SCISSOR;
+	}
+	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	frameBufferList().setCurrentDrawBuffer();
+	for (u32 r = 0; r < _rows; ++r) {
+		std::fill_n(m_lockCover.begin() + static_cast<std::ptrdiff_t>((_y + r) * m_width + _x), _w, static_cast<u8>(1));
+		lockImageKeep((_y + r) * m_width + _x, _w);
+	}
+	// a re-run's older record never moves the stamps back
+	const u32 stamp = _lockStamp();
+	if (static_cast<s32>(stamp - m_lockPartFrame) > 0)
+		m_lockPartFrame = stamp;
+	if (static_cast<s32>(stamp - m_lockUsedFrame) > 0)
+		m_lockUsedFrame = stamp;
+	return true;
+}
+
+// a load of [_from, _from + _n) inside image _c: its texels the game wrote since are RDRAM's again;
+// 1 served (mostly the picture's), 0 not served, -1 the image goes (too many changes)
+static int _lockImageServe(FrameBuffer & _c, u32 _from, u32 _n)
+{
+	const u32 bpp = _c.m_size == G_IM_SIZ_32b ? 4 : 2;
+	const u32 t0 = (_from - _c.m_startAddress) / bpp;
+	const u32 t1 = (_from + _n - 1 - _c.m_startAddress) / bpp;
+	u32 a0, a1;
+	_lockTexelWords(_c.m_startAddress, t0, t1, bpp, &a0, &a1);
+	if (a1 > _c.m_lockBytes.size() || t1 >= _c.m_lockCover.size())
+		return 0;
+	static std::vector<u8> now;
+	now.resize(a1 - a0);
+	_lockReadRdram(now.data(), (_c.m_startAddress & ~3U) + a0, a1 - a0);
+	if (std::memcmp(now.data(), _c.m_lockBytes.data() + a0, a1 - a0) != 0) {
+		// each texel compared at its own host offset
+		auto changed = [&](u32 t) {
+			const u32 o = _lockTexelHost(_c.m_startAddress, t, bpp);
+			return std::memcmp(now.data() + (o - a0), _c.m_lockBytes.data() + o, bpp) != 0;
+		};
+		// the runs of changed texels, each within one row
+		static std::vector<u32> runs;
+		runs.clear();
+		u32 xMin = _c.m_width, xMax = 0, yMin = _c.m_height, yMax = 0;
+		for (u32 t = t0; t <= t1;) {
+			if (!changed(t)) {
+				++t;
+				continue;
+			}
+			const u32 y = t / _c.m_width;
+			u32 e = t + 1;
+			while (e <= t1 && e / _c.m_width == y && changed(e))
+				++e;
+			if (runs.size() / 2 >= kLockImageMaxRuns)
+				return -1;
+			runs.push_back(t);
+			runs.push_back(e);
+			xMin = std::min(xMin, t % _c.m_width);
+			xMax = std::max(xMax, (e - 1) % _c.m_width);
+			yMin = std::min(yMin, y);
+			yMax = std::max(yMax, y);
+			t = e;
+		}
+		// a frame's refresh work is bounded; one upload per load, then a blit per run
+		if (!runs.empty()) {
+			if (!_lockRefreshBudget(static_cast<u32>(runs.size() / 2)))
+				return -1;
+			if (xMax < xMin || !_c.lockImageUpload(xMin, yMin, xMax + 1 - xMin, yMax + 1 - yMin))
+				return -1;
+			for (size_t i = 0; i < runs.size(); i += 2) {
+				const u32 t = runs[i], e = runs[i + 1];
+				std::fill(_c.m_lockCover.begin() + t, _c.m_lockCover.begin() + e, static_cast<u8>(0));
+				_c.lockImageBlit(t % _c.m_width, t / _c.m_width, e - t, 1);
+				_c.lockImageKeep(t, e - t);
+			}
+		}
+	}
+	u32 covered = 0;
+	for (u32 t = t0; t <= t1; ++t)
+		covered += _c.m_lockCover[t];
+	if (covered * kLockImageMostly < t1 + 1 - t0)
+		return 0;
+	_c.m_lockUsedFrame = FBSplit_ShownVi();
+	return 1;
+}
+
+bool FBLock_AddImagePart(u32 _srcAddress, u32 _base, u32 _x, u32 _y, u32 _w, u32 _rows, bool _alpha)
+{
+	FrameBuffer * pSrc = nullptr;
+	if (s_lockActive != nullptr) {
+		for (FrameBuffer & b : *s_lockActive)
+			if (b.m_startAddress == _srcAddress)
+				pSrc = &b;
+	} else {
+		pSrc = frameBufferList().getBuffer(_srcAddress);
+	}
+	if (pSrc == nullptr || pSrc->m_pTexture == nullptr || _w == 0 || _rows == 0)
+		return false;
+	if ((pSrc->m_size != G_IM_SIZ_16b && pSrc->m_size != G_IM_SIZ_32b) || _x + _w > pSrc->m_width || _y + _rows > pSrc->m_height)
+		return false;
+	const u32 bpp = pSrc->m_size == G_IM_SIZ_32b ? 4 : 2;
+	const u32 end = _base + ((pSrc->m_width * pSrc->m_height) * bpp) - 1;
+	const u32 partFrom = _base + (_y * pSrc->m_width + _x) * bpp;
+	const u32 partTo = _base + ((_y + _rows - 1) * pSrc->m_width + _x + _w) * bpp - 1;
+	auto img = s_lockCopies.end();
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end(); ++it)
+		if (it->m_lockImage && it->m_startAddress == _base && it->m_width == pSrc->m_width && it->m_height == pSrc->m_height &&
+			it->m_size == pSrc->m_size && it->m_scale == pSrc->m_scale)
+			img = it;
+	// copies under the new image (all of it when it is made, else the part) are older: they go
+	const u32 killFrom = img == s_lockCopies.end() ? _base : partFrom;
+	const u32 killTo = img == s_lockCopies.end() ? end : partTo;
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (it != img && it->m_startAddress <= killTo && it->m_endAddress >= killFrom)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+		it = next;
+	}
+	if (img == s_lockCopies.end()) {
+		s_lockCopies.emplace_back();
+		img = std::prev(s_lockCopies.end());
+		if (!img->lockImageInit(*pSrc, _base)) {
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, img);
+			return false;
+		}
+	} else if (static_cast<s32>(_lockStamp() - img->m_lockPartFrame) > static_cast<s32>(kLockImageGap)) {
+		// a new copy after a gap (the next opening): nothing of the earlier one stays the picture
+		std::fill(img->m_lockCover.begin(), img->m_lockCover.end(), static_cast<u8>(0));
+		if (!img->lockImageRam(0, 0, img->m_width, img->m_height)) {
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, img);
+			return false;
+		}
+	}
+	++s_lockCopyGen;
+	return img->lockImagePart(*pSrc, _x, _y, _w, _rows, _alpha);
+}
+
+void FBLock_KeepCopies(const u32 * _ranges, u32 _count)
+{
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		bool keep = false;
+		for (u32 i = 0; i < _count && !keep; ++i)
+			keep = it->m_startAddress >= _ranges[i * 2] && it->m_endAddress < _ranges[i * 2 + 1];
+		if (!keep)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);   // freed at the next reap
+		it = next;
+	}
+}
+
+// the loaded bytes (all of the copy for _bytes 0) are still the ones the copy stands for
+static bool _lockCopyCurrent(const FrameBuffer & c, u32 _address, u32 _bytes)
+{
+	const u32 from = _bytes == 0 ? c.m_startAddress : _address;
+	const u32 n = _bytes == 0 ? static_cast<u32>(c.m_lockBytes.size()) : _bytes;
+	const u32 at = from - c.m_startAddress;
+	if (at + n > c.m_lockBytes.size() || from + n > RDRAMSize + 1)
+		return false;
+	static std::vector<u8> now;
+	now.resize(n);
+	_lockReadRdram(now.data(), from, n);
+	return std::memcmp(now.data(), c.m_lockBytes.data() + at, n) == 0;
+}
+
+FrameBuffer * FBLock_FindCopy(u32 _address, u32 _bytes, u32 _imageBytes, u32 _imageWidth, bool _imagesOnly)
+{
+	// the size of a tile below the scissor wraps below zero (gDPLoadTile)
+	if (_bytes > RDRAMSize || _imageBytes > RDRAMSize)
+		return nullptr;
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end(); ++it) {
+		if (_imagesOnly && !it->m_lockImage)
+			continue;
+		if (it->m_lockImage) {
+			// a lock image serves a load (or a background of _imageBytes) inside it, of its
+			// row width, when most of the load's texels are the picture's
+			const u32 n = _bytes != 0 ? _bytes : _imageBytes;
+			if (n == 0 || _address < it->m_startAddress || _address + n - 1 > it->m_endAddress)
+				continue;
+			if (_imageWidth != 0 && _imageWidth != it->m_width)
+				return nullptr;
+			const int served = _lockImageServe(*it, _address, n);
+			if (served > 0)
+				return &*it;
+			if (served < 0)
+				s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+			return nullptr;
+		}
+		if (_address >= it->m_startAddress && _address + (_bytes == 0 ? 1 : _bytes) - 1 <= it->m_endAddress) {
+			// a tile load of another row width than the copy's reads its bytes in another layout: the copy's
+			// texture is no such texture (the provenance composer places each texel by its bytes)
+			if (_imageWidth != 0 && _imageWidth != it->m_width && _bytes > _imageWidth * 2)
+				return nullptr;
+			if (_lockCopyCurrent(*it, _address, _bytes))
+				return &*it;
+			// the game wrote other bytes there: the copy is gone for good (a later
+			// write of the same bytes must not bring an old picture back); its texture
+			// is freed when the next frame starts
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+			return nullptr;
+		}
+	}
+	return nullptr;
+}
+
+// RMG-K provenance (FBProv.cpp): composed copies live with the other copies (FBLock_FindCopy serves
+// later loads of the same bytes; uncover, keep and reap treat them as plain copies)
+FrameBuffer * FBLock_AdoptCopy(u32 _start, u32 _end)
+{
+	for (FrameBuffer & c : s_lockCopies)
+		if (!c.m_lockImage && c.m_startAddress == _start && c.m_endAddress == _end)
+			return &c;
+	s_lockCopies.emplace_back();
+	return &s_lockCopies.back();
+}
+
+void FBLock_DropCopy(FrameBuffer * _c)
+{
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end(); ++it)
+		if (&*it == _c) {
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+			return;
+		}
+}
+
+// RMG-K split mode: the chip drew into [_start, _end] of RDRAM on a shown frame, so plain and composed
+// copies there go (textures freed at the next reap) even while RDRAM still holds their bytes; images
+// keep their per-texel rule. Once per drawn range per display list.
+void FBLock_ChipDrew(u32 _start, u32 _end)
+{
+	FBProv_ChipDrew(_start, _end);
+	if (s_lockCopies.empty() || _end < _start)
+		return;
+	static u32 s_serial = 0, s_gen = 0, s_lo = 1, s_hi = 0;
+	if (s_serial == FBSplit_CallSerial() && s_gen == s_lockCopyGen && _start >= s_lo && _end <= s_hi)
+		return;
+	s_serial = FBSplit_CallSerial();
+	s_gen = s_lockCopyGen;
+	s_lo = _start;
+	s_hi = _end;
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (!it->m_lockImage && it->m_startAddress <= _end && it->m_endAddress >= _start) {
+			if (FBSplit_LogOn()) {
+				char line[160];
+				snprintf(line, sizeof(line), "S retire copy=%06x..%06x w=%u h=%u drawn=%06x..%06x",
+					it->m_startAddress, it->m_endAddress, it->m_width, it->m_height, _start, _end);
+				FBSplit_LogText(line);
+			}
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+		}
+		it = next;
+	}
+}
+
+u32 FBLock_PlainCopiesIn(u32 _lo, u32 _hi, FrameBuffer ** _out, u32 _max)
+{
+	u32 n = 0;
+	for (FrameBuffer & c : s_lockCopies) {
+		if (n >= _max)
+			break;
+		if (c.m_lockImage || c.m_size != G_IM_SIZ_16b || c.m_width == 0 || c.m_height == 0 || c.m_pTexture == nullptr ||
+			c.m_startAddress >= _hi || c.m_endAddress < _lo)
+			continue;
+		_out[n++] = &c;
+	}
+	return n;
+}
+
+u32 FBLock_CopyGen()
+{
+	return s_lockCopyGen;
+}
+
+// the game wrote [_start, _start + _bytes) with something that is not a copy of the
+// picture (lockstep dropped or the frontend refused that copy). Plain copies over it go; an image's texels
+// there are RDRAM's again, and an image with no picture texels left goes.
+void FBLock_Uncover(u32 _start, u32 _bytes)
+{
+	if (_bytes == 0)
+		return;
+	const u32 end = _start + _bytes - 1;
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (it->m_startAddress > end || it->m_endAddress < _start) {
+			it = next;
+			continue;
+		}
+		if (!it->m_lockImage) {
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+			it = next;
+			continue;
+		}
+		FrameBuffer & c = *it;
+		const u32 bpp = c.m_size == G_IM_SIZ_32b ? 4 : 2;
+		const u32 from = std::max(_start, c.m_startAddress), to = std::min(end, c.m_endAddress);
+		const u32 t0 = (from - c.m_startAddress) / bpp, t1 = std::min<u32>((to - c.m_startAddress) / bpp,
+			static_cast<u32>(c.m_lockCover.size()) - 1);
+		bool ok = true;
+		for (u32 t = t0; t <= t1 && ok;) {
+			// one row's run at a time
+			const u32 y = t / c.m_width, x = t % c.m_width;
+			const u32 e = std::min<u32>(t1 + 1, (y + 1) * c.m_width);
+			bool any = false;
+			for (u32 u = t; u < e && !any; ++u)
+				any = c.m_lockCover[u] != 0;
+			if (any) {
+				std::fill(c.m_lockCover.begin() + t, c.m_lockCover.begin() + e, static_cast<u8>(0));
+				// under the per-frame refresh budget; past it the image goes
+				ok = _lockRefreshBudget(1) && c.lockImageRam(x, y, e - t, 1);
+			}
+			t = e;
+		}
+		if (!ok || std::find(c.m_lockCover.begin(), c.m_lockCover.end(), static_cast<u8>(1)) == c.m_lockCover.end())
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+		it = next;
+	}
+}
+
+FrameBuffer * FBLock_GetCopy(u32 _start)
+{
+	for (FrameBuffer & c : s_lockCopies)
+		if (c.m_startAddress == _start)
+			return &c;
+	return nullptr;
+}
+
+FrameBuffer * FBLock_TileBuffer(u32 _address, bool _fromCopy)
+{
+	if (FBSplit_Lock()) {
+		if (FrameBuffer * pCopy = FBLock_GetCopy(_address))
+			return pCopy;
+		if (_fromCopy) {
+			// retired in this frame (the chip drew over its destination): TMEM still holds what the tile
+			// loaded, and the copy's texture lives until the frame-end reap; never the list's buffer at the
+			// address, which may be the one being drawn
+			for (auto it = s_lockDead.rbegin(); it != s_lockDead.rend(); ++it)
+				if (it->m_startAddress == _address)
+					return &*it;
+			return nullptr;
+		}
+	}
+	return frameBufferList().getBuffer(_address);
+}
+
+FrameBuffer * FBLock_TileBufferById(u32 _id, bool _fromCopy)
+{
+	if (_id == 0)
+		return nullptr;
+	if (!_fromCopy)
+		return frameBufferList().findById(_id);
+	for (FrameBuffer & c : s_lockCopies)
+		if (c.m_lmId == _id)
+			return &c;
+	// retired in this frame (the chip drew over its destination): its texture lives until the frame-end reap
+	for (FrameBuffer & c : s_lockDead)
+		if (c.m_lmId == _id)
+			return &c;
+	return nullptr;
+}
+
+// a texture unit still current on a texture of one of these copies (a tile drawn again without a
+// new load) goes to the dummy before the textures are freed
+static void _lockUnbind(const std::list<FrameBuffer> & _list)
+{
+	if (_list.empty())
+		return;
+	TextureCache & cache = textureCache();
+	for (u32 t = 0; t < 2; ++t) {
+		for (const FrameBuffer & c : _list) {
+			const CachedTexture * p = cache.current[t];
+			if (p != nullptr && (p == c.m_pTexture || p == c.m_pDepthTexture || p == c.m_pColorBufferTexture ||
+				p == c.m_pResolveTexture || p == c.m_pSubTexture || p == c.m_pFrameBufferCopyTexture)) {
+				cache.activateDummyCurrent(t);
+				break;
+			}
+		}
+	}
+}
+
+void FBLock_ReapCopies()
+{
+	// images unused for kLockImageIdle frames go, as the other dynamic state expires
+	const u32 frame = FBSplit_ShownVi();
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (it->m_lockImage && frame - it->m_lockUsedFrame > kLockImageIdle)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
+		it = next;
+	}
+	if (s_lockDead.empty())
+		return;
+	_lockUnbind(s_lockDead);
+	s_lockDead.clear();
+}
+
+// A window change (the GL context stays, every buffer and cached texture is made again): the copies
+// of the picture stay, with their textures and FBOs. Split mode keeps what the game copied only here
+// (a picture drawn from copies right after the change, such as Smash's stage-exit wipe, needs them).
+// Lock images are made again from RDRAM.
+static std::list<FrameBuffer> s_lockHeld;
+void FBLock_HoldCopies()
+{
+	if (!FBSplit_Lock())
+		return;
+	for (auto it = s_lockCopies.begin(); it != s_lockCopies.end();) {
+		auto next = std::next(it);
+		if (!it->m_lockImage && it->m_pTexture != nullptr) {
+			textureCache().holdFrameBufferTexture(it->m_pTexture);
+			s_lockHeld.splice(s_lockHeld.end(), s_lockCopies, it);
+		}
+		it = next;
+	}
+}
+
+void FBLock_RestoreCopies()
+{
+	textureCache().restoreHeldTextures();
+	if (s_lockHeld.empty())
+		return;
+	s_lockCopies.splice(s_lockCopies.end(), s_lockHeld);
+	++s_lockCopyGen;
+}
+
+// every copy and snapshot goes (lockstep start, emulation end): through the same unbinding as a reap
+void FBLock_ClearCopies()
+{
+	s_lockDead.splice(s_lockDead.end(), s_lockCopies);
+	for (auto & snap : s_lockSnaps)
+		s_lockDead.splice(s_lockDead.end(), snap.second);
+	FBLock_ReapCopies();
+	s_lockSnaps.clear();
+	s_lockActive = nullptr;
+	s_lockStaging.clear();
+}
+
+u32 FBLock_CopyCount()
+{
+	return static_cast<u32>(s_lockCopies.size());
+}
+
+bool FrameBuffer_ActivateBufferTexture(u32 t, u32 _bufId, bool _fromCopy)
+{
+	FrameBuffer * pBuffer = FBLock_TileBufferById(_bufId, _fromCopy);
+	CachedTexture *pTexture = pBuffer != nullptr ? pBuffer->getTexture(t) : nullptr;
+	if (pTexture == nullptr) {
+		// lockstep: the tile's copy is gone: no texture, not the old one or a freed one
+		if (_fromCopy) {
+			textureCache().activateDummyCurrent(t);
+			return true;
+		}
+		// the buffer is gone: the tile is decoded from TMEM
+		return false;
+	}
 
 //	frameBufferList().renderBuffer(pBuffer->m_startAddress);
 	textureCache().activateTexture(t, pTexture);
 	gDP.changed |= CHANGED_FB_TEXTURE;
+	return true;
 }
 
-void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress)
+void FrameBuffer_ActivateBufferTextureByAddress(u32 t, u32 _frameBufferAddress)
 {
-	FrameBuffer * pBuffer = frameBufferList().getBuffer(_frameBufferAddress);
-	if (pBuffer == nullptr)
-		return;
-
-	CachedTexture *pTexture = pBuffer->getTextureBG();
+	FrameBuffer * pBuffer = FBLock_TileBuffer(_frameBufferAddress, false);
+	CachedTexture *pTexture = pBuffer != nullptr ? pBuffer->getTexture(t) : nullptr;
 	if (pTexture == nullptr)
 		return;
+	textureCache().activateTexture(t, pTexture);
+	gDP.changed |= CHANGED_FB_TEXTURE;
+}
+
+void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress, bool _fromCopy)
+{
+	FrameBuffer * pBuffer = FBLock_TileBuffer(_frameBufferAddress, _fromCopy);
+	CachedTexture *pTexture = pBuffer != nullptr ? pBuffer->getTextureBG() : nullptr;
+	if (pTexture == nullptr) {
+		if (FBSplit_Lock())
+			textureCache().activateDummyCurrent(t);
+		return;
+	}
 
 //	frameBufferList().renderBuffer(pBuffer->m_startAddress);
 	textureCache().activateTexture(t, pTexture);

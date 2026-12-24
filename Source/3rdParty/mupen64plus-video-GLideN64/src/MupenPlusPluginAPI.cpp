@@ -6,6 +6,11 @@
 #include "FrameBuffer.h"
 #include "CameraSmooth.h"
 #include "FrameBufferSplit.h"
+#include "FrameBuffer.h"
+#include "FBProv.h"
+#include "BufferCopy/ColorBufferToRDRAM.h"
+#include "GBI.h"
+#include <algorithm>
 
 extern "C" {
 
@@ -73,6 +78,128 @@ EXPORT void CALL ResizeVideoOutput(int width, int height)
 EXPORT void CALL RmgkSetSkipRendering(int skip, unsigned int * skipped, unsigned int * rendered)
 {
 	RSP_SetSkipRendering(skip != 0, skipped, rendered);
+}
+
+// RMG-K lockstep (RMGK_FBLOCK=1 with RMGK_FBSPLIT=1, see
+// rmgk_gekko.cpp): the main colour buffers, five words each (start, end,
+// width, height, size), at most max; none when lockstep is off
+EXPORT int CALL RmgkGfxLockMainBuffers(unsigned int * out, int max)
+{
+	if (!FBSplit_Lock() || !FBSplit_Active() || out == nullptr || max <= 0)
+		return 0;
+	return static_cast<int>(frameBufferList().lockMainBuffers(out, static_cast<u32>(max)));
+}
+
+// RMG-K: copies dropped during the last lists are freed (GL deletes); the frontend calls this at the
+// frame end, before the pacing wait
+EXPORT void CALL RmgkGfxLockReapCopies()
+{
+	FBLock_ReapCopies();
+}
+
+// Copies of the picture: _dest holds _rows rows of
+// _width pixels taken from buffer _src at (_srcX, _srcY), rows going down the
+// screen, or up when _flip. Drawn from a full-resolution snapshot taken now.
+EXPORT int CALL RmgkGfxLockAddCopy(unsigned int _src, unsigned int _dest, unsigned int _width, unsigned int _rows,
+	unsigned int _srcX, unsigned int _srcY, int _flip)
+{
+	if (!FBSplit_Lock() || !FBSplit_Active())
+		return 0;
+	// _flip: bit 0 rows go up the picture, bit 1 the copy's alpha forced on
+	return FBLock_AddCopy(_src, _dest, _width, _rows, _srcX, _srcY, (_flip & 1) != 0, (_flip & 2) != 0) ? 1 : 0;
+}
+
+// RMG-K lockstep: the game wrote [_start, _start + _bytes) with something that is not a
+// copy of the picture (a dropped or refused copy): copies there go, images show RDRAM's texels there
+EXPORT void CALL RmgkGfxLockUncover(unsigned int _start, unsigned int _bytes)
+{
+	if (!FBSplit_Lock() || !FBSplit_Active())
+		return;
+	FBLock_Uncover(_start, _bytes);
+	FBProv_Clear(_start, _bytes);   // RMG-K provenance: no picture provenance there either
+}
+
+// RMG-K provenance (FBProv.h): a journal record the frontend could not draw as a copy or image part:
+// rows of _len bytes, destination _dst + k * _ds <- source _src + k * _ss, from the colour buffer at _srcStart,
+// go to the provenance map with a snapshot of that buffer as it is now. Returns the texels mapped.
+EXPORT unsigned int CALL RmgkProvAdd(unsigned int _srcStart, unsigned int _dst, unsigned int _src, unsigned int _len,
+	unsigned int _rows, int _ds, int _ss)
+{
+	if (!FBSplit_Lock() || !FBSplit_Active())
+		return 0;
+	return FBProv_Add(_srcStart, _dst, _src, _len, _rows, _ds, _ss);
+}
+
+// counters (texels mapped, loads composed, loads refused, blits, snapshots, texels cleared)
+EXPORT void CALL RmgkProvStats(unsigned int * _out, int _n)
+{
+	if (_out != nullptr && _n > 0)
+		FBProv_Stats(_out, static_cast<u32>(_n));
+}
+
+// RMG-K lockstep: the records handed over next came from the frame _back frames before the
+// shown one; image parts are stamped with that frame's shown count (0 after the last record)
+EXPORT void CALL RmgkGfxLockStampBack(unsigned int _back)
+{
+	FBLock_StampBack(_back);
+}
+
+// A part of a lock image (FBLock_AddImagePart): the picture's rectangle (_x, _y, _w, _rows)
+// of the buffer at _src, copied by the game to _base plus the same offset; _flags bit 1: alpha forced on.
+EXPORT int CALL RmgkGfxLockAddImagePart(unsigned int _src, unsigned int _base, unsigned int _x, unsigned int _y,
+	unsigned int _w, unsigned int _rows, int _flags)
+{
+	if (!FBSplit_Lock() || !FBSplit_Active())
+		return 0;
+	return FBLock_AddImagePart(_src, _base, _x, _y, _w, _rows, (_flags & 2) != 0) ? 1 : 0;
+}
+
+// Full-resolution copies of the main colour buffers as they are now, for
+// RmgkGfxLockAddCopy. Returns how many.
+EXPORT int CALL RmgkGfxLockSnapshotSources()
+{
+	if (!FBSplit_Lock() || !FBSplit_Active())
+		return 0;
+	return static_cast<int>(FBLock_SnapshotSources());
+}
+
+// Keeps only the copies that lie inside one of the [start, end) ranges. Returns how many are left.
+EXPORT int CALL RmgkGfxLockKeepCopies(const unsigned int * _ranges, int _count)
+{
+	if (!FBSplit_Lock())
+		return 0;
+	FBLock_KeepCopies(_ranges, _count < 0 ? 0 : static_cast<u32>(_count));
+	if (_count <= 0)
+		FBProv_Reset();   // RMG-K provenance: a new session keeps nothing
+	return static_cast<int>(FBLock_CopyCount());
+}
+
+// Split mode: the CPU wrote inside these RDRAM pages (4 KB numbers). A main
+// buffer holding one leaves the watched list (RmgkGfxLockMainBuffers) until the
+// GPU draws into it again.
+// RMG-K lockstep store gate: 1 when the game's own entry in the shipped per-game ini asks for
+// frame buffer reads (copyFromRDRAM=1 or fbInfoDisabled=0); the frontend passes it to the core
+// (RmgkLockStoreGate) before the session starts. Never the user's own settings.
+EXPORT int CALL RmgkSplitStoreGate()
+{
+	return FBSplit_StoreGateIni() ? 1 : 0;
+}
+
+EXPORT void CALL RmgkGfxLockCpuWrote(const unsigned int * pages, int count)
+{
+	if (!FBSplit_Lock() || pages == nullptr || count <= 0)
+		return;
+	frameBufferList().lockCpuWrote(pages, static_cast<u32>(count));
+}
+
+
+// The core's view of the pages it keeps inaccessible (see g_fbLockArmed).
+EXPORT void CALL RmgkGfxLockSetView(const unsigned char * armed, const unsigned char * shadow, int pages)
+{
+	const bool on = FBSplit_Lock() && armed != nullptr && shadow != nullptr && pages > 0;
+	g_fbLockArmed = on ? armed : nullptr;
+	g_fbLockShadow = on ? shadow : nullptr;
+	g_fbLockPages = on ? static_cast<u32>(pages) : 0;
 }
 
 // RMG-K: the same for frames a rollback re-simulates and never shows (see

@@ -44,6 +44,9 @@ void L3DEX2_Line3D(u32 w0, u32 w1);
 void F3DZEX2_Branch_W(u32 w0, u32 w1);
 
 bool g_fbSplitDrop = false;
+const unsigned char* g_fbLockArmed = nullptr;
+const unsigned char* g_fbLockShadow = nullptr;
+u32 g_fbLockPages = 0;
 
 namespace {
 
@@ -445,6 +448,24 @@ void FBSplit_ApplyConfig(Config & _config)
 	_putSplitValues(_config);
 }
 
+bool FBSplit_Lock()
+{
+	_readSwitch();
+	return s_lock;
+}
+
+bool FBSplit_TransitionsCanForce()
+{
+	// lockstep gives the plugin the game's copy of the picture instead, but
+	// only while a rollback session runs it (the frontend hands over its view
+	// then); without one, as in offline play, the hack works as in split mode
+	if (s_lock && g_fbLockArmed != nullptr)
+		return false;
+	return s_user.enable == 0 &&
+		s_user.enableForTransitions != 0 &&
+		(s_user.N64DepthCompare == Config::dcDisable || s_user.multisampling == 0);
+}
+
 void FBSplit_SetTransitionsForced(bool _on)
 {
 	if (_on) {
@@ -480,6 +501,11 @@ void FBSplit_HiddenFrame(bool _start)
 	}
 }
 
+bool FBSplit_Hidden()
+{
+	return s_inHidden;
+}
+
 u32 FBSplit_Frame()
 {
 	return s_frame;
@@ -492,6 +518,7 @@ u32 FBSplit_Vi()
 
 void FBSplit_NoteOrigin(u32 _origin)
 {
+	FBSplit_NewCall();	// every screen update starts here (VI.cpp)
 	_origin &= 0x00FFFFFF;
 	s_originSwitched = _origin != s_lastOrigin;
 	s_lastOrigin = _origin;
@@ -1707,8 +1734,74 @@ void FBSplit_EndVi()
 		std::memcpy(sn.cycles, s_taskCycles, sizeof(s_taskCycles));
 	}
 }
+
+u32 FBSplit_ShownVi()
+{
+	return s_shownVi;
+}
+
+ptr_RmgkPagesWrittenSince g_rmgkPagesWrittenSince = nullptr;
+
+u32 FBSplit_PagesStamp(u32 _start, u32 _end, u32 _since, u32 * _written)
+{
+	if (_written != nullptr)
+		*_written = 0;
+	if (g_rmgkPagesWrittenSince == nullptr || _end < _start)
+		return 0;
+	const u32 first = _start >> 12;
+	const u32 count = (_end >> 12) - first + 1;
+	unsigned char out[512];
+	if (_written != nullptr && count > sizeof(out))
+		return 0;
+	const u32 now = g_rmgkPagesWrittenSince(first, count, _since, _written != nullptr ? out : nullptr);
+	if (now != 0 && _written != nullptr)
+		for (u32 i = 0; i < count; ++i)
+			*_written += out[i];
+	return now;
+}
+
+u32 s_callSerial = 1;	// FBSplit_CallSerial
+
+void FBSplit_NewCall()
+{
+	++s_callSerial;
+}
+
+u32 FBSplit_CallSerial()
+{
+	return s_callSerial;
+}
+
 bool FBSplit_TexReadLately(const FrameBuffer * _pBuffer)
 {
 	return _pBuffer->m_fbsTexReadVi != 0 && _pBuffer->m_fbsTexReadVi + kMainAgeFrames > s_vi;
 }
 
+static bool s_storeGate = false;
+ptr_RmgkLockTakeDraws g_rmgkLockTakeDraws = nullptr;
+ptr_RmgkLockPagePathSince g_rmgkLockPagePathSince = nullptr;
+ptr_RmgkLockStoreOn g_rmgkLockStoreOn = nullptr;
+
+void FBSplit_SetStoreGate(bool _on)
+{
+	s_storeGate = _on;
+}
+
+bool FBSplit_StoreGateIni()
+{
+	return s_storeGate && FBSplit_Active() && g_rmgkLockTakeDraws != nullptr && g_rmgkLockPagePathSince != nullptr &&
+		g_rmgkLockStoreOn != nullptr;
+}
+
+bool FBSplit_StoreGate()
+{
+	return FBSplit_StoreGateIni() && g_rmgkLockStoreOn() != 0;
+}
+
+void FBSplit_LogText(const char * _text)
+{
+	if (s_log == nullptr)
+		return;
+	std::fprintf(s_log, "%s fr=%u vi=%u\n", _text, s_frame, s_vi);
+	_logLine();
+}
