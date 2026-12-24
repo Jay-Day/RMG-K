@@ -10,6 +10,7 @@
 #include "PluginAPI.h"
 #include "FrameBuffer.h"
 #include "FrameBufferTransitions.h"
+#include "FrameBufferSplit.h"
 #include "CameraSmooth.h"
 #include "Combiner.h"
 
@@ -59,6 +60,15 @@ void DisplayWindow::restart()
 
 void DisplayWindow::swapBuffers()
 {
+	// RMG-K: a fullscreen toggle whose new size is not applied yet presents black rather than the picture at the
+	// old size in a corner of the new window
+	if (m_awaitResizePresents != 0 && std::chrono::steady_clock::now() >= m_awaitResizeUntil)
+		m_awaitResizePresents = 0;
+	if (m_awaitResizePresents != 0) {
+		--m_awaitResizePresents;
+		gfxContext.bindFramebuffer(graphics::bufferTarget::DRAW_FRAMEBUFFER, graphics::ObjectHandle::defaultFramebuffer);
+		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+	}
 	m_drawer.drawOSD();
 	m_drawer.clearStatistics();
 	_swapBuffers();
@@ -114,10 +124,19 @@ bool DisplayWindow::changeWindow()
 		return false;
 	// Toggling fullscreen keeps the GL context, so the compiled combiners stay valid.
 	// Reloading them from the shader storage would stall emulation for seconds.
+	// RMG-K split and lock modes: the live frame buffers outlive the rebuild (FrameBufferList::fbsHoldBuffers).
+	frameBufferList().fbsHoldBuffers();
+	FBLock_HoldCopies();
 	m_drawer._destroyData(true);
 	_changeWindow();
 	updateScale();
 	m_drawer._initData(true);
+	FBLock_RestoreCopies();
+	frameBufferList().fbsRestoreBuffers();
+	// split and lock modes, should the frontend report no new size: at most 30 presents and half a second (the
+	// frontend reports about 0.1 s after the toggle); other modes show the old-size picture there
+	m_awaitResizePresents = FBSplit_Active() ? 30 : 0;
+	m_awaitResizeUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
 	return true;
 }
 
@@ -153,6 +172,7 @@ bool DisplayWindow::_settlePendingResize()
 	if (m_pendingSize && !m_pendingRestart && m_pendingWidth == m_screenWidth && m_pendingHeight == m_screenHeight) {
 		m_pendingSize = false;
 		m_bResizeWindow.store(false, std::memory_order_relaxed);
+		m_awaitResizePresents = 0;	// the toggle kept the size: the picture is drawn right already
 		return false;
 	}
 	return m_bResizeWindow.load(std::memory_order_relaxed);
@@ -185,8 +205,21 @@ bool DisplayWindow::resizeWindow()
 	}
 	// A resize keeps the GL context, so keep the compiled combiners as in changeWindow().
 	// restart() applies new settings, which may change the combiners, so rebuild them then.
+	// RMG-K: the frame buffers outlive a resize as a fullscreen toggle (changeWindow), which a resize to
+	// the new size follows; not new settings (restart). Split and lock modes only, as changeWindow
+	const bool hold = !m_bRestart && FBSplit_Active();
+	if (hold) {
+		frameBufferList().fbsHoldBuffers();
+		FBLock_HoldCopies();
+	}
 	m_drawer._destroyData(!m_bRestart);
 	if (!_resizeWindow()) {
+		// _start() may create a new GL context: the held buffers and copies go while the old one is current
+		if (hold) {
+			FBLock_RestoreCopies();
+			FBLock_ClearCopies();
+			frameBufferList().fbsDropHeld();
+		}
 		// _start() may create a new GL context, so the combiners must be rebuilt too.
 		if (!m_bRestart)
 			Combiner_Destroy();
@@ -200,8 +233,14 @@ bool DisplayWindow::resizeWindow()
 		}
 	}
 	updateScale();
+	const bool restore = hold && !m_bRestart;
 	m_drawer._initData(!m_bRestart);
+	if (restore) {
+		FBLock_RestoreCopies();
+		frameBufferList().fbsRestoreBuffers();
+	}
 	m_bRestart = false;
+	m_awaitResizePresents = 0;
 	return true;
 }
 

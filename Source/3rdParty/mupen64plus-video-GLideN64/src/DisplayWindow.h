@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include "Types.h"
 #include "GraphicsDrawer.h"
@@ -86,6 +87,11 @@ protected:
 	u32 m_screenRefresh = 0;
 	u32 m_resizeWidth = 0;		// emulation thread: the size _resizeWindow applies (0 x 0: keep the size)
 	u32 m_resizeHeight = 0;
+	// RMG-K: presents left to show black after a fullscreen toggle, until the new window size is applied
+	// (the frontend reports it after the toggle; until then the picture would be drawn at the old size)
+	u32 m_awaitResizePresents = 0;
+	// and at most until this time: a game that presents slowly, or a frontend that never reports, gets its picture back
+	std::chrono::steady_clock::time_point m_awaitResizeUntil;
 	u32 m_maxMsaa = 0;
 	u32 m_maxAnisotropy = 0;
 	f32 m_scaleX = 0.0f;

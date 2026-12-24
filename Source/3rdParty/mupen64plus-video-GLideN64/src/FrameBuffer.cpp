@@ -2001,6 +2001,182 @@ void FrameBufferList::renderBuffer(u32 _origin)
 	gDP.changed |= CHANGED_SCISSOR;
 }
 
+namespace {
+// RMG-K window change: the buffers taken out of the list while the rebuild runs (fbsHoldBuffers), with their
+// textures held in the texture cache (TextureCache::holdFrameBufferTexture) and their FBOs. Empty otherwise.
+std::list<FrameBuffer> s_fbsHeld;
+}
+
+void FrameBuffer::fbsReleaseExtras()
+{
+	// the textures a buffer makes when it needs them: the rebuild frees every cached texture, and these
+	// pointers would be left to it. The buffer makes them again (_initSubTexture, _initCopyTexture,
+	// copyDepthTexture, getColorFbTexture)
+	textureCache().removeFrameBufferTexture(m_pSubTexture);
+	m_pSubTexture = nullptr;
+	gfxContext.deleteFramebuffer(m_SubFBO);
+	m_SubFBO.reset();
+	textureCache().removeFrameBufferTexture(m_pFrameBufferCopyTexture);
+	m_pFrameBufferCopyTexture = nullptr;
+	if (m_copyFBO != ObjectHandle::defaultFramebuffer)
+		gfxContext.deleteFramebuffer(m_copyFBO);
+	m_copyFBO = ObjectHandle::defaultFramebuffer;
+	m_copied = false;
+	textureCache().removeFrameBufferTexture(m_pDepthTexture);
+	m_pDepthTexture = nullptr;
+	_destroyColorFBTexure();
+	// depth buffers are made again; the buffer attaches one at its next draw
+	m_pDepthBuffer = nullptr;
+}
+
+void FrameBuffer::fbsRescale(float _scale)
+{
+	CachedTexture * pOld = m_pTexture;
+	if (pOld == nullptr || _scale == m_scale || pOld->width == 0 || pOld->height == 0)
+		return;
+	// the size the texture was made for: its storage format (a 16-bit texture may hold an 8-bit image)
+	const u16 pixelSize = static_cast<u16>(pOld->size);
+	m_scale = _scale;
+	CachedTexture * pNew = textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
+	_initTexture(static_cast<u16>(pOld->clampWidth), static_cast<u16>(pOld->clampHeight), static_cast<u16>(pOld->format),
+		static_cast<u16>(m_fbsAllocSize != 0 ? m_fbsAllocSize : pixelSize), pNew);
+	ObjectHandle fbo = gfxContext.createFramebuffer();
+	_setAndAttachTexture(fbo, pNew, 0, false);
+	pNew->size = pixelSize;
+	GraphicsDrawer::BlitOrCopyRectParams blitParams;
+	blitParams.srcX0 = 0;
+	blitParams.srcY0 = 0;
+	blitParams.srcX1 = pOld->width;
+	blitParams.srcY1 = pOld->height;
+	blitParams.srcWidth = pOld->width;
+	blitParams.srcHeight = pOld->height;
+	blitParams.dstX0 = 0;
+	blitParams.dstY0 = 0;
+	blitParams.dstX1 = pNew->width;
+	blitParams.dstY1 = pNew->height;
+	blitParams.dstWidth = pNew->width;
+	blitParams.dstHeight = pNew->height;
+	blitParams.filter = textureParameters::FILTER_LINEAR;
+	blitParams.tex[0] = pOld;
+	blitParams.combiner = CombinerInfo::get().getTexrectUpscaleCopyProgram();
+	blitParams.readBuffer = m_FBO;
+	blitParams.drawBuffer = fbo;
+	blitParams.mask = blitMask::COLOR_BUFFER;
+	dwnd().getDrawer().blitOrCopyTexturedRect(blitParams);
+	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	gfxContext.deleteFramebuffer(m_FBO);
+	m_FBO = fbo;
+	textureCache().removeFrameBufferTexture(pOld);
+	m_pTexture = pNew;
+}
+
+u32 FrameBufferList::fbsRestoredVi = 0;
+
+void FrameBufferList::fbsHoldBuffers()
+{
+	fbsDropHeld();
+	// split and lock modes only: plain frame buffer emulation and FBE off make every buffer again, as upstream
+	// (plain FBE writes RDRAM, so what it keeps changes the game state)
+	if (!FBSplit_Active())
+		return;
+	FBSplit_WindowChanged();
+	// a multisampled buffer would need its resolve texture too: such buffers are made again, as upstream
+	if (config.frameBufferEmulation.enable == 0 || config.video.multisampling != 0 || m_list.empty())
+		return;
+	// Which buffers outlive the rebuild goes by evidence, not by age (as RT64): every buffer in use now
+	// (the colour image, the one the VI showed, a main buffer, one a tile samples) is held, and any buffer
+	// a list drew whose RAM still holds at least half of its reference (FBByteCmp.h), newest draw first while
+	// they fit in kHoldExtraPx native pixels (Mario Tennis draws its spectators and scoreboard once per point).
+	const auto inUse = [&](const FrameBuffer & _b) -> bool {
+		if (FBSplit_IsMain(_b.m_startAddress, _b.m_width, _b.m_size))
+			return true;
+		if (&_b == m_pCurrent || _b.m_startAddress == m_fbsLastShown)
+			return true;
+		for (u32 t = 0; t < 8; ++t) {
+			const gDPTile & tile = gDP.tiles[t];
+			if ((tile.textureMode == TEXTUREMODE_FRAMEBUFFER || tile.textureMode == TEXTUREMODE_FRAMEBUFFER_BG) &&
+				tile.frameBufferAddress >= _b.m_startAddress && tile.frameBufferAddress <= _b.m_endAddress)
+				return true;
+		}
+		return false;
+	};
+	const u32 kHoldExtraPx = 8 * 320 * 240;
+	std::vector<const FrameBuffer *> extra;
+	{
+		std::vector<const FrameBuffer *> cand;
+		for (const FrameBuffer & b : m_list) {
+			if (inUse(b) || b.m_fbsLastDrawVi == 0)
+				continue;
+			if (FBBc_UnchangedPercent(&b) >= 50 || !FBBc_Has(&b))
+				cand.push_back(&b);
+		}
+		std::sort(cand.begin(), cand.end(), [](const FrameBuffer * _a, const FrameBuffer * _b) {
+			return _a->m_fbsLastDrawVi > _b->m_fbsLastDrawVi; });
+		u32 budget = kHoldExtraPx;
+		for (const FrameBuffer * b : cand) {
+			const u32 px = b->m_width * std::max<u32>(b->m_height, 1);
+			if (px > budget)
+				continue;
+			budget -= px;
+			extra.push_back(b);
+		}
+	}
+	u32 dropped = 0;
+	for (auto it = m_list.begin(); it != m_list.end();) {
+		const auto next = std::next(it);
+		if (inUse(*it) || std::find(extra.begin(), extra.end(), &*it) != extra.end()) {
+			it->fbsReleaseExtras();
+			textureCache().holdFrameBufferTexture(it->m_pTexture);
+			s_fbsHeld.splice(s_fbsHeld.end(), m_list, it);
+		} else
+			++dropped;
+		it = next;
+	}
+	m_pCurrent = nullptr;
+	m_pCopy = nullptr;
+	if (FBSplit_LogOn()) {
+		char line[64];
+		std::snprintf(line, sizeof(line), "K held buffers=%u dropped=%u by_evidence=%u", static_cast<u32>(s_fbsHeld.size()), dropped,
+			static_cast<u32>(extra.size()));
+		FBSplit_LogText(line);
+	}
+}
+
+void FrameBufferList::fbsRestoreBuffers()
+{
+	textureCache().restoreHeldTextures();
+	if (s_fbsHeld.empty())
+		return;
+	// the scale a buffer made now gets (FrameBuffer::init)
+	for (FrameBuffer & b : s_fbsHeld) {
+		float scale;
+		if (b.isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM != 0)
+			scale = 1.0f;
+		else if (config.frameBufferEmulation.nativeResFactor != 0 && config.frameBufferEmulation.enable != 0)
+			scale = static_cast<float>(config.frameBufferEmulation.nativeResFactor);
+		else
+			scale = std::max(dwnd().getScaleX(), 1.0f);
+		b.fbsRescale(scale);
+	}
+	const u32 count = static_cast<u32>(s_fbsHeld.size());
+	m_list.splice(m_list.end(), s_fbsHeld);
+	// FBSplit_Vi counts up at the end of each screen update, this one included
+	fbsRestoredVi = FBSplit_Vi() + 2;
+	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+	if (FBSplit_LogOn()) {
+		char line[64];
+		std::snprintf(line, sizeof(line), "K restored buffers=%u", count);
+		FBSplit_LogText(line);
+	}
+}
+
+void FrameBufferList::fbsDropHeld()
+{
+	// the held textures go back to the cache first, so that the buffers free them
+	textureCache().restoreHeldTextures();
+	s_fbsHeld.clear();
+}
+
 void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
 {
 	if (m_pCurrent == nullptr)

@@ -1,8 +1,10 @@
 #include "GLideN64.h"
 #include <math.h>
+#include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <algorithm>
+#include <vector>
 #include "Types.h"
 #include "VI.h"
 #include "N64.h"
@@ -352,7 +354,10 @@ void VI_UpdateScreen()
 				}
 			}
 //			if ((((*REG.VI_STATUS) & 3) > 0) && (gDP.colorImage.changed || bCFB)) { // Does not work in release build!!!
-			if (((*REG.VI_STATUS) & VI_STATUS_TYPE_32) > 0) {
+			// RMG-K: the screen update after a window change that restored the buffers (FrameBufferList::
+			// fbsRestoredVi) copies no RDRAM over the shown buffer's picture
+			const bool restored = FrameBufferList::fbsRestoredVi == FBSplit_Vi() + 1;
+			if (((*REG.VI_STATUS) & VI_STATUS_TYPE_32) > 0 && splitNoOrigin == 0 && !restored) {
 				if (!bVIUpdated) {
 					VI_UpdateSize();
 					bVIUpdated = true;

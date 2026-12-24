@@ -1319,6 +1319,7 @@ void _taskRerunApply()
 }
 
 } // namespace
+
 // a hidden frame starts or ends (FBSplit_HiddenFrame)
 static void _taskHiddenFrame(bool _start)
 {
@@ -1343,6 +1344,21 @@ void FBSplit_TaskHiddenSkipped()
 		return;
 	for (u32 i = 0; i < s_scan.numSyncs; ++i)
 		_taskRerunEvent(s_scan.syncs[i].address, false, s_scan.syncs[i].main);
+}
+
+void FBSplit_WindowChanged()
+{
+	// the buffers are made again: lists counted on the old ones are no part of a frame of the new
+	// ones (the screen update of the change shows nothing, so no cycle ended there)
+	for (u32 i = 0; i < kOrigins; ++i)
+		s_taskCount[i].tasks = 0;
+	for (TaskCount & c : s_taskNew)
+		c.tasks = 0;
+	s_taskLowCycles = 0;
+	s_taskStall = {};
+	for (u32 i = 0; i < kTaskSnaps; ++i)
+		s_taskSnaps[i].valid = false;
+	s_taskRerun.lost = true;
 }
 
 namespace {
