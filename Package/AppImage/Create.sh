@@ -76,14 +76,14 @@ then
 	echo "qtbase_ja.qm is required to build a Japanese-localized AppImage" >&2
 	exit 1
 fi
-mkdir -p "$bin_dir/usr/share/RMG/Translations"
-cp "$qtbase_translation" "$bin_dir/usr/share/RMG/Translations/"
 # the scripting console copies these into the user's Scripts folder
 if ! ls "$bin_dir"/usr/share/RMG/DefaultScripts/*.js >/dev/null 2>&1
 then
 	echo "the default scripts are missing from the install, is SCRIPTING enabled?" >&2
 	exit 1
 fi
+mkdir -p "$bin_dir/usr/share/RMG/Translations"
+cp "$qtbase_translation" "$bin_dir/usr/share/RMG/Translations/"
 ln -s com.github.Rosalie241.RMG.png "$bin_dir"/.DirIcon
 mv "$bin_dir/usr/share" "$bin_dir/share"
 mv "$bin_dir/usr" "$bin_dir/shared"
