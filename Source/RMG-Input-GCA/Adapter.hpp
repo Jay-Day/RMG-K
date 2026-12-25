@@ -12,6 +12,9 @@
 
 #include <cstdint>
 
+#define GCA_IS_WAVEBIRD_MASK (1 << 5)
+#define GCA_IS_WIRED_GC_CONTROLLER_MASK (1 << 4)
+
 struct GameCubeAdapterControllerState
 {
     uint8_t Status;
@@ -52,6 +55,13 @@ struct GameCubeAdapterControllerState
 
     uint8_t LeftTrigger;
     uint8_t RightTrigger;
+
+    // An empty port can report a non-zero status (e.g. 0x04 on the official
+    // adapter), so only the controller type bits show if one is connected.
+    bool IsConnected() const
+    {
+        return (Status & (GCA_IS_WAVEBIRD_MASK | GCA_IS_WIRED_GC_CONTROLLER_MASK)) != 0;
+    }
 };
 
 // Start adapter polling for configuration UI (if not already running)

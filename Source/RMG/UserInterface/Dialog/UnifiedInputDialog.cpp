@@ -3485,7 +3485,7 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
 
     if (!page->gamecubeEnabled) return false;
     const auto& state = states[port];
-    if (!state.Status)
+    if (!state.IsConnected())
     {
         clear_status(page->statusLabel);
         if (!this->gamecubeSelectedPortMissingController)
@@ -3557,7 +3557,7 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
 
 void UnifiedInputDialog::GamecubeTriggerObservation::observe(const GameCubeAdapterControllerState& state)
 {
-    if (!state.Status)
+    if (!state.IsConnected())
     {
         *this = {};
         return;
