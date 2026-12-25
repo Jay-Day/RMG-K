@@ -33,12 +33,13 @@ u16 VI_GetMaxBufferHeight(u16 _width)
 	return VI.PAL ? 290 : 240;
 }
 
+// Only the bits VI_UpdateSize uses.
 static void _sizeRegs(u32 * _regs)
 {
 	_regs[0] = *REG.VI_WIDTH;
-	_regs[1] = *REG.VI_X_SCALE;
-	_regs[2] = *REG.VI_Y_SCALE;
-	_regs[3] = *REG.VI_V_START;
+	_regs[1] = *REG.VI_X_SCALE & 0xfff;
+	_regs[2] = *REG.VI_Y_SCALE & 0xfff;
+	_regs[3] = *REG.VI_V_START & 0x03ff03ff;
 	_regs[4] = (*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) | (*REG.VI_V_SYNC & 0x3ff) << 8;
 }
 
