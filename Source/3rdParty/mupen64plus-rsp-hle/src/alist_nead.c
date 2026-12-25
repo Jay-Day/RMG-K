@@ -125,6 +125,8 @@ static void MIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
     uint16_t dmemi = (w2 >> 16);
     uint16_t dmemo = w2;
 
+    /* the ucode mixes 32 bytes, then looks whether there are more */
+    count = (count == 0) ? 32 : align(count, 32);
     alist_mix(hle, dmemo, dmemi, count, gain);
 }
 

@@ -36,6 +36,7 @@
 #include "hle_external.h"
 #include "hle_internal.h"
 #include "memory.h"
+#include "vector.h"
 
 /* The task header, which some of the ucodes use as a part of their buffer. */
 enum { DMEM_TASK = 0xfc0 };
@@ -68,6 +69,13 @@ static uint8_t* alist_u8(struct hle_t* hle, uint16_t dmem)
 static int16_t* alist_s16(struct hle_t* hle, uint16_t dmem)
 {
     return (int16_t*)(hle->alist_buffer + ((dmem ^ S16) & 0xfff));
+}
+
+/* count bytes of the list's buffer */
+static uint8_t* area(struct hle_t* hle, unsigned dmem, unsigned count)
+{
+    dmem &= 0xffe;
+    return hle->alist_buffer + ((dmem + count > 0x1000) ? 0x1000 - count : dmem);
 }
 
 static void sample_mix(int16_t* dst, int16_t src, int16_t gain)
@@ -719,29 +727,14 @@ void alist_envmix_nead(
 
 void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, int16_t gain)
 {
-    int16_t       *dst = (int16_t*)(hle->alist_buffer + dmemo);
-    const int16_t *src = (int16_t*)(hle->alist_buffer + dmemi);
+    const gain_t gains = vgain(vset(gain));
+    const unsigned size = align((count > 0x1000) ? 0x1000 : count, 16);
+    uint8_t* const dst = area(hle, dmemo, size);
+    const uint8_t* const src = area(hle, dmemi, size);
+    unsigned pos;
 
-    count >>= 1;
-
-#ifdef __SSE2__
-    const uint16_t dmem[] = { dmemo, dmemi };
-
-    if (gain != INT16_MIN && are_separate(dmem, 2, count * 2)) {
-        for (; count >= 8; count -= 8) {
-            sample_mix_x8(dst, _mm_loadu_si128((const __m128i*)src), _mm_set1_epi16(gain));
-            dst += 8;
-            src += 8;
-        }
-    }
-#endif
-    while(count != 0) {
-        sample_mix(dst, *src, gain);
-
-        ++dst;
-        ++src;
-        --count;
-    }
+    for (pos = 0; pos < size; pos += 16)
+        vstore(dst + pos, vmix(vload(dst + pos), vload(src + pos), gains));
 }
 
 void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, int8_t gain)
