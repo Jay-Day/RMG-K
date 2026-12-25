@@ -23,6 +23,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "alist.h"
 #include "common.h"
@@ -127,6 +128,12 @@ static void SETVOL(struct hle_t* hle, uint32_t w1, uint32_t w2)
     }
 }
 
+/* The envelope stays where RESAMPLE has its state, which saves what is left of it there. */
+static void keep_envelope(struct hle_t* hle, uint32_t address)
+{
+    memcpy(hle->alist_buffer + NAUDIO_STATE, hle->dram + (address & ~7), 16);
+}
+
 static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     uint8_t  flags   = (w1 >> 16);
@@ -143,12 +150,13 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
             NAUDIO_WET_RIGHT,
             NAUDIO_MAIN,
             NAUDIO_COUNT,
-            hle->alist_naudio.dry,
-            hle->alist_naudio.wet,
+            &hle->alist_naudio.dry,
+            &hle->alist_naudio.wet,
             hle->alist_naudio.vol,
             hle->alist_naudio.target,
             hle->alist_naudio.rate,
             address);
+    keep_envelope(hle, address);
 }
 
 static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
