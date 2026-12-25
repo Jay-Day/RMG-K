@@ -178,6 +178,13 @@ bool CorePluginsSetRspExtraRam(uint32_t size);
 // every write. False for plugins it doesn't know.
 bool CorePluginsGfxRdramWritesTracked(void);
 
+// Whether the loaded graphics plugin has frame buffer emulation on: 1 on, 0 off,
+// -1 when the plugin has no such setting (ParaLLEl-RDP, angrylion) or none is
+// loaded. For GLideN64 this is the user's setting for the open ROM, including
+// its per-game custom settings, not counting the temporary forcing for Smash 64's
+// results transition.
+int CorePluginsGetGfxFrameBufferEmulation(void);
+
 // The shape of the picture the loaded graphics plugin draws, centered in its
 // window: its width over its height, 0 when it fills the whole window, or -1
 // for a plugin whose placement isn't known.

@@ -307,6 +307,17 @@ CORE_EXPORT bool CoreGetRunningSaveGeneration(uint32_t& generation)
     return true;
 }
 
+CORE_EXPORT int CoreGetRunningSaveSource(void)
+{
+    int source = -1;
+    if (!m64p::Core.IsHooked() ||
+        m64p::Core.DoCommand(M64CMD_GET_SAVE_SOURCE, 0, &source) != M64ERR_SUCCESS)
+    {
+        return -1;
+    }
+    return source;
+}
+
 CORE_EXPORT bool CoreTakeConfirmedSaveData(CoreNetplaySaveData& data, uint32_t& generation)
 {
     std::lock_guard<std::mutex> lock(l_PublishMutex);

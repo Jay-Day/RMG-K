@@ -590,6 +590,8 @@ enum class SettingsID
     Kaillera_ExportShowChat,
     GCAInput_TriggerModePromptShown,
     Input_AxisRange,
+    Replay_MatchRecordingEnabled,
+    Replay_RecordOfflineMatches,
 
     Invalid
 };

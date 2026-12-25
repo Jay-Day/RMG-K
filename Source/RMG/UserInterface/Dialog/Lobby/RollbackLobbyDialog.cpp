@@ -1066,6 +1066,8 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
 
 RollbackLobbyDialog::~RollbackLobbyDialog()
 {
+    CoreSetReplayRecordingForSession(true);
+
     // A drag holds the cursor shape app-wide.
     endSeatDrag(QPoint(), false);
 
@@ -1811,7 +1813,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     // Per-player local saving, independent of the host's Live Replay choice.
     // Editable before the match and initialized from the cap-aware default.
-    m_recordCheck = new ToggleSwitch(tr("Save replay"), net);
+    m_recordCheck = new ToggleSwitch(tr("Record session"), net);
     m_recordCheck->setObjectName("RecordSwitch");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
@@ -1822,6 +1824,15 @@ void RollbackLobbyDialog::buildInRoomView()
         n02_kaillera_recording_enabled = checked;
     });
     switches->addWidget(m_recordCheck, 0, 0);
+
+    m_rmgrRecordCheck = new ToggleSwitch(tr("Record match replays"), net);
+    m_rmgrRecordCheck->setObjectName("RmgrRecordSwitch");
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    switches->addWidget(m_rmgrRecordCheck, 2, 0);
 
     // Broadcast replay bytes to the server without requiring a local file.
     m_broadcastCheck = new ToggleSwitch(tr("Allow spectators"), net);
@@ -1883,7 +1894,7 @@ void RollbackLobbyDialog::buildInRoomView()
     switches->addWidget(m_saveDataCheck, 1, 1);
     switches->setColumnStretch(2, 1);
     sessionLabel->setFixedHeight(m_recordCheck->sizeHint().height());
-    for (ToggleSwitch* box : { m_recordCheck, m_broadcastCheck, m_lateJoinCheck, m_saveDataCheck })
+    for (ToggleSwitch* box : { m_recordCheck, m_broadcastCheck, m_lateJoinCheck, m_saveDataCheck, m_rmgrRecordCheck })
         box->setMinimumWidth(box->sizeHint().width());
     sessionRow->addLayout(switches, 1);
     sessionCol->addLayout(sessionRow);
@@ -5050,6 +5061,14 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // None of this state owns gameplay transport. Once the lobby connection is
     // gone, retaining it can only display a room/roster that may no longer exist
     // (the server keeps rooms in memory and loses them across a restart).
+    // A dropped connection skips onRoomLeft, so release the per-room .rmgr choice here.
+    CoreSetReplayRecordingForSession(true);
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    }
     m_canReorderSeats = false;
     m_matchPorts = 0;
     // The answer to a pending swap or add went with the connection.
@@ -5330,6 +5349,15 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     m_roomLateJoinEnabled = false;
     if (m_recordCheck)
         m_recordCheck->setChecked(recordingDefault);
+    // Every room starts with .rmgr recording on, and the box follows the
+    // current setting.
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    }
+    CoreSetReplayRecordingForSession(true);
 
     // Being in a room is mutually exclusive with searching. A successful Quick
     // Match drops us straight into an auto-created room without the server ever
@@ -6275,6 +6303,8 @@ void RollbackLobbyDialog::updateRecordingControls()
         m_recordCheck->setChecked(!joiningMidGame && m_recordLocallyChoice);
     }
     m_recordCheck->setEnabled(editable);
+    if (m_rmgrRecordCheck)
+        m_rmgrRecordCheck->setEnabled(editable);
     if (joiningMidGame)
     {
         m_recordCheck->setToolTip(
@@ -8311,6 +8341,8 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    // Offline play must not inherit this room's .rmgr choice.
+    CoreSetReplayRecordingForSession(true);
     if (m_lateJoin.role != LateJoinRole::None)
         abortLateJoin(QStringLiteral("left_room"), false);
     m_roomLateJoin = false;

@@ -513,6 +513,18 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
             if (ParamPtr == NULL)
                 return M64ERR_INPUT_ASSERT;
             return main_get_save_data((m64p_save_data*)ParamPtr);
+        case M64CMD_GET_RDRAM_SIZE:
+            if (ParamPtr == NULL)
+                return M64ERR_INPUT_ASSERT;
+            *(uint32_t*)ParamPtr = main_get_rdram_size();
+            return M64ERR_SUCCESS;
+        case M64CMD_GET_SAVE_SOURCE:
+            if (ParamPtr == NULL)
+                return M64ERR_INPUT_ASSERT;
+            if (!l_ROMOpen)
+                return M64ERR_INVALID_STATE;
+            *(int*)ParamPtr = main_get_save_source();
+            return M64ERR_SUCCESS;
         case M64CMD_ROM_PATCH:
             /* Before execution, so the recompiler never sees the old code. */
             if (g_EmulatorRunning || !l_ROMOpen)
