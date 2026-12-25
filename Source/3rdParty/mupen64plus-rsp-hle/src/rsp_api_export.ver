@@ -10,4 +10,7 @@ RmgkGetGameSamples;
 RmgkDropGameSamples;
 RmgkGameSamplesStateSaved;
 RmgkGameSamplesStateLoaded;
+RmgkHleStateSize;
+RmgkHleStateSave;
+RmgkHleStateLoad;
 local: *; };

@@ -554,6 +554,12 @@ void FrameCaptureCallback(unsigned int)
         return;
     }
 
+    // a port swap moves the paks before the frame it takes effect on
+    if (const int pakMap = GetPifReplayPakMapAtFrameEnd(); pakMap >= 0)
+    {
+        s_Emulator->setSessionPakMap(pakMap);
+    }
+
     if (s_ExpectedFrameCount > 0 &&
         s_SubmittedFrames >= (s_ExpectedFrameCount + 120))
     {

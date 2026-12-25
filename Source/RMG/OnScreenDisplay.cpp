@@ -78,6 +78,9 @@ struct OnScreenDisplayMessageEntry
 };
 
 static std::deque<OnScreenDisplayMessageEntry> l_MessageQueue;
+// RMG-K: the UI thread adds and removes messages (and the chat prompt) while the emulation thread lays the OSD
+// out from them every present; both hold this
+static std::mutex  l_MessageQueueMutex;
 static int         l_MessagePosition = 1;
 static float       l_MessagePaddingX = 20.0f;
 static float       l_MessagePaddingY = 20.0f;
@@ -1285,7 +1288,10 @@ bool OnScreenDisplayInit(bool vulkan)
     l_VulkanReady = false;
     l_VulkanFailed = false;
     l_FontsDirty = true;
-    l_Initialized = true;
+    {
+        std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = true;
+    }
     return true;
 }
 
@@ -1329,11 +1335,16 @@ void OnScreenDisplayShutdown(void)
     }
     l_FallbackFonts.clear();
     l_FallbackFontsAdded = false;
-    l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
 
-    l_MessageQueue.clear();
-    l_InputPromptActive = false;
-    l_InputPrompt.clear();
+    {
+        // No message can come in from another thread after this.
+        std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = false;
+        l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
+        l_MessageQueue.clear();
+        l_InputPromptActive = false;
+        l_InputPrompt.clear();
+    }
     l_KailleraChatEnabled = true;
     {
         std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
@@ -1343,12 +1354,12 @@ void OnScreenDisplayShutdown(void)
         l_CenterMessage.clear();
     }
     l_ViewerCount = -1;
-    l_Initialized     = false;
     l_RenderingPaused = false;
 }
 
 void OnScreenDisplayLoadOverlayVisibility(void)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     l_Enabled         = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
     l_KailleraPortLabelsEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels);
     l_LiveReplayStatusEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus);
@@ -1434,6 +1445,7 @@ bool OnScreenDisplaySetDisplaySize(int width, int height)
 
 void OnScreenDisplaySetMessage(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1462,6 +1474,7 @@ void OnScreenDisplaySetMessage(std::string message)
 
 void OnScreenDisplaySetKailleraChatMessage(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1496,6 +1509,7 @@ void OnScreenDisplaySetKailleraChatMessage(std::string message)
 
 void OnScreenDisplaySetKailleraChatEnabled(bool enabled)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     l_KailleraChatEnabled = enabled;
     if (enabled)
     {
@@ -1520,6 +1534,7 @@ void OnScreenDisplaySetKailleraChatEnabled(bool enabled)
 
 void OnScreenDisplaySetKailleraChatMessageImmediate(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1554,6 +1569,7 @@ void OnScreenDisplaySetKailleraChatMessageImmediate(std::string message)
 
 void OnScreenDisplaySetInputPrompt(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1671,6 +1687,7 @@ static bool OnScreenDisplayBuildFrame(void)
     {
         return false;
     }
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
 
     const auto currentTime = std::chrono::high_resolution_clock::now();
     OnScreenDisplayPruneCompletedOverflowEvictions(currentTime);

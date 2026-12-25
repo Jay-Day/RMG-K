@@ -10,6 +10,7 @@
 #ifndef CORE_PLUGINS_HPP
 #define CORE_PLUGINS_HPP
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -67,6 +68,33 @@ using ReadGameCubeControllerState = void (*)(int port, GameCubeAdapterController
 using ShowLiveInputDialog = void (*)(void* context, ReadGameCubeControllerState readGameCubeState);
 bool CorePluginsCanConfigureInputLive(void);
 bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context);
+
+// The input plugin that lets players use different controller types: the core
+// loads it, and it hands each player's calls to the plugin for their type.
+#ifdef _WIN32
+#define CORE_MIXED_INPUT_PLUGIN "RMG-Input-Mixed.dll"
+#else
+#define CORE_MIXED_INPUT_PLUGIN "RMG-Input-Mixed.so"
+#endif
+bool CoreIsMixedInputPlugin(const std::string& file);
+// Each player's controller type, 0 USB/keyboard, 1 raphnet, 2 GameCube: the
+// configured input plugin's for every player, or with the mixed plugin, each
+// player's own.
+std::array<int, 4> CoreGetInputPlayerTypes(void);
+// The same with this input plugin in place of the configured one, such as the
+// one that's running (CorePluginsGetCurrent), which a game can override.
+std::array<int, 4> CoreGetInputPlayerTypes(const std::string& file);
+// Tells the loaded mixed plugin that the players' types were saved, so it loads
+// what they need now. Does nothing with another input plugin.
+void CorePluginsInputSettingsChanged(void);
+// Turns the rumble of this PC's controller (0-3, its player in the input
+// settings) on or off for an online match's rumble pak. False when the input
+// plugin can't.
+bool CorePluginsInputSetRumble(int controller, bool on);
+// The pak in this PC's controller (0-3), where the input plugin can tell (the
+// raphnet plugin): 0 none, 1 another pak than a Rumble Pak (a Controller
+// Pak), 2 a Rumble Pak; -1 not known. Doesn't wait on the controller.
+int CorePluginsInputGetPak(int controller);
 
 // returns wether the currently used plugin
 // of the given type has a ROM config GUI
@@ -184,8 +212,9 @@ bool CorePluginsGfxRdramWritesTracked(void);
 float CorePluginsGetGfxPictureAspect(void);
 
 bool CoreRaphnetAutoUsesCache(void);
-// Bit zero is emulator controller 1, after applying the adapter port swap.
-unsigned CoreRaphnetRespondingControllers(void);
+// The raphnet adapter ports with a controller answering, bit zero the first
+// port. Which player reads which is in the Player1..4AdapterPort settings.
+unsigned CoreRaphnetRespondingPorts(void);
 bool CoreHasRaphnetLatencyWarning(void);
 using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);
 using RaphnetArmHint = void (*)(std::uint64_t, unsigned int, RaphnetHintCallback);

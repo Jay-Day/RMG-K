@@ -75,7 +75,13 @@ struct hle_t
     /* mp3.c */
     uint8_t  mp3_buffer[0x1000];
 
-    struct cached_ucodes_t cached_ucodes;
+    /* hle.c: the unrecognised audio ucodes already warned about in this game.
+     * For logging only, so not part of the saved states. */
+    struct {
+        int      abi;
+        uint32_t v;
+    } warned_ucodes[16];
+    int warned_ucodes_count;
 };
 
 /* some mips interface interrupt flags */

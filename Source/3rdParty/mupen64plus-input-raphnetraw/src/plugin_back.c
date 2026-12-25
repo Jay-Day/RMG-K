@@ -33,6 +33,7 @@
  *
  */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,7 +170,99 @@ static atomic_int g_exchange_gap_us[MAX_CHANNELS];     /* median time between re
 static atomic_int g_exchange_margin_us[MAX_CHANNELS];
 static atomic_int g_exchange_steady[MAX_CHANNELS];
 
+/* RMG-K: the Rumble Pak motor of a controller whose pak the game doesn't
+ * reach itself (pb_setRumble). What each channel's pak was found to be, when,
+ * and the motor state last sent: under g_io_mutex. What the game last asked
+ * of a cached channel's motor, for the worker to send (-1: nothing new). */
+enum { PB_PAK_UNKNOWN = 0, PB_PAK_RUMBLE = 1, PB_PAK_OTHER = -1 };
+static int g_rumble_pak[MAX_CHANNELS];
+static int64_t g_rumble_checked_us[MAX_CHANNELS];
+static int g_rumble_sent[MAX_CHANNELS];
+static atomic_int g_rumble_want[MAX_CHANNELS];
+
+/* A direct channel's motor request goes from the worker too, in steps of one
+ * exchange (one pak check at most) between the game's own reads, so the
+ * emulation thread never waits on it and its reads don't wait either
+ * (pb_stepDirectRumble). Step state: worker only. */
+enum {
+    PB_MOTOR_STATUS_US = 1500,   /* a status read: ~1 ms */
+    PB_MOTOR_WRITE_US = 3000,    /* a motor write: ~2.4 ms */
+    PB_MOTOR_CHECK_US = 10000,   /* a pak check: up to three exchanges, ~9 ms */
+    PB_MOTOR_GUARD_US = 1500,    /* kept free before the game's next read */
+    PB_MOTOR_LATE_US = 250000,   /* a request this old goes at the next chance */
+    PB_READ_BURST_US = 1000,     /* a read this soon after another is the same frame's */
+    PB_READ_GAP_DEFAULT_US = 15000
+};
+static int g_motor_stage[MAX_CHANNELS];       /* 0: status read next, 1: check or write next */
+static int64_t g_motor_status_us[MAX_CHANNELS];
+static int64_t g_motor_pending_us[MAX_CHANNELS];
+static int g_motor_retry[MAX_CHANNELS];
+/* When the game's reads of direct channels come (pb_getKeys): the first read
+ * of the latest frame's, the end of the latest, and the shortest recent time
+ * between frames' reads (0 until known). Written under the I/O lock. */
+#define PB_READ_GAPS 8
+static int64_t g_read_gaps[PB_READ_GAPS];
+static unsigned int g_read_gap_next, g_read_gap_count;
+static atomic_llong g_read_burst_us;
+static atomic_llong g_read_end_us;
+static atomic_llong g_read_gap_us;
+/* For the log: the worker's motor steps, and the game reads that waited on
+ * one (and the longest wait). Steps' times are the worker's; the rest under
+ * the I/O lock. */
+static atomic_llong g_motor_step_start_us, g_motor_step_end_us;
+static unsigned int g_motor_steps, g_motor_late, g_motor_waits;
+static int64_t g_motor_max_wait_us;
+/* A motor step's log lines go out once it has let go of the I/O lock (the
+ * frontend's log can take many milliseconds): while g_io_log_deferred is set
+ * (the worker, under the lock) pb_ioLog keeps them for pb_flushIoLog. */
+#define PB_IO_LOG_LINES 3
+static char g_io_log[PB_IO_LOG_LINES][192];
+static int g_io_log_lines, g_io_log_deferred;
+
+/* For the log, under g_io_mutex: why the last pak exchange failed, the last
+ * pak check answer and motor outcome logged for each channel (logged again
+ * only when they change), and this game's motor writes. */
+enum { PB_RUMBLE_SENT = 1, PB_RUMBLE_NOT_TAKEN, PB_RUMBLE_NO_PAK, PB_RUMBLE_NOT_RUMBLE };
+static char g_pak_error[64];
+static char g_check_logged[MAX_CHANNELS][96];
+static int g_rumble_logged[MAX_CHANNELS];
+static unsigned int g_motor_sent[MAX_CHANNELS], g_motor_on[MAX_CHANNELS], g_motor_not_taken[MAX_CHANNELS],
+    g_motor_not_sent[MAX_CHANNELS];
+
+/* A channel's own pak traffic from the game this game (direct polling), for
+ * the log at its end. Emulation thread only. */
+struct pak_traffic {
+    unsigned int status_reads, status_changes, reads, writes, checks, motor_on, motor_off, bad_crc;
+    int last_status;
+};
+static struct pak_traffic g_traffic[MAX_CHANNELS];
+
+/* RMG-K: what each channel's controller has plugged in, for the pak an online
+ * match gives its player (pb_getSeenPak). The worker looks while no game runs
+ * (pb_watchPaks): the controller's pak status every half second, and what the
+ * pak is when that changes, after a game or a rescan. The answer: atomic; the
+ * rest worker only (or with it stopped). */
+enum { PB_SEEN_UNKNOWN = -1, PB_SEEN_NONE = 0, PB_SEEN_OTHER = 1, PB_SEEN_RUMBLE = 2 };
+enum { PB_SEEN_STATUS_US = 500000, PB_SEEN_RETRY_US = 20000, PB_SEEN_TRIES = 4 };
+static atomic_int g_seen_pak[MAX_CHANNELS];
+static int g_seen_recheck[MAX_CHANNELS];
+static int g_seen_tries[MAX_CHANNELS];
+static int g_seen_status[MAX_CHANNELS];
+static int64_t g_seen_status_us[MAX_CHANNELS];
+static char g_seen_logged[MAX_CHANNELS][112];
+/* A cached channel whose controller has another pak than a Rumble Pak (a
+ * Controller Pak) when the game starts: its button reads still come from the
+ * cache, and the game's pak commands go to the pak as a direct channel's do.
+ * Set with the worker stopped, before the game. */
+static int g_cached_raw[MAX_CHANNELS];
+
 static int pb_commandIsValid(int Control, unsigned char *Command);
+static int pb_pakStatus(struct rawChannel *raw);
+static int pb_watchPaks(int64_t now);
+static void pb_logGameTraffic(void);
+static void pb_resetRumble(void);
+static int pb_applyRumbleWants(int64_t now);
+static void pb_stopRumble(void);
 
 static void pb_threadingInit(void);
 static void pb_threadingShutdown(void);
@@ -195,6 +288,16 @@ int pb_init(pb_debugFunc debugFn)
     memset(g_channels, 0, sizeof(g_channels));
     memset(g_adapters, 0, sizeof(g_adapters));
     memset(g_health, 0, sizeof(g_health));
+    pb_resetRumble();
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        atomic_store(&g_seen_pak[i], PB_SEEN_UNKNOWN);
+        g_seen_recheck[i] = 1;
+        g_seen_tries[i] = 0;
+        g_seen_status[i] = -1;
+        g_seen_status_us[i] = 0;
+        g_seen_logged[i][0] = 0;
+        g_cached_raw[i] = 0;
+    }
 	pb_threadingInit();
 	gcn64_init(1);
 	pb_startGetKeysPolling();
@@ -419,12 +522,23 @@ int pb_scanControllers(int pollingMode)
             if (atomic_load(&g_cached_mode[i])) cached = 1;
     }
     for (int i = 0; i < count; ++i) atomic_store(&g_cached_mode[i], cached);
+    memset(g_traffic, 0, sizeof(g_traffic));
     DebugMessage(PB_MSG_INFO, "Raphnet game polling: %s for all %d adapter channel(s)",
         cached ? "Cached" : "Default", count);
     for (int i = 0; i < count; ++i) {
-        DebugMessage(PB_MSG_INFO, "Raphnet channel %d: %s, %s (polling setting: %s)",
+        /* What the controller says about its pak (libultra's 0x01 pak in,
+         * 0x02 none or pulled, 0x04 address CRC error) */
+        char pak[48] = "";
+        if (atomic_load(&g_sample_time[i])) {
+            pb_mutexLockIo();
+            const int status = pb_pakStatus(&g_channels[i]);
+            pb_mutexUnlockIo();
+            if (status < 0) snprintf(pak, sizeof(pak), ", no answer about its pak");
+            else snprintf(pak, sizeof(pak), ", %s (status %02x)", (status & 0x01) ? "pak in" : "no pak", status);
+        }
+        DebugMessage(PB_MSG_INFO, "Raphnet channel %d: %s, %s%s (polling setting: %s)",
             i + 1, atomic_load(&g_cached_mode[i]) ? "cached" : "direct/raw",
-            atomic_load(&g_sample_time[i]) ? "controller responding" : "no controller response",
+            atomic_load(&g_sample_time[i]) ? "controller responding" : "no controller response", pak,
             g_polling_mode == RAPHNET_POLLING_AUTOMATIC ? "Automatic" :
                 (g_polling_mode == RAPHNET_POLLING_CACHED ? "Cached" : "Default"));
     }
@@ -442,12 +556,17 @@ static int pb_scanControllersInternal(void)
         char path[PATH_MAXCHARS];
         int channel;
         raphnet_polling_health health;
+        int seen_pak;
     } previous[MAX_CHANNELS];
     int previous_count = g_n_channels;
+    /* each channel's pak as last seen, until the rescan is done */
+    int seen[MAX_CHANNELS];
+    for (i = 0; i < MAX_CHANNELS; ++i) seen[i] = PB_SEEN_UNKNOWN;
     for (i = 0; i < previous_count; ++i) {
         memcpy(previous[i].path, g_channels[i].adapter->inf.str_path, PATH_MAXCHARS);
         previous[i].channel = g_channels[i].chn;
         previous[i].health = g_health[i];
+        previous[i].seen_pak = atomic_load(&g_seen_pak[i]);
     }
 
 	lctx = gcn64_allocListCtx();
@@ -468,11 +587,19 @@ static int pb_scanControllersInternal(void)
     memset(g_health, 0, sizeof(g_health));
     memset(g_last_probe, 0, sizeof(g_last_probe));
     memset(g_last_reopen, 0, sizeof(g_last_reopen));
+    pb_resetRumble();
     for (i = 0; i < MAX_ADAPTERS; ++i) atomic_store(&g_transport_failed[i], 0);
     for (i = 0; i < MAX_CHANNELS; ++i) {
         atomic_store(&g_cached_keys[i], 0);
         atomic_store(&g_cached_mode[i], 0);
         atomic_store(&g_sample_time[i], 0);
+        /* what a channel had stays known across the rescan (seen), and is
+         * looked at again */
+        g_seen_recheck[i] = 1;
+        g_seen_tries[i] = 0;
+        g_seen_status[i] = -1;
+        g_seen_status_us[i] = 0;
+        g_cached_raw[i] = 0;
     }
 
 	/* Pass 1: Fill g_adapters[] with the adapters present on the system. */
@@ -521,7 +648,7 @@ static int pb_scanControllersInternal(void)
 
 		for (j=0; j<adap->inf.caps.n_raw_channels; j++) {
 			if (g_n_channels >= MAX_CHANNELS) {
-				return g_n_channels;
+				goto done;
 			}
 			g_channels[g_n_channels].adapter = adap;
 			g_channels[g_n_channels].chn = j;
@@ -529,6 +656,7 @@ static int pb_scanControllersInternal(void)
             for (int k = 0; k < previous_count; ++k) {
                 if (previous[k].channel == j && strcmp(previous[k].path, adap->inf.str_path) == 0) {
                     g_health[g_n_channels] = previous[k].health;
+                    seen[g_n_channels] = previous[k].seen_pak;
                     break;
                 }
             }
@@ -538,6 +666,8 @@ static int pb_scanControllersInternal(void)
 		}
 	}
 
+done:
+    for (i = 0; i < MAX_CHANNELS; ++i) atomic_store(&g_seen_pak[i], seen[i]);
 	return g_n_channels;
 }
 
@@ -567,10 +697,18 @@ int pb_romOpen(void)
 int pb_romClosed(void)
 {
     pb_stopGetKeysPolling();
+    pb_stopRumble();
+    pb_logGameTraffic();
     pb_logExchangeTiming();
     pb_resetExchangeTiming();
     pb_armButtonHint(-1, 0, 0, NULL, NULL);
     pb_resetDirectHintTiming();
+    /* a pak may have been swapped during the game: looked at again */
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        g_seen_recheck[i] = 1;
+        g_seen_tries[i] = 0;
+        g_cached_raw[i] = 0;
+    }
     atomic_store(&g_rom_active, 0);
     pb_startGetKeysPolling();
     return 0;
@@ -735,17 +873,61 @@ static void pb_recordOfficialRead(int control, int valid, int64_t requested, int
  * contention. Only attribute overlap after an actual failed try-lock. */
 static int64_t pb_lockGameIo(void)
 {
-    if (atomic_load(&g_direct_hint_channel) < 0) {
-        pb_mutexLockIo();
-        return pb_nowUs();
-    }
     const int64_t requested = pb_nowUs();
     if (pb_tryLockIo()) return pb_nowUs();
     pb_mutexLockIo();
     const int64_t acquired = pb_nowUs();
-    direct_hint_game_wait(&g_direct_stats, requested, acquired);
-    atomic_store(&g_direct_retry_us, g_direct_stats.next_probe_us);
+    /* the part of the wait a worker motor step took */
+    const int64_t step_start = atomic_load(&g_motor_step_start_us), step_end = atomic_load(&g_motor_step_end_us);
+    const int64_t from = requested > step_start ? requested : step_start;
+    const int64_t to = acquired < step_end ? acquired : step_end;
+    if (step_start && to > from) {
+        ++g_motor_waits;
+        if (to - from > g_motor_max_wait_us) g_motor_max_wait_us = to - from;
+    }
+    if (atomic_load(&g_direct_hint_channel) >= 0) {
+        direct_hint_game_wait(&g_direct_stats, requested, acquired);
+        atomic_store(&g_direct_retry_us, g_direct_stats.next_probe_us);
+    }
     return acquired;
+}
+
+/* A game read of a direct channel (pb_getKeys), for pb_motorStepFits. Under
+ * the I/O lock. */
+static void pb_noteGameRead(int64_t requested, int64_t end)
+{
+    const int64_t last_end = atomic_load(&g_read_end_us);
+    if (!last_end || requested - last_end > PB_READ_BURST_US) {
+        const int64_t burst = atomic_load(&g_read_burst_us);
+        const int64_t gap = burst ? requested - burst : 0;
+        if (gap > 0 && gap <= 100000) {
+            g_read_gaps[g_read_gap_next] = gap;
+            g_read_gap_next = (g_read_gap_next + 1) % PB_READ_GAPS;
+            if (g_read_gap_count < PB_READ_GAPS) ++g_read_gap_count;
+            int64_t shortest = g_read_gaps[0];
+            for (unsigned int i = 1; i < g_read_gap_count; ++i)
+                if (g_read_gaps[i] < shortest) shortest = g_read_gaps[i];
+            atomic_store(&g_read_gap_us, g_read_gap_count >= 4 ? shortest : 0);
+        } else {
+            g_read_gap_count = g_read_gap_next = 0;
+            atomic_store(&g_read_gap_us, 0);
+        }
+        atomic_store(&g_read_burst_us, requested);
+    }
+    atomic_store(&g_read_end_us, end);
+}
+
+/* Whether a worker motor step taking cost_us can start now without holding
+ * up the game's next read of a direct channel: after the latest read, ending
+ * well before the next is due. Any time when the game hasn't read lately. */
+static int pb_motorStepFits(int64_t cost_us, int64_t now)
+{
+    if (atomic_load(&g_game_io_pending)) return 0;
+    const int64_t end = atomic_load(&g_read_end_us);
+    if (!end || now - end > 100000) return 1;
+    const int64_t gap = atomic_load(&g_read_gap_us);
+    return now >= end && now + cost_us + PB_MOTOR_GUARD_US <=
+        atomic_load(&g_read_burst_us) + (gap ? gap : PB_READ_GAP_DEFAULT_US);
 }
 
 static int pb_probeFits(int control, int64_t armed, int64_t now)
@@ -814,6 +996,8 @@ static int pb_pollGetKeys(int control, int count, unsigned int *keys, int64_t pr
         pb_recordSample(control + j, valid, keys[j], end - start, end);
         if (timed) pb_recordExchange(control + j, valid, start, end, channel->adapter->handle);
     }
+    /* one exchange, however many channels it read */
+    if (requested_us) pb_noteGameRead(requested_us, end);
     const int valid = res == 0 && bio[0].rx_len == 4;
     if (probe_armed_us) {
         direct_hint_finished(&g_direct_stats, valid, start, end);
@@ -887,6 +1071,8 @@ static void pb_reopenDisconnectedAdapters(int64_t now)
             adap->handle = NULL;
         }
         pb_mutexUnlockIo();
+        for (int c = 0; c < g_n_channels; ++c)
+            if (g_channels[c].adapter == adap) g_seen_recheck[c] = 1;
     }
 }
 
@@ -939,6 +1125,7 @@ static PB_THREAD_RETURN pb_getKeysPollingThread(void *unused)
             if (pb_idleNeedsRescan()) pb_scanControllersInternal();
             last_scan = now;
         }
+        if (active && pb_applyRumbleWants(now)) polled = 1;
         for (int i = 0; i < g_n_channels && atomic_load(&g_getKeys_polling); ++i) {
             /* Sleep(0)/sched_yield does not hand the USB mutex to a waiting
              * thread. Stop submitting background reads until game I/O finishes.
@@ -985,6 +1172,7 @@ static PB_THREAD_RETURN pb_getKeysPollingThread(void *unused)
             }
             polled = 1;
         }
+        if (!active && atomic_load(&g_getKeys_polling)) pb_watchPaks(pb_nowUs());
         if (!active) pb_reopenDisconnectedAdapters(now);
         pb_publishHealth();
 #if defined(_WIN32)
@@ -1135,6 +1323,17 @@ static void debug_raw_commands_out(unsigned char *command, int channel_id)
 
 int pb_controllerCommand(int Control, unsigned char *Command)
 {
+	/* RMG-K: the core's Rumble Pak in place of a cached channel's real one
+	 * (pb_cachedPak) writes its motor here. A direct channel's commands, and
+	 * those of a cached channel whose pak gets them (g_cached_raw), come here
+	 * too, before ReadController sends them to the adapter. */
+	if (Command != NULL && Control >= 0 && Control < g_n_channels && atomic_load(&g_cached_mode[Control]) &&
+	    !g_cached_raw[Control] &&
+	    (Command[0] & BIO_RXTX_MASK) == 35 && Command[2] == 0x03 && Command[3] == 0xC0) {
+		pb_setRumble(Control, Command[5] != 0);
+		return 0;
+	}
+
 	// I thought of sending requests to the adapter from here, reading
 	// the results later in readController.
 	//
@@ -1144,6 +1343,625 @@ int pb_controllerCommand(int Control, unsigned char *Command)
 	timing(1, NULL);
 #endif
 	return 0;
+}
+
+/* The 5-bit CRC of a pak block address (address >> 5), as libultra's
+ * __osContAddressCrc computes it. */
+static unsigned char pb_pakAddressCrc(unsigned int block)
+{
+    unsigned int crc = 0, bit;
+    int i;
+    for (bit = 0x400; bit; bit >>= 1) {
+        crc <<= 1;
+        if (block & bit) {
+            if (crc & 0x20) crc ^= 0x14;
+            else crc++;
+        } else if (crc & 0x20) {
+            crc ^= 0x15;
+        }
+    }
+    for (i = 0; i < 5; i++) {
+        crc <<= 1;
+        if (crc & 0x20) crc ^= 0x15;
+    }
+    return (unsigned char)(crc & 0x1f);
+}
+
+/* The data CRC a pak answers a read or write with (the core's pak_data_crc);
+ * a controller without a pak answers with its complement. */
+static unsigned char pb_pakDataCrc(const unsigned char *data)
+{
+    unsigned char crc = 0;
+    int i, mask;
+    for (i = 0; i <= 32; i++) {
+        for (mask = 0x80; mask >= 1; mask >>= 1) {
+            const unsigned char tap = (crc & 0x80) ? 0x85 : 0x00;
+            crc <<= 1;
+            if (i != 32 && (data[i] & mask)) crc |= 1;
+            crc ^= tap;
+        }
+    }
+    return crc;
+}
+
+static void pb_pakAddress(unsigned char *out, unsigned int address)
+{
+    out[0] = (unsigned char)(address >> 8);
+    out[1] = (unsigned char)((address & 0xe0) | pb_pakAddressCrc(address >> 5));
+}
+
+/* For the log: a CRC a pak exchange came back with, against the right one. */
+static void pb_pakCrcError(const char *what, unsigned char got, unsigned char want)
+{
+    snprintf(g_pak_error, sizeof(g_pak_error), "%s CRC %02x, want %02x%s", what, got, want,
+             got == (unsigned char)~want ? ": no pak" : "");
+}
+
+/* One exchange: 32 bytes written to the pak at address when write isn't
+ * NULL, then, when read isn't NULL, the same address read into it. 1 when a
+ * pak took the write and sent the read (their data CRCs), else 0, with why
+ * in g_pak_error. Caller holds the I/O lock. A request holds 63 bytes: a
+ * write takes 38, a read 6. */
+static int pb_pakExchange(struct rawChannel *raw, unsigned int address, const unsigned char *write, unsigned char *read)
+{
+    unsigned char wtx[35], wrx[1] = {0}, rtx[3], rrx[33] = {0};
+    struct blockio_op bio[2];
+    int n = 0, i;
+
+    snprintf(g_pak_error, sizeof(g_pak_error), "no adapter");
+    if (!raw->adapter || !raw->adapter->handle || (write == NULL && read == NULL)) return 0;
+    if (write != NULL) {
+        wtx[0] = 0x03; /* JCMD_PAK_WRITE */
+        pb_pakAddress(wtx + 1, address);
+        memcpy(wtx + 3, write, 32);
+        bio[n++] = (struct blockio_op){ (unsigned char)raw->chn, 35, wtx, 1, wrx };
+    }
+    if (read != NULL) {
+        rtx[0] = 0x02; /* JCMD_PAK_READ */
+        pb_pakAddress(rtx + 1, address);
+        bio[n++] = (struct blockio_op){ (unsigned char)raw->chn, 3, rtx, 33, rrx };
+    }
+    if (gcn64lib_blockIO(raw->adapter->handle, bio, n) != 0) {
+        snprintf(g_pak_error, sizeof(g_pak_error), "USB request failed");
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        if (bio[i].rx_len & (BIO_RX_LEN_TIMEDOUT | BIO_RX_LEN_PARTIAL)) {
+            snprintf(g_pak_error, sizeof(g_pak_error), "the controller did not answer");
+            return 0;
+        }
+    }
+    if (write != NULL && wrx[0] != pb_pakDataCrc(wtx + 3)) {
+        pb_pakCrcError("write", wrx[0], pb_pakDataCrc(wtx + 3));
+        return 0;
+    }
+    if (read != NULL) {
+        if (rrx[32] != pb_pakDataCrc(rrx)) {
+            pb_pakCrcError("read", rrx[32], pb_pakDataCrc(rrx));
+            return 0;
+        }
+        memcpy(read, rrx, 32);
+    }
+    g_pak_error[0] = 0;
+    return 1;
+}
+
+static int pb_pakFill(struct rawChannel *raw, unsigned int address, unsigned char fill, unsigned char *read)
+{
+    unsigned char data[32];
+    memset(data, fill, sizeof(data));
+    return pb_pakExchange(raw, address, data, read);
+}
+
+/* The controller's status byte for its pak (libultra's CONT_CARD_ON 0x01,
+ * CONT_CARD_PULL 0x02), or -1 without an answer. Caller holds the I/O lock. */
+static int pb_pakStatus(struct rawChannel *raw)
+{
+    unsigned char tx[1] = { 0x00 }, rx[3] = { 0 };
+    struct blockio_op bio = { (unsigned char)raw->chn, 1, tx, 3, rx };
+
+    if (!raw->adapter || !raw->adapter->handle || gcn64lib_blockIO(raw->adapter->handle, &bio, 1) != 0 ||
+        (bio.rx_len & (BIO_RX_LEN_TIMEDOUT | BIO_RX_LEN_PARTIAL)) || (bio.rx_len & BIO_RXTX_MASK) != 3)
+        return -1;
+    return rx[2];
+}
+
+/* Whether the pak answers as a Rumble Pak, asked as libultra's osMotorInit
+ * asks: 0xFE written at 0x8000 doesn't read back (RAM would), and 0x80 does.
+ * Leaves a Rumble Pak ready for motor writes. A Controller Pak clone that
+ * ignores address bit 15 takes the 0xFE at 0x0000: what 0x8000 read before
+ * is put back there, also when an exchange after that write fails. 1 for a
+ * Rumble Pak, 0 for another pak, -1 without clean answers; what it found in
+ * what, for the log. Caller holds the I/O lock. */
+static int pb_probeRumblePak(struct rawChannel *raw, char *what, size_t size)
+{
+    unsigned char before[32], data[32], after_fe;
+    if (!pb_pakExchange(raw, 0x8000, NULL, before)) {
+        snprintf(what, size, "no clean answer reading 0x8000 (%s)", g_pak_error);
+        return -1;
+    }
+    if (!pb_pakFill(raw, 0x8000, 0xFE, data)) {
+        snprintf(what, size, "no clean answer writing 0xFE at 0x8000 (%s)", g_pak_error);
+        pb_pakExchange(raw, 0x8000, before, NULL);
+        return -1;
+    }
+    after_fe = data[31];
+    if (after_fe == 0xFE) {
+        pb_pakExchange(raw, 0x8000, before, NULL);
+        snprintf(what, size, "not a Rumble Pak (0xFE written at 0x8000 read back: a Controller Pak; put back)");
+        return 0;
+    }
+    if (!pb_pakFill(raw, 0x8000, 0x80, data)) {
+        snprintf(what, size, "no clean answer writing 0x80 at 0x8000 (%s)", g_pak_error);
+        return -1;
+    }
+    snprintf(what, size, "%s (0x8000 read %02x, then %02x after 0xFE, %02x after 0x80)",
+             data[31] == 0x80 ? "Rumble Pak" : "not a Rumble Pak", before[31], after_fe, data[31]);
+    return data[31] == 0x80;
+}
+
+/* Asks the pak in a channel's controller whether it is a Rumble Pak, and logs
+ * the answer when it differs from the last one logged. A pak just put in can
+ * fail its first exchanges (libultra's osMotorInit tries a new pak again too):
+ * without clean answers it's asked once more while the controller still says
+ * a pak is in. Caller holds the I/O lock. */
+static void pb_ioLog(const char *format, ...)
+{
+    char line[sizeof(g_io_log[0])];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (g_io_log_deferred && g_io_log_lines < PB_IO_LOG_LINES)
+        memcpy(g_io_log[g_io_log_lines++], line, sizeof(line));
+    else
+        DebugMessage(PB_MSG_INFO, "%s", line);
+}
+
+/* The lines a motor step kept, after it let go of the lock. Worker only. */
+static void pb_flushIoLog(void)
+{
+    for (int i = 0; i < g_io_log_lines; ++i)
+        DebugMessage(PB_MSG_INFO, "%s", g_io_log[i]);
+    g_io_log_lines = 0;
+}
+
+static void pb_notePakCheck(int channel, int verdict, const char *what, const char *when)
+{
+    g_rumble_pak[channel] = verdict > 0 ? PB_PAK_RUMBLE : PB_PAK_OTHER;
+    g_rumble_checked_us[channel] = pb_nowUs();
+    if (strcmp(g_check_logged[channel], what) != 0) {
+        snprintf(g_check_logged[channel], sizeof(g_check_logged[channel]), "%s", what);
+        pb_ioLog("Raphnet channel %d pak check (%s): %s", channel + 1, when, what);
+    }
+}
+
+static int pb_checkPak(int channel, const char *when)
+{
+    struct rawChannel *raw = &g_channels[channel];
+    char what[96];
+    int verdict = pb_probeRumblePak(raw, what, sizeof(what));
+    if (verdict < 0) {
+        const int status = pb_pakStatus(raw);
+        if (status > 0 && (status & 0x01)) verdict = pb_probeRumblePak(raw, what, sizeof(what));
+    }
+    pb_notePakCheck(channel, verdict, what, when);
+    return verdict > 0;
+}
+
+/* Whether 32 bytes are a Controller Pak's ID block (libultra's __OSPackId at
+ * 0x0020, checked as osPfsInitPak checks it): the sum, and the sum of the
+ * inverses, of its first 14 big-endian words. */
+static int pb_pakIdValid(const unsigned char *id)
+{
+    unsigned int sum = 0, inverted = 0;
+    for (int i = 0; i < 28; i += 2) {
+        const unsigned int word = (unsigned int)id[i] << 8 | id[i + 1];
+        sum += word;
+        inverted += ~word & 0xffff;
+    }
+    return (sum & 0xffff) == ((unsigned int)id[28] << 8 | id[29]) &&
+           (inverted & 0xffff) == ((unsigned int)id[30] << 8 | id[31]);
+}
+
+/* What the pak in a channel's controller is: a formatted Controller Pak by its
+ * ID block or one of its copies (as osPfsInitPak looks for them), read only,
+ * nothing written; else what the Rumble Pak probe answers (it puts back what
+ * it wrote). Caller holds the I/O lock. */
+static int pb_classifyPak(struct rawChannel *raw, char *what, size_t size)
+{
+    static const unsigned int id_areas[] = { 0x0020, 0x0060, 0x0080, 0x00C0 };
+    unsigned char id[32];
+    for (size_t i = 0; i < sizeof(id_areas) / sizeof(id_areas[0]); ++i) {
+        if (!pb_pakExchange(raw, id_areas[i], NULL, id)) break;
+        if (pb_pakIdValid(id)) {
+            snprintf(what, size, "a Controller Pak (its ID block at 0x%04x checks out; nothing written)", id_areas[i]);
+            return PB_SEEN_OTHER;
+        }
+    }
+    const int verdict = pb_probeRumblePak(raw, what, size);
+    return verdict > 0 ? PB_SEEN_RUMBLE : verdict == 0 ? PB_SEEN_OTHER : PB_SEEN_UNKNOWN;
+}
+
+/* The worker, while no game runs: each answering controller's pak status every
+ * half second, and what its pak is when one goes in (after none, or with the
+ * status saying a pak was pulled since: 0x02), after a game, a rescan or a
+ * reopen, and again a few times without clean answers. A pak that stays in
+ * isn't written to again. 1 when it used the USB. */
+static int pb_watchPaks(int64_t now)
+{
+    int used = 0;
+    for (int i = 0; i < g_n_channels; ++i) {
+        if (!atomic_load(&g_sample_time[i])) {
+            /* no controller answering: its pak is looked at once one does */
+            g_seen_recheck[i] = 1;
+            continue;
+        }
+        if (now - g_seen_status_us[i] < (g_seen_recheck[i] ? PB_SEEN_RETRY_US : PB_SEEN_STATUS_US)) continue;
+        g_seen_status_us[i] = now;
+        char what[112] = "";
+        int seen = atomic_load(&g_seen_pak[i]);
+        pb_mutexLockIo();
+        const int status = pb_pakStatus(&g_channels[i]);
+        if (status < 0) {
+            if (++g_seen_tries[i] >= PB_SEEN_TRIES) {
+                /* looked at again once the controller answers about it */
+                seen = PB_SEEN_UNKNOWN;
+                g_seen_recheck[i] = 0;
+                g_seen_status[i] = -1;
+                snprintf(what, sizeof(what), "not known (no answer about it)");
+            }
+        } else if (!(status & 0x01)) {
+            seen = PB_SEEN_NONE;
+            g_seen_recheck[i] = g_seen_tries[i] = 0;
+            snprintf(what, sizeof(what), "none (status %02x)", status);
+        } else if (g_seen_recheck[i] || (status & 0x02) || g_seen_status[i] < 0 || !(g_seen_status[i] & 0x01) ||
+                   (seen == PB_SEEN_UNKNOWN && g_seen_tries[i] < PB_SEEN_TRIES)) {
+            seen = pb_classifyPak(&g_channels[i], what, sizeof(what));
+            g_seen_recheck[i] = 0;
+            g_seen_tries[i] = seen == PB_SEEN_UNKNOWN ? g_seen_tries[i] + 1 : 0;
+        } else if (seen != PB_SEEN_UNKNOWN) {
+            g_seen_tries[i] = 0;
+        }
+        if (status >= 0) g_seen_status[i] = status;
+        pb_mutexUnlockIo();
+        atomic_store(&g_seen_pak[i], seen);
+        used = 1;
+        if (what[0] && strcmp(what, g_seen_logged[i]) != 0) {
+            snprintf(g_seen_logged[i], sizeof(g_seen_logged[i]), "%s", what);
+            DebugMessage(PB_MSG_INFO, "Raphnet channel %d pak (for online matches): %s", i + 1, what);
+        }
+    }
+    return used;
+}
+
+/* Counts a motor request's outcome, and logs it when it differs from the
+ * last one logged for the channel. Caller holds the I/O lock. */
+static void pb_noteRumble(int channel, int outcome, int on, int status)
+{
+    if (outcome == PB_RUMBLE_SENT) {
+        ++g_motor_sent[channel];
+        if (on) ++g_motor_on[channel];
+    } else if (outcome == PB_RUMBLE_NOT_TAKEN) {
+        ++g_motor_not_taken[channel];
+    } else if (on) {
+        ++g_motor_not_sent[channel];
+    }
+    if (outcome == g_rumble_logged[channel]) return;
+    g_rumble_logged[channel] = outcome;
+    if (outcome == PB_RUMBLE_SENT)
+        pb_ioLog("Raphnet channel %d rumble: motor %s sent to the Rumble Pak", channel + 1, on ? "on" : "off");
+    else if (outcome == PB_RUMBLE_NOT_TAKEN)
+        pb_ioLog("Raphnet channel %d rumble: motor write not taken (%s)", channel + 1, g_pak_error);
+    else if (outcome == PB_RUMBLE_NO_PAK && status < 0)
+        pb_ioLog("Raphnet channel %d rumble: no answer from the controller, motor not driven", channel + 1);
+    else if (outcome == PB_RUMBLE_NO_PAK)
+        pb_ioLog("Raphnet channel %d rumble: the controller reports no pak (status %02x), motor not driven",
+                 channel + 1, status);
+    else
+        pb_ioLog("Raphnet channel %d rumble: the pak is not a Rumble Pak, motor not driven", channel + 1);
+}
+
+/* Motor writes go only to a pak that answered as a Rumble Pak: a Controller
+ * Pak can take a write at 0xC000 as data (a clone that ignores address bit 15
+ * puts it in its RAM). It's asked again once the controller says its pak was
+ * pulled, or, after another pak, every few seconds. Caller holds the I/O lock. */
+static int pb_applyRumble(int channel, int on)
+{
+    struct rawChannel *raw = &g_channels[channel];
+    const int64_t now = pb_nowUs();
+    const int status = pb_pakStatus(raw);
+
+    if (status < 0 || !(status & 0x01)) {
+        /* nothing to drive (a pulled pak's motor stops with it) */
+        g_rumble_pak[channel] = PB_PAK_UNKNOWN;
+        g_rumble_sent[channel] = 0;
+        pb_noteRumble(channel, PB_RUMBLE_NO_PAK, on, status);
+        return 0;
+    }
+    if (status & 0x02) g_rumble_pak[channel] = PB_PAK_UNKNOWN;
+    if (g_rumble_pak[channel] != PB_PAK_RUMBLE) {
+        if (!on && !g_rumble_sent[channel]) return 0;
+        if (g_rumble_pak[channel] != PB_PAK_OTHER || now - g_rumble_checked_us[channel] >= 3000000)
+            pb_checkPak(channel, "motor");
+        if (g_rumble_pak[channel] != PB_PAK_RUMBLE) {
+            g_rumble_sent[channel] = 0;
+            pb_noteRumble(channel, PB_RUMBLE_NOT_RUMBLE, on, status);
+            return 0;
+        }
+    }
+    if (!pb_pakFill(raw, 0xC000, on ? 0x01 : 0x00, NULL)) {
+        g_rumble_pak[channel] = PB_PAK_UNKNOWN;
+        pb_noteRumble(channel, PB_RUMBLE_NOT_TAKEN, on, status);
+        return 0;
+    }
+    g_rumble_sent[channel] = on;
+    pb_noteRumble(channel, PB_RUMBLE_SENT, on, status);
+    return 1;
+}
+
+static void pb_resetRumble(void)
+{
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        g_rumble_pak[i] = PB_PAK_UNKNOWN;
+        g_rumble_checked_us[i] = 0;
+        g_rumble_sent[i] = 0;
+        atomic_store(&g_rumble_want[i], -1);
+        g_check_logged[i][0] = 0;
+        g_rumble_logged[i] = 0;
+        g_motor_sent[i] = g_motor_on[i] = g_motor_not_taken[i] = g_motor_not_sent[i] = 0;
+        g_motor_stage[i] = g_motor_retry[i] = 0;
+        g_motor_status_us[i] = g_motor_pending_us[i] = 0;
+    }
+    memset(g_read_gaps, 0, sizeof(g_read_gaps));
+    g_read_gap_next = g_read_gap_count = 0;
+    atomic_store(&g_read_burst_us, 0);
+    atomic_store(&g_read_end_us, 0);
+    atomic_store(&g_read_gap_us, 0);
+    atomic_store(&g_motor_step_start_us, 0);
+    atomic_store(&g_motor_step_end_us, 0);
+    g_motor_steps = g_motor_late = g_motor_waits = 0;
+    g_motor_max_wait_us = 0;
+}
+
+/* One step of a direct channel's motor request in the worker: the
+ * controller's status, then a pak check when its pak isn't known to be a
+ * Rumble Pak, then the motor write of what the game asks last, as
+ * pb_applyRumble does them, each only where pb_motorStepFits (or once the
+ * request has waited long). 1 when it used the USB. */
+static int pb_stepDirectRumble(int i, int64_t now)
+{
+    int want = atomic_load(&g_rumble_want[i]);
+    if (want < 0) {
+        g_motor_stage[i] = 0;
+        g_motor_pending_us[i] = 0;
+        return 0;
+    }
+    if (!g_motor_pending_us[i]) g_motor_pending_us[i] = now;
+    /* a status read long ago is read again */
+    if (g_motor_stage[i] && now - g_motor_status_us[i] > 50000) g_motor_stage[i] = 0;
+    /* (the worker alone changes it during a game) */
+    if (want == g_rumble_sent[i]) {
+        if (atomic_compare_exchange_strong(&g_rumble_want[i], &want, -1)) g_motor_pending_us[i] = 0;
+        return 0;
+    }
+    const int64_t cost = !g_motor_stage[i] ? PB_MOTOR_STATUS_US :
+        g_rumble_pak[i] == PB_PAK_RUMBLE ? PB_MOTOR_WRITE_US : PB_MOTOR_CHECK_US;
+    const int late = now - g_motor_pending_us[i] >= PB_MOTOR_LATE_US;
+    if ((!late && !pb_motorStepFits(cost, now)) || atomic_load(&g_game_io_pending) || !pb_tryLockIo()) return 0;
+    if (atomic_load(&g_game_io_pending)) {
+        pb_mutexUnlockIo();
+        return 0;
+    }
+    struct rawChannel *raw = &g_channels[i];
+    int done = 0;
+    want = atomic_load(&g_rumble_want[i]); /* the latest */
+    g_io_log_deferred = 1;
+    /* (a read that waited reads both once it has the lock) */
+    atomic_store(&g_motor_step_start_us, pb_nowUs());
+    if (!g_motor_stage[i]) {
+        const int status = pb_pakStatus(raw);
+        if (status < 0 || !(status & 0x01)) {
+            g_rumble_pak[i] = PB_PAK_UNKNOWN;
+            g_rumble_sent[i] = 0;
+            pb_noteRumble(i, PB_RUMBLE_NO_PAK, want, status);
+            done = 1;
+        } else {
+            if (status & 0x02) g_rumble_pak[i] = PB_PAK_UNKNOWN;
+            g_motor_stage[i] = 1;
+            g_motor_status_us[i] = pb_nowUs();
+        }
+    } else if (g_rumble_pak[i] != PB_PAK_RUMBLE) {
+        if (g_rumble_pak[i] == PB_PAK_OTHER && now - g_rumble_checked_us[i] < 3000000) {
+            g_rumble_sent[i] = 0;
+            pb_noteRumble(i, PB_RUMBLE_NOT_RUMBLE, want, 0);
+            done = 1;
+        } else {
+            char what[96];
+            const int verdict = pb_probeRumblePak(raw, what, sizeof(what));
+            if (verdict < 0 && !g_motor_retry[i]) {
+                /* a pak just put in: asked once more, after another status */
+                g_motor_retry[i] = 1;
+                g_motor_stage[i] = 0;
+            } else {
+                g_motor_retry[i] = 0;
+                pb_notePakCheck(i, verdict, what, "motor");
+                if (verdict <= 0) {
+                    g_rumble_sent[i] = 0;
+                    pb_noteRumble(i, PB_RUMBLE_NOT_RUMBLE, want, 0);
+                    done = 1;
+                }
+            }
+        }
+    } else if (!pb_pakFill(raw, 0xC000, want ? 0x01 : 0x00, NULL)) {
+        g_rumble_pak[i] = PB_PAK_UNKNOWN;
+        g_motor_stage[i] = 0;
+        pb_noteRumble(i, PB_RUMBLE_NOT_TAKEN, want, 0);
+        done = 1;
+    } else {
+        g_rumble_sent[i] = want;
+        pb_noteRumble(i, PB_RUMBLE_SENT, want, 0);
+        done = 1;
+    }
+    atomic_store(&g_motor_step_end_us, pb_nowUs());
+    ++g_motor_steps;
+    if (late) ++g_motor_late;
+    if (done) {
+        g_motor_retry[i] = 0;
+        if (atomic_compare_exchange_strong(&g_rumble_want[i], &want, -1)) g_motor_pending_us[i] = 0;
+    }
+    g_io_log_deferred = 0;
+    pb_mutexUnlockIo();
+    pb_flushIoLog();
+    return 1;
+}
+
+/* The worker's part of pb_setRumble: what the game last asked of each
+ * channel's motor, a cached channel's between its reads, a direct channel's
+ * between the game's (pb_stepDirectRumble). 1 when it used the USB. */
+static int pb_applyRumbleWants(int64_t now)
+{
+    int used = 0;
+    for (int i = 0; i < g_n_channels; ++i) {
+        if (!atomic_load(&g_cached_mode[i])) {
+            used |= pb_stepDirectRumble(i, now);
+            continue;
+        }
+        const int want = atomic_exchange(&g_rumble_want[i], -1);
+        if (want < 0) continue;
+        pb_mutexLockIo();
+        if (want != g_rumble_sent[i]) pb_applyRumble(i, want);
+        pb_mutexUnlockIo();
+    }
+    return used;
+}
+
+/* With the worker stopped, at the end of a game: every motor off, and what
+ * the motor requests came to. */
+static void pb_stopRumble(void)
+{
+    pb_mutexLockIo();
+    for (int i = 0; i < g_n_channels; ++i) {
+        if (g_rumble_sent[i]) pb_applyRumble(i, 0);
+        if (g_motor_sent[i] || g_motor_not_taken[i] || g_motor_not_sent[i])
+            DebugMessage(PB_MSG_INFO, "Raphnet channel %d rumble this game: %u motor write(s) sent (%u on), "
+                "%u not taken, %u motor-on request(s) not sent (no Rumble Pak)",
+                i + 1, g_motor_sent[i], g_motor_on[i], g_motor_not_taken[i], g_motor_not_sent[i]);
+    }
+    if (g_motor_steps)
+        DebugMessage(PB_MSG_INFO, "Raphnet direct rumble this game: %u step(s) between the game's reads (%u late), "
+            "%u game read(s) waited on one, longest wait %lld us",
+            g_motor_steps, g_motor_late, g_motor_waits, (long long)g_motor_max_wait_us);
+    pb_resetRumble();
+    pb_mutexUnlockIo();
+}
+
+/* A direct channel passes the game's own pak commands: what they were and
+ * how the controller answered, for the log at the end of the game. */
+static void pb_countGameIo(int channel, const struct blockio_op *op)
+{
+    struct pak_traffic *t = &g_traffic[channel];
+    const int length = op->rx_len & BIO_RXTX_MASK;
+    if (op->rx_len & (BIO_RX_LEN_TIMEDOUT | BIO_RX_LEN_PARTIAL)) return;
+    if (op->tx_len == 1 && (op->tx_data[0] == 0x00 || op->tx_data[0] == 0xFF) && length == 3) {
+        const int status = op->rx_data[2];
+        if (t->status_reads++ && status != t->last_status) ++t->status_changes;
+        t->last_status = status;
+    } else if (op->tx_len == 3 && op->tx_data[0] == 0x02 && length == 33) {
+        ++t->reads;
+        if (op->rx_data[32] != pb_pakDataCrc(op->rx_data)) ++t->bad_crc;
+    } else if (op->tx_len == 35 && op->tx_data[0] == 0x03 && length == 1) {
+        ++t->writes;
+        if (op->tx_data[1] >= 0xC0) {
+            if (op->tx_data[34] & 0x01) ++t->motor_on;
+            else ++t->motor_off;
+        } else if (op->tx_data[1] >= 0x80) {
+            ++t->checks;
+        }
+        if (op->rx_data[0] != pb_pakDataCrc(op->tx_data + 3)) ++t->bad_crc;
+    }
+}
+
+static void pb_logGameTraffic(void)
+{
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        const struct pak_traffic *t = &g_traffic[i];
+        if (!t->status_reads && !t->reads && !t->writes) continue;
+        DebugMessage(PB_MSG_INFO, "Raphnet channel %d game pak traffic: %u status read(s) (last status %02x, "
+            "%u change(s)), %u pak read(s), %u pak write(s) (%u at 0x8000, motor on %u, off %u), "
+            "%u answered with a bad CRC (no pak, or a loose one)",
+            i + 1, t->status_reads, t->last_status, t->status_changes, t->reads, t->writes, t->checks,
+            t->motor_on, t->motor_off, t->bad_crc);
+    }
+    memset(g_traffic, 0, sizeof(g_traffic));
+}
+
+/* RMG-K: the Rumble Pak motor of a controller whose pak the game doesn't
+ * reach itself: the rumble pak an online match emulates in its place (the
+ * frontend mirrors it), or the core's in place of a cached channel's real
+ * one offline. During a game the worker sends it, a cached channel's
+ * between its reads and a direct channel's between the game's, so the game
+ * never waits on the USB for it; the latest request wins, and every motor
+ * goes off when the game ends (pb_stopRumble). Without a game it's sent at
+ * once. Returns 1 when it was sent or handed to the worker. */
+int pb_setRumble(int channel, int on)
+{
+    int done;
+
+    if (channel < 0 || channel >= g_n_channels) return 0;
+    on = on != 0;
+    if (g_getKeys_thread_running && atomic_load(&g_rom_active)) {
+        atomic_store(&g_rumble_want[channel], on);
+        return 1;
+    }
+    atomic_fetch_add(&g_game_io_pending, 1);
+    pb_lockGameIo();
+    done = on == g_rumble_sent[channel] ? 1 : pb_applyRumble(channel, on);
+    pb_mutexUnlockIo();
+    atomic_fetch_sub(&g_game_io_pending, 1);
+    return done;
+}
+
+/* Before a game, for a cached channel (whose button reads come from the
+ * worker): what its controller has plugged in, looked at as pb_watchPaks
+ * does (a formatted Controller Pak by its ID block alone), asked once more
+ * without clean answers while the controller still says a pak is in. A
+ * Rumble Pak the core emulates in its place; another pak (a Controller Pak,
+ * or a Transfer Pak) gets the game's pak commands passed to it, as a direct
+ * channel does (g_cached_raw); no clean answer leaves the game without one,
+ * as before. */
+int pb_cachedPak(int channel)
+{
+    int found = 0, seen = PB_SEEN_NONE;
+    char what[112] = "";
+
+    if (channel < 0 || channel >= g_n_channels || !atomic_load(&g_cached_mode[channel])) return 0;
+    pb_mutexLockIo();
+    struct rawChannel *raw = &g_channels[channel];
+    int status = pb_pakStatus(raw);
+    if (status > 0 && (status & 0x01)) {
+        seen = pb_classifyPak(raw, what, sizeof(what));
+        if (seen == PB_SEEN_UNKNOWN && (status = pb_pakStatus(raw)) > 0 && (status & 0x01))
+            seen = pb_classifyPak(raw, what, sizeof(what));
+        pb_notePakCheck(channel, seen == PB_SEEN_RUMBLE ? 1 : seen == PB_SEEN_OTHER ? 0 : -1, what, "game start");
+        found = seen == PB_SEEN_RUMBLE ? 2 : seen == PB_SEEN_OTHER ? 1 : 0;
+    }
+    g_cached_raw[channel] = found == 1;
+    pb_mutexUnlockIo();
+    DebugMessage(PB_MSG_INFO, "Raphnet channel %d: the game gets %s (Cached polling looks at the pak only when a game starts)",
+                 channel + 1, found == 2 ? "an emulated Rumble Pak that drives this one" :
+                 found == 1 ? "this pak, its commands passed to it (button reads from the cache)" :
+                 seen == PB_SEEN_UNKNOWN ? "no pak (no clean answer from the pak)" : "no pak");
+    return found;
+}
+
+/* RMG-K: the pak a channel's controller has, as pb_watchPaks last found it
+ * (PB_SEEN_*); not known while no controller answers on it. */
+int pb_getSeenPak(int channel)
+{
+    if (channel < 0 || channel >= MAX_CHANNELS || channel >= g_n_channels || !atomic_load(&g_sample_time[channel]))
+        return PB_SEEN_UNKNOWN;
+    return atomic_load(&g_seen_pak[channel]);
 }
 
 int pb_getKeys(int control, unsigned int *keys)
@@ -1242,6 +2060,10 @@ static int pb_performIo(void)
 				// in PIFram, the read length is one byte before the tx data. A rare
 				// occasion to use a negative array index ;)
 				biops[i].tx_data[-1] = biops[i].rx_len;
+				for (int c = 0; c < g_n_channels; ++c) {
+					if (g_channels[c].adapter == adap && g_channels[c].chn == biops[i].chn)
+						pb_countGameIo(c, &biops[i]);
+				}
 
 #ifdef TRACE_BLOCK_IO
 				if (EXTENSION_RW_ONLY && (!op_was_extio[i])) // Read

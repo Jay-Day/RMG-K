@@ -3076,8 +3076,9 @@ static int rollback_page_matches(u_int page)
   return 1;
 }
 
-// Pages below 2048 hold blocks entered through kseg0 RDRAM addresses, indexed
-// by the RDRAM page of the entry point. A block is at most MAXBLOCK
+// Pages below 2048 hold blocks entered through kseg0 RDRAM addresses or through
+// the TLB, indexed by the RDRAM page of the entry point. TLB code only runs on
+// into the next page if that follows in RDRAM too. A block is at most MAXBLOCK
 // instructions (4 pages, see invalidate_block), so every block entered on the
 // page, and every block a link into the page leads to, lies within 4 pages of
 // it. If the restore changed none of those, the page's blocks and links are as
@@ -3103,8 +3104,9 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_
     rollback_verify_stamp = 1;
   }
 
-  // The state loader has restored RAM and established that the TLB is unused
-  // on both sides of the load. Keep the map and its existing write protection.
+  // The state loader has restored RAM and established that the TLB entries
+  // and using_tlb are the same on both sides of the load. Keep the map and its
+  // existing write protection (see new_dynarec_rollback_remap_tlb for TLB pages).
   for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page) {
     if (jump_in[page] == NULL && jump_out[page] == NULL)
       continue;
@@ -3197,6 +3199,17 @@ void invalidate_block(u_int block)
   #endif
 }
 
+// memory_map's entry for a page, from the TLB lookup tables and invalid_code.
+static void remap_tlb_page(u_int page)
+{
+  if(g_dev.r4300.cp0.tlb.LUT_r[page]) {
+    g_dev.r4300.new_dynarec_hot_state.memory_map[page]=tlb_page_memory_map(g_dev.r4300.cp0.tlb.LUT_r[page],page);
+    if(!g_dev.r4300.cp0.tlb.LUT_w[page]||!g_dev.r4300.cached_interp.invalid_code[page])
+      g_dev.r4300.new_dynarec_hot_state.memory_map[page]|=WRITE_PROTECT; // Write protect
+  }
+  else g_dev.r4300.new_dynarec_hot_state.memory_map[page]=(uintptr_t)-1;
+}
+
 // This is called when loading a save state.
 // Anything could have changed, so invalidate everything.
 static void invalidate_all_pages(void)
@@ -3219,16 +3232,44 @@ static void invalidate_all_pages(void)
   #endif
   // TLB
   for(page=0;page<0x100000;page++) {
-    if(g_dev.r4300.cp0.tlb.LUT_r[page]) {
-      g_dev.r4300.new_dynarec_hot_state.memory_map[page]=tlb_page_memory_map(g_dev.r4300.cp0.tlb.LUT_r[page],page);
-      if(!g_dev.r4300.cp0.tlb.LUT_w[page]||!g_dev.r4300.cached_interp.invalid_code[page])
-        g_dev.r4300.new_dynarec_hot_state.memory_map[page]|=WRITE_PROTECT; // Write protect
-    }
-    else g_dev.r4300.new_dynarec_hot_state.memory_map[page]=(uintptr_t)-1;
+    remap_tlb_page(page);
     if(page==0x80000) page=0xC0000;
   }
   tlb_speed_hacks();
 }
+
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+// After a rollback load that kept the TLB lookup tables (the TLB entries were
+// identical), give memory_map the TLB-page values invalidate_all_pages()
+// would (TLBWI_new can unmap pages another entry still maps). Only pages in a
+// current entry's range can differ. Pages 0x80000 and 0xC0000 follow the full
+// rewrite's loop, which includes the first and skips the second.
+void new_dynarec_rollback_remap_tlb(void)
+{
+  const struct tlb_entry *e=g_dev.r4300.cp0.tlb.entries;
+  u_int i,half,page;
+  for(i=0;i<32;i++) {
+    for(half=0;half<2;half++) {
+      u_int first=(half?e[i].start_odd:e[i].start_even)>>12;
+      u_int last=(half?e[i].end_odd:e[i].end_even)>>12;
+      if(first>last) continue;
+      // Real entries cover at most 16 MiB; anything larger is cheaper whole.
+      if(last-first>=4096) {
+        for(page=0;page<0x100000;page++) {
+          remap_tlb_page(page);
+          if(page==0x80000) page=0xC0000;
+        }
+        tlb_speed_hacks();
+        return;
+      }
+      for(page=first;page<=last;page++)
+        if(page<=0x80000||page>0xC0000) remap_tlb_page(page);
+    }
+  }
+  remap_tlb_page(0x80000);
+  tlb_speed_hacks();
+}
+#endif
 
 void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t address, size_t size)
 {
