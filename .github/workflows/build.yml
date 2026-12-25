@@ -348,8 +348,7 @@ jobs:
 
           # Find and move Linux AppImage
           find artifacts -name "*.AppImage" -exec cp {} release/ \;
-          # x86_64 only: aarch64 is not yet checked for netplay sync against x86_64
-          find artifacts -name "RMG-K-Linux-x86_64-*.flatpak" -exec cp {} release/ \;
+          find artifacts -name "RMG-K-Linux-*.flatpak" -exec cp {} release/ \;
 
           # Zip Windows portable build
           if [ -d "artifacts/RMG-K-Portable-Windows64-${{ env.VERSION }}" ]; then
