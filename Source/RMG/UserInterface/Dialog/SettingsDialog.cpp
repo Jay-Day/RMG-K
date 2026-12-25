@@ -51,6 +51,8 @@
 #include <QConicalGradient>
 #include <QLocale>
 #include <QThread>
+#include <QDesktopServices>
+#include <QUrl>
 
 #include <RMG-Core/CachedRomHeaderAndSettings.hpp>
 #include <RMG-Core/Directories.hpp>
@@ -59,9 +61,11 @@
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 
@@ -428,6 +432,24 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     auto* loggingHeading = new QLabel(tr("Logging"), diagnosticsPage);
     loggingHeading->setProperty("settingsHeadingOffset", 0);
     this->rollbackEnableLocalTestingCheckBox = new QCheckBox(tr("Use rollback engine for local play"), diagnosticsPage);
+    this->rollbackMatchReportsCheckBox = new QCheckBox(tr("Save match reports"), diagnosticsPage);
+    this->rollbackMatchReportsCheckBox->setToolTip(
+        tr("Saves one zip per netplay match to send to the developers: logs, the replay, your settings and PC details. "
+           "IP addresses are hidden, player names aren't. For desyncs, every player needs it on."));
+    auto* matchReportsButton = new QPushButton(tr("Open Folder"), diagnosticsPage);
+    matchReportsButton->setToolTip(tr("The newest 50 reports are kept."));
+    connect(matchReportsButton, &QPushButton::clicked, this, []()
+    {
+        const std::filesystem::path directory = CoreGetMatchReportsDirectory();
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(
+            std::filesystem::absolute(directory, error).wstring())));
+    });
+    auto* matchReportsRow = new QHBoxLayout;
+    matchReportsRow->addWidget(this->rollbackMatchReportsCheckBox);
+    matchReportsRow->addWidget(matchReportsButton);
+    matchReportsRow->addStretch();
     this->rollbackVerboseStatsCheckBox = new QCheckBox(tr("Verbose rollback stats"), diagnosticsPage);
     this->rollbackStallDiagnosticsCheckBox = new QCheckBox(tr("Log netplay stalls"), diagnosticsPage);
     this->rollbackStallDiagnosticsCheckBox->setToolTip(
@@ -453,6 +475,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     rollbackLayout->addWidget(this->rollbackHideLocationCheckBox);
     diagnosticsLayout->addWidget(this->rollbackEnableLocalTestingCheckBox);
     diagnosticsLayout->addWidget(loggingHeading);
+    diagnosticsLayout->addLayout(matchReportsRow);
     diagnosticsLayout->addWidget(this->rollbackVerboseStatsCheckBox);
     diagnosticsLayout->addWidget(this->rollbackStallDiagnosticsCheckBox);
     diagnosticsLayout->addWidget(this->rollbackEmulationDiagnosticsCheckBox);
@@ -2012,6 +2035,7 @@ void SettingsDialog::loadInterfaceNetplaySettings(void)
 
 void SettingsDialog::loadRollbackSettings(void)
 {
+    this->rollbackMatchReportsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_MatchReports));
     this->rollbackVerboseStatsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
     this->rollbackStallDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_StallDiagnostics));
     this->rollbackEmulationDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_EmulationDiagnostics));
@@ -2249,6 +2273,7 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
 
 void SettingsDialog::loadDefaultDiagnosticsSettings(void)
 {
+    this->rollbackMatchReportsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_MatchReports));
     this->rollbackVerboseStatsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_VerboseStats));
     this->rollbackStallDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_StallDiagnostics));
     this->rollbackEmulationDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_EmulationDiagnostics));
@@ -2546,6 +2571,7 @@ void SettingsDialog::saveInterfaceNetplaySettings(void)
 
 void SettingsDialog::saveRollbackSettings(void)
 {
+    CoreSettingsSetValue(SettingsID::Rollback_MatchReports, this->rollbackMatchReportsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_VerboseStats, this->rollbackVerboseStatsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_StallDiagnostics, this->rollbackStallDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_EmulationDiagnostics, this->rollbackEmulationDiagnosticsCheckBox->isChecked());
