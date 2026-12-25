@@ -49,6 +49,10 @@ class ScriptingConsoleDialog : public QDialog
     // Refresh the visual state of all script items (called when a script stops externally).
     void RefreshRunningList();
 
+    // Stops every script and cancels their prompts, for when the app closes: a
+    // script waiting in emu.input() holds its thread, which the app waits for.
+    void StopScriptsForExit();
+
   protected:
     void changeEvent(QEvent* event) override;
 

@@ -1855,6 +1855,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
         CoreSettingsSetValue(SettingsID::GUI_ToolbarArea, this->getToolbarSettingAreaFromArea(toolbarArea));
     }
 
+#ifdef SCRIPTING_ENABLED
+    // before the wait below: a script can be holding the emulation thread
+    if (this->scriptingConsoleDialog != nullptr)
+    {
+        this->scriptingConsoleDialog->StopScriptsForExit();
+    }
+#endif // SCRIPTING_ENABLED
+
     // attempt to shutdown emulation
     this->ui_NoSwitchToRomBrowser = true;
     this->on_Action_System_Shutdown();

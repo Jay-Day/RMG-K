@@ -324,10 +324,17 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
                 slot->result.clear();
             }
             loop.exec();
-            std::lock_guard<std::mutex> lock(slot->mutex);
+            std::unique_lock<std::mutex> lock(slot->mutex);
+            const bool unanswered = slot->waiting;
             slot->waiting = false;
             slot->loop = nullptr;
-            return slot->result;
+            if (!unanswered)
+                return slot->result;
+            // the app is quitting, and every later loop would end at once too
+            slot->cancelled = true;
+            lock.unlock();
+            ScriptManager::GetInstance().StopInstance(id);
+            return std::string(kScriptInputCancelled);
         } else {
             // Non-UI thread (e.g. emulation thread): print on UI thread async,
             // then block with a condition variable until the input is delivered.
@@ -1016,6 +1023,20 @@ void ScriptingConsoleDialog::onStopAll()
     ScriptManager::GetInstance().StopAll();
     this->appendOutputLine("[stopped all scripts]");
     this->RefreshRunningList();
+}
+
+void ScriptingConsoleDialog::StopScriptsForExit()
+{
+    QList<uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(this->m_slotsMutex);
+        for (const auto& [id, slot] : this->m_slots)
+            ids << id;
+    }
+    ids << this->m_instances.keys();
+    for (uint64_t id : ids)
+        this->deliverInput(id, kScriptInputCancelled);
+    ScriptManager::GetInstance().StopAll();
 }
 
 void ScriptingConsoleDialog::onClearOutput()
