@@ -59,7 +59,7 @@ modules:
     sources:
       - type: dir
         path: ../..
+        # .git is kept, CMake reads the version from it
         skip:
-          - .git
           - Build
           - Bin

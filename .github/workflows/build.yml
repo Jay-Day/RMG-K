@@ -126,6 +126,8 @@ jobs:
 
   build-flatpak:
     strategy:
+      # one architecture failing must not cancel the other
+      fail-fast: false
       matrix:
         include:
           - {os: ubuntu-24.04, architecture: x86_64}
@@ -155,6 +157,10 @@ jobs:
           manifest-path: Package/Flatpak/io.github.jay_day.RMG-K.yml
           cache-key: flatpak-builder-${{ matrix.architecture }}-${{ github.sha }}
           restore-cache: true
+          # the Actions cache is nearly full, only master adds to it
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          # otherwise the action also uploads RMG-K.flatpak, one per architecture
+          upload-artifact: false
       - name: Rename bundle
         run: mv RMG-K.flatpak "RMG-K-Linux-${{ matrix.architecture }}-${{ env.GIT_REVISION }}.flatpak"
       - name: Upload RMG (Flatpak)
@@ -272,7 +278,10 @@ jobs:
           path: Bin/*.exe
 
   test-release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    # build-flatpak is waited for but not required
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+      && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     needs: [build-linux, build-flatpak, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -288,8 +297,13 @@ jobs:
           mkdir -p release
 
           cp artifacts/RMG-K-Portable-Linux64-*/*.AppImage release/RMG-K-Test-Linux64.AppImage
-          cp artifacts/RMG-K-Flatpak-Linux-x86_64-*/*.flatpak release/RMG-K-Test-Linux-x86_64.flatpak
-          cp artifacts/RMG-K-Flatpak-Linux-aarch64-*/*.flatpak release/RMG-K-Test-Linux-aarch64.flatpak
+          for arch in x86_64 aarch64; do
+            for bundle in artifacts/RMG-K-Flatpak-Linux-$arch-*/*.flatpak; do
+              if [ -f "$bundle" ]; then
+                cp "$bundle" "release/RMG-K-Test-Linux-$arch.flatpak"
+              fi
+            done
+          done
 
           cd artifacts/RMG-K-Portable-Windows64-*
           zip -r ../../release/RMG-K-Test-Windows64.zip .
@@ -310,7 +324,9 @@ jobs:
             --notes "Latest build of master. Connects to the test lobby server."
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v')
+      && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     needs: [build-linux, build-flatpak, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -332,7 +348,8 @@ jobs:
 
           # Find and move Linux AppImage
           find artifacts -name "*.AppImage" -exec cp {} release/ \;
-          find artifacts -name "*.flatpak" -exec cp {} release/ \;
+          # x86_64 only: aarch64 is not yet checked for netplay sync against x86_64
+          find artifacts -name "RMG-K-Linux-x86_64-*.flatpak" -exec cp {} release/ \;
 
           # Zip Windows portable build
           if [ -d "artifacts/RMG-K-Portable-Windows64-${{ env.VERSION }}" ]; then
