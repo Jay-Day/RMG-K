@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __SSE2__
 #include <emmintrin.h>
@@ -35,6 +36,9 @@
 #include "hle_external.h"
 #include "hle_internal.h"
 #include "memory.h"
+
+/* The task header, which some of the ucodes use as a part of their buffer. */
+enum { DMEM_TASK = 0xfc0 };
 
 struct ramp_t
 {
@@ -65,7 +69,6 @@ static int16_t* alist_s16(struct hle_t* hle, uint16_t dmem)
 {
     return (int16_t*)(hle->alist_buffer + ((dmem ^ S16) & 0xfff));
 }
-
 
 static void sample_mix(int16_t* dst, int16_t src, int16_t gain)
 {
@@ -168,13 +171,25 @@ static __m128i ramp_step_x8(struct ramp_t* ramp)
 #endif
 
 /* global functions */
-void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int abi_size)
+/* data: which address in DMEM alist_buffer starts at */
+void alist_process_at(struct hle_t* hle, uint16_t data, const acmd_callback_t abi[], unsigned int abi_size)
 {
     uint32_t w1, w2;
     unsigned int acmd;
 
     const uint32_t *alist = dram_u32(hle, *dmem_u32(hle, TASK_DATA_PTR));
     const uint32_t *const alist_end = alist + (*dmem_u32(hle, TASK_DATA_SIZE) >> 2);
+    uint32_t data_size = align(*dmem_u32(hle, TASK_UCODE_DATA_SIZE), 8);
+
+    /* some lists read what the last one left. DMEM is a part of savestates, alist_buffer isn't */
+    memcpy(hle->alist_buffer, hle->dmem + data, sizeof(hle->alist_buffer) - data);
+    memset(hle->alist_buffer + sizeof(hle->alist_buffer) - data, 0, data);
+
+    /* the ucode's data is loaded before the list and reaches into its buffers */
+    if (data_size > DMEM_TASK)
+        data_size = DMEM_TASK;
+    if (data_size > data)
+        memcpy(hle->alist_buffer, dram_u32(hle, (*dmem_u32(hle, TASK_UCODE_DATA) & ~7) + data), data_size - data);
 
     while (alist != alist_end) {
         w1 = *(alist++);
@@ -187,6 +202,13 @@ void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int 
         else
             HleWarnMessage(hle->user_defined, "Invalid ABI command %u", acmd);
     }
+
+    memcpy(hle->dmem + data, hle->alist_buffer, DMEM_TASK - data);
+}
+
+void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int abi_size)
+{
+    alist_process_at(hle, 0, abi, abi_size);
 }
 
 uint32_t alist_get_address(struct hle_t* hle, uint32_t so, const uint32_t *segments, size_t n)

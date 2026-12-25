@@ -345,7 +345,7 @@ void alist_process_naudio_mp3(struct hle_t* hle)
         MIXER,          INTERLEAVE,     NAUDIO_14,      SETLOOP
     };
 
-    alist_process(hle, ABI, 0x10);
+    alist_process_at(hle, 0x10, ABI, 0x10);
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 

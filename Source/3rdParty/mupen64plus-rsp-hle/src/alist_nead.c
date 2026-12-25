@@ -97,7 +97,7 @@ static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
     if (count == 0)
         return;
 
-    alist_clear(hle, dmem, count);
+    alist_clear(hle, dmem, align(count, 16));
 }
 
 static void LOADBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -169,7 +169,16 @@ static void DMEMMOVE(struct hle_t* hle, uint32_t w1, uint32_t w2)
     if (count == 0)
         return;
 
-    alist_move(hle, dmemo, dmemi, (count + 3) & ~3);
+    alist_move(hle, dmemo, dmemi, align(count, 16));
+}
+
+static void DMEMMOVE_MM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    uint16_t dmemi = w1;
+    uint16_t dmemo = (w2 >> 16);
+    uint16_t count = w2;
+
+    alist_move(hle, dmemo, dmemi, align(count, 2));
 }
 
 static void ENVSETUP1_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -371,7 +380,7 @@ void alist_process_nead_mk(struct hle_t* hle)
         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
     };
 
-    alist_process(hle, ABI, 0x20);
+    alist_process_at(hle, 0x450, ABI, 0x20);
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
@@ -493,7 +502,7 @@ void alist_process_nead_mm(struct hle_t* hle)
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
+        SETBUFF,        DUPLICATE,      DMEMMOVE_MM,    LOADADPCM,
         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
@@ -508,7 +517,7 @@ void alist_process_nead_mmb(struct hle_t* hle)
     static const acmd_callback_t ABI[0x18] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
+        SETBUFF,        DUPLICATE,      DMEMMOVE_MM,    LOADADPCM,
         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
@@ -523,7 +532,7 @@ void alist_process_nead_ac(struct hle_t* hle)
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
+        SETBUFF,        DUPLICATE,      DMEMMOVE_MM,    LOADADPCM,
         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
