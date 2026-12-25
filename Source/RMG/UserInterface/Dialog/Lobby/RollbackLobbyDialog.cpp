@@ -48,6 +48,7 @@
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/Version.hpp>
 #include <RMG-Core/rmgk_gekko.hpp> // request_disconnect_player (instant peer drop)
+#include <RMG-Core/rmgk_matchreport.hpp>
 
 #include "n02_client.h" // setRecordingStreamSink (broadcast tee)
 
@@ -8884,6 +8885,7 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
     if (slot >= 1 && slot <= 4)
     {
         n02::recordingQueuePortChange(slot, recording_player_names[slot - 1], false);
+        CoreMatchReportPlayerLeft(rmgk_gekko::session_epoch(), slot, recording_player_names[slot - 1]);
         recording_player_names[slot - 1][0] = '\0';
         emit portLabelsChanged();
     }
@@ -12028,6 +12030,7 @@ void RollbackLobbyDialog::applyReseatRoster()
             if (peer.slot == slot && !m_lateJoin.left.contains(peer.userId))
                 name = peer.username;
         }
+        CoreMatchReportSetPlayer(m_lateJoin.epoch, slot, name.toStdString());
         n02::recordingSetPlayerName(slot - 1, name.toUtf8().constData());
         n02::recordingQueuePortChange(slot, recording_player_names[slot - 1], true);
     }
@@ -12438,6 +12441,7 @@ void RollbackLobbyDialog::applyLateJoinRoster()
         const int slot = joiner.slot;
         if (slot >= 1 && slot <= 4)
         {
+            CoreMatchReportSetPlayer(m_lateJoin.epoch, slot, joiner.username.toStdString());
             n02::recordingSetPlayerName(slot - 1, joiner.username.toUtf8().constData());
             n02::recordingQueuePortChange(slot, recording_player_names[slot - 1], true);
         }

@@ -115,6 +115,7 @@ enum class SettingsID
     Rollback_VerbosePifInputLogging,
     Rollback_VerboseGlideInputLogging,
     Rollback_StallDiagnostics,
+    Rollback_MatchReports,
     Rollback_EmulationDiagnostics,
     Rollback_PacingTrace,
     Rollback_PacingMode,

@@ -52,6 +52,9 @@ enum class CoreStateCallbackType
     // state's is -1 when the match's game options rule them out.
     SaveStateRefused = 1000,
     ScreenshotRefused,
+    // The match runs differently on another player's PC, sent once a match and
+    // only with match reports on. The value is that player's port.
+    NetplayDesync,
 };
 
 #ifdef CORE_INTERNAL

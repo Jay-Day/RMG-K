@@ -40,6 +40,8 @@ set(RMG_CORE_SOURCES
     RollbackNetcode.cpp
     rmgk_gekko.cpp
     rmgk_logwriter.cpp
+    rmgk_statelog.cpp
+    rmgk_matchreport.cpp
     Callback.cpp
     Settings.cpp
     Archive.cpp

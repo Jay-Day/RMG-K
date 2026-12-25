@@ -62,7 +62,29 @@ if (GIT_FOUND)
             endif()
         endif()
     endif()
+    # The commit, also for a tagged version, and whether it had local changes.
+    # Line endings don't count: a checkout with CRLF looks changed to a git
+    # that isn't set up for it, such as MSYS2's.
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        OUTPUT_VARIABLE GIT_COMMIT_FULL
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} diff --quiet --ignore-cr-at-eol HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        RESULT_VARIABLE GIT_LOCAL_CHANGES
+        ERROR_QUIET
+    )
+    if (GIT_COMMIT_FULL AND "${GIT_LOCAL_CHANGES}" STREQUAL "1")
+        set(GIT_COMMIT_FULL "${GIT_COMMIT_FULL} with local changes")
+    endif()
 endif(GIT_FOUND)
+if (NOT GIT_COMMIT_FULL)
+    set(GIT_COMMIT_FULL "unknown")
+endif()
 if (NOT GIT_FOUND OR NOT ${GIT_RESULT} EQUAL 0)
     if (NOT ${GIT_RESULT} EQUAL 0)
         message(WARNING "git failed to retrieve the current revision, falling back to VERSION file!")

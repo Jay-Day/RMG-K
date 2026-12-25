@@ -114,6 +114,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
@@ -1550,6 +1551,19 @@ std::array<std::string, 4> GetLiveKailleraPortLabelNames()
     return playerNames;
 }
 #endif // NETPLAY
+
+// The window a match runs in, for its match report.
+void SetMatchReportScreen(const QWidget* window)
+{
+    if (window->screen() == nullptr)
+    {
+        return;
+    }
+    const QSize size = window->screen()->size() * window->screen()->devicePixelRatio();
+    CoreMatchReportSetScreen(QString("%1x%2, %3 Hz, %4").arg(size.width()).arg(size.height())
+        .arg(window->screen()->refreshRate(), 0, 'f', 2)
+        .arg(window->isFullScreen() ? "fullscreen" : "window").toStdString());
+}
 } // namespace
 
 MainWindow::MainWindow() : QMainWindow(nullptr)
@@ -5679,6 +5693,8 @@ void MainWindow::on_Rollback_SessionRequested(QString gameName, QString remoteAd
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         "Lobby→Session: launching emulation thread (rollback session)");
+    CoreMatchReportPrepare();
+    n02::recordingOpenReport(("RMG-K " + CoreGetVersion()).c_str(), gameName.toStdString().c_str(), localPlayer, 2);
     OnScreenDisplaySetKailleraPortLabels(2, GetLiveKailleraPortLabelNames());
     this->emulationThread->SetGekkoNetplay(remoteAddress, localPort, remotePort, localPlayer, frameDelay, predictionWindow);
     this->launchEmulationThread(romFile, "", false, -1, true);
@@ -5811,6 +5827,8 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         if (slot > seatCount)
             seatCount = slot;
     }
+
+    CoreMatchReportPrepare();
 
     // A match that starts from save data keeps it in the replay file, and
     // so does one played with game options.
@@ -6465,6 +6483,7 @@ void MainWindow::on_Emulation_Started(void)
 
     this->ui_MessageBoxList.clear();
     this->ui_DebugCallbackErrors.clear();
+    SetMatchReportScreen(this);
 
 #ifdef NETPLAY
     if (this->rollbackLobbyDialog != nullptr)
@@ -6521,6 +6540,8 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
         n02::recordingClose();
     }
     this->ui_LobbyNetplaySession = false;
+    // Now that the replay is complete.
+    CoreMatchReportFinish();
 
     if (this->rollbackLobbyDialog != nullptr)
     {
@@ -6888,6 +6909,7 @@ void MainWindow::on_VidExt_SetWindowedMode(int width, int height, int bps, int f
     {
         this->on_VidExt_ResizeWindow(width, height);
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int flags)
@@ -6902,6 +6924,7 @@ void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int
 #endif
         this->showFullScreen();
     }
+    SetMatchReportScreen(this);
 
     if (!this->menuBar()->isHidden())
     {
@@ -7359,6 +7382,10 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             {
                 OnScreenDisplaySetMessage(tr("Screenshot available again in %1 s.").arg(value).toStdString());
             }
+        } break;
+        case CoreStateCallbackType::NetplayDesync:
+        {
+            OnScreenDisplaySetMessage(tr("Desync with player %1. It's in your match report.").arg(value).toStdString());
         } break;
     }
 }

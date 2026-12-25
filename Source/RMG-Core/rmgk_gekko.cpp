@@ -33,6 +33,8 @@
 #include "Plugins.hpp"
 #include "Settings.hpp"
 #include "rmgk_logwriter.hpp"
+#include "rmgk_matchreport.hpp"
+#include "rmgk_statelog.hpp"
 #ifdef NETPLAY
 #include "LobbyIce.hpp"
 #include "LobbyButtonHints.hpp"
@@ -334,6 +336,7 @@ bool g_GekkoLogEnabled = false;
 // rollback session is genuinely stalled (waiting on a peer's input), so the log
 // stays tiny during smooth play.
 bool g_GekkoStallLogEnabled = false;
+bool g_GekkoLogForReportOnly = false; // neither log is on by itself
 bool g_GekkoStallReported = false;
 std::chrono::steady_clock::time_point g_GekkoStallBeginTime;
 std::chrono::steady_clock::time_point g_GekkoStallLastSnapshotTime;
@@ -693,6 +696,84 @@ struct LagMeter
 };
 LagMeter g_LagMeter; // emulation thread
 
+// Frame times, for match reports (or RMGK_FRAMETIME_LOG=1). Once a second a
+// "frametime" line: pictures shown and the time between them, where the time
+// went, and each remote player's ping. A picture shown kFrameTimeHitchUs after
+// the last one gets a "frametime_hitch" line. Only timers and counters.
+constexpr long long kFrameTimeHitchUs = 50000;
+constexpr long long kFrameTimeSlowUs = 20000;
+constexpr int kFrameTimeMaxHitchLines = 600; // a match
+
+// Running totals (never reset within a session); lines take differences.
+struct FrameTimeTotals
+{
+    long long sleepUs = 0;      // pacer and pad/input-window sleeps
+    long long remoteWaitUs = 0; // empty polls waiting for remote input
+    long long resimUs = 0;      // updates that rolled back (load, re-sim, save)
+    long long swapUs = 0;       // SwapBuffers
+    long long resimFrames = 0;
+    long long loads = 0;
+    long long realFrames = 0;
+    long long presents = 0;
+    long long threadCpuUs = 0; // the presenting thread, at the snapshot
+};
+
+struct FrameTimeLog
+{
+    bool enabled = false;
+    int frame = -1; // the last real frame's GekkoNet frame number
+    FrameTimeTotals total;
+    // At the last present, for the hitch split.
+    bool havePresent = false;
+    std::chrono::steady_clock::time_point lastPresent{};
+    FrameTimeTotals atPresent;
+    // The second being filled.
+    bool haveSecond = false;
+    std::chrono::steady_clock::time_point secondStart{};
+    FrameTimeTotals atSecond;
+    long long secondThreadCpuUs = 0, secondProcessCpuUs = 0;
+    std::array<std::int32_t, 256> intervals{};
+    int intervalCount = 0; // all of them, even past the array
+    long long intervalSumUs = 0, intervalMinUs = 0, intervalMaxUs = 0;
+    int over20 = 0, over50 = 0;
+    int hitchLines = 0;
+};
+FrameTimeLog g_FrameTime; // emulation thread
+
+long long frametime_thread_cpu_us()
+{
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
+        return 0;
+    const auto toUs = [](const FILETIME& t) {
+        return static_cast<long long>((static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10;
+    };
+    return toUs(kernel) + toUs(user);
+#else
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<long long>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+#endif
+}
+
+long long frametime_process_cpu_us()
+{
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        return 0;
+    const auto toUs = [](const FILETIME& t) {
+        return static_cast<long long>((static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10;
+    };
+    return toUs(kernel) + toUs(user);
+#else
+    timespec ts{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return static_cast<long long>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+#endif
+}
+
 long long wait_for_frame_phase(std::chrono::steady_clock::time_point target)
 {
     using namespace std::chrono;
@@ -703,6 +784,7 @@ long long wait_for_frame_phase(std::chrono::steady_clock::time_point target)
     rmgk::timing::PreciseWaitFor(wait, std::min(wait, microseconds{100}));
     const auto elapsed = duration_cast<microseconds>(steady_clock::now() - start).count();
     g_LagMeter.pacerSleepUs += elapsed;
+    g_FrameTime.total.sleepUs += elapsed;
     return elapsed;
 }
 
@@ -784,6 +866,7 @@ void lag_meter_gap()
     g_LagMeter.pacerSleepUs = 0;
     g_LagMeter.pacerRan = false;
     g_LagMeter.visibleUs = g_LagMeter.swapUs = g_LagMeter.rollbackUs = 0;
+    g_FrameTime.havePresent = false;
     // Not a stutter, but a frame gap all the same: time sync catches up after it.
     pad_wait_frame_gap();
 }
@@ -922,6 +1005,7 @@ void lag_meter_tick(std::chrono::steady_clock::time_point now)
 void lag_meter_waited(long long us)
 {
     LagMeter& meter = g_LagMeter;
+    g_FrameTime.total.remoteWaitUs += us;
     if (!meter.sessionRunning)
     {
         return;
@@ -1020,11 +1104,137 @@ void lag_meter_freeze(std::chrono::steady_clock::time_point now, long long inter
     write_gekko_stall_log(stream.str());
 }
 
+void write_frametime_log(const std::string& message);
+
+// " p2_ping_ms=last/average/jitter" for each remote player.
+void append_ping(std::ostringstream& stream)
+{
+    lag_for_each_remote([&stream](int player, const GekkoPeerStats&) {
+        GekkoNetworkStats network = {};
+        gekko_network_stats(g_GekkoSession, g_GekkoPlayerHandles[static_cast<size_t>(player - 1)], &network);
+        stream << " p" << player << "_ping_ms=" << network.last_ping << '/' << network.avg_ping << '/' << network.jitter;
+    });
+}
+
+// Close the frame-time second once a second has passed (on a real frame; a
+// second that the process slept through closes late and says so in wall_ms).
+void frametime_tick(std::chrono::steady_clock::time_point now)
+{
+    FrameTimeLog& log = g_FrameTime;
+    if (!log.enabled)
+        return;
+    if (!log.haveSecond)
+    {
+        log.haveSecond = true;
+        log.secondStart = now;
+        log.atSecond = log.total;
+        log.secondThreadCpuUs = frametime_thread_cpu_us();
+        log.secondProcessCpuUs = frametime_process_cpu_us();
+        log.intervalCount = 0;
+        log.intervalSumUs = log.intervalMinUs = log.intervalMaxUs = 0;
+        log.over20 = log.over50 = 0;
+        return;
+    }
+    const long long wallUs = std::chrono::duration_cast<std::chrono::microseconds>(now - log.secondStart).count();
+    if (wallUs < 1000000)
+        return;
+
+    const long long threadCpu = frametime_thread_cpu_us();
+    const long long processCpu = frametime_process_cpu_us();
+    const FrameTimeTotals& a = log.atSecond;
+    const FrameTimeTotals& b = log.total;
+    const int stored = std::min(log.intervalCount, static_cast<int>(log.intervals.size()));
+    long long p95Us = 0;
+    if (stored > 0)
+    {
+        const int index = std::min(stored - 1, (stored * 95 + 99) / 100 - 1);
+        std::nth_element(log.intervals.begin(), log.intervals.begin() + index, log.intervals.begin() + stored);
+        p95Us = log.intervals[static_cast<std::size_t>(index)];
+    }
+    const auto ms = [](long long us) { return static_cast<double>(us) / 1000.0; };
+    std::ostringstream stream;
+    stream << std::fixed << std::setprecision(1) << "frametime frame=" << log.frame
+           << " wall_ms=" << ms(wallUs) << " presents=" << (b.presents - a.presents)
+           << " real_frames=" << (b.realFrames - a.realFrames) << " int_ms=" << ms(log.intervalMinUs) << '/'
+           << ms(log.intervalCount > 0 ? log.intervalSumUs / log.intervalCount : 0) << '/' << ms(p95Us) << '/'
+           << ms(log.intervalMaxUs) << " over20=" << log.over20 << " over50=" << log.over50
+           << " thread_cpu_ms=" << ms(threadCpu - log.secondThreadCpuUs)
+           << " process_cpu_ms=" << ms(processCpu - log.secondProcessCpuUs)
+           << " sleep_ms=" << ms(b.sleepUs - a.sleepUs) << " remote_wait_ms=" << ms(b.remoteWaitUs - a.remoteWaitUs)
+           << " swap_ms=" << ms(b.swapUs - a.swapUs) << " resim_ms=" << ms(b.resimUs - a.resimUs)
+           << " resim_frames=" << (b.resimFrames - a.resimFrames) << " loads=" << (b.loads - a.loads);
+    append_ping(stream);
+    write_frametime_log(stream.str());
+
+    log.secondStart = now;
+    log.atSecond = log.total;
+    log.secondThreadCpuUs = threadCpu;
+    log.secondProcessCpuUs = processCpu;
+    log.intervalCount = 0;
+    log.intervalSumUs = log.intervalMinUs = log.intervalMaxUs = 0;
+    log.over20 = log.over50 = 0;
+}
+
+// A frame was shown (after its SwapBuffers).
+void frametime_present(long long swapUs)
+{
+    FrameTimeLog& log = g_FrameTime;
+    if (!log.enabled || !g_LagMeter.sessionRunning)
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    log.total.swapUs += swapUs;
+    log.total.presents++;
+    log.total.threadCpuUs = frametime_thread_cpu_us();
+    if (log.havePresent)
+    {
+        const long long intervalUs = std::chrono::duration_cast<std::chrono::microseconds>(now - log.lastPresent).count();
+        if (log.intervalCount < static_cast<int>(log.intervals.size()))
+            log.intervals[static_cast<std::size_t>(log.intervalCount)] =
+                static_cast<std::int32_t>(std::min<long long>(intervalUs, INT32_MAX));
+        log.intervalMinUs = log.intervalCount == 0 ? intervalUs : std::min(log.intervalMinUs, intervalUs);
+        log.intervalMaxUs = std::max(log.intervalMaxUs, intervalUs);
+        log.intervalSumUs += intervalUs;
+        log.intervalCount++;
+        if (intervalUs > kFrameTimeSlowUs)
+            log.over20++;
+        if (intervalUs > kFrameTimeHitchUs)
+        {
+            log.over50++;
+            if (log.hitchLines < kFrameTimeMaxHitchLines)
+            {
+                log.hitchLines++;
+                const FrameTimeTotals& a = log.atPresent;
+                const FrameTimeTotals& b = log.total;
+                const long long waitUs = (b.sleepUs - a.sleepUs) + (b.remoteWaitUs - a.remoteWaitUs);
+                const long long resimUs = b.resimUs - a.resimUs;
+                const long long presentUs = b.swapUs - a.swapUs;
+                const auto ms = [](long long us) { return static_cast<double>(us) / 1000.0; };
+                std::ostringstream stream;
+                stream << std::fixed << std::setprecision(1)
+                       << "frametime_hitch frame=" << log.frame
+                       << " int_ms=" << ms(intervalUs) << " thread_cpu_ms=" << ms(b.threadCpuUs - a.threadCpuUs)
+                       << " emulate_ms=" << ms(std::max(0LL, intervalUs - waitUs - resimUs - presentUs))
+                       << " resim_ms=" << ms(resimUs) << " resim_frames=" << (b.resimFrames - a.resimFrames)
+                       << " present_ms=" << ms(presentUs) << " wait_ms=" << ms(waitUs)
+                       << " remote_wait_ms=" << ms(b.remoteWaitUs - a.remoteWaitUs)
+                       << " real_frames=" << (b.realFrames - a.realFrames);
+                write_frametime_log(stream.str());
+            }
+        }
+    }
+    log.havePresent = true;
+    log.lastPresent = now;
+    log.atPresent = log.total;
+}
+
 // A real frame is ready to run. `loads` rollbacks re-simulated `resimFrames`
 // frames on the way to it.
 void lag_meter_frame(int loads, int resimFrames)
 {
     LagMeter& meter = g_LagMeter;
+    g_FrameTime.total.realFrames++;
+    g_FrameTime.total.loads += loads;
+    g_FrameTime.total.resimFrames += resimFrames;
     const auto now = std::chrono::steady_clock::now();
     meter.sessionRunning = true;
     if (meter.haveLastFrame)
@@ -1076,6 +1286,7 @@ void lag_meter_frame(int loads, int resimFrames)
     meter.pacerRan = false;
     meter.visibleUs = meter.swapUs = meter.rollbackUs = 0;
     lag_meter_tick(now);
+    frametime_tick(now);
 }
 
 // The match's local_freeze lines, once, if there were any.
@@ -1632,6 +1843,13 @@ void reset_gekko_log()
     const char* stallEnv = std::getenv("RMGK_GEKKO_STALL_LOG");
     g_GekkoStallLogEnabled = CoreSettingsGetBoolValue(SettingsID::Rollback_StallDiagnostics) ||
         (stallEnv != nullptr && std::strcmp(stallEnv, "0") != 0);
+    // A match report has the stall lines too, but doesn't leave a log behind.
+    g_GekkoLogForReportOnly = !g_GekkoLogEnabled && !g_GekkoStallLogEnabled;
+    g_GekkoStallLogEnabled = g_GekkoStallLogEnabled || rmgk_matchreport::wanted();
+    const char* frameTimeEnv = std::getenv("RMGK_FRAMETIME_LOG");
+    g_FrameTime = FrameTimeLog{};
+    g_FrameTime.enabled = rmgk_matchreport::wanted() ||
+        (frameTimeEnv != nullptr && std::strcmp(frameTimeEnv, "1") == 0);
     g_GekkoStallReported = false;
 
     // Frame-pacing model, cached per session regardless of logging (this runs
@@ -1687,6 +1905,12 @@ void reset_gekko_log()
 
 void close_gekko_log()
 {
+    if (g_GekkoLogForReportOnly)
+    {
+        // The report takes the log with it, so nothing may follow.
+        g_GekkoStallLogEnabled = false;
+        g_FrameTime.enabled = false;
+    }
     std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
     if (!g_GekkoLogFile.empty())
     {
@@ -1720,6 +1944,14 @@ void write_gekko_log(const std::string& message)
     }
 
     append_gekko_log_line(message);
+}
+
+void write_frametime_log(const std::string& message)
+{
+    if (g_FrameTime.enabled)
+    {
+        append_gekko_log_line(message);
+    }
 }
 
 // Stall-diagnostics writer: fires when EITHER verbose logging or the lightweight
@@ -2052,9 +2284,22 @@ const char* gekko_game_event_name(GekkoGameEventType type)
 constexpr int kDesyncLogLines = 10;
 int g_GekkoDesyncEvents = 0;
 
+// The port of a remote player's GekkoNet handle, 0 if there is none.
+int port_of_handle(int handle)
+{
+    for (size_t i = 0; i < g_GekkoPlayerHandles.size(); i++)
+    {
+        if (g_GekkoPlayerHandles[i] == handle)
+        {
+            return static_cast<int>(i) + 1;
+        }
+    }
+    return 0;
+}
+
 void log_session_events()
 {
-    if (!g_GekkoLogEnabled && !g_GekkoStallLogEnabled)
+    if (!g_GekkoLogEnabled && !g_GekkoStallLogEnabled && !rmgk_statelog::active())
     {
         return;
     }
@@ -2071,6 +2316,17 @@ void log_session_events()
         const bool desync = event->type == GekkoDesyncDetected;
         if (desync)
         {
+            const int player = port_of_handle(event->data.desynced.remote_handle);
+            if (rmgk_statelog::on_difference(player, event->data.desynced.frame,
+                    event->data.desynced.local_checksum, event->data.desynced.remote_checksum))
+            {
+                CoreSendStateCallback(CoreStateCallbackType::NetplayDesync, player);
+            }
+            // 0: that side didn't check this frame.
+            if (event->data.desynced.local_checksum == 0 || event->data.desynced.remote_checksum == 0)
+            {
+                continue;
+            }
             ++g_GekkoDesyncEvents;
         }
         // Only desyncs go to the stall log too, the first kDesyncLogLines of them.
@@ -2123,6 +2379,83 @@ void log_desync_summary()
         write_gekko_stall_log(stream.str());
     }
     g_GekkoDesyncEvents = 0;
+}
+
+// What report_waits has told the match report so far.
+std::array<long long, 4> g_ReportedWaitUs{}, g_ReportedSilentUs{};
+
+// A match that gets a report (see rmgk_matchreport.hpp) starts here, on every
+// way a netplay session can start.
+void report_match_started(bool direct, bool lateJoiner, int players, int localPlayers, int localDelay, int predictionWindow)
+{
+    if (!rmgk_matchreport::wanted())
+    {
+        return;
+    }
+    get_gekko_log_path(); // makes the folder and the prefix if there are none
+    g_ReportedWaitUs = {};
+    g_ReportedSilentUs = {};
+    rmgk_matchreport::Match match;
+    match.logDirectory = g_GekkoLogDirectory.empty() ? std::filesystem::path(".") : g_GekkoLogDirectory;
+    match.logPrefix = g_GekkoLogPrefix;
+    match.keepLog = !g_GekkoLogForReportOnly;
+    match.direct = direct;
+    match.lateJoiner = lateJoiner;
+    match.frameRate = g_RollbackPresentBaseHz;
+    match.localPlayer = g_GekkoLocalPlayer;
+    match.localPlayers = localPlayers;
+    match.players = players;
+    match.localDelay = localDelay;
+    match.predictionWindow = predictionWindow;
+    rmgk_statelog::begin(rmgk_matchreport::states_file(match));
+    match.states = rmgk_statelog::active();
+    rmgk_matchreport::begin(match);
+    if (!rmgk_matchreport::running())
+    {
+        rmgk_statelog::end();
+    }
+}
+
+// How long this PC waited for each port's player, in the session that ends.
+void report_waits()
+{
+    RollbackLagTotals totals = g_LagMeter.match;
+    totals.add(g_LagMeter.current);
+    for (size_t i = 0; i < g_ReportedWaitUs.size(); i++)
+    {
+        const long long waitUs = totals.waitOnSlotUs[i] - g_ReportedWaitUs[i];
+        const long long silentUs = totals.silentOnSlotUs[i] - g_ReportedSilentUs[i];
+        if (waitUs > 0)
+        {
+            rmgk_matchreport::event("waited_for", std::to_string(std::max(0, g_GekkoSessionEpoch.load())) + " " +
+                std::to_string(i + 1) + " " + std::to_string(waitUs) + " " + std::to_string(silentUs));
+        }
+        g_ReportedWaitUs[i] = totals.waitOnSlotUs[i];
+        g_ReportedSilentUs[i] = totals.silentOnSlotUs[i];
+    }
+}
+
+void report_match_ended()
+{
+    if (!rmgk_matchreport::running())
+    {
+        return;
+    }
+    rmgk_statelog::end();
+    RollbackLagTotals totals = g_LagMeter.match;
+    totals.add(g_LagMeter.current);
+    std::ostringstream stream;
+    stream << totals.seconds << ' ' << totals.frames << ' ' << totals.timedFrames << ' ' << totals.slowFrames << ' '
+           << totals.hitches << ' ' << totals.localHitches << ' ' << totals.busyUs << ' ' << totals.busyMaxUs << ' '
+           << totals.waitUs << ' ' << totals.longestWaitUs << ' ' << totals.rollbacks << ' ' << totals.rollbackFrames << ' '
+           << totals.maxRollbackFrames << ' ' << (g_LagMeter.freezeLines + g_LagMeter.freezesSkipped) << ' '
+           << g_LagMeter.freezeMaxUs;
+    rmgk_matchreport::event("totals", stream.str());
+    report_waits();
+    rmgk_matchreport::event("swap", g_SwapBlock.blocked
+        ? "off in RMG-K, but the graphics driver waits for the screen or limits the frame rate"
+        : "off");
+    rmgk_matchreport::end();
 }
 
 // Before gekko_start: a session saves delta states unless the graphics plugin
@@ -2279,7 +2612,9 @@ bool save_gekko_state(const PendingGekkoSave& save)
         return false;
     }
 
-    if (!save.stateOptional || kSpectateProbeEnabled)
+    // A frame that gets a checksum needs its save.
+    const bool stateChecked = rmgk_statelog::wants_frame(save.frame);
+    if (!save.stateOptional || kSpectateProbeEnabled || stateChecked)
     {
         const bool saved = g_GekkoDeltaSaves
             ? CoreRollbackSaveDeltaStateInto(state, save.state, static_cast<int>(g_GekkoStateCapacity), save.frame)
@@ -2320,6 +2655,10 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (save.checksum != nullptr)
     {
         *save.checksum = static_cast<unsigned int>(state.checksum);
+    }
+    if (stateChecked)
+    {
+        rmgk_statelog::on_save(g_GekkoSessionEpoch.load(), save.frame, save.state, *save.stateLen, save.checksum);
     }
     CoreNetplaySaveTrackStateSaved(save.frame);
 
@@ -4121,6 +4460,14 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
         }
     }
 
+    if (rmgk_matchreport::running())
+    {
+        report_waits();
+        rmgk_statelog::next_session(epoch);
+        rmgk_matchreport::event("session", std::to_string(epoch) + " " + std::to_string(g_GekkoLocalPlayer) + " " +
+            rmgk_matchreport::clock_text());
+    }
+
     if (!create_ice_session(remotes, g_GekkoTargetLocalDelay, g_GekkoPredictionWindow, epoch))
     {
         CoreSetError(layout != nullptr
@@ -5026,8 +5373,10 @@ int rollback_execute_begin_frame(void* userData)
         }
         if (summaryLoadCount > loadsBefore)
         {
-            g_LagMeter.rollbackUs += std::chrono::duration_cast<std::chrono::microseconds>(
+            const long long rolledBackUs = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - eventsTime).count();
+            g_LagMeter.rollbackUs += rolledBackUs;
+            g_FrameTime.total.resimUs += rolledBackUs;
         }
 
         if (visibleInputFrame >= 0)
@@ -5112,6 +5461,7 @@ int rollback_execute_begin_frame(void* userData)
 
             // The pad wait ran before this update; a stall after it is no fault of the wait.
             g_PadWait.stalled = summaryWaitLoops > 0;
+            g_FrameTime.frame = visibleInputFrame;
             lag_meter_frame(summaryLoadCount, summaryRollbackAdvanceCount);
             g_LobbyTiming.frameDepth = summaryRollbackAdvanceCount;
             write_gekko_log("begin_frame result=real_frame");
@@ -5167,6 +5517,16 @@ int rollback_execute_end_frame(void* userData)
         CoreNetplaySaveTrackEndFrame(gekko_confirmed_frame(g_GekkoSession));
     }
     user_save_check_confirmed();
+    if (rmgk_statelog::active() && g_GekkoSession != nullptr)
+    {
+        // A save still waiting can replace its frame's state.
+        int confirmed = gekko_confirmed_frame(g_GekkoSession);
+        for (const PendingGekkoSave& save : g_GekkoPendingSaves)
+        {
+            confirmed = std::min(confirmed, save.frame - 1);
+        }
+        rmgk_statelog::on_confirmed(confirmed);
+    }
     const auto pendingSaveUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - pendingSaveBeginTime).count()
@@ -5413,6 +5773,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
         return false;
     }
     write_gekko_log("install_core_input_callback result=ok");
+    report_match_started(true, false, players, 1, clampedLocalDelay, clampedPredictionWindow);
     return true;
 #endif
 }
@@ -5567,6 +5928,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
             close_session();
             return false;
         }
+        report_match_started(false, true, numRemotes + numLocals, numLocals, clampedLocalDelay, clampedPredictionWindow);
         return true;
     }
 #endif
@@ -5705,6 +6067,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
         return false;
     }
     write_gekko_log("install_core_input_callback result=ok");
+    report_match_started(false, false, numRemotes + numLocals, numLocals, clampedLocalDelay, clampedPredictionWindow);
     return true;
 #endif
 }
@@ -5838,6 +6201,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     log_pad_wait_summary();
     log_local_freeze_summary();
     log_desync_summary();
+    report_match_ended();
     stop_session_rumble();
     g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
@@ -6349,9 +6713,11 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
                     100)});
 
         now = std::chrono::steady_clock::now();
-        g_LagMeter.pacerSleepUs +=
+        const long long pacerSleptUs =
             std::chrono::duration_cast<std::chrono::microseconds>(
                 now - sleepBegin).count();
+        g_LagMeter.pacerSleepUs += pacerSleptUs;
+        g_FrameTime.total.sleepUs += pacerSleptUs;
 
         if (g_RmgkPacingTraceEnabled)
         {
@@ -6511,6 +6877,8 @@ CORE_EXPORT void rmgk_gekko::trace_swap_duration(
     // the lag meter splits a local freeze with them.
     g_SwapBlock.lastSwapUs = swapUs;
     g_LagMeter.swapUs += swapUs;
+    if (g_GekkoSession != nullptr)
+        frametime_present(swapUs);
     if (!g_RmgkPacingTraceEnabled ||
         g_RmgkPacingTraceActiveRow ==
             kRmgkPacingTraceInvalidRow ||

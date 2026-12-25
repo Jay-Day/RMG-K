@@ -125,6 +125,12 @@ static std::filesystem::path recording_directory_path = std::filesystem::path("r
 // broadcasting (the common case), so it costs a single null-check per flush.
 static std::function<void(const void*, int)> recording_stream_sink;
 
+// Optional second sink, for the match report's copy of the replay: everything
+// the local file gets except chat. Same rules as recording_stream_sink.
+static std::function<void(const void*, int)> recording_report_sink;
+// The capture in progress is there for the report alone (recordingOpenReport).
+static bool recording_report_only = false;
+
 // Count of input (0x12) records written so far for the current recording — i.e.
 // the broadcaster's live frame in the same units a spectator's playback counts.
 // Bumped on the emulation thread per record, read on the UI thread by the
@@ -263,6 +269,7 @@ struct RecordingJoinCapture {
     std::string gameName;
     int localPlayer = 0;
     int numPlayers = 0;
+    bool saveLocally = false; // else for the match report alone
     // The header's names as of the join. The shared table can change before
     // the state arrives (a replay playing in another window rewrites it).
     char names[4][32] = {};
@@ -275,8 +282,8 @@ static std::atomic<bool> recording_join_waiting{false};
 // The open file is a late joiner's. One that never got an input past the
 // state plays nothing, so it's removed when it closes.
 static bool recording_file_from_join_state = false;
-// A late joiner's capture goes to their file only. A live stream starts at
-// the match's start and viewers catch up from keyframes; one that began
+// A late joiner's capture goes to their file and match report only. A live
+// stream starts at the match's start and viewers catch up from keyframes; one that began
 // mid-game would have nothing to start from.
 static bool recording_skip_stream = false;
 // And the state a loaded file's playback starts from.
@@ -295,6 +302,8 @@ static void writeRecordingBytes(const void* data, int size) {
         writeFileBytes(std::string(static_cast<const char*>(data), static_cast<size_t>(size)));
     if (recording_stream_sink && !recording_skip_stream)
         recording_stream_sink(data, size);
+    if (recording_report_sink)
+        recording_report_sink(data, size);
 }
 
 class RecordingBufferC {
@@ -341,6 +350,7 @@ public:
 static void close_recording() {
     const bool wasActive = recording_active.exchange(false, std::memory_order_acq_rel);
     recording_lobby_owned.store(false, std::memory_order_release);
+    recording_report_only = false;
     // A late joiner's capture still waiting for its state never started:
     // the join ended first, and there's no file to keep.
     recording_join_waiting.store(false, std::memory_order_release);
@@ -459,13 +469,64 @@ static void drain_recording_chat() {
     }
 }
 
-// A lobby match's record (u32 length + bytes) for the local file only.
+// A lobby match's record (u32 length + bytes) for the local file and the match
+// report, not the live stream.
 static void writeFileRecord(unsigned char type, const std::string& bytes) {
+    const char typeByte = static_cast<char>(type);
     const uint32_t length = static_cast<uint32_t>(bytes.size());
-    std::string record(1, static_cast<char>(type));
+    std::string record(1, typeByte);
     record.append(reinterpret_cast<const char*>(&length), 4);
     record += bytes;
     writeFileBytes(std::move(record));
+    if (recording_report_sink) {
+        recording_report_sink(&typeByte, 1);
+        recording_report_sink(&length, 4);
+        recording_report_sink(bytes.data(), static_cast<int>(length));
+    }
+}
+
+// The 400-byte KRC1 header, zero-filled. Bounded strncpy avoids reading past
+// appName/game (which may be shorter than their 128-byte fields).
+static void buildRecordingHeader(char (&header)[400], const char* appName, const char* game, int player,
+                                 int numplayers_arg, bool lobbyCapture,
+                                 const char (*headerNames)[32] = recording_player_names) {
+    memset(header, 0, sizeof(header));
+    memcpy(header + 0, "KRC1", 4);
+    if (appName) strncpy(header + 4, appName, 127);   // [4,132)  appName
+    if (game)    strncpy(header + 132, game, 127);    // [132,260) gameName
+    int32_t mytime = (int32_t)time(NULL);
+    memcpy(header + 260, &mytime, 4);                 // [260,264) timestamp
+    memcpy(header + 264, &player, 4);                 // [264,268) local player
+    memcpy(header + 268, &numplayers_arg, 4);         // [268,272) num players
+    memcpy(header + 272, headerNames, 128);           // [272,400) player names
+    // A lobby capture says which ROM settings its match runs on: the
+    // record after the header, or the ROM database's without one. And which
+    // cheats: the record's, or none.
+    if (lobbyCapture)
+        header[n02::KREC_HEADER_FLAGS_OFFSET] =
+            static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS | n02::KREC_HEADER_FLAG_CHEATS);
+    // and whether it emulates its own controllers (the 0x1A record's, or
+    // without paks)
+    if (lobbyCapture && recording_session_controllers)
+        header[n02::KREC_HEADER_FLAGS_OFFSET] |= static_cast<char>(n02::KREC_HEADER_FLAG_CONTROLLERS);
+}
+
+// Fresh capture: drop old chat and enable capture for any destination.
+// keepQueued is for a late joiner's, which queues while it waits for its state.
+static void beginCapture(int player, bool enabled,
+                         const char (*headerNames)[32] = recording_player_names,
+                         bool keepQueued = false) {
+    if (!keepQueued) {
+        std::lock_guard<std::mutex> lk(recording_chat_mutex);
+        recording_chat_queue.clear();
+        recording_port_queue.clear();
+    }
+    memcpy(recording_header_names, headerNames, sizeof(recording_header_names));
+    memcpy(recording_port_names, headerNames, sizeof(recording_port_names));
+    recording_local_player = player;
+    recording_repeat_ports = false;
+    recording_pak_map = n02::KREC_PAK_MAP_START;
+    recording_active.store(enabled, std::memory_order_release);
 }
 
 // Begin a replay capture and write its KRC1 header to the selected destinations.
@@ -586,8 +647,8 @@ static void openRecordingFile(const char* appName, const char* game, int player,
             std::ofstream(recordingPath, std::ios::binary | std::ios::trunc).is_open()) {
             std::lock_guard<std::mutex> lk(recording_file_mutex);
             recording_file_path = recordingPath;
-            recording_file_open.store(true, std::memory_order_release);
             recording_file_from_join_state = joinState != nullptr;
+            recording_file_open.store(true, std::memory_order_release);
         }
         else {
             std::string pathString = recordingPath.string();
@@ -595,43 +656,23 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         }
     }
 
-    const bool captureEnabled = recording_file_open.load(std::memory_order_acquire) ||
-        (recording_stream_sink && !recording_skip_stream);
+    const bool captureEnabled = recording_file_open.load(std::memory_order_acquire) || (recording_stream_sink && !recording_skip_stream) ||
+                                recording_report_sink;
     if (captureEnabled) {
-        // Build the 400-byte KRC1 header in one zero-filled buffer. Bounded
-        // strncpy avoids reading past appName/game (which may be shorter than
-        // their 128-byte fields), and writing it in one shot lets the live
-        // broadcast tee capture the header too.
+        // Writing the header in one shot lets the other destinations capture
+        // it too.
         char header[400];
-        memset(header, 0, sizeof(header));
-        memcpy(header + 0, "KRC1", 4);
-        if (appName) strncpy(header + 4, appName, 127);   // [4,132)  appName
-        if (game)    strncpy(header + 132, game, 127);    // [132,260) gameName
-        int32_t mytime = (int32_t)time(NULL);
-        memcpy(header + 260, &mytime, 4);                 // [260,264) timestamp
-        memcpy(header + 264, &player, 4);                 // [264,268) local player
-        memcpy(header + 268, &numplayers_arg, 4);         // [268,272) num players
-        memcpy(header + 272, headerNames, 128);           // [272,400) player names
-        // A lobby capture says which ROM settings its match runs on: the
-        // record below, or the ROM database's without one. And which cheats:
-        // the record's, or none.
-        if (lobbyCapture)
-            header[n02::KREC_HEADER_FLAGS_OFFSET] =
-                static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS | n02::KREC_HEADER_FLAG_CHEATS);
-        // and whether it emulates its own controllers (the 0x1A record below)
-        if (lobbyCapture && recording_session_controllers)
-            header[n02::KREC_HEADER_FLAGS_OFFSET] |= static_cast<char>(n02::KREC_HEADER_FLAG_CONTROLLERS);
-
+        buildRecordingHeader(header, appName, game, player, numplayers_arg, lobbyCapture, headerNames);
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
         // ROM settings, then its game fixes, then its controllers' paks, then
-        // its host's cheats, file only (see recordingSetSaveData,
+        // its host's cheats, not for the stream (see recordingSetSaveData,
         // recordingSetGameOptions, recordingSetRomSettings,
         // recordingSetGameFixes, recordingSetControllers and
         // recordingSetCheats). Then, for a late joiner, the state they joined
-        // from (KREC_JOIN_STATE_RECORD).
-        if (lobbyCapture && recording_file_open.load(std::memory_order_acquire)) {
+        // from (KREC_JOIN_STATE_RECORD), always the last one.
+        if (lobbyCapture) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
             if (!recording_game_options.empty())
@@ -644,24 +685,12 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
             if (!recording_cheats.empty())
                 writeFileRecord(n02::KREC_CHEATS_RECORD, recording_cheats);
-            // The state is always the last one.
             if (joinState != nullptr)
                 writeFileRecord(n02::KREC_JOIN_STATE_RECORD, *joinState);
         }
     }
 
-    // Fresh capture: drop old chat and enable capture for either destination.
-    if (joinState == nullptr) {
-        std::lock_guard<std::mutex> lk(recording_chat_mutex);
-        recording_chat_queue.clear();
-        recording_port_queue.clear();
-    }
-    memcpy(recording_header_names, headerNames, sizeof(recording_header_names));
-    memcpy(recording_port_names, headerNames, sizeof(recording_port_names));
-    recording_pak_map = n02::KREC_PAK_MAP_START;
-    recording_local_player = player;
-    recording_repeat_ports = false;
-    recording_active.store(captureEnabled, std::memory_order_release);
+    beginCapture(player, captureEnabled, headerNames, joinState != nullptr);
 }
 
 static int gameCallbackWrapper(char *game, int player, int numplayers_arg) {
@@ -682,7 +711,12 @@ static int gameCallbackWrapper(char *game, int player, int numplayers_arg) {
 }
 
 static void chatReceivedCallbackWrapper(char *nick, char *text) {
-    if (recording_file_open.load(std::memory_order_acquire) && !recording_lobby_owned.load(std::memory_order_acquire)) {
+    const bool toFile = recording_file_open.load(std::memory_order_acquire) && !recording_lobby_owned.load(std::memory_order_acquire);
+    if (toFile && recording_report_sink) {
+        // Through the queue, which writes to the file alone.
+        n02::recordingQueueChat(nick, text);
+    }
+    else if (toFile) {
         RecordingBuffer.put_char(8);
         {
             size_t nickLen = strlen(nick) + 1;
@@ -1581,18 +1615,18 @@ void recordingSetPlayerName(int index, const char* utf8Name) {
 void recordingOpen(const char* appName, const char* gameName, int localPlayer, int numPlayers,
                    bool fromJoinState) {
     // Close any recording left open from a previous match, then start a fresh
-    // one when either local saving or streaming is enabled. The local flag only
+    // one when local saving, streaming or a match report is enabled. The local flag only
     // controls disk output; a live replay can capture without creating a file.
     // The caller fills recording_player_names first.
     close_recording();
-    if (!n02_kaillera_recording_enabled && !recording_stream_sink) {
+    if (!n02_kaillera_recording_enabled && !recording_stream_sink && !recording_report_sink) {
         return;
     }
     if (fromJoinState) {
-        // A late joiner's replay is a local file only (recording_skip_stream).
-        if (!n02_kaillera_recording_enabled)
+        // A late joiner's replay isn't for the stream (recording_skip_stream).
+        if (!n02_kaillera_recording_enabled && !recording_report_sink)
             return;
-        // Everything but the state is known now; the file is written once the
+        // Everything but the state is known now; the replay is written once the
         // state has loaded (recordingJoinStateLoaded).
         {
             std::lock_guard<std::mutex> lk(recording_join_mutex);
@@ -1602,6 +1636,7 @@ void recordingOpen(const char* appName, const char* gameName, int localPlayer, i
             recording_join.gameName = gameName != nullptr ? gameName : "";
             recording_join.localPlayer = localPlayer;
             recording_join.numPlayers = numPlayers;
+            recording_join.saveLocally = n02_kaillera_recording_enabled;
             memcpy(recording_join.names, recording_player_names, sizeof(recording_join.names));
         }
         recording_join_waiting.store(true, std::memory_order_release);
@@ -1650,7 +1685,7 @@ void recordingJoinStateLoaded() {
         return;
     }
     openRecordingFile(join.appName.c_str(), join.gameName.c_str(), join.localPlayer, join.numPlayers,
-                      true, true, join.names, &join.joinState);
+                      join.saveLocally, true, join.names, &join.joinState);
     recording_join_waiting.store(false, std::memory_order_release);
 }
 
@@ -1680,6 +1715,38 @@ void recordingSetCheats(const std::string& cheats) {
 
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
+}
+
+void setRecordingReportSink(std::function<void(const void*, int)> sink) {
+    recording_report_sink = std::move(sink);
+}
+
+void recordingOpenReport(const char* appName, const char* gameName, int localPlayer, int numPlayers) {
+    if (!recording_report_sink || recording_join_waiting.load(std::memory_order_acquire)) {
+        return;
+    }
+    char header[400];
+    buildRecordingHeader(header, appName, gameName, localPlayer, numPlayers, false);
+    recording_report_sink(header, static_cast<int>(sizeof(header)));
+    if (!recording_active.load(std::memory_order_acquire)) {
+        RecordingBuffer.reset();
+        recording_frame_count.store(0, std::memory_order_relaxed);
+        beginCapture(localPlayer, true);
+        recording_report_only = true;
+        recording_lobby_owned.store(true, std::memory_order_release);
+    }
+}
+
+void recordingCloseReport() {
+    if (recording_report_only) {
+        close_recording();
+    }
+    else if (recording_active.load(std::memory_order_acquire) &&
+             !recording_join_waiting.load(std::memory_order_acquire)) {
+        // The last inputs. The local file closes later and has them too.
+        RecordingBuffer.write();
+    }
+    recording_report_sink = nullptr;
 }
 
 void recordingSetControllers(bool sessionControllers, const std::string& controllers) {
