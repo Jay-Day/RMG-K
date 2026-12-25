@@ -7,6 +7,7 @@
 #include "api/m64p_types.h"
 #include "device/memory/memory.h"
 #include "main/main.h"
+#include "main/state_hash.h"
 
 enum
 {
@@ -228,6 +229,7 @@ void rollback_delta_stop(void)
     l_rd.free_count = 0;
     l_rd.active = 0;
     l_rd.synced = 0;
+    state_hash_stop();
 }
 
 int rollback_delta_active(void)
@@ -241,6 +243,7 @@ void rollback_delta_forget(void)
         return;
     rd_clear();
     l_rd.synced = 0;
+    state_hash_mark_all();
 }
 
 int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* token)
@@ -254,6 +257,7 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         int i;
         rd_clear();
         mem_base_rdram_reset_written(g_mem_base);
+        state_hash_mark_all();
         for (i = 0; i < RD_PAGES; ++i)
             memcpy(rd_shadow((uint16_t)i), rdram + (size_t)i * RD_PAGE_SIZE, RD_PAGE_SIZE);
         record = rd_append(frame);
@@ -274,6 +278,9 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         }
         for (i = 0; i < count; ++i)
             memcpy(rd_shadow(l_rd.written[i]), rdram + (size_t)l_rd.written[i] * RD_PAGE_SIZE, RD_PAGE_SIZE);
+        if (state_hash_wanted())
+            for (i = 0; i < count; ++i)
+                state_hash_mark_page(l_rd.written[i]);
         rd_clear();
         record = rd_append(frame);
     }
@@ -289,6 +296,9 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
                 l_rd.written[i] = (uint16_t)i;
             count = RD_PAGES;
         }
+        if (state_hash_wanted())
+            for (i = 0; i < count; ++i)
+                state_hash_mark_page(l_rd.written[i]);
         record = rd_append(frame);
         if (!rd_reserve(record, count))
         {
@@ -395,6 +405,12 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
             if (!l_rd.mark[i])
                 rd_restore_page(rdram, (uint16_t)i, rd_shadow((uint16_t)i), changed, &count);
     }
+    /* Every page undone or written since the newest save, changed or not: the
+     * page hashes are as of a later save than the one loaded. */
+    if (state_hash_wanted())
+        for (i = 0; i < RD_PAGES; ++i)
+            if (l_rd.mark[i])
+                state_hash_mark_page((unsigned int)i);
     while (l_rd.count > index + 1)
     {
         rd_release(rd_record(l_rd.count - 1));
