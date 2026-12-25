@@ -3076,8 +3076,9 @@ static int rollback_page_matches(u_int page)
   return 1;
 }
 
-// Pages below 2048 hold blocks entered through kseg0 RDRAM addresses, indexed
-// by the RDRAM page of the entry point. A block is at most MAXBLOCK
+// Pages below 2048 hold blocks entered through kseg0 RDRAM addresses or through
+// the TLB, indexed by the RDRAM page of the entry point. TLB code only runs on
+// into the next page if that follows in RDRAM too. A block is at most MAXBLOCK
 // instructions (4 pages, see invalidate_block), so every block entered on the
 // page, and every block a link into the page leads to, lies within 4 pages of
 // it. If the restore changed none of those, the page's blocks and links are as
