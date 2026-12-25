@@ -39,7 +39,8 @@ enum {
     NAUDIO_DRY_LEFT  = 0x9d0,
     NAUDIO_DRY_RIGHT = 0xb40,
     NAUDIO_WET_LEFT  = 0xcb0,
-    NAUDIO_WET_RIGHT = 0xe20
+    NAUDIO_WET_RIGHT = 0xe20,
+    NAUDIO_STATE     = 0xfa0
 };
 
 
@@ -238,8 +239,9 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
 
     alist_resample(
             hle,
-            flags & A_INIT,
-            false,          /* TODO: check which ABI supports it */
+            RESAMPLE_NAUDIO,
+            flags,
+            NAUDIO_STATE,
             dmemo,
             dmemi,
             NAUDIO_COUNT,

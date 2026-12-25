@@ -110,10 +110,14 @@ void alist_adpcm(
         uint32_t loop_address,
         uint32_t last_frame_address);
 
+/* what the ucodes' resamplers have in common, and what they don't: flags and saved state */
+enum resample_abi { RESAMPLE_AUDIO, RESAMPLE_NAUDIO, RESAMPLE_NEAD };
+
 void alist_resample(
-        struct hle_t* hle, 
-        bool init,
-        bool flag2,
+        struct hle_t* hle,
+        enum resample_abi abi,
+        uint8_t flags,
+        uint16_t dmem_state,
         uint16_t dmemo, uint16_t dmemi, uint16_t count,
         uint32_t pitch, uint32_t address);
 

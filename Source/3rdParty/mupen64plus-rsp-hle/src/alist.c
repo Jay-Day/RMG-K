@@ -767,36 +767,6 @@ void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
     }
 }
 
-static void alist_resample_reset(struct hle_t* hle, uint16_t pos, uint32_t* pitch_accu)
-{
-    unsigned k;
-
-    for(k = 0; k < 4; ++k)
-        *sample(hle, pos + k) = 0;
-
-    *pitch_accu = 0;
-}
-
-static void alist_resample_load(struct hle_t* hle, uint32_t address, uint16_t pos, uint32_t* pitch_accu)
-{
-    *sample(hle, pos + 0) = *dram_u16(hle, address + 0);
-    *sample(hle, pos + 1) = *dram_u16(hle, address + 2);
-    *sample(hle, pos + 2) = *dram_u16(hle, address + 4);
-    *sample(hle, pos + 3) = *dram_u16(hle, address + 6);
-
-    *pitch_accu = *dram_u16(hle, address + 8);
-}
-
-static void alist_resample_save(struct hle_t* hle, uint32_t address, uint16_t pos, uint32_t pitch_accu)
-{
-    *dram_u16(hle, address + 0) = *sample(hle, pos + 0);
-    *dram_u16(hle, address + 2) = *sample(hle, pos + 1);
-    *dram_u16(hle, address + 4) = *sample(hle, pos + 2);
-    *dram_u16(hle, address + 6) = *sample(hle, pos + 3);
-
-    *dram_u16(hle, address + 8) = pitch_accu;
-}
-
 #ifdef __SSE2__
 /* two samples, each as two halves of its sum. pos: Q16.16 */
 static __m128i resample_x2(const int16_t* in, uint32_t* pos, uint32_t pitch)
@@ -804,11 +774,16 @@ static __m128i resample_x2(const int16_t* in, uint32_t* pos, uint32_t pitch)
     const uint32_t a = *pos, b = a + pitch;
     __m128i samples = _mm_loadl_epi64((const __m128i*)(in + (a >> 16)));
     __m128i lut = _mm_loadl_epi64((const __m128i*)(RESAMPLE_LUT + ((a & 0xfc00) >> 8)));
+    __m128i rest;
 
     samples = _mm_unpacklo_epi64(samples, _mm_loadl_epi64((const __m128i*)(in + (b >> 16))));
     lut = _mm_unpacklo_epi64(lut, _mm_loadl_epi64((const __m128i*)(RESAMPLE_LUT + ((b & 0xfc00) >> 8))));
     *pos = b + pitch;
-    return _mm_madd_epi16(samples, lut);
+
+    /* The RSP rounds every product. So round them up here, and take away from
+     * the sum what is then below the point of each. */
+    rest = _mm_and_si128(_mm_add_epi16(_mm_mullo_epi16(samples, lut), _mm_set1_epi16(0x4000)), _mm_set1_epi16(0x7fff));
+    return _mm_sub_epi32(_mm_madd_epi16(samples, lut), _mm_madd_epi16(rest, _mm_set1_epi16(1)));
 }
 
 static __m128i resample_x4(const int16_t* in, uint32_t* pos, uint32_t pitch)
@@ -818,7 +793,7 @@ static __m128i resample_x4(const int16_t* in, uint32_t* pos, uint32_t pitch)
     const __m128i even = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
     const __m128i odd = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
 
-    return _mm_srai_epi32(_mm_add_epi32(even, odd), 15);
+    return _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(even, odd), _mm_set1_epi32(4 * 0x4000)), 15);
 }
 
 /* swaps the samples of each pair */
@@ -864,28 +839,59 @@ static bool resample_x8(struct hle_t* hle, uint16_t opos, uint16_t* ipos,
 
 void alist_resample(
         struct hle_t* hle,
-        bool init,
-        bool flag2,
+        enum resample_abi abi,
+        uint8_t flags,
+        uint16_t dmem_state,
         uint16_t dmemo,
         uint16_t dmemi,
         uint16_t count,
         uint32_t pitch,     /* Q16.16 */
         uint32_t address)
 {
+    uint8_t* const state = hle->alist_buffer + dmem_state;
+    const size_t state_size = (abi == RESAMPLE_NAUDIO) ? 16 : 32;
+    int16_t last[4];
     uint32_t pitch_accu;
+    unsigned k;
 
     uint16_t ipos = dmemi >> 1;
     uint16_t opos = dmemo >> 1;
     count >>= 1;
-    ipos -= 4;
+    address &= ~7;
 
-    if (flag2)
-        HleWarnMessage(hle->user_defined, "alist_resample: flag2 is not implemented");
-
-    if (init)
-        alist_resample_reset(hle, ipos, &pitch_accu);
+    /* the last samples and the position between them */
+    if (flags & A_INIT)
+        memset(state, 0, 8);
     else
-        alist_resample_load(hle, address, ipos, &pitch_accu);
+        memcpy(state, hle->dram + address, state_size);
+
+    for (k = 0; k < 4; ++k)
+        last[k] = *alist_s16(hle, dmem_state + 2 * k);
+    pitch_accu = (flags & A_INIT) ? 0 : (uint16_t)*alist_s16(hle, dmem_state + 8);
+
+    if (abi == RESAMPLE_NEAD && (flags & 0x2)) {
+        /* going on at half the rate */
+        ipos -= 2;
+        *sample(hle, ipos) = last[0];
+        *sample(hle, ipos + 1) = last[2];
+    }
+    else if (abi == RESAMPLE_NEAD && (flags & 0x4)) {
+        /* going on at twice the rate */
+        ipos -= 8;
+        for (k = 0; k < 8; ++k)
+            *sample(hle, ipos + k) = last[k >> 1];
+    }
+    else {
+        if (abi == RESAMPLE_AUDIO && (flags & A_OUT)) {
+            /* the input goes on where it was left, not at a multiple of 8 samples */
+            for (k = 0; k < 8; ++k)
+                *sample(hle, ipos - 8 + k) = *alist_s16(hle, dmem_state + 0x10 + 2 * k);
+            ipos -= *alist_s16(hle, dmem_state + 0xa) >> 1;
+        }
+        ipos -= 4;
+        for (k = 0; k < 4; ++k)
+            *sample(hle, ipos + k) = last[k];
+    }
 
 #ifdef __SSE2__
     if (resample_x8(hle, opos, &ipos, count & ~7, pitch, &pitch_accu)) {
@@ -896,11 +902,11 @@ void alist_resample(
     while (count != 0) {
         const int16_t* lut = RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8);
 
-        *sample(hle, opos++) = clamp_s16( (
-            (*sample(hle, ipos    ) * lut[0]) +
-            (*sample(hle, ipos + 1) * lut[1]) +
-            (*sample(hle, ipos + 2) * lut[2]) +
-            (*sample(hle, ipos + 3) * lut[3]) ) >> 15);
+        *sample(hle, opos++) = clamp_s16(
+            vmulf(*sample(hle, ipos    ), lut[0]) +
+            vmulf(*sample(hle, ipos + 1), lut[1]) +
+            vmulf(*sample(hle, ipos + 2), lut[2]) +
+            vmulf(*sample(hle, ipos + 3), lut[3]));
 
         pitch_accu += pitch;
         ipos += (pitch_accu >> 16);
@@ -908,7 +914,20 @@ void alist_resample(
         --count;
     }
 
-    alist_resample_save(hle, address, ipos, pitch_accu);
+    for (k = 0; k < 4; ++k)
+        *alist_s16(hle, dmem_state + 2 * k) = *sample(hle, ipos + k);
+    *alist_s16(hle, dmem_state + 8) = (int16_t)pitch_accu;
+
+    if (abi == RESAMPLE_AUDIO) {
+        /* the samples after them, from a multiple of 8 samples on */
+        const unsigned past = (ipos + 4 - (dmemi >> 1)) & 7;
+
+        ipos += 4 - past;
+        *alist_s16(hle, dmem_state + 0xa) = 2 * ((8 - past) & 7);
+        for (k = 0; k < 8; ++k)
+            *alist_s16(hle, dmem_state + 0x10 + 2 * k) = *sample(hle, ipos + k);
+    }
+    memcpy(hle->dram + address, state, state_size);
 }
 
 void alist_resample_zoh(

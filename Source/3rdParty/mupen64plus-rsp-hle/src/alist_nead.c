@@ -31,6 +31,13 @@
 #include "memory.h"
 #include "ucodes.h"
 
+/* where the ucodes keep what RESAMPLE loads and saves */
+enum {
+    DMEM_STATE_MK   = 0xfa0,
+    DMEM_STATE_1080 = 0xfc0,
+    DMEM_STATE      = 0xfb0
+};
+
 /* remove windows define to 0x06 */
 #ifdef DUPLICATE
 #undef DUPLICATE
@@ -131,7 +138,7 @@ static void MIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
 }
 
 
-static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void resample(struct hle_t* hle, uint32_t w1, uint32_t w2, enum resample_abi abi, uint16_t dmem_state)
 {
     uint8_t  flags   = (w1 >> 16);
     uint16_t pitch   = w1;
@@ -139,13 +146,29 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
 
     alist_resample(
             hle,
-            flags & 0x1,
-            false,          /* TODO: check which ABI supports it */
+            abi,
+            flags,
+            dmem_state,
             hle->alist_nead.out,
             hle->alist_nead.in,
             (hle->alist_nead.count + 0xf) & ~0xf,
             pitch << 1,
             address);
+}
+
+static void RESAMPLE_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    resample(hle, w1, w2, RESAMPLE_AUDIO, DMEM_STATE_MK);
+}
+
+static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    resample(hle, w1, w2, RESAMPLE_NEAD, DMEM_STATE);
+}
+
+static void RESAMPLE_1080(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    resample(hle, w1, w2, RESAMPLE_NEAD, DMEM_STATE_1080);
 }
 
 static void RESAMPLE_ZOH(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -373,7 +396,7 @@ void alist_process_nead_mk(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
-        SPNOOP,         RESAMPLE,       SPNOOP,         SEGMENT,
+        SPNOOP,         RESAMPLE_MK,    SPNOOP,         SEGMENT,
         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1_MK,   ENVMIXER_MK,
@@ -473,7 +496,7 @@ void alist_process_nead_1080(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
-        ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
+        ADDMIXER,       RESAMPLE_1080,  RESAMPLE_ZOH,   FILTER,
         SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
