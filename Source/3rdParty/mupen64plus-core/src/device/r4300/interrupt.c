@@ -480,8 +480,16 @@ void load_eventqueue_infos(struct cp0* cp0, const char *buf, size_t size)
         len += 8;
     }
 
-    remove_event(&cp0->q, SPECIAL_INT);
-    add_interrupt_event_count(cp0, SPECIAL_INT, ((cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000)));
+    /* Keep SPECIAL_INT where the save put it when its count is already
+     * right. Re-adding it always would move it behind a COMPARE_INT with the
+     * same count, so every load could change which event fires first. */
+    const unsigned int special = (cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000);
+    const unsigned int* saved_special = get_event(&cp0->q, SPECIAL_INT);
+    if (saved_special == NULL || *saved_special != special)
+    {
+        remove_event(&cp0->q, SPECIAL_INT);
+        add_interrupt_event_count(cp0, SPECIAL_INT, special);
+    }
 }
 
 void init_interrupt(struct cp0* cp0)

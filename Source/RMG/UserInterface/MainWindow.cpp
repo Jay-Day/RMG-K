@@ -1867,6 +1867,16 @@ void MainWindow::closeEvent(QCloseEvent *event)
         QCoreApplication::processEvents();
     }
 
+#ifdef _WIN32
+    // The thread is still exiting when isRunning() turns false. Wait for its
+    // end too: the render widget must not be destroyed before (see
+    // retireRenderWidget), and it goes with this window.
+    while (!this->ui_RetiredRenderWidgets.isEmpty())
+    {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    }
+#endif
+
     this->ui_Widget_RomBrowser->StopRefreshRomList();
 
     this->coreCallBacks->Stop();
@@ -3338,6 +3348,7 @@ void MainWindow::connectActionSignals(void)
     connect(this->action_View_GameList, &QAction::toggled, this, &MainWindow::on_Action_View_GameList);
     connect(this->action_View_GameGrid, &QAction::toggled, this, &MainWindow::on_Action_View_GameGrid);
     connect(this->action_View_UniformSize, &QAction::toggled, this, &MainWindow::on_Action_View_UniformSize);
+    this->action_View_Fullscreen->setAutoRepeat(false);
     connect(this->action_View_Fullscreen, &QAction::triggered, this, &MainWindow::on_Action_View_Fullscreen);
     connect(this->action_View_RefreshRoms, &QAction::triggered, this, &MainWindow::on_Action_View_RefreshRoms);
     connect(this->action_View_ClearRomCache, &QAction::triggered, this, &MainWindow::on_Action_View_ClearRomCache);

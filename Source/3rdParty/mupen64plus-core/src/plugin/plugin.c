@@ -451,10 +451,19 @@ static m64p_error plugin_start_input(void)
     return M64ERR_SUCCESS;
 }
 
+/* RMG-K: optional RSP plugin exports (rsp-hle) for the HLE state that outlives
+ * one task, kept in rollback saves (savestates.c); NULL when the plugin has none */
+ptr_RmgkHleStateSize rsp_hle_state_size = NULL;
+ptr_RmgkHleStateSave rsp_hle_state_save = NULL;
+ptr_RmgkHleStateLoad rsp_hle_state_load = NULL;
+
 static void plugin_disconnect_rsp(void)
 {
     rsp = dummy_rsp;
     l_RspAttached = 0;
+    rsp_hle_state_size = NULL;
+    rsp_hle_state_save = NULL;
+    rsp_hle_state_load = NULL;
 }
 
 static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
@@ -488,6 +497,14 @@ static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
         }
 
         l_RspAttached = 1;
+        if (!GET_FUNC(ptr_RmgkHleStateSize, rsp_hle_state_size, "RmgkHleStateSize") ||
+            !GET_FUNC(ptr_RmgkHleStateSave, rsp_hle_state_save, "RmgkHleStateSave") ||
+            !GET_FUNC(ptr_RmgkHleStateLoad, rsp_hle_state_load, "RmgkHleStateLoad"))
+        {
+            rsp_hle_state_size = NULL;
+            rsp_hle_state_save = NULL;
+            rsp_hle_state_load = NULL;
+        }
     }
     else
         plugin_disconnect_rsp();
