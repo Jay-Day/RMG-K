@@ -413,7 +413,7 @@ CORE_EXPORT bool CoreGetCachedRomHeaderAndSettings(std::filesystem::path file, C
                 *defaultSettings = romDefaultSettings;
             }
 
-            add_cache_entry(file, romType, romHeader, romSettings, romDefaultSettings);
+            add_cache_entry(file, romType, romHeader, romDefaultSettings, romSettings);
             return true;
         }
         else
