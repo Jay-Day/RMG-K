@@ -33,9 +33,10 @@ namespace
 {
 // The band is no taller than the old toolbar was (see BandHeight).
 constexpr int kBandHeight = 42;
-constexpr int kButtonHeight = 34;
-// the lip and radius every button has (LobbyTheme::paintButton)
-constexpr int kLip = 3;
+constexpr int kButtonHeight = 32;
+// The header's buttons are flat-bottomed: no lip under the face (the lobby's
+// raised look), as a dark lip read as gap and left the faces looking high.
+constexpr int kLip = 0;
 constexpr qreal kRadius = LobbyTheme::kButtonRadius;
 constexpr int kPadX = 12;
 constexpr int kGap = 6;
@@ -79,9 +80,9 @@ QFont pickerFont(void)
     return LobbyTheme::uiFont(12, QFont::DemiBold);
 }
 
-// Every control in the band is a box this tall at the same y, enabled or not:
-// a face, then a lip under it (the lobby's raised look; a flat button shows
-// its box only when hovered). Icons and labels center on the face.
+// Every control in the band is a box this tall at the same y, enabled or not
+// (a flat button shows its box only when hovered). Icons and labels center on
+// the face.
 constexpr int kTop = (kBandHeight - kButtonHeight) / 2;
 constexpr int kFaceHeight = kButtonHeight - kLip;
 // the face's middle, in band coordinates
@@ -124,19 +125,9 @@ QString menuIconPath(const QAction* action)
     return QFile::exists(path) ? path : QString();
 }
 
-// The lip alone: the box less the face.
-void paintLip(QPainter& painter, const QRectF& outer, const QColor& color)
-{
-    QPainterPath box;
-    box.addRoundedRect(outer, kRadius, kRadius);
-    QPainterPath face;
-    face.addRoundedRect(faceOf(outer), kRadius, kRadius);
-    painter.fillPath(box.subtracted(face), color);
-}
-
 
 // The save state group's box: one face for the slot picker and the Save and
-// Load segments, ruled apart, and one lip. The face is a raised button's
+// Load segments, ruled apart. The face is a raised button's
 // (the lobby's secondary), so the group matches the buttons beside it; a
 // disabled segment takes a disabled button's flat fill.
 class SaveGroupFrame : public QWidget
@@ -152,7 +143,6 @@ class SaveGroupFrame : public QWidget
         const Tokens& t = LobbyTheme::appTokens();
         const QRectF outer = boxOuter(QRectF(this->rect()));
         const QRectF face = faceOf(outer);
-        paintLip(painter, outer, t.secondaryLip);
 
         QPainterPath path;
         path.addRoundedRect(face, kRadius, kRadius);
@@ -199,20 +189,12 @@ class SaveGroupFrame : public QWidget
     }
 };
 
-// The search field's box: the field is the face, and this draws the lip
-// under it, so it lines up with the buttons beside it.
+// The search field's box: the field is the face, the box's full height, so it
+// lines up with the buttons beside it.
 class SearchBox : public QWidget
 {
   public:
     using QWidget::QWidget;
-
-  protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        paintLip(painter, boxOuter(QRectF(this->rect())), LobbyTheme::appTokens().secondaryLip);
-    }
 };
 } // namespace
 
@@ -473,8 +455,8 @@ void HeaderButton::paintEvent(QPaintEvent*)
     QAction* action = this->defaultAction();
     const bool picker = this->kind == Kind::Segment && action != nullptr && action->menu() != nullptr;
 
-    // Every kind has the same face and lip, so boxes and content line up
-    // across the band whatever their state.
+    // Every kind has the same face, so boxes and content line up across the
+    // band whatever their state.
     QColor ink;
     QRectF face = faceOf(outer);
     switch (this->kind)
@@ -487,17 +469,17 @@ void HeaderButton::paintEvent(QPaintEvent*)
                                            this->kind == Kind::Primary ? LobbyTheme::ButtonKind::Primary
                                            : this->kind == Kind::Alert ? LobbyTheme::ButtonKind::Alert
                                                                        : LobbyTheme::ButtonKind::Secondary,
-                                           enabled, hover, down, kRadius, kLip, false, &ink);
+                                           enabled, hover, down, kRadius, kLip, false, &ink,
+                                           /*keepDisabledLip=*/false);
             break;
         case Kind::Flat:
             if (hover || down)
             {
                 // the face out to where a raised button's border reaches, so
                 // the box is the same size as theirs
-                paintLip(painter, outer, t.secondaryLip);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(t.raise);
-                painter.drawRoundedRect(face.adjusted(-0.5, -0.5, 0.5, 0), kRadius + 0.5, kRadius + 0.5);
+                painter.drawRoundedRect(face.adjusted(-0.5, -0.5, 0.5, 0.5), kRadius + 0.5, kRadius + 0.5);
             }
             ink = !enabled ? t.faint : hover ? t.ink : t.ink2;
             break;

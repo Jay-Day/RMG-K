@@ -169,7 +169,7 @@ enum class ButtonKind { Primary, Secondary, Ghost, Danger, Chrome, Alert };
 constexpr qreal kButtonRadius = 7.0;
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
-                   QColor* ink);
+                   QColor* ink, bool keepDisabledLip = true);
 // A button's lip for its height: 3 px, or 2 on a button under 30 px.
 int buttonLip(qreal height);
 

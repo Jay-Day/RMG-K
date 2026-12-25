@@ -875,15 +875,17 @@ void paintButtonContent(QPainter& painter, const QRectF& face, const QPixmap& ic
 
 QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, ButtonKind kind,
                    bool enabled, bool hover, bool down, qreal radius, int lip, bool dashed,
-                   QColor* ink)
+                   QColor* ink, bool keepDisabledLip)
 {
     // one radius for every button (a smaller one only where asked: a compact
     // chip), one secondary look, and a raised kind's lip kept when disabled
+    // (unless the caller draws its buttons without one: the main window's
+    // header)
     radius = std::min(radius, kButtonRadius);
     if (kind == ButtonKind::Chrome)
         kind = ButtonKind::Secondary;
     const bool raisedKind = kind == ButtonKind::Primary || kind == ButtonKind::Secondary || kind == ButtonKind::Alert;
-    if (!enabled && !dashed && lip == 0 && raisedKind)
+    if (keepDisabledLip && !enabled && !dashed && lip == 0 && raisedKind)
         lip = buttonLip(outer.height());
 
     QRectF face = outer;
