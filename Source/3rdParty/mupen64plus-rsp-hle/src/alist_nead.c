@@ -35,7 +35,8 @@
 /* where the ucodes keep what RESAMPLE and FILTER load and save. FILTER's coefficients
  * have the same place in all of them. */
 enum {
-    DMEM_STATE_MK   = 0xfa0,
+    DMEM_BASE_MK    = 0x450, /* where its buffers start */
+    DMEM_STATE_MK   = 0xfa0 - DMEM_BASE_MK,
     DMEM_STATE_1080 = 0xfc0,
     DMEM_STATE      = 0xfb0,
     DMEM_FILTER_LUT = 0xfd0
@@ -381,7 +382,7 @@ static void NEAD_16(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_copy_blocks(hle, dmemo, dmemi, block_size, count);
 }
 
-static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void polef(struct hle_t* hle, uint32_t w1, uint32_t w2, uint16_t dmem_state)
 {
     uint8_t  flags   = (w1 >> 16);
     uint16_t gain    = w1;
@@ -393,12 +394,23 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_polef(
             hle,
             flags & A_INIT,
+            dmem_state,
             hle->alist_nead.out,
             hle->alist_nead.in,
             hle->alist_nead.count,
             gain,
             hle->alist_nead.table,
             address);
+}
+
+static void POLEF_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    polef(hle, w1, w2, DMEM_STATE_MK);
+}
+
+static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    polef(hle, w1, w2, 0);
 }
 
 
@@ -408,14 +420,14 @@ void alist_process_nead_mk(struct hle_t* hle)
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
         SPNOOP,         RESAMPLE_MK,    SPNOOP,         SEGMENT,
         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
-        MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
+        MIXER,          INTERLEAVE_MK,  POLEF_MK,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1_MK,   ENVMIXER_MK,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      SPNOOP,
         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP,
         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
     };
 
-    alist_process_at(hle, 0x450, ABI, 0x20);
+    alist_process_at(hle, DMEM_BASE_MK, ABI, 0x20);
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 

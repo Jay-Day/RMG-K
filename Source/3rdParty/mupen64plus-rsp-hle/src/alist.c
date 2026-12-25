@@ -1102,6 +1102,7 @@ void alist_filter(
 void alist_polef(
         struct hle_t* hle,
         bool init,
+        uint16_t dmem_state,
         uint16_t dmemo,
         uint16_t dmemi,
         uint16_t count,
@@ -1120,7 +1121,17 @@ void alist_polef(
 
     count = align(count, 16);
 
-    if (init) {
+    if (dmem_state != 0) {
+        /* the ucode clears only the first half and starts from the second one */
+        uint32_t* state = (uint32_t*)(hle->alist_buffer + dmem_state);
+
+        state[0] = 0;
+        if (!init)
+            dram_load_u32(hle, state, address, 2);
+        l1 = *alist_s16(hle, dmem_state + 4);
+        l2 = *alist_s16(hle, dmem_state + 6);
+    }
+    else if (init) {
         l1 = 0;
         l2 = 0;
     }

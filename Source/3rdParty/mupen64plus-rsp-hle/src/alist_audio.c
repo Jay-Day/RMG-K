@@ -267,6 +267,7 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_polef(
             hle,
             flags & A_INIT,
+            DMEM_STATE,
             hle->alist_audio.out,
             hle->alist_audio.in,
             align(hle->alist_audio.count, 16),

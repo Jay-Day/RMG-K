@@ -86,6 +86,7 @@ static void NAUDIO_14(struct hle_t* hle, uint32_t w1, uint32_t w2)
         alist_polef(
                 hle,
                 flags & A_INIT,
+                0,
                 dmem,
                 dmem,
                 NAUDIO_COUNT,
