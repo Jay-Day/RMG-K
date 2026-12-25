@@ -18,6 +18,9 @@
 #include "Error.hpp"
 #include "Core.hpp"
 #include "rmgk_logwriter.hpp"
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+#include "n02_client.h"
+#endif
 
 #include "m64p/Api.hpp"
 #include "m64p/api/version.h"
@@ -152,6 +155,17 @@ CORE_EXPORT bool CoreInit(void)
     {
         return false;
     }
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // Replay files are written like the logs, off the thread that runs the game.
+    n02::setRecordingFileWriter({
+        [](const std::filesystem::path& path, std::string bytes)
+        {
+            rmgk_logwriter::append(path, std::move(bytes), false);
+        },
+        &rmgk_logwriter::close,
+        &rmgk_logwriter::flush});
+#endif
 
     ret = config_override_user_dirs();
     if (!ret)
