@@ -728,6 +728,9 @@ private:
     // the last match left off, so the next match starts from that file, as
     // if it had been picked with "Keep this save file updated".
     void followKeptFile();
+    // Host: Keep updated changed for the picked file, so the pick and the next
+    // room made for the game say the same.
+    void rememberKeepUpdated();
     void saveMatchSaveAs();
     bool writeMatchSave(const QString& file, QString* error = nullptr);
 
@@ -780,8 +783,8 @@ private:
     // for when it doesn't). label: what the room shows for it.
     CoreNetplaySaveData hostStartingSave(QString* label = nullptr) const;
     // Host: tells the room again when what it shows isn't what the next match
-    // starts from: game settings or seats changed whether it needs a blank
-    // save, or a match moved the pick on.
+    // starts from, by its bytes or its name: game settings or seats changed
+    // whether it needs a blank save, or a match moved the pick on.
     void syncHostSaveChoice();
     // An option's name in this client's language when its own pack for the
     // game knows the id, else the host's label. Tips add the pack's description.
@@ -1352,6 +1355,7 @@ private:
     QStringList m_roomSaveDataKinds;
     int m_roomSaveDataBytes = 0;
     QString m_roomSaveDataHash;
+    QString m_sentSaveDataLabel;       // host: the name last sent for it
     // Seated members whose client can play with save data.
     QSet<quint64> m_saveDataCapableUsers;
     // Host: what the next match starts from.
@@ -1373,6 +1377,9 @@ private:
     bool m_matchSaveActive = false;    // a match with save data is running
     bool m_matchSaveChanged = false;   // the game wrote it this match
     qint64 m_matchSaveChangedMs = 0;
+    // That match started from the host's current pick: not from a blank save
+    // the game settings needed, and nothing else was picked since.
+    bool m_matchSaveFromPick = false;
     QString m_keepCopyFile;            // the Save As file kept updated
     bool m_keepCopyEnabled = false;
     bool m_keepCopyFromPick = false;   // the file is the starting save the host picked
@@ -1381,6 +1388,8 @@ private:
     // progress would be replaced with a fresh start's (the next match on the
     // host's pick again, or on a blank save for the game settings).
     std::optional<CoreNetplaySaveData> m_keepCopyHolds;
+    // It holds a save of that match, or the one the match started from.
+    bool m_keepCopyOfMatch = false;
     bool m_keepCopyThisMatch = false;
     qint64 m_keepCopyWrittenMs = 0;
     QTimer* m_saveDataTimer = nullptr;

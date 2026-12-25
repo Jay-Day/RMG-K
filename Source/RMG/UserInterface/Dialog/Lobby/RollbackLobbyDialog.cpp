@@ -1863,7 +1863,10 @@ void RollbackLobbyDialog::buildInRoomView()
         // While the game settings need a blank save there's nothing to pick
         // yet: the room starts on a blank one, and Change... picks once they don't.
         if (checked && !m_hostSaveChoice && !blankSaveGameOptions().isEmpty())
+        {
             m_hostSaveChoice = StartingSaveDialog::pickAgain(QStringLiteral("blank"), QString(), false, QString(), QString());
+            m_matchSaveFromPick = false;
+        }
         if (checked && !m_hostSaveChoice && !pickStartingSave())
         {
             m_suppressSettingsSignal = true;
@@ -2091,6 +2094,7 @@ void RollbackLobbyDialog::buildInRoomView()
                 m_keepCopyFile = dialog.filePath();
                 m_keepCopyFromPick = false;
                 m_keepCopyHolds.reset();
+                m_keepCopyOfMatch = false;
                 m_keepCopyEnabled = true;
                 // The match may have started while the dialog was open.
                 if (m_matchSaveActive && writeMatchSave(m_keepCopyFile))
@@ -2107,11 +2111,17 @@ void RollbackLobbyDialog::buildInRoomView()
         else
         {
             m_keepCopyEnabled = checked;
-            if (checked && m_matchSave)
+            // A file the last (or running) match has no part in keeps what
+            // it holds: the save the host picked since, or the progress from
+            // before a match the game settings started blank. Only Save As
+            // writes over it.
+            const bool matchGoesInFile = m_matchSaveFromPick || m_keepCopyOfMatch || !m_keepCopyHolds;
+            if (checked && m_matchSave && matchGoesInFile)
                 writeMatchSave(m_keepCopyFile);
             // Turned on during the match: this match's saves go to the file.
             if (m_matchSaveActive)
-                m_keepCopyThisMatch = checked;
+                m_keepCopyThisMatch = checked && matchGoesInFile;
+            rememberKeepUpdated();
             // Between matches: the host's next match starts from it.
             if (checked)
                 followKeptFile();
@@ -6207,6 +6217,8 @@ void RollbackLobbyDialog::restoreRoomChoices()
                                                          romFile, m_currentRoomMd5);
         if (m_hostSaveChoice)
         {
+            m_matchSaveFromPick = false;
+            m_keepCopyOfMatch = false;
             if (m_hostSaveChoice->KeepFileUpdated)
             {
                 m_keepCopyFile = m_hostSaveChoice->File;
@@ -6449,11 +6461,13 @@ void RollbackLobbyDialog::updateSaveDataControls()
         if (unsavedChange)
             parts << unsavedHtml;
         // What the next match starts from, as the pick says: only where the
-        // last match left off and a kept file carry on.
+        // last match left off and a kept file carry on, and the file only when
+        // it holds that match: not one picked since.
         if (iAmHost && m_hostSaveChoice && m_roomSaveDataEnabled)
         {
             const bool carriesOn = m_hostSaveChoice->FromLastMatch ||
-                (m_hostSaveChoice->KeepFileUpdated && m_keepCopyEnabled && m_keepCopyFromPick);
+                (m_hostSaveChoice->KeepFileUpdated && m_keepCopyEnabled && m_keepCopyFromPick &&
+                 m_keepCopyHolds && *m_keepCopyHolds == *m_matchSave);
             parts << (locked ? lockedText
                       : carriesOn ? tr("the next match continues from it")
                                   : tr("the next match starts from %1 again").arg(label.toHtmlEscaped()));
@@ -6480,8 +6494,8 @@ void RollbackLobbyDialog::updateSaveDataControls()
         else if (keepArmed)
             parts << tr("kept in %1 from the start of the match").arg(name);
         else
-            parts << (m_keepCopyWrittenMs > 0 ? tr("kept in %1 (%2)").arg(name, ago(m_keepCopyWrittenMs))
-                                              : tr("kept in %1").arg(name));
+            parts << (m_keepCopyWrittenMs > 0 && m_keepCopyOfMatch ? tr("kept in %1 (%2)").arg(name, ago(m_keepCopyWrittenMs))
+                                                                   : tr("kept in %1").arg(name));
     }
     m_saveDataNote->setText(parts.join(QStringLiteral(" · ")));
 
@@ -6535,6 +6549,9 @@ bool RollbackLobbyDialog::pickStartingSave()
         return false;
 
     m_hostSaveChoice = dialog.choice();
+    // The last match has no part in a save picked after it.
+    if (!m_hostSaveChoice->FromLastMatch)
+        m_matchSaveFromPick = false;
     // The next room made for the game starts from the same pick, read again.
     // It has no last match, so picking that one leaves the earlier pick
     // remembered. Continue was a switch of its own before; it's dropped.
@@ -6554,6 +6571,7 @@ bool RollbackLobbyDialog::pickStartingSave()
         m_keepCopyEnabled = true;
         m_keepCopyFromPick = true;
         m_keepCopyHolds = m_hostSaveChoice->Data;
+        m_keepCopyOfMatch = false;
     }
     else if (m_keepCopyFromPick && !m_hostSaveChoice->FromLastMatch)
     {
@@ -6563,6 +6581,7 @@ bool RollbackLobbyDialog::pickStartingSave()
         m_keepCopyEnabled = false;
         m_keepCopyFromPick = false;
         m_keepCopyHolds.reset();
+        m_keepCopyOfMatch = false;
     }
     updateSaveDataControls();
     return true;
@@ -6588,6 +6607,7 @@ void RollbackLobbyDialog::publishHostSaveChoice()
     QString label;
     const CoreNetplaySaveData data = hostStartingSave(&label);
     m_client->updateRoomSaveData(true, label, netplaySaveKindLabels(data), int(data.TotalBytes()), netplaySaveHash(data));
+    m_sentSaveDataLabel = label;
 }
 
 void RollbackLobbyDialog::syncHostSaveChoice()
@@ -6597,7 +6617,10 @@ void RollbackLobbyDialog::syncHostSaveChoice()
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     if (!iAmHost || m_currentRoomState != QLatin1String("waiting") || !m_roomSaveDataEnabled || !m_hostSaveChoice)
         return;
-    if (netplaySaveHash(hostStartingSave()) != m_roomSaveDataHash)
+    // The name can change without the bytes: a match that didn't save, kept in
+    // a new file. It's checked against the one sent, as the server may shorten it.
+    QString label;
+    if (netplaySaveHash(hostStartingSave(&label)) != m_roomSaveDataHash || label != m_sentSaveDataLabel)
         publishHostSaveChoice();
 }
 
@@ -6615,6 +6638,14 @@ void RollbackLobbyDialog::beginMatchSave()
     m_matchSaveChanged = false;
     m_matchSaveChangedMs = 0;
     m_keepCopyWrittenMs = 0;
+    m_keepCopyOfMatch = false;
+    // Game settings that need a blank save start the match from one, not from
+    // the pick. Read from the match itself: the room's settings may already be
+    // the next match's when this client joins late.
+    QStringList matchOptions;
+    for (const CoreNetplayGameOption& option : CoreGetNetplayGameOptions().Options)
+        matchOptions << QString::fromStdString(option.Id);
+    m_matchSaveFromPick = GameSettingsCatalog::forRom(m_currentRoomMd5).blankSaveOptions(matchOptions).isEmpty();
     // A file picked before the first match holds nothing yet: it starts with
     // this match's save.
     if (m_keepCopyEnabled && !m_keepCopyFile.isEmpty() && !m_keepCopyHolds)
@@ -6631,6 +6662,7 @@ void RollbackLobbyDialog::beginMatchSave()
     // there too.
     m_keepCopyThisMatch = m_keepCopyEnabled && !m_keepCopyFile.isEmpty() && m_keepCopyHolds &&
         *m_keepCopyHolds == *m_matchSave;
+    m_keepCopyOfMatch = m_keepCopyOfMatch || m_keepCopyThisMatch;
     if (m_keepCopyEnabled && !m_keepCopyThisMatch)
         CoreAddCallbackMessage(CoreDebugMessageType::Info,
             "Save data: this match didn't start from the kept file's save, so it isn't written to it");
@@ -6712,16 +6744,21 @@ void RollbackLobbyDialog::followKeptFile()
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     // The file has to hold the save as the last match left it: one picked
     // before any match holds nothing yet, and one a later match didn't start
-    // from was left behind. Where the last match left off already carries on,
-    // and game settings that need a blank save keep the pick for after.
+    // from was left behind. Where the last match left off already carries on.
+    // Game settings that need a blank save now don't matter: the pick moves on
+    // for when they're off (hostStartingSave).
     if (!iAmHost || !m_hostSaveChoice || !m_roomSaveDataEnabled || m_matchSaveActive ||
-        m_hostSaveChoice->FromLastMatch || !blankSaveGameOptions().isEmpty() ||
+        m_hostSaveChoice->FromLastMatch ||
         !m_keepCopyEnabled || m_keepCopyFile.isEmpty() || !m_matchSave || !m_keepCopyHolds ||
         !(*m_keepCopyHolds == *m_matchSave))
         return;
 
     const bool sameFile = m_hostSaveChoice->Source == QLatin1String("file") &&
         QFileInfo(m_hostSaveChoice->File) == QFileInfo(m_keepCopyFile);
+    // A match that didn't start from the pick doesn't replace it, unless Save
+    // As put that match in the picked file itself.
+    if (!m_matchSaveFromPick && !sameFile)
+        return;
     const bool wasKept = sameFile && m_hostSaveChoice->KeepFileUpdated;
     m_hostSaveChoice->Data = *m_matchSave;
     if (!sameFile)
@@ -6740,12 +6777,18 @@ void RollbackLobbyDialog::followKeptFile()
                               { QStringLiteral("SaveFile"), m_hostSaveChoice->File },
                               { QStringLiteral("SaveKeepFile"), true } });
     }
-    // A new name goes to the room even when the bytes are the same; the
-    // room may already be waiting again, or its next ROOM_STATE syncs it.
-    if (!sameFile && m_currentRoomState == QLatin1String("waiting"))
-        publishHostSaveChoice();
-    else
-        syncHostSaveChoice();
+    // The room may already be waiting again, or its next ROOM_STATE syncs it.
+    syncHostSaveChoice();
+}
+
+void RollbackLobbyDialog::rememberKeepUpdated()
+{
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    if (!iAmHost || !m_hostSaveChoice || m_hostSaveChoice->Source != QLatin1String("file") ||
+        m_keepCopyFile.isEmpty() || QFileInfo(m_hostSaveChoice->File) != QFileInfo(m_keepCopyFile))
+        return;
+    m_hostSaveChoice->KeepFileUpdated = m_keepCopyEnabled;
+    rememberRoomChoices({ { QStringLiteral("SaveKeepFile"), m_keepCopyEnabled } });
 }
 
 void RollbackLobbyDialog::saveMatchSaveAs()
@@ -6773,6 +6816,7 @@ void RollbackLobbyDialog::saveMatchSaveAs()
     m_keepCopyEnabled = dialog.keepUpdated();
     if (m_matchSaveActive)
         m_keepCopyThisMatch = m_keepCopyEnabled;
+    rememberKeepUpdated();
     // The host's next match starts from it, so it goes on being kept.
     followKeptFile();
     appendChatSystemLine(CHANNEL_ROOM, m_keepCopyEnabled
@@ -6805,6 +6849,7 @@ bool RollbackLobbyDialog::writeMatchSave(const QString& file, QString* error)
     m_keepCopyWrittenMs = QDateTime::currentMSecsSinceEpoch();
     // Every write goes to the file kept, or to the one Save As keeps next.
     m_keepCopyHolds = m_matchSave;
+    m_keepCopyOfMatch = true;
     return true;
 }
 
@@ -8336,6 +8381,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_roomHasSaveDataOption = false;
     m_roomSaveDataEnabled = false;
     m_roomSaveDataHash.clear();
+    m_sentSaveDataLabel.clear();
     m_saveDataCapableUsers.clear();
     m_hostSaveChoice.reset();
     m_roomGameOptionsOffered = false;
@@ -8357,6 +8403,8 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     {
         m_matchSave.reset();
         m_matchSaveChanged = false;
+        m_matchSaveFromPick = false;
+        m_keepCopyOfMatch = false;
         m_keepCopyFile.clear();
         m_keepCopyEnabled = false;
         m_keepCopyFromPick = false;
