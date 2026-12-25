@@ -103,6 +103,7 @@ u32 s_lastListFrame = 0, s_lastListVi = 0;
 struct Origin { u32 address; u32 frame; u32 width; u32 shown; };
 const u32 kOrigins = 8;
 Origin s_origins[kOrigins] = {};
+const u32 kIdleFrames = 20;	// FBSplit_IdleMainStale
 u32 s_lastOrigin = 0;			// at the last screen update
 bool s_originSwitched = false;	// it was another one before
 const u32 kMainAgeFrames = 120;	// for main buffers in shown screen updates: a rollback's re-runs do not age them
@@ -571,14 +572,15 @@ void FBSplit_NoteOrigin(u32 _origin)
 	s_origins[oldest].width = _SHIFTR(*REG.VI_WIDTH, 0, 12);
 }
 
-bool FBSplit_IsMain(u32 _address, u32 _width, u32 _size)
+// a VI origin of the last _age shown screen updates lies in the first rows of this buffer
+static bool _originSince(u32 _address, u32 _width, u32 _size, u32 _age)
 {
 	const u32 stride = _width << _size >> 1;
 	if (stride == 0)
 		return false;
 	for (u32 i = 0; i < kOrigins; ++i) {
 		const Origin & o = s_origins[i];
-		if (o.address == 0 || o.shown + kMainAgeFrames < s_shownVi)
+		if (o.address == 0 || o.shown + _age < s_shownVi)
 			continue;
 		// a target at most half the screen's width is not the screen, even at its
 		// start address (Ocarina draws its 64-wide Link preview there)
@@ -588,6 +590,11 @@ bool FBSplit_IsMain(u32 _address, u32 _width, u32 _size)
 			return true;
 	}
 	return false;
+}
+
+bool FBSplit_IsMain(u32 _address, u32 _width, u32 _size)
+{
+	return _originSince(_address, _width, _size, kMainAgeFrames);
 }
 
 namespace {
@@ -1523,8 +1530,10 @@ void FBSplit_SetFrame(int _frame)
 		_taskRerunFrame(_frame);
 		if (s_rerunStarted && back)
 			_endRedo();
-		if (!s_rerunStarted || back)
+		if (!s_rerunStarted || back) {
+			frameBufferList().fbsRerunFrom(_frame);
 			_startRerun(_frame);
+		}
 		else if (s_standsRerun && !s_fullRerun && _frame >= s_drawFrom)
 			_startDrawing(_frame);
 		s_usesAskOn = FBSplit_StandsRerun();
@@ -2964,28 +2973,29 @@ bool FBSplit_TexReadLately(const FrameBuffer * _pBuffer)
 	return _pBuffer->m_fbsTexReadVi != 0 && _pBuffer->m_fbsTexReadVi + kMainAgeFrames > s_vi;
 }
 
-const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer)
+const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer, u32 _since)
 {
-	if (g_rmgkPagesWrittenSince == nullptr || _pBuffer->m_fbsDrawnStamp == 0 || _pBuffer->m_endAddress < _pBuffer->m_startAddress)
+	if (g_rmgkPagesWrittenSince == nullptr || _since == 0 || _pBuffer->m_endAddress < _pBuffer->m_startAddress)
 		return nullptr;
 	// one query of the whole buffer per list (the CPU does not run during one)
 	const u32 first = _pBuffer->m_startAddress >> 12;
 	const u32 count = (_pBuffer->m_endAddress >> 12) - first + 1;
 	if (count > 512)
 		return nullptr;
-	if (_pBuffer->m_fbsStaleSerial != s_callSerial || _pBuffer->m_fbsStaleSince != _pBuffer->m_fbsDrawnStamp ||
+	if (_pBuffer->m_fbsStaleSerial != s_callSerial || _pBuffer->m_fbsStaleSince != _since ||
 		_pBuffer->m_fbsStalePages.size() != count) {
 		_pBuffer->m_fbsStalePages.assign(count, 0);
-		_pBuffer->m_fbsStaleKnown = g_rmgkPagesWrittenSince(first, count, _pBuffer->m_fbsDrawnStamp, _pBuffer->m_fbsStalePages.data()) != 0;
+		_pBuffer->m_fbsStaleKnown = g_rmgkPagesWrittenSince(first, count, _since, _pBuffer->m_fbsStalePages.data()) != 0;
 		if (!_pBuffer->m_fbsStaleKnown)
 			_pBuffer->m_fbsStalePages.assign(count, 0);
 		_pBuffer->m_fbsStaleSerial = s_callSerial;
-		_pBuffer->m_fbsStaleSince = _pBuffer->m_fbsDrawnStamp;
+		_pBuffer->m_fbsStaleSince = _since;
 	}
 	return _pBuffer->m_fbsStaleKnown ? _pBuffer->m_fbsStalePages.data() : nullptr;
 }
 
-bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+// _whole: only pages that lie in the buffer as a whole count
+static bool _loadWritten(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes, u32 _since, bool _whole)
 {
 	if (_bytes == 0 || g_rmgkPagesWrittenSince == nullptr)
 		return false;
@@ -2995,12 +3005,13 @@ bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes
 		return false;
 	const u32 first = _pBuffer->m_startAddress >> 12;
 	const u32 count = (_pBuffer->m_endAddress >> 12) - first + 1;
-	const u8 * pages = FBSplit_WrittenPages(_pBuffer);
+	const u8 * pages = FBSplit_WrittenPages(_pBuffer, _since);
 	if (pages == nullptr)
 		return false;
 	u32 written = 0;
 	for (u32 p = (start >> 12) - first; p <= (end >> 12) - first && p < count; ++p)
-		written += pages[p];
+		if (!_whole || (((first + p) << 12) >= _pBuffer->m_startAddress && ((first + p) << 12) + 0xFFF <= _pBuffer->m_endAddress))
+			written += pages[p];
 	if (written == 0)
 		return false;
 	if (s_log != nullptr) {
@@ -3009,6 +3020,18 @@ bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes
 		_logLine();
 	}
 	return true;
+}
+
+bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+{
+	return _loadWritten(_pBuffer, _address, _bytes, _pBuffer->m_fbsDrawnStamp, false);
+}
+
+bool FBSplit_IdleMainStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+{
+	return _pBuffer->m_fbsPicStamp != 0 && _pBuffer->m_fbsLastDrawShown + kIdleFrames < s_shownVi &&
+		!_originSince(_pBuffer->m_startAddress, _pBuffer->m_width, _pBuffer->m_size, kIdleFrames) &&
+		_loadWritten(_pBuffer, _address, _bytes, _pBuffer->m_fbsPicStamp, true);
 }
 
 static bool s_storeGate = false;

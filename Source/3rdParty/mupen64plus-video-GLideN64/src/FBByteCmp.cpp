@@ -417,6 +417,7 @@ void FBBc_Absorb(FrameBuffer * _pBuffer, u32 _raw, u32 _bytes)
 {
 	if (!FBBc_Has(_pBuffer) || !_clip(_pBuffer, _raw, _bytes))
 		return;
+	_pBuffer->m_fbsPicStamp = 0;	// the picture has what was written so far
 	_read(_pBuffer->m_bcRef.data() + (_raw - _pBuffer->m_startAddress), _raw, _bytes);
 	_dmaClear(_pBuffer, _raw, _bytes);
 }
@@ -425,6 +426,7 @@ void FBBc_AbsorbCopy(FrameBuffer * _pBuffer, u32 _address, u32 _bytes, const std
 {
 	if (!FBBc_Has(_pBuffer))
 		return;
+	_pBuffer->m_fbsPicStamp = 0;
 	const u32 psz = _pBuffer->m_size == G_IM_SIZ_32b ? 4 : 2;
 	const auto unit = [&](u32 _a) {
 		if (!_fullAlpha) {
@@ -635,6 +637,9 @@ void _check(FrameBuffer * _b, const u8 * _pages, u32 _first, u32 _now, const cha
 	// a buffer's first check compares every page: a write before it may carry an older stamp
 	_diff(_b, _b->m_bcCheckStamp != 0 ? _pages : nullptr, _first, _at);
 	_b->m_bcCheckStamp = _now;
+	_b->m_bcCheckSerial = FBSplit_CallSerial();
+	if (_b->m_fbsPicStamp == 0)
+		_b->m_fbsPicStamp = _now;
 }
 
 } // namespace

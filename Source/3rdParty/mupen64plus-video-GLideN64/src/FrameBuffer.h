@@ -101,6 +101,10 @@ struct FrameBuffer
 	// call the stamp was taken in, and the written pages since m_fbsDrawnStamp
 	// (one byte per page from the buffer's first) for the call m_fbsStaleSerial
 	u32 m_fbsStampSerial = 0;
+	// split: the page stamp of the picture as it is, taken at the start of the list that last drew it: every write
+	// newer than it came after the picture. 0: not known until the next check (FBBc_DiffAll). FBSplit_IdleMainStale
+	u32 m_fbsPicStamp = 0;
+	u32 m_fbsLastDrawShown = 0;	// FBSplit_ShownVi of the last draw, a dropped one included
 	mutable u32 m_fbsStaleSerial = 0;
 	mutable u32 m_fbsStaleSince = 0;
 	mutable std::vector<u8> m_fbsStalePages;
@@ -139,6 +143,7 @@ struct FrameBuffer
 	bool m_bcBoxDropped = false;	// every draw of that box was a re-run's dropped draw (FBBc_NoteDraw)
 	// RMG-K diff-then-draw (FBBc_DiffAll): the core's page stamp of its last check (RmgkPagesCheck), 0: none
 	u32 m_bcCheckStamp = 0;
+	u32 m_bcCheckSerial = 0;	// FBSplit_CallSerial of that check
 	bool m_bcPending = false;	// diff-then-draw left changes undrawn (FBBc_DiffAll): its next drawn check compares every page
 
 	// plain frame buffer emulation (no load map, FBLoadMap_On): the last load's origin, for the texture offset
@@ -238,6 +243,8 @@ public:
 	// RMG-K lockstep: the main colour buffers, five words each
 	// (start, end, width, height, size); returns how many
 	u32 lockMainBuffers(u32 * _out, u32 _max) const;
+	// a rollback runs the frames from _frame on again: pictures of those frames lose their page stamp (m_fbsPicStamp)
+	void fbsRerunFrom(int _frame);
 	void lockCpuWrote(const u32 * _pages, u32 _count);
 
 	// RMG-K window change (DisplayWindow::changeWindow, resizeWindow): the GL context stays, but every

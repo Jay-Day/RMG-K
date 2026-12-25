@@ -609,7 +609,8 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLm
 		// RMG-K split mode: a saved copy (FBSplit_SavedCopy) keeps its picture after the CPU wrote it (a filter
 		// the game runs over the copy in place, on bytes that never held the picture here). The page stamp rule is for
 		// buffers the screen does not show: a main buffer can carry a stamp from before it was shown or from a window
-		// change's kept picture (Mario Tennis draws parts of its frame and reads them back)
+		// change's kept picture (Mario Tennis draws parts of its frame and reads them back). One the game has left has
+		// its own (FBSplit_IdleMainStale)
 		const bool savedCopy = FBSplit_SavedCopy(pBuffer, _address, _bytes);
 		// RMG-K byte compare (FBByteCmp.h): any byte of the load that differs from the buffer's reference was
 		// written after the chip drew there, so RDRAM serves the load and the buffer stays for its other parts (in a
@@ -622,9 +623,9 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLm
 			const u32 rowBytes = tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes;
 			const u32 rows = tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1;
 			if (!savedCopy && FBBc_LoadChanged(pBuffer, _address, rowBytes, rows, tile ? gDP.textureImage.bpl : 0) ||
-				(!savedCopy && pBuffer->m_fbsDrawnStamp != 0 &&
-				 !FBSplit_IsMain(pBuffer->m_startAddress, pBuffer->m_width, pBuffer->m_size) &&
-				 FBSplit_StaleTexture(pBuffer, _address, _bytes))) {
+				(!savedCopy && (FBSplit_IsMain(pBuffer->m_startAddress, pBuffer->m_width, pBuffer->m_size) ?
+				 FBSplit_IdleMainStale(pBuffer, _address, _bytes) :
+				 pBuffer->m_fbsDrawnStamp != 0 && FBSplit_StaleTexture(pBuffer, _address, _bytes)))) {
 				bRes = false;
 				break;
 			}

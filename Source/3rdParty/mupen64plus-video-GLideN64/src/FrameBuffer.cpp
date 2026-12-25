@@ -886,10 +886,14 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 		// (a re-run that draws leaves it: the picture belongs to the same screen update as before)
 		if (!FBSplit_FullRerun() || m_pCurrent->m_fbsLastDrawVi == 0)
 			m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+		m_pCurrent->m_fbsLastDrawShown = FBSplit_ShownVi();
 		if (g_fbSplitDrop)
 			FBSplit_NoteDropped(m_pCurrent);
-		else
+		else {
 			m_pCurrent->m_fbsFrame = FBSplit_RunFrame();
+			// (no check at the start of this list, as in a re-run that drops draws: not known)
+			m_pCurrent->m_fbsPicStamp = m_pCurrent->m_bcCheckSerial == FBSplit_CallSerial() ? m_pCurrent->m_bcCheckStamp : 0;
+		}
 		// RMG-K drawn reads: where the chip drew (a draw a re-run drops never reaches the GPU)
 		if (!g_fbSplitDrop)
 			FBDrawn_ForgetDrawn(m_pCurrent, _maxY);
@@ -1012,6 +1016,17 @@ u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
 		std::sort(p, p + n, [](const Entry & _a, const Entry & _b) { return _a[0] < _b[0]; });
 	}
 	return n;
+}
+
+void FrameBufferList::fbsRerunFrom(int _frame)
+{
+	// loading the state writes back the pages those frames had written before they drew, and a re-run that drops their
+	// draws writes them again: writes newer than the stamp, but older than the picture (the frame before: the state
+	// may hold its pages too)
+	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsHiddenKept })
+		for (FrameBuffer & b : *pList)
+			if (b.m_fbsFrame >= _frame - 1)
+				b.m_fbsPicStamp = 0;
 }
 
 void FrameBufferList::lockCpuWrote(const u32 * _pages, u32 _count)
@@ -2323,9 +2338,11 @@ const FrameBuffer * FrameBufferList::lightUsed(const FBLightLoad & _load) const
 				continue;
 			// a main buffer: the light path draws it and keeps no reference
 			const bool main = !b.m_isDepthBuffer && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size);
+			const bool texture = _load.kind != FBLightLoad::Background;
+			if (main && texture && FBSplit_IdleMainStale(&b, _load.address, _load.bytes))
+				continue;
 			if (main || _load.kind == FBLightLoad::Sprite)
 				return &b;
-			const bool texture = _load.kind != FBLightLoad::Background;
 			if (texture && FBSplit_SavedCopy(&b, _load.address, _load.bytes))
 				return &b;
 			if (FBBc_LightSame(&b, _load.address, _load.rowBytes, _load.rows, _load.stride) &&
@@ -2369,6 +2386,8 @@ bool FrameBufferList::lightImage(u32 _address, u32 _width, u32 _size)
 	// (a re-run that draws leaves it, as setBufferChanged)
 	if (!FBSplit_FullRerun() || m_pCurrent->m_fbsLastDrawVi == 0)
 		m_pCurrent->m_fbsLastDrawVi = FBSplit_Vi();
+	m_pCurrent->m_fbsLastDrawShown = FBSplit_ShownVi();
+	m_pCurrent->m_fbsPicStamp = 0;	// no page checks in the light path
 	return true;
 }
 

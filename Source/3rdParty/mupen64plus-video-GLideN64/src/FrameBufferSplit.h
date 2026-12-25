@@ -162,9 +162,15 @@ void FBSplit_LogText(const char * _text);	// one line in the split log, when it 
 // anything wrote one of its RDRAM pages after the chip drew the buffer
 // (m_fbsDrawnStamp). Logs each such load.
 bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
-// The buffer's pages (one byte each from its first page) anything wrote after m_fbsDrawnStamp, 1 = written;
+// The same for a main buffer the game has left: neither shown nor drawn for kIdleFrames shown updates (longer than a
+// round of three buffers at 10 pictures a second). Its memory may hold other data by then, also the very bytes that
+// were there before (Mario Tennis puts the letters of its VS screen there before every match). While the buffer is in
+// use its picture is served: the CPU may write a few texels into it, and a page holds more than those. Judged by
+// m_fbsPicStamp; pages the buffer shares with other data don't count.
+bool FBSplit_IdleMainStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
+// The buffer's pages (one byte each from its first page) anything wrote after _since, 1 = written;
 // nullptr when not known (no stamp, no answer, over 512 pages). Valid until the next call (FBSplit_CallSerial)
-const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer);
+const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer, u32 _since);
 // A serial that changes at the start of every display list, RDP list and
 // screen update: the CPU does not run within one, so RDRAM page stamps taken
 // in it stay true until the next (one page query per buffer per call)
