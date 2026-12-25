@@ -126,6 +126,13 @@ typedef struct _rsp_plugin_functions
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;
+/* RMG-K: optional RSP plugin exports (rsp-hle): the HLE state that outlives one task */
+typedef int (*ptr_RmgkHleStateSize)(void);
+typedef int (*ptr_RmgkHleStateSave)(void* out, int size);
+typedef int (*ptr_RmgkHleStateLoad)(const void* in, int size);
+extern ptr_RmgkHleStateSize rsp_hle_state_size;
+extern ptr_RmgkHleStateSave rsp_hle_state_save;
+extern ptr_RmgkHleStateLoad rsp_hle_state_load;
 
 #endif
 

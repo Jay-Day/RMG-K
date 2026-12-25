@@ -278,6 +278,9 @@ private slots:
                           int frame, bool ok, const QString& reason);
     void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
     void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
+    void onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
+                            int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
+    void onMatchReseatFailed(quint64 matchId, const QString& reason);
     void onLateJoinTick();
 
     // Broadcaster: drain staged krec bytes to the WebSocket.
@@ -661,6 +664,7 @@ private:
         int      frameDelay = -1;          // published local input delay
         int      iceAttempt = 1;            // current ICE generation, one-based
         int      iceMaxAttempts = 20;
+        bool     inMatch   = false;          // plays in the room's running match
     };
     // The save data row's buttons: only their icons while the room is narrow.
     void fitSaveDataButtons();
@@ -674,9 +678,12 @@ private:
                           bool isSelf, int pingMs, int frameDelay, bool canKick,
                           const QString& connectionType);
 
-    // Seat reorder (host, waiting): dragging a seat's handle lifts a picture of
-    // its card that follows the pointer from where it was grabbed. Letting go
+    // Seat reorder (host): dragging a seat's handle lifts a picture of its
+    // card that follows the pointer from where it was grabbed. Letting go
     // over another seat asks the server to swap the two; Escape cancels.
+    // While a match runs (ROOM_STATE "reseat") the players in it can be
+    // dragged too, within the ports the match emulates: the swap stops
+    // everyone at a cut like a late join and moves them to the new ports.
     // It's drawn inside the room window rather than as a system drag, whose
     // image rides the cursor and lands wherever the platform puts it.
     // Seats may be left sparse on purpose (P1 + P3 with P2 empty) — the core
@@ -750,6 +757,13 @@ private:
     void onSaveDataTick();
     // Match over: take the last agreed save and offer to keep it.
     void finishMatchSave();
+    // Host, between matches: Keep updated is on for a file that holds where
+    // the last match left off, so the next match starts from that file, as
+    // if it had been picked with "Keep this save file updated".
+    void followKeptFile();
+    // Host: Keep updated changed for the picked file, so the pick and the next
+    // room made for the game say the same.
+    void rememberKeepUpdated();
     void saveMatchSaveAs();
     bool writeMatchSave(const QString& file, QString* error = nullptr);
 
@@ -802,8 +816,8 @@ private:
     // for when it doesn't). label: what the room shows for it.
     CoreNetplaySaveData hostStartingSave(QString* label = nullptr) const;
     // Host: tells the room again when what it shows isn't what the next match
-    // starts from: game settings or seats changed whether it needs a blank
-    // save, or a match moved the pick on.
+    // starts from, by its bytes or its name: game settings or seats changed
+    // whether it needs a blank save, or a match moved the pick on.
     void syncHostSaveChoice();
     // An option's name in this client's language when its own pack for the
     // game knows the id, else the host's label. Tips add the pack's description.
@@ -880,8 +894,13 @@ private:
     void placeRosterPopover(bool opening = false);
     void onLocalPlayerFailed(const QString& name, const QString& reason);
     void onQuickMatchRefused(const QString& reason);
-    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId, unsigned mask) const;
+    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
+    int nextFreeController() const;
+    // The editor's list again, on that controller, or the next free one (-1).
     void refreshRosterController(int current);
+    QSet<int> localControllersInUse(quint64 exceptUserId) const;
+    // Under the editor's controller: what it reads, or why it can't play.
+    void showRosterControllerNote();
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
     QWidget*     m_rosterBox      = nullptr;
@@ -889,8 +908,8 @@ private:
     QWidget*     m_rosterEditor   = nullptr;
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
-    QPushButton* m_rosterConfirm = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
+    QLabel*      m_rosterControllerNote = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet
@@ -1311,7 +1330,11 @@ private:
         QString password;
     };
     RoomSwitch m_roomSwitch;
+    // Gives up a switch whose ROOM_LEAVE gets no answer, or whose game doesn't
+    // close: every other join waits for it.
+    QTimer* m_roomSwitchTimeout = nullptr;
     void finishRoomSwitch();
+    void onRoomSwitchTimeout();
     void tryJoinRoom(quint64 roomId, const std::optional<QString>& password);
 
     // A join waiting on its ping check: the room takes players within a ping,
@@ -1368,10 +1391,15 @@ private:
     QSet<quint64> m_knownSeatedUsers;
 
     // ── Late join (see the section in the .cpp) ──
+    // A port swap runs through the same hand-off, with reseat set and no
+    // joiner: only the Host and Player roles, and no settings or game state.
     enum class LateJoinRole { None, Host, Player, Joiner };
     struct LateJoin
     {
         LateJoinRole role = LateJoinRole::None;
+        bool reseat = false;                      // a port swap of slotA and slotB
+        int slotA = 0;
+        int slotB = 0;
         quint64 matchId = 0;
         quint64 admitId = 0;
         int epoch = 0;
@@ -1400,6 +1428,31 @@ private:
     // From ROOM_STATE: the running match can take late joiners, and which
     // seated members are outside it and able to join.
     bool m_roomLateJoin = false;
+    // From ROOM_STATE "reseat": the host may swap ports in the running match.
+    bool m_roomReseat = false;
+    // Host: a port swap was asked for and the server hasn't answered yet.
+    bool m_reseatRequested = false;
+    // The controller ports the running match emulates: the seats it was sized
+    // for, or its highest occupied seat. A port swap stays within them. 0 is
+    // not known: no match yet, or its MATCH_BEGIN is still to come.
+    int m_matchPorts = 0;
+    // Who plays in the running match, as this PC's game has them: the PC
+    // each plays through and their port. Late joins and port swaps update it
+    // when the game moves to the new session, so a drop reaches the right
+    // player and port label whatever the lobby's seats say by then.
+    struct MatchSeat
+    {
+        quint64 peerId = 0;
+        int slot = 0;
+    };
+    QHash<quint64, MatchSeat> m_matchRoster;
+    void setMatchRoster(const QList<LobbyClient::LobbyMatchPeer>& peers, const QSet<quint64>& left = {});
+    // Host: ask the server to swap two ports in the running match.
+    void requestReseat(int fromSlot, int toSlot);
+    // This PC's seats once a port swap's roster takes effect; localPlayer is
+    // 0 if it isn't in it.
+    LobbySeatLayout reseatLayout() const;
+    void applyReseatRoster();
     // From ROOM_STATE: the host may start with nobody else seated.
     bool m_canStartAlone = false;
     // From ROOM_STATE "lateJoinEnabled": the host turned late join on. Older
@@ -1422,6 +1475,7 @@ private:
     QStringList m_roomSaveDataKinds;
     int m_roomSaveDataBytes = 0;
     QString m_roomSaveDataHash;
+    QString m_sentSaveDataLabel;       // host: the name last sent for it
     // Seated members whose client can play with save data.
     QSet<quint64> m_saveDataCapableUsers;
     // Host: what the next match starts from.
@@ -1443,6 +1497,9 @@ private:
     bool m_matchSaveActive = false;    // a match with save data is running
     bool m_matchSaveChanged = false;   // the game wrote it this match
     qint64 m_matchSaveChangedMs = 0;
+    // That match started from the host's current pick: not from a blank save
+    // the game settings needed, and nothing else was picked since.
+    bool m_matchSaveFromPick = false;
     QString m_keepCopyFile;            // the Save As file kept updated
     bool m_keepCopyEnabled = false;
     bool m_keepCopyFromPick = false;   // the file is the starting save the host picked
@@ -1451,6 +1508,8 @@ private:
     // progress would be replaced with a fresh start's (the next match on the
     // host's pick again, or on a blank save for the game settings).
     std::optional<CoreNetplaySaveData> m_keepCopyHolds;
+    // It holds a save of that match, or the one the match started from.
+    bool m_keepCopyOfMatch = false;
     bool m_keepCopyThisMatch = false;
     qint64 m_keepCopyWrittenMs = 0;
     QTimer* m_saveDataTimer = nullptr;

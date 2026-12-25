@@ -26,6 +26,7 @@
 
 #include <filesystem>
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <cstring>
 #include <array>
@@ -709,20 +710,87 @@ CORE_EXPORT bool CoreHasRaphnetLatencyWarning(void)
     return (l_RaphnetHealth.load() & RAPHNET_HEALTH_LATENCY_WARNING) != 0;
 }
 
-CORE_EXPORT unsigned CoreRaphnetRespondingControllers(void)
+CORE_EXPORT unsigned CoreRaphnetRespondingPorts(void)
 {
-    unsigned mask = (l_RaphnetHealth.load() >> RAPHNET_HEALTH_PORT_SHIFT) & 15;
-    const int first = CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort) - 1;
-    if (first > 0 && first < 4 && (mask & 1u) != ((mask >> first) & 1u))
-        mask ^= 1u | (1u << first);
-    return mask;
+    return (l_RaphnetHealth.load() >> RAPHNET_HEALTH_PORT_SHIFT) & 15;
 }
 
 using ConfigureInputLive = m64p_error (CALL *)(void (*)(void*), void*);
+using CanConfigureInputLive = int (CALL *)(void);
 
 CORE_EXPORT bool CorePluginsCanConfigureInputLive(void)
 {
-    return l_LiveInputConfigHandle.load() != nullptr;
+    // The mixed plugin can while none of its players reads a raphnet adapter.
+    const auto handle = l_LiveInputConfigHandle.load();
+    const auto can = handle ? std::bit_cast<CanConfigureInputLive>(
+        CoreGetLibrarySymbol(handle, "RMGInputCanConfigureLive")) : nullptr;
+    return handle != nullptr && (can == nullptr || can() != 0);
+}
+
+static std::string lowered_file_name(const std::string& file)
+{
+    std::string name = std::filesystem::path(file).filename().string();
+    std::transform(name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return name;
+}
+
+CORE_EXPORT bool CoreIsMixedInputPlugin(const std::string& file)
+{
+    return lowered_file_name(file).rfind("rmg-input-mixed", 0) == 0;
+}
+
+CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(void)
+{
+    return CoreGetInputPlayerTypes(CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin));
+}
+
+CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(const std::string& file)
+{
+    if (CoreIsMixedInputPlugin(file))
+    {
+        const std::vector<int> saved = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);
+        std::array<int, 4> types{};
+        for (size_t i = 0; i < types.size(); i++)
+        {
+            types[i] = i < saved.size() && saved[i] >= 0 && saved[i] <= 2 ? saved[i] : 0;
+        }
+        return types;
+    }
+    const std::string name = lowered_file_name(file);
+    const int type = name.find("raphnetraw") != std::string::npos ? 1 :
+        name.find("gca") != std::string::npos ? 2 : 0;
+    return {type, type, type, type};
+}
+
+CORE_EXPORT void CorePluginsInputSettingsChanged(void)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using SettingsChanged = void (CALL *)(void);
+    const auto changed = plugin.IsHooked() ? reinterpret_cast<SettingsChanged>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputSettingsChanged")) : nullptr;
+    if (changed != nullptr)
+    {
+        changed();
+    }
+}
+
+CORE_EXPORT bool CorePluginsInputSetRumble(int controller, bool on)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using SetRumble = int (CALL *)(int, int);
+    const auto setRumble = plugin.IsHooked() ? reinterpret_cast<SetRumble>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputSetRumble")) : nullptr;
+    return setRumble != nullptr && setRumble(controller, on ? 1 : 0) != 0;
+}
+
+CORE_EXPORT int CorePluginsInputGetPak(int controller)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using GetPak = int (CALL *)(int);
+    const auto getPak = plugin.IsHooked() ? reinterpret_cast<GetPak>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputGetPak")) : nullptr;
+    return getPak != nullptr ? getPak(controller) : -1;
 }
 
 CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context)

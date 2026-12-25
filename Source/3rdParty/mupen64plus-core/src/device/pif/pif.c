@@ -45,6 +45,7 @@
 #include "main/netplay.h"
 #include "main/main.h"
 #include "main/pif_sync_callback.h"
+#include "main/session_controllers.h"
 #include "osal/files.h"
 
 #define __STDC_FORMAT_MACROS
@@ -349,8 +350,12 @@ static void rollback_sync_input(struct pif* pif)
     if (l_rollback_stats_enabled)
         l_rollback_stats.sync_count++;
 
-    for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
-        rollback_force_controller_present(&pif->channels[k]);
+    /* The session's own controllers answer every command alike everywhere:
+     * only their buttons and stick come from the session. */
+    if (!session_controllers_active()) {
+        for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
+            rollback_force_controller_present(&pif->channels[k]);
+        }
     }
 
     if (l_rollback_input_valid) {
@@ -747,9 +752,23 @@ void update_pif_ram(struct pif* pif)
 {
     size_t k;
     int skipped_raw_pif_channel = 0;
+    const int session_controllers = session_controllers_active();
 
     /* perform PIF/Channel communications */
     for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
+        /* A netplay session's controllers (session_controllers.c): the core
+         * answers its ports itself and the rest read as absent, the same on
+         * every machine, live or replayed. The input plugin isn't asked. */
+        if (session_controllers && k < NUM_CONTROLLER) {
+            if (k >= (size_t)session_controllers_ports()) {
+                rollback_force_controller_absent(&pif->channels[k]);
+                continue;
+            }
+            rollback_log_pif_channel("session-before", k, &pif->channels[k]);
+            process_channel(&pif->channels[k]);
+            rollback_log_pif_channel("session-after", k, &pif->channels[k]);
+            continue;
+        }
         if (rollback_should_skip_raw_pif_channel(k)) {
             skipped_raw_pif_channel = 1;
             rollback_log_pif_channel("skip-before", k, &pif->channels[k]);
@@ -778,7 +797,7 @@ void update_pif_ram(struct pif* pif)
     }
 
     /* Zilmar-Spec plugin expect a call with control_id = -1 when RAM processing is done */
-    if (input.readController && !skipped_raw_pif_channel) {
+    if (input.readController && !skipped_raw_pif_channel && !session_controllers) {
         input.readController(-1, NULL);
     }
 

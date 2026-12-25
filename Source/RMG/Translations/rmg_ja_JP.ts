@@ -1758,8 +1758,8 @@ Applies the next time you connect.</source>
             <translation>コントローラーの種類:</translation>
         </message>
         <message>
-            <source>The controller type applies to all four players.</source>
-            <translation>コントローラーの種類は4人のプレイヤー全員に適用されます。</translation>
+            <source>Changing this also changes Players 2–4 who use the same type.</source>
+            <translation>これを変更すると、同じ種類を使っているプレイヤー2～4も変更されます。</translation>
         </message>
         <message>
             <source>Enable Port</source>
@@ -1930,6 +1930,14 @@ Choose N64 Controller (Raphnet) for better support.</source>
 より適切なN64コントローラー（Raphnet）を選択してください。</translation>
         </message>
         <message>
+            <source>No keys are set yet. Click a box, then press a key.</source>
+            <translation>まだキーが設定されていません。枠をクリックしてから、キーを押してください。</translation>
+        </message>
+        <message>
+            <source>No buttons are set yet. Click a box, then press a button.</source>
+            <translation>まだボタンが設定されていません。枠をクリックしてから、ボタンを押してください。</translation>
+        </message>
+        <message>
             <source>Raphnet adapter detected</source>
             <translation>Raphnetアダプターを検出しました</translation>
         </message>
@@ -1984,6 +1992,62 @@ Choose N64 Controller (Raphnet) for better support.</source>
         <message>
             <source>No adapter port</source>
             <translation>アダプターポートなし</translation>
+        </message>
+        <message>
+            <source>Adapter %1, port %2</source>
+            <translation>アダプター%1、ポート%2</translation>
+        </message>
+        <message>
+            <source>No connected adapter has this player's port. Choose another adapter port.</source>
+            <translation>接続中のアダプターにこのプレイヤーのポートがありません。別のアダプターポートを選択してください。</translation>
+        </message>
+        <message>
+            <source>%1 and %2</source>
+            <translation>%1と%2</translation>
+        </message>
+        <message>
+            <source>Player %1 reads this adapter port too.</source>
+            <translation>プレイヤー%1もこのアダプターポートを使っています。</translation>
+        </message>
+        <message>
+            <source>Players %1 read this adapter port too.</source>
+            <translation>プレイヤー%1もこのアダプターポートを使っています。</translation>
+        </message>
+        <message>
+            <source>Player %1 reads this GameCube port too.</source>
+            <translation>プレイヤー%1もこのGameCubeポートを使っています。</translation>
+        </message>
+        <message>
+            <source>Players %1 read this GameCube port too.</source>
+            <translation>プレイヤー%1もこのGameCubeポートを使っています。</translation>
+        </message>
+        <message>
+            <source>Player %1 uses this controller too.</source>
+            <translation>プレイヤー%1もこのコントローラーを使っています。</translation>
+        </message>
+        <message>
+            <source>Players %1 use this controller too.</source>
+            <translation>プレイヤー%1もこのコントローラーを使っています。</translation>
+        </message>
+        <message>
+            <source>adapter port %1</source>
+            <translation>アダプターポート%1</translation>
+        </message>
+        <message>
+            <source>adapter %1, port %2</source>
+            <translation>アダプター%1のポート%2</translation>
+        </message>
+        <message>
+            <source>GameCube port %1</source>
+            <translation>GameCubeポート%1</translation>
+        </message>
+        <message>
+            <source>the keyboard</source>
+            <translation>キーボード</translation>
+        </message>
+        <message>
+            <source>USB controller %1</source>
+            <translation>USBコントローラー%1</translation>
         </message>
         <message>
             <source>Press input...</source>
@@ -3047,6 +3111,14 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Couldn't join room</source>
             <translation>ルームに参加できませんでした</translation>
+        </message>
+        <message>
+            <source>The lobby didn&apos;t answer when you left your room. Try again.</source>
+            <translation>ルームの退出にロビーが応答しませんでした。もう一度お試しください。</translation>
+        </message>
+        <message>
+            <source>Your game took too long to close. Try joining again once it has.</source>
+            <translation>ゲームの終了に時間がかかりすぎています。終了してからもう一度参加してください。</translation>
         </message>
         <message>
             <source>Leave your current room before joining another.</source>
@@ -4947,12 +5019,52 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コントローラー%1</translation>
         </message>
         <message>
-            <source>Controller %1 (unavailable)</source>
-            <translation>コントローラー%1（使用不可）</translation>
+            <source>Controller %1 (off)</source>
+            <translation>コントローラー%1（オフ）</translation>
         </message>
         <message>
-            <source>No free controllers</source>
-            <translation>空きコントローラーなし</translation>
+            <source>Controller %1 (unplugged)</source>
+            <translation>コントローラー%1（未接続）</translation>
+        </message>
+        <message>
+            <source>Controller %1 (no keys set)</source>
+            <translation>コントローラー%1（キー未設定）</translation>
+        </message>
+        <message>
+            <source>Controller %1 (no buttons set)</source>
+            <translation>コントローラー%1（ボタン未設定）</translation>
+        </message>
+        <message>
+            <source>Controller %1 is off. Turn it on in Input settings: Enable Port, on Player %1&apos;s tab.</source>
+            <translation>コントローラー%1はオフです。入力設定のプレイヤー%1のタブで「ポートを有効にする」をオンにしてください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, which isn&apos;t plugged in. Plug it in, or pick another in Input settings.</source>
+            <translation>コントローラー%1は%2を使いますが、接続されていません。接続するか、入力設定で別のものを選んでください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, but no controller answers there. Plug one in, or pick another port in Input settings.</source>
+            <translation>コントローラー%1は%2を使いますが、そこにコントローラーの応答がありません。接続するか、入力設定で別のポートを選んでください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, but no GameCube adapter was found. Plug one in (Wii U/Switch mode), or pick another in Input settings.</source>
+            <translation>コントローラー%1は%2を使いますが、GameCubeアダプターが見つかりません。アダプターを（Wii U/Switchモードで）接続するか、入力設定で別のものを選んでください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, but no keys are set. Set them in Input settings, on Player %1&apos;s tab.</source>
+            <translation>コントローラー%1は%2を使いますが、キーが設定されていません。入力設定のプレイヤー%1のタブで設定してください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, but no buttons are set. Set them in Input settings, on Player %1&apos;s tab.</source>
+            <translation>コントローラー%1は%2を使いますが、ボタンが設定されていません。入力設定のプレイヤー%1のタブで設定してください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2.</source>
+            <translation>コントローラー%1は%2を使います。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, the same as controller %3.</source>
+            <translation>コントローラー%1はコントローラー%3と同じ%2を使います。</translation>
         </message>
         <message>
             <source>Names are 2 to 20 letters, numbers, or _ - . in one alphabet, at most 10 Japanese, Chinese or Korean characters, and can&apos;t be offensive.</source>
@@ -5007,10 +5119,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1が使うコントローラーです。</translation>
         </message>
         <message>
-            <source>Connect this controller or check Input settings.</source>
-            <translation>このコントローラーを接続するか、入力設定を確認してください。</translation>
-        </message>
-        <message>
             <source>Remove %1 from this PC</source>
             <translation>%1をこのPCから外す</translation>
         </message>
@@ -5019,8 +5127,28 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>追加した人は自分のコントローラーで、あなたと一緒にすべてのルームに参加します。</translation>
         </message>
         <message>
-            <source>%1 can't play yet. Connect controller %2 or check Input settings.</source>
-            <translation>%1はまだプレイできません。コントローラー%2を接続するか、入力設定を確認してください。</translation>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, which isn&apos;t plugged in.</source>
+            <translation>%1はまだプレイできません。コントローラー%2が使う%3が接続されていません。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 is off. Turn it on in Input settings.</source>
+            <translation>%1はまだプレイできません。コントローラー%2がオフです。入力設定でオンにしてください。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, but no controller answers there.</source>
+            <translation>%1はまだプレイできません。コントローラー%2は%3を使いますが、そこにコントローラーの応答がありません。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, but no GameCube adapter was found.</source>
+            <translation>%1はまだプレイできません。コントローラー%2は%3を使いますが、GameCubeアダプターが見つかりません。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 has no keys set. Set them in Input settings.</source>
+            <translation>%1はまだプレイできません。コントローラー%2のキーが設定されていません。入力設定で設定してください。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 has no buttons set. Set them in Input settings.</source>
+            <translation>%1はまだプレイできません。コントローラー%2のボタンが設定されていません。入力設定で設定してください。</translation>
         </message>
         <message>
             <source>%1 and %2</source>
@@ -8903,10 +9031,6 @@ Undo it in Ignored players… in your account menu.</source>
     <context>
         <name>UserInterface::Dialog::UnifiedInputDialog</name>
         <message>
-            <source>Set on the Player 1 tab. It applies to all players.</source>
-            <translation>プレイヤー1のタブで設定します。全プレイヤーに適用されます。</translation>
-        </message>
-        <message>
             <source>%1% %2</source>
             <translation>%1%%2</translation>
         </message>
@@ -9004,6 +9128,59 @@ USB %2</translation>
         <message>
             <source>Only for Super Smash Bros. and Smash Remix.</source>
             <translation>スマブラ64とSmash Remixでのみ使えます。</translation>
+        </message>
+    </context>
+    <context>
+        <name>OptionsDialog</name>
+        <message>
+            <source>Online matches use this pak too. A Memory Pak there starts blank each match and isn&apos;t saved; a Transfer Pak goes as none.</source>
+            <translation>オンライン対戦でもこのパックを使います。コントローラーパックは対戦ごとに空の状態で始まり、保存されません。トランスファーパックはなしになります。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::UnifiedInputDialog</name>
+        <message>
+            <source>None</source>
+            <translation>なし</translation>
+        </message>
+        <message>
+            <source>Rumble Pak</source>
+            <translation>振動パック</translation>
+        </message>
+        <message>
+            <source>Pak:</source>
+            <translation>パック:</translation>
+        </message>
+        <message>
+            <source>The game sees this pak in the controller, also in online matches. A Rumble Pak shakes the GameCube controller (the adapter&apos;s second USB plug powers it).</source>
+            <translation>ゲームには、このパックがコントローラーに挿さっているように見えます（オンライン対戦でも同じです）。振動パックを選ぶと、ゲームキューブコントローラーが振動します（振動の電源はアダプターの2本目のUSBプラグから取ります）。</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::RollbackLobbyDialog</name>
+        <message>
+            <source>P%1 %2</source>
+            <translation>P%1 %2</translation>
+        </message>
+        <message>
+            <source>Memory Pak</source>
+            <translation>コントローラーパック</translation>
+        </message>
+        <message>
+            <source>Memory Pak (blank, not saved)</source>
+            <translation>コントローラーパック（空、保存なし）</translation>
+        </message>
+        <message>
+            <source>Rumble Pak</source>
+            <translation>振動パック</translation>
+        </message>
+        <message>
+            <source>Controller paks this match: %1.</source>
+            <translation>この対戦のパック: %1。</translation>
+        </message>
+        <message>
+            <source>P%1 has no %2 this match: the host didn&apos;t get it in time.</source>
+            <translation>この対戦ではP%1に%2がありません: ホストに間に合いませんでした。</translation>
         </message>
     </context>
 </TS>
