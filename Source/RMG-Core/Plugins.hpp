@@ -81,6 +81,9 @@ bool CoreIsMixedInputPlugin(const std::string& file);
 // configured input plugin's for every player, or with the mixed plugin, each
 // player's own.
 std::array<int, 4> CoreGetInputPlayerTypes(void);
+// The same with this input plugin in place of the configured one, such as the
+// one that's running (CorePluginsGetCurrent), which a game can override.
+std::array<int, 4> CoreGetInputPlayerTypes(const std::string& file);
 // Tells the loaded mixed plugin that the players' types were saved, so it loads
 // what they need now. Does nothing with another input plugin.
 void CorePluginsInputSettingsChanged(void);

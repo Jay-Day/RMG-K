@@ -39,10 +39,12 @@ struct KrecPortChange
 };
 
 // A port swap moved the match's paks (n02::KREC_PAK_MAP), in effect from
-// input record `record` on.
+// input record `record` on: `wait` frames after the one that read the record
+// before it ended.
 struct KrecPakMap
 {
     int record = 0;
+    int wait = 0;
     int map = 0;
 };
 

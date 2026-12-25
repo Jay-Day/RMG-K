@@ -292,7 +292,7 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             constexpr int32_t kPakMap = 0x10000;
             if ((playerNumber & kPakMap) != 0)
             {
-                outData.pakMaps.push_back({outData.totalInputFrames, playerNumber & 0xff});
+                outData.pakMaps.push_back({outData.totalInputFrames, (playerNumber >> 8) & 0xff, playerNumber & 0xff});
                 continue;
             }
             KrecPortChange change;

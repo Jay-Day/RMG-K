@@ -490,16 +490,17 @@ static bool pif_channel_has_lengths(const pif_channel& channel, uint8_t tx, uint
 }
 #endif
 #if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
-// A replay's port swaps move the paks as in its match: before the frame that
-// reads the input `ahead` of the next one. A no-op when they're there already.
-static void apply_playback_pak_map(int ahead)
+// A replay's port swaps move the paks as in its match: between the same two
+// frames (frameEnd). A no-op when they're there already. atInput only makes up
+// for a swap that no frame's end came to, such as right after a loaded state.
+static void apply_playback_pak_map(bool frameEnd)
 {
     CoreNetplayControllers controllers;
     if (!CoreIsKailleraPlaybackMode() || !CoreGetSessionControllers(controllers))
     {
         return;
     }
-    const int map = n02::playbackPakMap(ahead);
+    const int map = frameEnd ? n02::playbackPakMapAtFrameEnd() : n02::playbackPakMapAtInput();
     if (map >= 0)
     {
         CoreSetSessionPakMap(map);
@@ -512,7 +513,7 @@ static void FrameCallback(unsigned int frameIndex)
 {
     s_CurrentFrame = frameIndex;
 #if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
-    apply_playback_pak_map(0);
+    apply_playback_pak_map(true);
 #endif
 #ifdef NETPLAY
     // Reset sync flag at the start of each new frame
@@ -901,10 +902,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
             int num_received = ret / sizeof(uint32_t);
 
 #ifdef RMGK_HAVE_P2P_TRANSPORT
-            // A live replay that ran dry right at a port swap only learns of
-            // it with this input; otherwise the frame began with it.
+            // The frame began with the paks where they belong, except right
+            // after a loaded state.
             if (inPlayback) {
-                apply_playback_pak_map(-1);
+                apply_playback_pak_map(false);
             }
 #endif
 
@@ -1495,6 +1496,7 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     // CoreOpenRom reads the file again, so the patches end with this session.
     if (!CoreApplyNetplayGameOptions(gameOptionsSession))
     {
+        CoreApplySessionControllers(std::nullopt);
         CoreClearCheats();
         CoreDetachPlugins();
         CoreApplyPluginSettings();

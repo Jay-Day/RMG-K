@@ -16,6 +16,7 @@ enum
 
 static const KrecData* s_KrecData = nullptr;
 static int s_InputFrameIndex = 0;
+static int s_FramesSinceInput = 0; // frames that ended since the one that read it
 static bool s_SyncedThisFrame = false;
 static bool s_ReplayFinished = false;
 static uint32_t s_CachedInput[4] = {};
@@ -25,6 +26,7 @@ void InitializePifReplay(const KrecData* krecData)
 {
     s_KrecData = krecData;
     s_InputFrameIndex = 0;
+    s_FramesSinceInput = 0;
     s_SyncedThisFrame = false;
     s_ReplayFinished = false;
     s_CachedNumPlayers = 0;
@@ -41,14 +43,16 @@ int GetPifReplayFrameIndex(void)
     return s_InputFrameIndex;
 }
 
-int GetPifReplayPakMap(void)
+int GetPifReplayPakMapAtFrameEnd(void)
 {
+    const int waited = s_FramesSinceInput++;
     int map = -1;
     if (s_KrecData != nullptr && s_KrecData->sessionControllers)
     {
         for (const KrecPakMap& change : s_KrecData->pakMaps)
         {
-            if (change.record > s_InputFrameIndex)
+            if (change.record > s_InputFrameIndex ||
+                (change.record == s_InputFrameIndex && change.wait > waited))
             {
                 break;
             }
@@ -102,6 +106,7 @@ void PifReplayCallback(struct pif* pifState)
                 memcpy(&s_CachedInput[i], source, 4);
             }
             s_InputFrameIndex++;
+            s_FramesSinceInput = 0;
         }
         else
         {

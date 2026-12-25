@@ -259,14 +259,25 @@ void playbackStopStream();
 // player number: readers and lobby servers that don't know it skip it like
 // any port they don't have. It holds every port, so reading it twice is
 // harmless. recordingRepeatPortChanges() repeats it too.
+//
+// Games don't read the controllers on every frame, and frames without a read
+// aren't in a replay. framesSinceInput is how many of those ran between the
+// last input and the swap (bits 8-15, KREC_PAK_MAP_MAX_WAIT at most), so a
+// replay moves the paks at the match's own frame and not at the first of them.
 constexpr int KREC_PAK_MAP = 0x10000;
 constexpr int KREC_PAK_MAP_START = 0xE4; // every pak where it began
-void recordingWritePakMap(int map);
+constexpr int KREC_PAK_MAP_MAX_WAIT = 0xFF;
+void recordingWritePakMap(int map, int framesSinceInput);
 
-// The pak map the replay's match had at the input `ahead` of the next one to
-// be read, or -1 when this replay doesn't say: a live stream before its first
-// record (its keyframe's state has the map), or nothing playing.
-int playbackPakMap(int ahead);
+// Emulation thread, once at the end of every replayed frame: the pak map the
+// next frame starts with, or -1 to leave the paks as they are: nothing is
+// playing, a swap's own frame hasn't come yet, or a live stream hasn't had a
+// record (its keyframe's state has the map). A live stream that ran dry waits
+// here for its next input, which a swap's record comes ahead of.
+int playbackPakMapAtFrameEnd();
+
+// The pak map at the input just read, or -1 as above.
+int playbackPakMapAtInput();
 
 // Check if playback is currently active
 bool isPlaybackActive();

@@ -236,10 +236,11 @@ static int owned_controller_rank(int index)
 
 #define RAPHNET_VENDOR_ID 0x289b
 
-// Whether a player uses the raphnet type (RMG-Input-Mixed's types).
+// Whether a player uses the raphnet type, while RMG-Input-Mixed runs this
+// plugin: its types, also when a game chose it over the configured plugin.
 static bool raphnet_player_in_use(void)
 {
-    const std::array<int, 4> types = CoreGetInputPlayerTypes();
+    const std::array<int, 4> types = CoreGetInputPlayerTypes(CORE_MIXED_INPUT_PLUGIN);
     return std::find(types.begin(), types.end(), 1) != types.end();
 }
 

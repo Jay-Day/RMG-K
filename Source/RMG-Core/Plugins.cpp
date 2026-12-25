@@ -737,7 +737,11 @@ CORE_EXPORT bool CoreIsMixedInputPlugin(const std::string& file)
 
 CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(void)
 {
-    const std::string file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    return CoreGetInputPlayerTypes(CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin));
+}
+
+CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(const std::string& file)
+{
     if (CoreIsMixedInputPlugin(file))
     {
         const std::vector<int> saved = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);

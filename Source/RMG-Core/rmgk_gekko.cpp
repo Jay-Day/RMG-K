@@ -219,6 +219,9 @@ bool g_GekkoLatchedRunningAhead = false;
 // corrected input before it gets committed to the .krec file.
 std::map<int, std::vector<unsigned char>> g_GekkoFrameInputBuffer;
 int g_GekkoMaxObservedFrame = -1;
+// The frames an earlier session of this match ended with that didn't read the
+// controllers, for a port swap's record in the replay.
+int g_GekkoFramesSinceInput = 0;
 constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
@@ -3628,7 +3631,7 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     // With RMG-Input-Mixed each controller has its own type (0 USB/keyboard,
     // 1 raphnet, 2 GameCube); with another plugin they all have its one.
     const bool mixed = CoreIsMixedInputPlugin(file);
-    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes() : std::array<int, 4>{};
+    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes(file) : std::array<int, 4>{};
     const bool anyRaphnet = file.find("raphnet") != std::string::npos ||
         std::find(controllerTypes.begin(), controllerTypes.end(), 1) != controllerTypes.end();
     const bool rmgInput = !mixed && file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
@@ -3937,8 +3940,8 @@ bool apply_seat_layout(const LobbySeatLayout& layout, const std::vector<LobbyRem
 // Leave the session held at a cut for the next one: with a late joiner in it,
 // or with a port swap's new ports (layout). The emulator keeps its state:
 // every frame before the cut is final on every peer, so the new session
-// simply continues from it.
-bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout)
+// simply continues from it. cutFrame is the frame it was cut at, not run yet.
+bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout, int cutFrame)
 {
     if (layout != nullptr)
     {
@@ -3971,6 +3974,9 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
         commit_oldest_recorded_frame();
     }
 #endif
+    g_GekkoFramesSinceInput = g_GekkoMaxObservedFrame >= 0
+        ? std::max(cutFrame - 1 - g_GekkoMaxObservedFrame, 0)
+        : g_GekkoFramesSinceInput + cutFrame;
     g_GekkoMaxObservedFrame = -1;
     // The new session's frame numbers start over too.
     CoreNetplaySaveTrackReset();
@@ -4031,10 +4037,11 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
                 return false;
             }
 #ifdef RMGK_HAVE_P2P_TRANSPORT
-            n02::recordingWritePakMap(nextPakMap);
+            n02::recordingWritePakMap(nextPakMap, g_GekkoFramesSinceInput);
 #endif
             std::ostringstream pakStream;
-            pakStream << "port swap pak_map=0x" << std::hex << pakMap << "->0x" << nextPakMap;
+            pakStream << "port swap pak_map=0x" << std::hex << pakMap << "->0x" << nextPakMap << std::dec
+                      << " frames_since_input=" << g_GekkoFramesSinceInput;
             log_late_join(pakStream.str());
         }
     }
@@ -4282,7 +4289,7 @@ int run_admit_cut()
                       std::chrono::steady_clock::now() - holdBegin).count();
         log_late_join(stream.str());
     }
-    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr) ? 1 : 0;
+    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr, frame) ? 1 : 0;
 }
 
 // A late joiner's start, checked at the start of every frame while it lasts.
@@ -5233,6 +5240,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     if (g_GekkoLogEnabled)
@@ -5680,6 +5688,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     for (int player = 1; player <= players; player++)
@@ -5832,6 +5841,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #endif
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
     // Reset spectate keyframe capture state for the next session.

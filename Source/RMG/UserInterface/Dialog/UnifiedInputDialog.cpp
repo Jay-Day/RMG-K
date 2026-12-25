@@ -1090,8 +1090,13 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
       readGameCubeState(readGameCubeState)
 {
     // Each player's type as saved while they differ; otherwise the one given.
-    const bool mixed = CoreIsMixedInputPlugin(CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin));
-    const auto savedTypes = CoreGetInputPlayerTypes();
+    // In a game that goes by the running plugin: the game can override the
+    // configured one.
+    std::string pluginFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    if (CorePlugin running; this->inGame && CorePluginsGetCurrent(CorePluginType::Input, running))
+        pluginFile = running.File;
+    const bool mixed = CoreIsMixedInputPlugin(pluginFile);
+    const auto savedTypes = CoreGetInputPlayerTypes(pluginFile);
     for (size_t i = 0; i < this->playerTypes.size(); ++i)
         this->playerTypes[i] = mixed ? static_cast<InputPluginType>(savedTypes[i]) : currentPlugin;
     this->raphnetPollingHealth.connection.cached = CoreRaphnetAutoUsesCache();
