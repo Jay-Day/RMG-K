@@ -1002,119 +1002,101 @@ void alist_adpcm(
 }
 
 
+void alist_filter_setup(struct hle_t* hle, uint16_t dmem, uint32_t address)
+{
+    memset(hle->alist_buffer + dmem, 0, 0x30);
+    alist_load(hle, dmem + 0x10, address, 16);
+}
+
 void alist_filter(
         struct hle_t* hle,
+        bool init,
+        bool smooth,
+        uint16_t dmem_state,
+        uint16_t dmem_lut,
         uint16_t dmem,
         uint16_t count,
-        uint32_t address,
-        const uint32_t* lut_address)
+        uint32_t address)
 {
-    int x;
-    int16_t outbuff[0x3c0];
-    int16_t *outp = outbuff;
+    /* the last 8 samples of the input, then those of the block */
+    int16_t in[16];
+    int16_t lut[8];
+    int32_t sum = 0;
+    int k, n;
+    const uint16_t state_size = smooth ? 32 : 16;
 
-    int16_t* const lutt6 = (int16_t*)(hle->dram + lut_address[0]);
-    int16_t* const lutt5 = (int16_t*)(hle->dram + lut_address[1]);
+    if (init)
+        memset(hle->alist_buffer + dmem_state, 0, state_size);
+    else
+        alist_load(hle, dmem_state, address, state_size);
 
-    int16_t* in1 = (int16_t*)(hle->dram + address);
-    int16_t* in2 = (int16_t*)(hle->alist_buffer + dmem);
+    dmem_lut += 0x10;
+    if (smooth) {
+        /* halfway from the coefficients used last to the new ones */
+        for (k = 0; k < 16; k += 2) {
+            int16_t* const last = alist_s16(hle, dmem_state + 0x10 + k);
+            int16_t* const next = alist_s16(hle, dmem_lut + k);
 
-
-    for (x = 0; x < 8; ++x) {
-        int32_t v = (lutt5[x] + lutt6[x]) >> 1;
-        lutt5[x] = lutt6[x] = v;
+            *last = *next = (*last + *next + 1) >> 1;
+        }
     }
 
-    for (x = 0; x < count; x += 16) {
-        int32_t v[8];
-
-        v[1] =  in1[0] * lutt6[6];
-        v[1] += in1[3] * lutt6[7];
-        v[1] += in1[2] * lutt6[4];
-        v[1] += in1[5] * lutt6[5];
-        v[1] += in1[4] * lutt6[2];
-        v[1] += in1[7] * lutt6[3];
-        v[1] += in1[6] * lutt6[0];
-        v[1] += in2[1] * lutt6[1]; /* 1 */
-
-        v[0] =  in1[3] * lutt6[6];
-        v[0] += in1[2] * lutt6[7];
-        v[0] += in1[5] * lutt6[4];
-        v[0] += in1[4] * lutt6[5];
-        v[0] += in1[7] * lutt6[2];
-        v[0] += in1[6] * lutt6[3];
-        v[0] += in2[1] * lutt6[0];
-        v[0] += in2[0] * lutt6[1];
-
-        v[3] =  in1[2] * lutt6[6];
-        v[3] += in1[5] * lutt6[7];
-        v[3] += in1[4] * lutt6[4];
-        v[3] += in1[7] * lutt6[5];
-        v[3] += in1[6] * lutt6[2];
-        v[3] += in2[1] * lutt6[3];
-        v[3] += in2[0] * lutt6[0];
-        v[3] += in2[3] * lutt6[1];
-
-        v[2] =  in1[5] * lutt6[6];
-        v[2] += in1[4] * lutt6[7];
-        v[2] += in1[7] * lutt6[4];
-        v[2] += in1[6] * lutt6[5];
-        v[2] += in2[1] * lutt6[2];
-        v[2] += in2[0] * lutt6[3];
-        v[2] += in2[3] * lutt6[0];
-        v[2] += in2[2] * lutt6[1];
-
-        v[5] =  in1[4] * lutt6[6];
-        v[5] += in1[7] * lutt6[7];
-        v[5] += in1[6] * lutt6[4];
-        v[5] += in2[1] * lutt6[5];
-        v[5] += in2[0] * lutt6[2];
-        v[5] += in2[3] * lutt6[3];
-        v[5] += in2[2] * lutt6[0];
-        v[5] += in2[5] * lutt6[1];
-
-        v[4] =  in1[7] * lutt6[6];
-        v[4] += in1[6] * lutt6[7];
-        v[4] += in2[1] * lutt6[4];
-        v[4] += in2[0] * lutt6[5];
-        v[4] += in2[3] * lutt6[2];
-        v[4] += in2[2] * lutt6[3];
-        v[4] += in2[5] * lutt6[0];
-        v[4] += in2[4] * lutt6[1];
-
-        v[7] =  in1[6] * lutt6[6];
-        v[7] += in2[1] * lutt6[7];
-        v[7] += in2[0] * lutt6[4];
-        v[7] += in2[3] * lutt6[5];
-        v[7] += in2[2] * lutt6[2];
-        v[7] += in2[5] * lutt6[3];
-        v[7] += in2[4] * lutt6[0];
-        v[7] += in2[7] * lutt6[1];
-
-        v[6] =  in2[1] * lutt6[6];
-        v[6] += in2[0] * lutt6[7];
-        v[6] += in2[3] * lutt6[4];
-        v[6] += in2[2] * lutt6[5];
-        v[6] += in2[5] * lutt6[2];
-        v[6] += in2[4] * lutt6[3];
-        v[6] += in2[7] * lutt6[0];
-        v[6] += in2[6] * lutt6[1];
-
-        outp[1] = ((v[1] + 0x4000) >> 15);
-        outp[0] = ((v[0] + 0x4000) >> 15);
-        outp[3] = ((v[3] + 0x4000) >> 15);
-        outp[2] = ((v[2] + 0x4000) >> 15);
-        outp[5] = ((v[5] + 0x4000) >> 15);
-        outp[4] = ((v[4] + 0x4000) >> 15);
-        outp[7] = ((v[7] + 0x4000) >> 15);
-        outp[6] = ((v[6] + 0x4000) >> 15);
-        in1 = in2;
-        in2 += 8;
-        outp += 8;
+    for (k = 0; k < 8; ++k) {
+        lut[7 - k] = *alist_s16(hle, dmem_lut + 2 * k);
+        sum += abs(lut[7 - k]);
+        in[8 + k] = *alist_s16(hle, dmem_state + 2 * k);
     }
 
-    memcpy(hle->dram + address, in2 - 8, 16);
-    memcpy(hle->alist_buffer + dmem, outbuff, count);
+    do {
+        int16_t out[8];
+
+        memcpy(in, in + 8, 8 * sizeof(in[0]));
+        for (k = 0; k < 8; ++k)
+            in[8 + k] = *alist_s16(hle, dmem + 2 * k);
+
+        if (sum < 0x10000 - 1) {
+#ifdef __SSE2__
+            __m128i low = _mm_set1_epi32(0x4000);
+            __m128i high = low;
+
+            for (k = 0; k < 8; k += 2) {
+                const __m128i pair = _mm_unpacklo_epi16(_mm_set1_epi16(lut[k]), _mm_set1_epi16(lut[k + 1]));
+                const __m128i x = vload(in + 1 + k);
+                const __m128i y = vload(in + 2 + k);
+
+                low = _mm_add_epi32(low, _mm_madd_epi16(_mm_unpacklo_epi16(x, y), pair));
+                high = _mm_add_epi32(high, _mm_madd_epi16(_mm_unpackhi_epi16(x, y), pair));
+            }
+            vstore(out, _mm_packs_epi32(_mm_srai_epi32(low, 15), _mm_srai_epi32(high, 15)));
+#else
+            for (n = 0; n < 8; ++n) {
+                int32_t accu = 0x4000;
+
+                for (k = 0; k < 8; ++k)
+                    accu += in[n + 1 + k] * lut[k];
+                out[n] = clamp_s16(accu >> 15);
+            }
+#endif
+        } else {
+            for (n = 0; n < 8; ++n) {
+                int64_t accu = 0x4000;
+
+                for (k = 0; k < 8; ++k)
+                    accu += in[n + 1 + k] * lut[k];
+                accu >>= 15;
+                out[n] = clamp_s16((accu > INT16_MAX) ? INT16_MAX : (accu < INT16_MIN) ? INT16_MIN : (int32_t)accu);
+            }
+        }
+
+        for (k = 0; k < 8; ++k)
+            *alist_s16(hle, dmem + 2 * k) = out[k];
+        dmem += 16;
+        count = (count > 16) ? count - 16 : 0;
+    } while (count != 0);
+
+    for (k = 0; k < 8; ++k)
+        *alist_s16(hle, dmem_state + 2 * k) = in[8 + k];
+    alist_save(hle, dmem_state, address, state_size);
 }
 
 void alist_polef(

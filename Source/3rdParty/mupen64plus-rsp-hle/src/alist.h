@@ -129,12 +129,19 @@ void alist_resample_zoh(
         uint32_t pitch,
         uint32_t pitch_accu);
 
+/* dmem: where the coefficients go, between 16 bytes of zeros on either side */
+void alist_filter_setup(struct hle_t* hle, uint16_t dmem, uint32_t address);
+
+/* smooth: the coefficients change halfway to the new ones at every call */
 void alist_filter(
         struct hle_t* hle,
+        bool init,
+        bool smooth,
+        uint16_t dmem_state,
+        uint16_t dmem_lut,
         uint16_t dmem,
         uint16_t count,
-        uint32_t address,
-        const uint32_t* lut_address);
+        uint32_t address);
 
 void alist_polef(
         struct hle_t* hle,

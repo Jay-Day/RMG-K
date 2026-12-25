@@ -23,6 +23,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "alist.h"
 #include "common.h"
@@ -31,11 +32,13 @@
 #include "memory.h"
 #include "ucodes.h"
 
-/* where the ucodes keep what RESAMPLE loads and saves */
+/* where the ucodes keep what RESAMPLE and FILTER load and save. FILTER's coefficients
+ * have the same place in all of them. */
 enum {
     DMEM_STATE_MK   = 0xfa0,
     DMEM_STATE_1080 = 0xfc0,
-    DMEM_STATE      = 0xfb0
+    DMEM_STATE      = 0xfb0,
+    DMEM_FILTER_LUT = 0xfd0
 };
 
 /* remove windows define to 0x06 */
@@ -260,7 +263,7 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
     int16_t xors[4];
 
     uint16_t dmemi = (w1 >> 12) & 0xff0;
-    uint8_t  count = (w1 >>  8) & 0xff;
+    unsigned count = align((w1 >> 8) & 0xff, 16); /* the ucode does 16 samples at a time */
     bool     swap_wet_LR = (w1 >> 4) & 0x1;
     uint16_t dmem_dl = (w2 >> 20) & 0xff0;
     uint16_t dmem_dr = (w2 >> 12) & 0xff0;
@@ -340,21 +343,28 @@ static void HILOGAIN(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_multQ44(hle, dmem, count, gain);
 }
 
-static void FILTER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void filter(struct hle_t* hle, uint32_t w1, uint32_t w2, bool smooth, uint16_t dmem_state)
 {
     uint8_t  flags   = (w1 >> 16);
     uint32_t address = (w2 & 0xffffff);
 
     if (flags > 1) {
-        hle->alist_nead.filter_count          = w1;
-        hle->alist_nead.filter_lut_address[0] = address; /* t6 */
+        hle->alist_nead.filter_count = w1;
+        memset(hle->alist_buffer + dmem_state, 0, smooth ? 32 : 16);
+        alist_filter_setup(hle, DMEM_FILTER_LUT, address);
     }
-    else {
-        uint16_t dmem = w1;
+    else
+        alist_filter(hle, flags & A_INIT, smooth, dmem_state, DMEM_FILTER_LUT, w1, hle->alist_nead.filter_count, address);
+}
 
-        hle->alist_nead.filter_lut_address[1] = address + 0x10; /* t5 */
-        alist_filter(hle, dmem, hle->alist_nead.filter_count, address, hle->alist_nead.filter_lut_address);
-    }
+static void FILTER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    filter(hle, w1, w2, true, DMEM_STATE);
+}
+
+static void FILTER_1080(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    filter(hle, w1, w2, false, DMEM_STATE_1080);
 }
 
 static void SEGMENT(struct hle_t* UNUSED(hle), uint32_t UNUSED(w1), uint32_t UNUSED(w2))
@@ -496,7 +506,7 @@ void alist_process_nead_1080(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
-        ADDMIXER,       RESAMPLE_1080,  RESAMPLE_ZOH,   FILTER,
+        ADDMIXER,       RESAMPLE_1080,  RESAMPLE_ZOH,   FILTER_1080,
         SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
