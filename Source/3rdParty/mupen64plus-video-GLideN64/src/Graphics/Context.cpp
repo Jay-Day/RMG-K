@@ -277,6 +277,16 @@ bool Context::loadShadersStorage(Combiners & _combiners)
 	return m_impl->loadShadersStorage(_combiners);
 }
 
+void Context::updatePendingCombinerPrograms()
+{
+	m_impl->updatePendingCombinerPrograms();
+}
+
+void Context::startGeneralCombinerPrograms()
+{
+	m_impl->startGeneralCombinerPrograms();
+}
+
 ShaderProgram * Context::createDepthFogShader()
 {
 	return m_impl->createDepthFogShader();

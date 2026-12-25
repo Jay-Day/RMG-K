@@ -5,6 +5,7 @@
 #include "glsl_Utils.h"
 #include "glsl_CombinerInputs.h"
 #include "glsl_CombinerProgramImpl.h"
+#include "glsl_GeneralCombinerProgram.h"
 #include "glsl_CombinerProgramBuilderAccurate.h"
 #include "glsl_CombinerProgramUniformFactoryAccurate.h"
 #include "GraphicsDrawer.h"
@@ -305,6 +306,14 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
 		ssShader << "  lowp vec4 cmbRes = vec4(color1, alpha1);" << std::endl;
 	}
 
+	_writeCombinerResult(ssShader);
+
+	_strShader = ssShader.str();
+	return inputs;
+}
+
+void CombinerProgramBuilder::_writeCombinerResult(std::stringstream & ssShader) const
+{
 	// Simulate N64 color clamp.
 	if (needClampColor())
 		_writeClamp(ssShader);
@@ -337,9 +346,203 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
 
 	// SHOW COVERAGE HACK
 	//	ssShader << "fragColor.rgb = vec3(cvg);" << std::endl;
+}
 
-	_strShader = ssShader.str();
-	return inputs;
+/*---------------General programs-------------*/
+
+// Kinds of general programs: cycle type, polygon type (as in CombinerKey) and use of LOD.
+static
+u32 _generalKind(u32 _cycleType, bool _isRect, bool _useLod)
+{
+	return _cycleType | (_isRect ? 4U : 0U) | (_useLod ? 8U : 0U);
+}
+
+bool CombinerProgramBuilder::isGeneralProgramForRect(u32 _kind)
+{
+	return (_kind & 4U) != 0;
+}
+
+// Signs of the first stage, as compileCombiner() writes them.
+static
+void _setSigns(GeneralCombinerSettings & _settings, const CombinerKey & _key)
+{
+	gDPCombine combine;
+	combine.mux = _key.getMux();
+	_settings.stages[0] = combinedColorC(combine) ? 1 : (combinedColorABD(combine) ? 2 : 0);
+	_settings.stages[1] = combinedAlphaC(combine) ? 1 : (combinedAlphaABD(combine) ? 2 : 0);
+}
+
+void CombinerProgramBuilder::_writeGeneralFunctions(std::stringstream & ssShader) const
+{
+	ssShader <<
+		"uniform lowp ivec4 uGeneralColor1;\n"
+		"uniform lowp ivec4 uGeneralColor2;\n"
+		"uniform lowp ivec4 uGeneralAlpha1;\n"
+		"uniform lowp ivec4 uGeneralAlpha2;\n"
+		"uniform lowp ivec4 uGeneralMix;\n"
+		"uniform lowp ivec4 uGeneralStages;\n"
+		"uniform lowp ivec4 uGeneralTextures;\n"
+		"uniform lowp int uGeneralLight;\n";
+
+	const char * params = "(in lowp int _input, in lowp vec4 combined_color, in lowp vec4 readtex0, in lowp vec4 readtex1, in lowp vec4 vec_color, in lowp float lod_frac)\n";
+	ssShader << "lowp vec3 generalColor" << params << "{\n  switch (_input) {\n";
+	for (u32 i = G_GCI_COMBINED; i < G_GCI_HW_LIGHT; ++i) {
+		if (i != G_GCI_ZERO)
+			ssShader << "  case " << i << ": return vec3(" << ColorInput[i] << ");\n";
+	}
+	ssShader << "  }\n  return vec3(0.0);\n}\n";
+	ssShader << "lowp float generalAlpha" << params << "{\n  switch (_input) {\n";
+	for (u32 i = G_GCI_COMBINED; i < G_GCI_HW_LIGHT; ++i) {
+		if (i != G_GCI_ZERO)
+			ssShader << "  case " << i << ": return " << AlphaInput[i] << ";\n";
+	}
+	ssShader << "  }\n  return 0.0;\n}\n";
+}
+
+static
+void _writeGeneralStage(std::stringstream & ssShader, const char * _result, const char * _function, const char * _inputs, u32 _mix)
+{
+	static const char * names[] = { "A", "B", "C", "D" };
+	const char * type = _function[7] == 'C' ? "vec3" : "float";
+	ssShader << "  {\n";
+	for (u32 i = 0; i < 4; ++i)
+		ssShader << "  lowp " << type << " in" << names[i] << " = " << _function << "(" << _inputs << "[" << i << "], combined_color, readtex0, readtex1, vec_color, lod_frac);\n";
+	ssShader << "  " << _result << " = uGeneralMix[" << _mix << "] != 0 ? mix(inB, inA, inC) : (inA - inB)*inC + inD;\n  }\n";
+}
+
+std::string CombinerProgramBuilder::_getGeneralCombiner() const
+{
+	const bool twoCycles = CombinerProgramBuilder::s_cycleType == G_CYC_2CYCLE;
+	std::stringstream ssShader;
+	if (!twoCycles)
+		ssShader << "  lowp vec4 combined_color;\n";
+	ssShader << "  combined_color = vec4(0.0);\n";
+
+	_writeGeneralStage(ssShader, "alpha1", "generalAlpha", "uGeneralAlpha1", 1);
+	if (twoCycles) {
+		ssShader << "  if (uGeneralStages[1] == 1) {\n";
+		_writeSignExtendAlphaC(ssShader);
+		ssShader << "  } else if (uGeneralStages[1] == 2) {\n";
+		_writeSignExtendAlphaABD(ssShader);
+		ssShader << "  }\n";
+	}
+	_writeAlphaTest(ssShader);
+
+	_writeGeneralStage(ssShader, "color1", "generalColor", "uGeneralColor1", 0);
+	if (!twoCycles) {
+		ssShader << "  if (uCvgXAlpha != 0 && alpha1 < 0.125) discard;" << std::endl;
+		ssShader << "  lowp vec4 cmbRes = vec4(color1, alpha1);" << std::endl;
+	} else {
+		ssShader << "  if (uGeneralStages[0] == 1) {\n";
+		_writeSignExtendColorC(ssShader);
+		ssShader << "  } else if (uGeneralStages[0] == 2) {\n";
+		_writeSignExtendColorABD(ssShader);
+		ssShader << "  }\n";
+
+		ssShader << "  combined_color = vec4(color1, alpha1);" << std::endl;
+		ssShader << "  alpha2 = alpha1;\n  if (uGeneralStages[3] == 2)\n";
+		_writeGeneralStage(ssShader, "alpha2", "generalAlpha", "uGeneralAlpha2", 3);
+		ssShader << "  if (uCvgXAlpha != 0 && alpha2 < 0.125) discard;" << std::endl;
+		ssShader << "  color2 = color1;\n  if (uGeneralStages[2] == 2)\n";
+		_writeGeneralStage(ssShader, "color2", "generalColor", "uGeneralColor2", 2);
+		ssShader << "  lowp vec4 cmbRes = vec4(color2, alpha2);" << std::endl;
+	}
+
+	_writeCombinerResult(ssShader);
+	return ssShader.str();
+}
+
+void CombinerProgramBuilder::_writeGeneralReadTextures(std::stringstream & ssShader, bool _useLod) const
+{
+	ssShader << "  if (uGeneralTextures[0] != 0) {\n";
+	_writeFragmentClampWrapMirrorEngineTex0(ssShader);
+	ssShader << "  }\n  if (uGeneralTextures[1] != 0) {\n";
+	_writeFragmentClampWrapMirrorEngineTex1(ssShader);
+	ssShader << "  }\n";
+
+	if (_useLod) {
+		_writeFragmentReadTexMipmap(ssShader);
+		return;
+	}
+
+	const u32 filtered = 3, converted = 0;
+	const TextureConvert textureConvert = CombinerProgramBuilder::s_textureConvert;
+	ssShader << "  lowp vec4 texture0 = vec4(0.0), texture1 = vec4(0.0);\n";
+	ssShader << "  if (uGeneralTextures[0] != 0) {\n  if (uGeneralTextures[2] != 0) {\n";
+	CombinerProgramBuilder::s_textureConvert.setMode(filtered);
+	_writeFragmentReadTex0(ssShader);
+	ssShader << "  texture0 = readtex0;\n  } else {\n";
+	CombinerProgramBuilder::s_textureConvert.setMode(converted);
+	_writeFragmentReadTex0(ssShader);
+	ssShader << "  texture0 = readtex0;\n  }\n  }\n";
+	ssShader << "  if (uGeneralTextures[1] != 0) {\n  lowp vec4 readtex0 = texture0;\n  if (uGeneralTextures[3] != 0) {\n";
+	CombinerProgramBuilder::s_textureConvert.setMode(filtered);
+	_writeFragmentReadTex1(ssShader);
+	ssShader << "  texture1 = readtex1;\n  } else {\n";
+	CombinerProgramBuilder::s_textureConvert.setMode(converted);
+	_writeFragmentReadTex1(ssShader);
+	ssShader << "  texture1 = readtex1;\n  }\n  }\n";
+	ssShader << "  lowp vec4 readtex0 = texture0, readtex1 = texture1;\n  lowp float lod_frac = 0.0;\n";
+	CombinerProgramBuilder::s_textureConvert = textureConvert;
+}
+
+void CombinerProgramBuilder::startGeneralPrograms()
+{
+	if (!m_useGeneralPrograms)
+		return;
+
+	for (u32 kind = 0; kind < 16; ++kind) {
+		if (m_generalPrograms.count(kind) != 0)
+			continue;
+		const u32 cycleType = kind & 3U;
+		const bool isRect = isGeneralProgramForRect(kind);
+		const bool useLod = (kind & 8U) != 0;
+		if (cycleType > G_CYC_2CYCLE)
+			continue;
+
+		CombinerProgramBuilder::s_cycleType = cycleType;
+		// Declares both ways to read a texture.
+		CombinerProgramBuilder::s_textureConvert.setMode(1);
+
+		CombinerInputs inputs;
+		for (u32 i = G_GCI_COMBINED; i < G_GCI_HW_LIGHT; ++i) {
+			if (i != G_GCI_LOD_FRACTION || useLod)
+				inputs.addInput(i);
+		}
+		if (!isRect && config.generalEmulation.enableHWLighting != 0)
+			inputs.addInput(G_GCI_HW_LIGHT);
+
+		const std::string strFragmentShader = _getFragmentShader(inputs, _getGeneralCombiner(), isRect, true);
+		m_generalPrograms[kind] = std::make_shared<GeneralCombinerProgram>(_startProgram(strFragmentShader, isRect, true), false);
+	}
+
+	// Waits for the programs here, before the game draws. Usually they come from the storage.
+	for (auto & program : m_generalPrograms)
+		program.second->isValid();
+}
+
+std::shared_ptr<GeneralCombinerProgram> CombinerProgramBuilder::_getGeneralProgram(const CombinerKey & _key, const CombinerInputs & _inputs) const
+{
+	auto iter = m_generalPrograms.find(_generalKind(_key.getCycleType(), _key.isRectKey(), _inputs.usesLOD()));
+	if (iter == m_generalPrograms.end() || !iter->second->isValid())
+		return nullptr;
+	return iter->second;
+}
+
+void CombinerProgramBuilder::updatePending()
+{
+	if (m_pending.empty())
+		return;
+	CombinerProgramImpl * program = m_pending.front();
+	const auto now = std::chrono::steady_clock::now();
+	if (!program->isStarted()) {
+		program->start();
+		m_startTime = now;
+	} else if (now - m_startTime < std::chrono::milliseconds(50)) {
+		// The driver answers late while it reads the text.
+		return;
+	} else if (program->isComplete())
+		program->finish();
 }
 
 graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combiner & _color,
@@ -352,8 +555,6 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 	std::string strCombiner;
 	CombinerInputs combinerInputs(compileCombiner(_key, _color, _alpha, strCombiner));
 
-	const bool bUseLod = combinerInputs.usesLOD();
-	const bool bUseTextures = combinerInputs.usesTexture();
 	const bool bIsRect = _key.isRectKey();
 	const bool bUseHWLight = !bIsRect && // Rects not use lighting
 							 isHWLightingAllowed() &&
@@ -361,6 +562,42 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 
 	if (bUseHWLight)
 		combinerInputs.addInput(G_GCI_HW_LIGHT);
+
+	const std::string strFragmentShader = _getFragmentShader(combinerInputs, strCombiner, bIsRect, false);
+	const bool bUseTextures = combinerInputs.usesTexture();
+
+	std::shared_ptr<GeneralCombinerProgram> general = _getGeneralProgram(_key, combinerInputs);
+	if (general) {
+		GeneralCombinerSettings settings;
+		settings.setStages(_color, _alpha);
+		_setSigns(settings, _key);
+		settings.textures[0] = combinerInputs.usesTile(0) ? 1 : 0;
+		settings.textures[1] = combinerInputs.usesTile(1) ? 1 : 0;
+		settings.textures[2] = CombinerProgramBuilder::s_textureConvert.getBilerp0() ? 1 : 0;
+		settings.textures[3] = CombinerProgramBuilder::s_textureConvert.getBilerp1() ? 1 : 0;
+		settings.light = bUseHWLight ? 1 : 0;
+		return new CombinerProgramImpl(_key,
+			[=]() { return _startProgram(strFragmentShader, bIsRect, bUseTextures); },
+			m_useProgram, combinerInputs, this, m_uniformFactory.get(), general, settings);
+	}
+
+	const GLuint program = _startProgram(strFragmentShader, bIsRect, bUseTextures);
+	assert(Utils::checkProgramLinkStatus(program));
+
+	UniformGroups uniforms;
+	m_uniformFactory->buildUniforms(program, combinerInputs, _key, uniforms);
+
+	return new CombinerProgramImpl(_key, program, m_useProgram, combinerInputs, std::move(uniforms));
+}
+
+std::string CombinerProgramBuilder::_getFragmentShader(const CombinerInputs & _inputs,
+	const std::string & _strCombiner,
+	bool _isRect,
+	bool _isGeneral) const
+{
+	const bool bUseLod = _inputs.usesLOD();
+	const bool bUseTextures = _inputs.usesTexture();
+	const bool bUseHWLight = _inputs.usesHwLighting();
 
 	std::stringstream ssShader;
 
@@ -402,6 +639,9 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 	if (bUseHWLight)
 		_writeFragmentHeaderCalcLight(ssShader);
 
+	if (_isGeneral)
+		_writeGeneralFunctions(ssShader);
+
 	/* Write body */
 	if (CombinerProgramBuilder::s_cycleType == G_CYC_2CYCLE)
 		_writeFragmentMain2Cycle(ssShader);
@@ -420,11 +660,16 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 
 	if (bUseTextures) {
 		_writeFragmentCorrectTexCoords(ssShader);
-		if (combinerInputs.usesTile(0))
+	}
+
+	if (_isGeneral) {
+		_writeGeneralReadTextures(ssShader, bUseLod);
+	} else if (bUseTextures) {
+		if (_inputs.usesTile(0))
 		{
 			_writeFragmentClampWrapMirrorEngineTex0(ssShader);
 		}
-		if (combinerInputs.usesTile(1))
+		if (_inputs.usesTile(1))
 		{
 			_writeFragmentClampWrapMirrorEngineTex1(ssShader);
 		}
@@ -433,25 +678,27 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 			_writeFragmentReadTexMipmap(ssShader);
 		} else {
 			if (CombinerProgramBuilder::s_cycleType < G_CYC_COPY) {
-				if (combinerInputs.usesTile(0))
+				if (_inputs.usesTile(0))
 					_writeFragmentReadTex0(ssShader);
 				else
 					ssShader << "  lowp vec4 readtex0;" << std::endl;
 
-				if (combinerInputs.usesTile(1))
+				if (_inputs.usesTile(1))
 					_writeFragmentReadTex1(ssShader);
 			} else
 				_writeFragmentReadTexCopyMode(ssShader);
 		}
 	}
 
-	if (bUseHWLight)
+	if (bUseHWLight && _isGeneral)
+		ssShader << "  if (uGeneralLight != 0) calc_light(vNumLights, shadeColor.rgb, input_color);\n  else input_color = shadeColor.rgb;\n";
+	else if (bUseHWLight)
 		ssShader << "  calc_light(vNumLights, shadeColor.rgb, input_color);" << std::endl;
 	else
 		ssShader << "  input_color = shadeColor.rgb;" << std::endl;
 
 	ssShader << "  vec_color = vec4(input_color, shadeColor.a);" << std::endl;
-	ssShader << strCombiner << std::endl;
+	ssShader << _strCombiner << std::endl;
 
 	if (config.frameBufferEmulation.N64DepthCompare != Config::dcDisable)
 		_writeFragmentCallN64Depth(ssShader);
@@ -488,36 +735,34 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 
 	_writeShaderN64DepthRender(ssShader);
 
-	const std::string strFragmentShader(ssShader.str());
+	return ssShader.str();
+}
 
-	/* Create shader program */
+GLuint CombinerProgramBuilder::_startProgram(const std::string & _strFragmentShader, bool _isRect, bool _useTextures) const
+{
+	// Calls that need an answer from the driver come before the compilation, or they wait for it.
+	GLuint program = glCreateProgram();
+	Utils::locateAttributes(program, _isRect, _useTextures);
+	if (_isRect)
+		glAttachShader(program, _useTextures ? _getVertexShaderTexturedRect() : _getVertexShaderRect());
+	else
+		glAttachShader(program, _useTextures ? _getVertexShaderTexturedTriangle() : _getVertexShaderTriangle());
 
 	GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
-	const GLchar * strShaderData = strFragmentShader.data();
+	const GLchar * strShaderData = _strFragmentShader.data();
 	glShaderSource(fragmentShader, 1, &strShaderData, nullptr);
 	glCompileShader(fragmentShader);
 	if (!Utils::checkShaderCompileStatus(fragmentShader))
-		Utils::logErrorShader(GL_FRAGMENT_SHADER, strFragmentShader);
+		Utils::logErrorShader(GL_FRAGMENT_SHADER, _strFragmentShader);
 
-	GLuint program = glCreateProgram();
-	Utils::locateAttributes(program, bIsRect, bUseTextures);
-	if (bIsRect)
-		glAttachShader(program, bUseTextures ? _getVertexShaderTexturedRect() : _getVertexShaderRect());
-	else
-		glAttachShader(program, bUseTextures ? _getVertexShaderTexturedTriangle() : _getVertexShaderTriangle());
 	glAttachShader(program, fragmentShader);
 	if (CombinerInfo::get().isShaderCacheSupported()) {
 		if (IS_GL_FUNCTION_VALID(ProgramParameteri))
 			glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 	}
 	glLinkProgram(program);
-	assert(Utils::checkProgramLinkStatus(program));
 	glDeleteShader(fragmentShader);
-
-	UniformGroups uniforms;
-	m_uniformFactory->buildUniforms(program, combinerInputs, _key, uniforms);
-
-	return new CombinerProgramImpl(_key, program, m_useProgram, combinerInputs, std::move(uniforms));
+	return program;
 }
 
 CombinerProgramBuilder::CombinerProgramBuilder(const opengl::GLInfo & _glinfo, opengl::CachedUseProgram * _useProgram,
@@ -525,6 +770,7 @@ CombinerProgramBuilder::CombinerProgramBuilder(const opengl::GLInfo & _glinfo, o
 : m_uniformFactory(std::move(_uniformFactory))
 , m_useProgram(_useProgram)
 , m_useCoverage(_glinfo.coverage && config.generalEmulation.enableCoverage != 0)
+, m_useGeneralPrograms(_glinfo.parallelShaderCompile)
 {
 }
 

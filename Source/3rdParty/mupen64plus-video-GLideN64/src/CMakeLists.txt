@@ -112,6 +112,7 @@ set(GLideN64_SOURCES
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderFast.cpp
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.cpp
+  Graphics/OpenGLContext/GLSL/glsl_GeneralCombinerProgram.cpp
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.cpp
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
   Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp

@@ -1,5 +1,7 @@
 #pragma once
+#include <iosfwd>
 #include <Graphics/OpenGLContext/opengl_GLInfo.h>
+#include "glsl_CombinerProgramBuilder.h"
 
 namespace opengl {
 	class CachedUseProgram;
@@ -16,7 +18,14 @@ namespace glsl {
 
 		bool loadShadersStorage(graphics::Combiners & _combiners);
 
+		// The general programs are the same for all games and have a file of their own.
+		void saveGeneralPrograms(CombinerProgramBuilder::GeneralPrograms & _programs) const;
+
+		void loadGeneralPrograms(CombinerProgramBuilder::GeneralPrograms & _programs) const;
+
 	private:
+		void _writeHeader(std::ostream & _os) const;
+		bool _readHeader(std::istream & _is) const;
 		bool _saveCombinerKeys(const graphics::Combiners & _combiners) const;
 		bool _loadFromCombinerKeys(graphics::Combiners & _combiners);
 

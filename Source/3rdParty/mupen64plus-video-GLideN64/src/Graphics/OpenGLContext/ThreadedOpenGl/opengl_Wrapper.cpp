@@ -1255,6 +1255,14 @@ namespace opengl {
 			ptrProgramParameteri(program, pname, value);
 	}
 
+	void FunctionWrapper::wrMaxShaderCompilerThreadsKHR(GLuint count)
+	{
+		if (m_threaded_wrapper)
+			executeCommand(GlMaxShaderCompilerThreadsCommand::get(count));
+		else
+			ptrMaxShaderCompilerThreadsKHR(count);
+	}
+
 	void FunctionWrapper::wrTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height)
 	{
 		if (m_threaded_wrapper)
