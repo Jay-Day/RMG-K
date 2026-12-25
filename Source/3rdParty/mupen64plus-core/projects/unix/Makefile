@@ -658,6 +658,8 @@ endif
 
 # pif sync callback (always needed, used by Kaillera netplay)
 SOURCE += $(SRCDIR)/main/pif_sync_callback.c
+# a netplay session's controllers and paks (RMG-K)
+SOURCE += $(SRCDIR)/main/session_controllers.c
 
 # netplay
 ifeq ($(NETPLAY), 1)

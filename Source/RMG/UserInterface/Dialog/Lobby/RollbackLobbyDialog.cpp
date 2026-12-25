@@ -48,6 +48,7 @@
 #include "UserInterface/StreamViewer/StreamViewerHost.hpp"
 #include "UserInterface/AppTheme.hpp"
 #include "StageListDialog.hpp"
+#include "UserInterface/Dialog/UnifiedInputDialog.hpp"
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 
 #include <RMG-Core/Callback.hpp>
@@ -58,6 +59,7 @@
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/Version.hpp>
@@ -126,7 +128,9 @@
 #include <QFontMetrics>
 #include <QLocale>
 #include <QMenu>
+#include <QElapsedTimer>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -7761,6 +7765,8 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_matchWatchTimer->stop();
     endLiveRollbackSettings();
     finishMatchSave();
+    // No game after this match boots with its controllers.
+    CoreClearNetplayControllers();
     // Nothing after this match may boot with its game options by accident,
     // or on its host's ROM settings, or with its game fixes.
     CoreClearNetplayGameOptions();
@@ -9117,16 +9123,119 @@ namespace
     constexpr int kMaxPlayersOnPc = 4; // the lobby's limit too
     constexpr const char* kLocalNamesSetting = "Lobby/LocalPlayers/Names";
 
-    // Whether the player has turned this controller on. Only RMG-Input has an
-    // on switch per controller; other input plugins decide for themselves.
-    bool localControllerOn(int controller)
+    using ControllerSource = UserInterface::Dialog::UnifiedInputDialog::ControllerSource;
+
+    // What each controller reads, as Input settings have it for the input
+    // type in use. Looking lists USB devices, so it's done every two seconds
+    // at most, and never on its own while a game runs, unless asked to look
+    // again (opening the editor, after Input settings, at a match's start).
+    QElapsedTimer s_controllerSourcesAge;
+    const std::array<ControllerSource, 4>& localControllerSources()
     {
-        if (CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin).find("RMG-Input") == std::string::npos)
-            return true;
-        const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
-        return CoreSettingsSectionExists(section) &&
-               CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
+        static std::array<ControllerSource, 4> sources;
+        if (!s_controllerSourcesAge.isValid() ||
+            (s_controllerSourcesAge.elapsed() > 2000 && !CoreIsEmulationRunning()))
+        {
+            sources = UserInterface::Dialog::UnifiedInputDialog::DescribeControllers();
+            s_controllerSourcesAge.start();
+        }
+        return sources;
     }
+
+    void lookAtLocalControllersAgain()
+    {
+        s_controllerSourcesAge.invalidate();
+    }
+
+    bool localControllerNeedsGameCubeAdapter(const ControllerSource& source)
+    {
+        return source.key.startsWith(QStringLiteral("gamecube:"));
+    }
+
+    bool localControllerReady(int controller)
+    {
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(controller)];
+        return source.on && source.connected && source.bound;
+    }
+
+    // "Controller 2", with what keeps it from playing.
+    QString localControllerLabel(int controller)
+    {
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(controller)];
+        if (!source.on)
+            return RollbackLobbyDialog::tr("Controller %1 (off)").arg(controller + 1);
+        if (!source.connected)
+            return RollbackLobbyDialog::tr("Controller %1 (unplugged)").arg(controller + 1);
+        if (!source.bound)
+            return source.keyboard ? RollbackLobbyDialog::tr("Controller %1 (no keys set)").arg(controller + 1) :
+                RollbackLobbyDialog::tr("Controller %1 (no buttons set)").arg(controller + 1);
+        return RollbackLobbyDialog::tr("Controller %1").arg(controller + 1);
+    }
+
+    // What it reads, in a sentence, and what to do when it can't play. Among
+    // the controllers in use, those reading the same are named. Empty with an
+    // input plugin of another kind, which decides for itself.
+    QString localControllerDetail(int controller, const QSet<int>& inUse)
+    {
+        const auto& sources = localControllerSources();
+        const ControllerSource& source = sources[static_cast<size_t>(controller)];
+        if (source.name.isEmpty())
+            return QString();
+        if (!source.on)
+            return RollbackLobbyDialog::tr("Controller %1 is off. Turn it on in Input settings: Enable Port, "
+                                           "on Player %1's tab.").arg(controller + 1);
+        // Only a GameCube adapter can be seen, not the controllers in it.
+        if (!source.connected && localControllerNeedsGameCubeAdapter(source))
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no GameCube adapter was found. Plug one in "
+                                           "(Wii U/Switch mode), or pick another in Input settings.")
+                .arg(controller + 1).arg(source.name);
+        if (!source.connected)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, which isn't plugged in. Plug it in, "
+                                           "or pick another in Input settings.").arg(controller + 1).arg(source.name);
+        if (!source.bound && source.keyboard)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no keys are set. Set them in Input settings, "
+                                           "on Player %1's tab.").arg(controller + 1).arg(source.name);
+        if (!source.bound)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no buttons are set. Set them in Input settings, "
+                                           "on Player %1's tab.").arg(controller + 1).arg(source.name);
+        QStringList same;
+        for (int other = 0; other < static_cast<int>(sources.size()); ++other)
+        {
+            if (other != controller && inUse.contains(other) && !source.key.isEmpty() &&
+                sources[static_cast<size_t>(other)].on && sources[static_cast<size_t>(other)].key == source.key)
+                same.append(QString::number(other + 1));
+        }
+        if (same.isEmpty())
+            return RollbackLobbyDialog::tr("Controller %1 reads %2.").arg(controller + 1).arg(source.name);
+        return RollbackLobbyDialog::tr("Controller %1 reads %2, the same as controller %3.")
+            .arg(controller + 1).arg(source.name, same.join(QStringLiteral(", ")));
+    }
+}
+
+// The controllers this PC's players play on: the first is the owner's.
+QSet<int> RollbackLobbyDialog::localControllersInUse(quint64 exceptUserId) const
+{
+    QSet<int> inUse{ 0 };
+    for (const auto& player : m_client->localPlayers())
+    {
+        if (player.userId != exceptUserId)
+            inUse.insert(player.controller);
+    }
+    return inUse;
+}
+
+void RollbackLobbyDialog::showRosterControllerNote()
+{
+    if (!m_rosterControllerNote)
+        return;
+    const int controller = m_rosterController->currentData().toInt();
+    const QString detail = m_rosterController->count() > 0 ? localControllerDetail(controller, localControllersInUse(0)) : QString();
+    m_rosterControllerNote->setText(detail);
+    m_rosterControllerNote->setProperty("role", localControllerReady(controller) ? "muted" : "warn");
+    m_rosterControllerNote->style()->unpolish(m_rosterControllerNote);
+    m_rosterControllerNote->style()->polish(m_rosterControllerNote);
+    m_rosterControllerNote->setVisible(!detail.isEmpty());
+    placeRosterPopover();
 }
 
 void RollbackLobbyDialog::buildLocalRoster()
@@ -9181,6 +9290,16 @@ void RollbackLobbyDialog::buildLocalRoster()
     fields->addWidget(m_rosterControllerSettings);
     editorLay->addLayout(fields);
 
+    m_rosterControllerNote = new QLabel(m_rosterEditor);
+    m_rosterControllerNote->setObjectName("LocalPlayerControllerNote");
+    m_rosterControllerNote->setFont(LobbyTheme::uiFont(11));
+    m_rosterControllerNote->setProperty("role", "muted");
+    m_rosterControllerNote->setWordWrap(true);
+    m_rosterControllerNote->setVisible(false);
+    editorLay->addWidget(m_rosterControllerNote);
+    connect(m_rosterController, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &RollbackLobbyDialog::showRosterControllerNote);
+
     m_rosterError = new QLabel(m_rosterEditor);
     m_rosterError->setFont(LobbyTheme::uiFont(11));
     m_rosterError->setProperty("role", "bad");
@@ -9224,35 +9343,39 @@ void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, qui
     }
     const QSignalBlocker blocker(combo);
     combo->clear();
+    const QSet<int> inUse = localControllersInUse(exceptUserId);
     for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
     {
         if (taken.contains(controller))
             continue;
-        combo->addItem(localControllerOn(controller)
-                           ? tr("Controller %1").arg(controller + 1)
-                           : tr("Controller %1 (off)").arg(controller + 1),
-                       controller);
+        combo->addItem(localControllerLabel(controller), controller);
+        // What it reads, on the list too.
+        combo->setItemData(combo->count() - 1, localControllerDetail(controller, inUse), Qt::ToolTipRole);
     }
     combo->setCurrentIndex(std::max(0, combo->findData(current)));
 }
 
-// The next controller that's turned on, or else the next one free.
+// The next controller ready to play on (on, plugged in, and with something
+// bound), or else the next one turned on, or else the next one free.
 int RollbackLobbyDialog::nextFreeController() const
 {
     QSet<int> taken;
     for (const auto& player : m_client->localPlayers())
         taken.insert(player.controller);
+    int firstOn = -1;
     int firstFree = -1;
     for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
     {
         if (taken.contains(controller))
             continue;
-        if (localControllerOn(controller))
+        if (localControllerReady(controller))
             return controller;
+        if (firstOn < 0 && localControllerSources()[static_cast<size_t>(controller)].on)
+            firstOn = controller;
         if (firstFree < 0)
             firstFree = controller;
     }
-    return firstFree;
+    return firstOn >= 0 ? firstOn : firstFree;
 }
 
 QString RollbackLobbyDialog::nextRememberedLocalName() const
@@ -9271,7 +9394,9 @@ void RollbackLobbyDialog::openRosterEditor()
 {
     m_rosterError->setVisible(false);
     m_rosterName->setText(nextRememberedLocalName());
+    lookAtLocalControllersAgain();
     fillControllerCombo(m_rosterController, nextFreeController(), 0);
+    showRosterControllerNote();
     // It drops down in the log's place. A click on the button has closed the
     // log already; a key press on it hasn't.
     if (m_challengeTray && m_challengeTray->isLogOpen())
@@ -9300,6 +9425,7 @@ void RollbackLobbyDialog::openRosterControllerSettings()
 
     // Controllers may be on or off now. The editor comes back as it was,
     // unless nobody can be added any more or its player has arrived.
+    lookAtLocalControllersAgain();
     refreshLocalRoster();
     const auto& players = m_client->localPlayers();
     const QString name = m_rosterName->text().trimmed();
@@ -9308,6 +9434,7 @@ void RollbackLobbyDialog::openRosterControllerSettings()
         return;
     activateWindow();
     fillControllerCombo(m_rosterController, controller, 0);
+    showRosterControllerNote();
     showRosterEditor();
 }
 
@@ -9424,10 +9551,7 @@ void RollbackLobbyDialog::refreshLocalRoster()
         combo->setFont(LobbyTheme::uiFont(11));
         fillControllerCombo(combo, player.controller, player.userId);
         combo->setEnabled(!locked);
-        combo->setToolTip(locked ? lockedWhy
-            : localControllerOn(player.controller)
-                ? QString()
-                : tr("This controller is off. Turn it on in Input settings before playing."));
+        combo->setToolTip(locked ? lockedWhy : localControllerDetail(player.controller, localControllersInUse(player.userId)));
         const quint64 userId = player.userId;
         connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo, userId](int) {
             m_client->setLocalPlayerController(userId, combo->currentData().toInt());
@@ -9466,12 +9590,32 @@ void RollbackLobbyDialog::refreshLocalRoster()
 
 void RollbackLobbyDialog::warnAboutLocalControllers()
 {
+    lookAtLocalControllersAgain();
     for (const auto& player : m_client->localPlayers())
     {
-        if (!localControllerOn(player.controller))
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(player.controller)];
+        if (!source.on)
             appendChatSystemLine(CHANNEL_ROOM,
                 tr("%1 can't play yet: controller %2 is off. Turn it on in Input settings.")
                     .arg(player.name).arg(player.controller + 1),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.connected && localControllerNeedsGameCubeAdapter(source))
+            appendChatSystemLine(CHANNEL_ROOM,
+                tr("%1 can't play yet: controller %2 reads %3, but no GameCube adapter was found.")
+                    .arg(player.name).arg(player.controller + 1).arg(source.name),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.connected)
+            appendChatSystemLine(CHANNEL_ROOM,
+                tr("%1 can't play yet: controller %2 reads %3, which isn't plugged in.")
+                    .arg(player.name).arg(player.controller + 1).arg(source.name),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.bound)
+            appendChatSystemLine(CHANNEL_ROOM,
+                source.keyboard ?
+                    tr("%1 can't play yet: controller %2 has no keys set. Set them in Input settings.")
+                        .arg(player.name).arg(player.controller + 1) :
+                    tr("%1 can't play yet: controller %2 has no buttons set. Set them in Input settings.")
+                        .arg(player.name).arg(player.controller + 1),
                 QStringLiteral("gamepad-line"), Role::Warn);
     }
 }
@@ -10454,13 +10598,38 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         m_client->setPrematchGameFixes(gameFixes);
     }
     QString prematchError;
-    if (!m_client->syncPrematchManifest(LobbyClient::connectionPeers(peers), local.slot, m_currentRoomHostId,
+    if (!m_client->syncPrematchManifest(peers, local.slot, m_currentRoomHostId,
                                         localRomFile, m_currentRoomMd5, prematchError))
     {
         abortMatchStart(prematchError.isEmpty() ? tr("Pre-match sync failed.") : prematchError);
         return;
     }
     appendChatSystemLine(CHANNEL_ROOM, tr("Pre-match sync complete."));
+    // What each port has plugged in for this match (every PC emulates the
+    // same), when a port has a pak.
+    {
+        CoreNetplayControllers controllers;
+        if (CoreGetNetplayControllers(controllers))
+        {
+            QStringList paks;
+            for (int port = 0; port < controllers.Ports && port < 4; ++port)
+            {
+                const CoreNetplayPak pak = controllers.Paks[static_cast<size_t>(port)];
+                if (pak != CoreNetplayPak::None)
+                    paks << tr("P%1 %2").arg(port + 1)
+                                .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak (blank, not saved)") : tr("Rumble Pak"));
+            }
+            if (!paks.isEmpty())
+                appendChatSystemLine(CHANNEL_ROOM, tr("Controller paks this match: %1.")
+                                                       .arg(paks.join(QStringLiteral(", "))));
+        }
+        // A seat of this PC's whose pak the host didn't hear of in time
+        // plays without one (and without rumble).
+        for (const auto& [slot, pak] : m_client->prematchLatePaks())
+            appendChatSystemLine(CHANNEL_ROOM, tr("P%1 has no %2 this match: the host didn't get it in time.")
+                                                   .arg(slot)
+                                                   .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak") : tr("Rumble Pak")));
+    }
     beginMatchSave();
 
     // Share the exact settings just synced to the players. Arm the stream sink
@@ -10722,6 +10891,8 @@ void RollbackLobbyDialog::onMatchReseatBegin(quint64 matchId, quint64 admitId, i
 LobbySeatLayout RollbackLobbyDialog::reseatLayout() const
 {
     LobbySeatLayout layout;
+    layout.swapA = m_lateJoin.slotA;
+    layout.swapB = m_lateJoin.slotB;
     const quint64 selfId = m_client ? m_client->selfUserId() : 0;
     for (const auto& peer : m_lateJoin.peers)
     {

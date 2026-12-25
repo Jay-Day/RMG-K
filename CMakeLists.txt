@@ -155,6 +155,7 @@ if (NETPLAY)
 endif()
 add_subdirectory(Source/RMG-Input)
 add_subdirectory(Source/RMG-Input-GCA)
+add_subdirectory(Source/RMG-Input-Mixed)
 install(TARGETS RMG-Core
     DESTINATION ${SYSTEM_LIB_INSTALL_PATH}
 )
@@ -169,7 +170,7 @@ if (NETPLAY)
         DESTINATION ${PLUGIN_INSTALL_PATH}/Audio
     )
 endif()
-install(TARGETS RMG-Input RMG-Input-GCA
+install(TARGETS RMG-Input RMG-Input-GCA RMG-Input-Mixed
     DESTINATION ${PLUGIN_INSTALL_PATH}/Input
 )
 

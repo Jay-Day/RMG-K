@@ -66,6 +66,7 @@
 #include "rollback_delta.h"
 #include "rom.h"
 #include "savestates.h"
+#include "session_controllers.h"
 #include "util.h"
 #include "workqueue.h"
 
@@ -94,6 +95,14 @@ static const int rollback_state_flag_has_extra_ram = 1 << 7;
 /* Bytes of an m64p state before RDRAM: magic, version, MD5 and the device registers. */
 enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
+/* A netplay session's memory paks the game has written (session_controllers.c):
+ * u32 port mask, then each port's 32 KB, after the extra RAM and the sections
+ * of bits 8 and 9, which are kept for the RSP HLE state and the cheat VI
+ * counter. Older loaders skip it. */
+static const int rollback_state_flag_has_session_mempaks = 1 << 10;
+/* Which port has which of its paks, once a port swap moved any (8 bytes,
+ * session_pak_ports_save): the last section. */
+static const int rollback_state_flag_has_session_pak_ports = 1 << 11;
 static const size_t rollback_tlb_lut_size = 0x100000 * sizeof(uint32_t) * 2;
 static const unsigned char pj64_magic[4] = { 0xC8, 0xA6, 0xD8, 0x23 };
 
@@ -382,6 +391,11 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_rdram_delta = 0;
     int rollback_has_extra_ram = 0;
     unsigned int rollback_save_generation = 0;
+    int rollback_has_session_mempaks = 0;
+    uint32_t rollback_session_mempak_mask = 0;
+    const unsigned char *rollback_session_mempak_data = NULL;
+    int rollback_has_session_pak_ports = 0;
+    const unsigned char *rollback_session_pak_ports_data = NULL;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
     const unsigned char *rollback_sram_data = NULL;
@@ -457,6 +471,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_rdram_delta = (rollback_header[4] & rollback_state_flag_rdram_delta) != 0;
                 rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
+                rollback_has_session_mempaks = (rollback_header[4] & rollback_state_flag_has_session_mempaks) != 0;
+                rollback_has_session_pak_ports = (rollback_header[4] & rollback_state_flag_has_session_pak_ports) != 0;
             }
         }
         else
@@ -774,6 +790,42 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             savestates_load_unlock(locked);
             return 0;
         }
+    }
+    /* A rollback state's last sections: a netplay session's memory paks, then
+     * the ports its paks are in (read here, after every section read above). */
+    if (memory_data != NULL && rollback_has_session_mempaks)
+    {
+        size_t mempaks = 0;
+        if (memory_size - memory_offset >= sizeof(rollback_session_mempak_mask))
+            memcpy(&rollback_session_mempak_mask, memory_data + memory_offset, sizeof(rollback_session_mempak_mask));
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+            mempaks += (rollback_session_mempak_mask >> i) & 1;
+        if ((rollback_session_mempak_mask >> GAME_CONTROLLERS_COUNT) != 0 ||
+            memory_size - memory_offset < sizeof(rollback_session_mempak_mask) + mempaks * session_mempak_size())
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback memory pak data is incomplete.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        memory_offset += sizeof(rollback_session_mempak_mask);
+        rollback_session_mempak_data = memory_data + memory_offset;
+        memory_offset += mempaks * session_mempak_size();
+    }
+    if (memory_data != NULL && rollback_has_session_pak_ports)
+    {
+        if (memory_size - memory_offset < SESSION_PAK_PORTS_SIZE ||
+            !session_pak_ports_valid(memory_data + memory_offset))
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback controller pak data is damaged.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        rollback_session_pak_ports_data = memory_data + memory_offset;
+        memory_offset += SESSION_PAK_PORTS_SIZE;
     }
 
     if (f != NULL)
@@ -1133,8 +1185,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
             uint8_t rpk_state = GETDATA(curr, uint8_t);
 
+            /* a netplay session's rumble paks only keep their latch: the
+             * frontend drives this machine's motors from it (no motor
+             * change on every rollback) */
+            if (session_controllers_active()) {
+                dev->rumblepaks[i].state = rpk_state;
+            }
             /* init rumble pak state if enabled and not controlled by the input plugin */
-            if (ROM_SETTINGS.rumble && !Controls[i].RawData) {
+            else if (ROM_SETTINGS.rumble && !Controls[i].RawData) {
                 set_rumble_reg(&dev->rumblepaks[i], rpk_state);
             }
         }
@@ -1279,8 +1337,12 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
             uint8_t rpk_state = GETDATA(curr, uint8_t);
 
+            /* a netplay session's rumble paks only keep their latch (see above) */
+            if (session_controllers_active()) {
+                dev->rumblepaks[i].state = rpk_state;
+            }
             /* init rumble pak state if enabled and not controlled by the input plugin */
-            if (ROM_SETTINGS.rumble && !Controls[i].RawData && (Controls[i].Type == CONT_TYPE_STANDARD)) {
+            else if (ROM_SETTINGS.rumble && !Controls[i].RawData && (Controls[i].Type == CONT_TYPE_STANDARD)) {
                 set_rumble_reg(&dev->rumblepaks[i], rpk_state);
             }
         }
@@ -1507,6 +1569,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
 
         /* extra controllers state */
         for(i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+            /* a netplay session's controllers are all the core's own */
+            if (session_controllers_active()) {
+                dev->controllers[i].flavor->reset(&dev->controllers[i]);
+                dev->rumblepaks[i].state = 0;
+                poweron_transferpak(&dev->transferpaks[i]);
+                continue;
+            }
+
             /* skip controllers handled by the input plugin */
             if (Controls[i].RawData)
                 continue;
@@ -1599,6 +1669,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
          * until then: it holds what the match started with again. */
         memcpy(dev->cart.flashram.istorage->data(dev->cart.flashram.storage),
                main_flashram_boot_data(), FLASHRAM_SIZE);
+    }
+    /* A netplay session's memory paks as the state has them; one it doesn't
+     * have (a load from before the game first wrote it) as the match began. */
+    if (rollback_buffer_load && session_controllers_active())
+    {
+        session_mempak_restore(rollback_session_mempak_data != NULL ? rollback_session_mempak_mask : 0,
+                               rollback_session_mempak_data);
+        session_pak_ports_restore(rollback_session_pak_ports_data);
     }
     if (rollback_has_save_generation)
     {
@@ -1956,6 +2034,14 @@ static int savestates_load_pj64(struct device* dev,
 
     /* extra controllers state */
     for(i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+        /* a netplay session's controllers are all the core's own */
+        if (session_controllers_active()) {
+            dev->controllers[i].flavor->reset(&dev->controllers[i]);
+            dev->rumblepaks[i].state = 0;
+            poweron_transferpak(&dev->transferpaks[i]);
+            continue;
+        }
+
         /* skip controllers handled by the input plugin */
         if (Controls[i].RawData)
             continue;
@@ -2258,6 +2344,9 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     const uint8_t *rollback_flashram_data = NULL;
     size_t rollback_extra_ram_size = 0;
     uint64_t rollback_save_start = 0;
+    uint32_t rollback_session_mempak_mask = 0;
+    size_t rollback_session_mempaks = 0;
+    int rollback_session_pak_ports = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
     uint64_t rollback_save_rdram_end = 0;
@@ -2323,6 +2412,15 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         rollback_flashram_data = dev->cart.flashram.istorage->data(dev->cart.flashram.storage);
     }
+    /* A netplay session's memory paks, each once the game has written it
+     * (until then it's what every peer started with). */
+    if (rollback_buffer_save)
+    {
+        rollback_session_mempak_mask = session_mempak_written_mask();
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+            rollback_session_mempaks += (rollback_session_mempak_mask >> i) & 1;
+        rollback_session_pak_ports = session_pak_ports_moved();
+    }
     if (rollback_buffer_save)
         rollback_extra_ram_size = extra_ram_size(dev);
     if (rollback_buffer_save && rollback_verbose_stats)
@@ -2349,6 +2447,10 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += FLASHRAM_SIZE;
     if (rollback_buffer_save)
         save->size += AI_DMA_FIFO_SIZE * sizeof(uint32_t);
+    if (rollback_session_mempak_mask != 0)
+        save->size += sizeof(uint32_t) + rollback_session_mempaks * session_mempak_size();
+    if (rollback_session_pak_ports)
+        save->size += SESSION_PAK_PORTS_SIZE;
     if (rollback_extra_ram_size != 0)
         save->size += sizeof(uint32_t) + rollback_extra_ram_size;
     allocation_size = save->size;
@@ -2836,6 +2938,27 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
+    /* The last sections: a netplay session's memory paks (after every section
+     * written above; its time counts in the finalize stat). */
+    if (rollback_session_mempak_mask != 0)
+    {
+        PUTDATA(curr, uint32_t, rollback_session_mempak_mask);
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+        {
+            /* (PUTARRAY is several statements) */
+            if ((rollback_session_mempak_mask >> i) & 1)
+            {
+                PUTARRAY(session_mempak_data((size_t)i), curr, uint8_t, session_mempak_size());
+            }
+        }
+    }
+    /* and the ports its paks are in, once any has moved */
+    if (rollback_session_pak_ports)
+    {
+        uint8_t pak_ports[SESSION_PAK_PORTS_SIZE];
+        session_pak_ports_save(pak_ports);
+        PUTARRAY(pak_ports, curr, uint8_t, SESSION_PAK_PORTS_SIZE);
+    }
 
     if (rollback_buffer_save)
     {
@@ -2860,6 +2983,10 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         if (rollback_extra_ram_size != 0)
             rollback_header[4] |= rollback_state_flag_has_extra_ram;
         rollback_header[5] = (int)main_get_save_generation();
+        if (rollback_session_mempak_mask != 0)
+            rollback_header[4] |= rollback_state_flag_has_session_mempaks;
+        if (rollback_session_pak_ports)
+            rollback_header[4] |= rollback_state_flag_has_session_pak_ports;
 
         if (rollback_save_buffer_checksum != NULL)
             *rollback_save_buffer_checksum = 0;

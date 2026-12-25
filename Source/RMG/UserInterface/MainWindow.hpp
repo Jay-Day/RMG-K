@@ -328,6 +328,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void applyAutomaticInputSelection(void);
     bool applyInputPluginSelection(Dialog::UnifiedInputDialog::InputPluginType plugin, bool rememberPreference = false);
+    // Each player's controller type from Input settings: one type's own plugin
+    // when they're all the same, RMG-Input-Mixed when they differ.
+    bool applyInputPlayerTypes(const std::array<Dialog::UnifiedInputDialog::InputPluginType, 4>& types, bool rememberPreference);
     void rememberInputPluginPreference(void);
     // The volume hotkeys: what they set is also what the audio settings show.
     void changeVolume(int step);

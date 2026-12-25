@@ -301,6 +301,14 @@ public:
     // place of the ROM database's, before execute().
     bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);
     void configureControllersForReplay(int numPlayers);
+    // Runs the replay on its match's own controllers (RMG-Core's
+    // NetplayControllers.hpp): `ports` of them with `paks` (4 entries), in
+    // place of the input plugin's, before execute(). False when the core
+    // can't.
+    bool setSessionControllers(int ports, const unsigned char* paks);
+    // While it runs, between frames: the port each port's pak began in
+    // (session_controllers.h).
+    void setSessionPakMap(int map);
     void setPifCallback(pif_sync_callback_t callback);
     void setFrameCallback(m64p_frame_callback callback);
     m64p_error execute();
@@ -332,6 +340,8 @@ private:
     using ConfigOpenSectionFn = m64p_error (*)(const char*, m64p_handle*);
     using ConfigSetParameterFn = m64p_error (*)(m64p_handle, const char*, m64p_type, const void*);
     using SetPifSyncCallbackFn = void (*)(pif_sync_callback_t);
+    using SetSessionControllersFn = void (*)(int, int, const unsigned char*);
+    using SetSessionPakMapFn = int (*)(int);
     using ReadScreen2Fn = void (*)(void* dest, int* width, int* height, int front);
 
     CoreStartupFn m_CoreStartup = nullptr;
@@ -342,6 +352,8 @@ private:
     ConfigOpenSectionFn m_ConfigOpenSection = nullptr;
     ConfigSetParameterFn m_ConfigSetParameter = nullptr;
     SetPifSyncCallbackFn m_SetPifCallback = nullptr;
+    SetSessionControllersFn m_SetSessionControllers = nullptr;
+    SetSessionPakMapFn m_SetSessionPakMap = nullptr;
     ReadScreen2Fn m_ReadScreen2 = nullptr;
 
     bool m_RomOpen = false;

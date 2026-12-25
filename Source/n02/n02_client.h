@@ -128,6 +128,21 @@ void recordingSetGameFixes(const std::string& gameFixes);
 // is stopped; the sink is invoked on the emulation thread during play.
 void setRecordingStreamSink(std::function<void(const void*, int)> sink);
 
+// Whether the next lobby capture's match emulates the same controllers on
+// every PC (RMG-Core's CoreNetplayControllers) rather than each PC's input
+// plugin's, and when any of its ports has a pak, those controllers
+// (serialized, 8 bytes; empty when none has). With them, recordingOpen() sets
+// KREC_HEADER_FLAG_CONTROLLERS in the header's flags byte, and writes the
+// controllers as a 0x1A record (u32 length + section) after the header and
+// the other records that go there (0x16 to 0x19, in that order), in the
+// local file only: a live replay viewer gets them from the match's manifest.
+// Readers before the record stop at it, which beats replaying a match with
+// paks without them; a match without paks gets the flag alone, so they read
+// it as they always did.
+constexpr unsigned char KREC_CONTROLLERS_RECORD = 0x1A;
+constexpr unsigned char KREC_HEADER_FLAG_CONTROLLERS = 0x02;
+void recordingSetControllers(bool sessionControllers, const std::string& controllers);
+
 // Send chat message to other players
 void chatSend(char *text);
 
@@ -237,6 +252,33 @@ bool playbackBeginStream();
 bool playbackAppendBytes(const void* data, int len);
 void playbackStopStream();
 
+// Emulation thread, between frames: a port swap moved the controller paks of
+// the match (RMG-Core's CoreSetSessionPakMap: 2 bits per port, the port its
+// pak began in). Written to the stream and the local file ahead of the next
+// input, as a 0x14 record with an empty name and KREC_PAK_MAP | map for its
+// player number: readers and lobby servers that don't know it skip it like
+// any port they don't have. It holds every port, so reading it twice is
+// harmless. recordingRepeatPortChanges() repeats it too.
+//
+// Games don't read the controllers on every frame, and frames without a read
+// aren't in a replay. framesSinceInput is how many of those ran between the
+// last input and the swap (bits 8-15, KREC_PAK_MAP_MAX_WAIT at most), so a
+// replay moves the paks at the match's own frame and not at the first of them.
+constexpr int KREC_PAK_MAP = 0x10000;
+constexpr int KREC_PAK_MAP_START = 0xE4; // every pak where it began
+constexpr int KREC_PAK_MAP_MAX_WAIT = 0xFF;
+void recordingWritePakMap(int map, int framesSinceInput);
+
+// Emulation thread, once at the end of every replayed frame: the pak map the
+// next frame starts with, or -1 to leave the paks as they are: nothing is
+// playing, a swap's own frame hasn't come yet, or a live stream hasn't had a
+// record (its keyframe's state has the map). A live stream that ran dry waits
+// here for its next input, which a swap's record comes ahead of.
+int playbackPakMapAtFrameEnd();
+
+// The pak map at the input just read, or -1 as above.
+int playbackPakMapAtInput();
+
 // Check if playback is currently active
 bool isPlaybackActive();
 
@@ -283,6 +325,13 @@ std::string playbackGameFixes();
 
 // True while the playback is a live stream rather than a file.
 bool playbackIsStream();
+
+// Whether a loaded .krec's match emulated the same controllers on every PC
+// (its header's KREC_HEADER_FLAG_CONTROLLERS, or a 0x1A record), and then
+// those controllers (its 0x1A record), empty when no port had a pak. Both are
+// false/empty for a stream, whose viewer gets them from the match's manifest.
+bool playbackKnowsControllers();
+std::string playbackControllers();
 
 // Called on the playback's thread with the slot-ordered player names whenever
 // a port change record (see recordingQueuePortChange) or a seek changes them.

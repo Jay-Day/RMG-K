@@ -13,6 +13,7 @@
 #include "kailleraclient.h"
 #include "n02_client.h"
 
+#include <algorithm>
 #include <ctime>
 #include <cstdio>
 #include <cstdarg>
@@ -148,6 +149,7 @@ static char recording_header_names[4][32];
 static char recording_port_names[4][32];
 static int recording_local_player = 0;
 static bool recording_repeat_ports = false;
+static int recording_pak_map = n02::KREC_PAK_MAP_START;
 
 // Set while a rollback lobby match owns the capture (recordingOpen). The
 // Kaillera state machine closes its recording whenever it sits idle, and an
@@ -219,6 +221,13 @@ static std::filesystem::path pathFromUtf8String(const char* utf8) {
     }
     return pathFromUtf8String(std::string(utf8));
 }
+
+// The match's controllers (KREC_HEADER_FLAG_CONTROLLERS, 0x1A record), for
+// the next lobby capture and from a loaded file.
+static bool recording_session_controllers = false;
+static std::string recording_controllers;
+static bool playback_knows_controllers = false;
+static std::string playback_controllers;
 
 // The save the next lobby capture starts from (recordingSetSaveData), and the
 // one a loaded file's match started from. Game options likewise.
@@ -338,6 +347,16 @@ static void write_port_change(int slot, const char* name, bool joined) {
         memcpy(recording_port_names[slot - 1], nick, sizeof(nick));
     else
         memset(recording_port_names[slot - 1], 0, sizeof(nick));
+}
+
+// Emulation thread: the match's paks by port (see recordingWritePakMap).
+static void write_pak_map(int map, int framesSinceInput) {
+    const int wait = std::clamp(framesSinceInput, 0, n02::KREC_PAK_MAP_MAX_WAIT);
+    const int value = n02::KREC_PAK_MAP | (wait << 8) | (map & 0xFF);
+    RecordingBuffer.put_char(0x14);
+    RecordingBuffer.put_char(0);
+    RecordingBuffer.put_bytes((char*)&value, 4);
+    RecordingBuffer.write();
 }
 
 static void drain_recording_ports() {
@@ -522,6 +541,9 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         // record below, or the ROM database's without one.
         if (lobbyCapture)
             header[n02::KREC_HEADER_FLAGS_OFFSET] = static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS);
+        // and whether it emulates its own controllers (the 0x1A record below)
+        if (lobbyCapture && recording_session_controllers)
+            header[n02::KREC_HEADER_FLAGS_OFFSET] |= static_cast<char>(n02::KREC_HEADER_FLAG_CONTROLLERS);
 
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
@@ -539,6 +561,11 @@ static void openRecordingFile(const char* appName, const char* game, int player,
             if (!recording_game_fixes.empty())
                 writeFileRecord(n02::KREC_GAME_FIXES_RECORD, recording_game_fixes);
         }
+        // Then its controllers' paks, after all of those
+        // (recordingSetControllers).
+        if (lobbyCapture && recording_file.is_open() && recording_session_controllers &&
+            !recording_controllers.empty())
+            writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
     }
 
     // Fresh capture: drop old chat and enable capture for either destination.
@@ -549,6 +576,7 @@ static void openRecordingFile(const char* appName, const char* game, int player,
     }
     memcpy(recording_header_names, recording_player_names, sizeof(recording_header_names));
     memcpy(recording_port_names, recording_player_names, sizeof(recording_port_names));
+    recording_pak_map = n02::KREC_PAK_MAP_START;
     recording_local_player = player;
     recording_repeat_ports = false;
     recording_active.store(captureEnabled, std::memory_order_release);
@@ -663,6 +691,7 @@ public:
 
     std::vector<size_t> frameIndex;  // offsets of 0x12 (input) records
     int currentFrameIdx = 0;
+    int framesSinceInput = 0;        // frames that ended since the one that read it
 
     // 0x14 records by the number of input records before them, so a seek can
     // tell who holds each port where it lands.
@@ -672,6 +701,13 @@ public:
         char name[32];
     };
     std::vector<PortEvent> portEvents;
+    // Likewise the records that move the paks (KREC_PAK_MAP).
+    struct PakMapEvent {
+        int frame;
+        int wait; // frames without a read before it
+        int map;
+    };
+    std::vector<PakMapEvent> pakMapEvents;
     char headerNames[4][32] = {};
 
     void reset_all() {
@@ -680,8 +716,9 @@ public:
         streaming = false; headerParsed = false;
         streamBufferPrimed = false; streamBuffering = false;
         malformed = false;
-        frameIndex.clear(); currentFrameIdx = 0;
+        frameIndex.clear(); currentFrameIdx = 0; framesSinceInput = 0;
         portEvents.clear();
+        pakMapEvents.clear();
         memset(headerNames, 0, sizeof(headerNames));
     }
 
@@ -854,7 +891,11 @@ static void scanFrames() {
             event.frame = static_cast<int>(pb.frameIndex.size());
             memcpy(&event.playernb, d + z, 4);
             strncpy(event.name, d + scan + 1, sizeof(event.name) - 1);
-            pb.portEvents.push_back(event);
+            if (event.playernb & n02::KREC_PAK_MAP)
+                pb.pakMapEvents.push_back({event.frame,
+                    (event.playernb >> 8) & n02::KREC_PAK_MAP_MAX_WAIT, event.playernb & 0xFF});
+            else
+                pb.portEvents.push_back(event);
             scan = z + 4;
         } else if (t == 0x08) {
             size_t z = find_record_str_end(d, scan + 1, n, MAX_RECORD_NICK_BYTES, pb.malformed);
@@ -872,6 +913,28 @@ static void scanFrames() {
 
 static void player_EndGame();
 
+// A streamed replay must never advance without a fresh input record. Prime two
+// seconds before the first frame, and rebuild the full cushion after any
+// starvation event. The condition wait releases playbackMutex so incoming
+// network bytes and a user-requested stop can wake the emulation thread.
+// Returns false when the replay ended meanwhile.
+static bool wait_for_stream_input(std::unique_lock<std::recursive_mutex>& lock) {
+    PlayBackBufferC& pb = PlayBackBuffer;
+    if (!pb.streaming || (pb.streamBufferPrimed && streamBufferedFrames(pb) > 0))
+        return true;
+    pb.streamBufferPrimed = false;
+    pb.streamBuffering = true;
+    playbackCondition.wait(lock, [&pb]() {
+        return !player_playing || !pb.streaming ||
+               streamBufferedFrames(pb) >= n02::LIVE_REPLAY_BUFFER_FRAMES;
+    });
+    if (!player_playing || !pb.streaming)
+        return false;
+    pb.streamBufferPrimed = true;
+    pb.streamBuffering = false;
+    return true;
+}
+
 static int player_MPV(void* values, int size) {
     std::unique_lock<std::recursive_mutex> lock(playbackMutex);
     if (!player_playing)
@@ -883,22 +946,8 @@ static int player_MPV(void* values, int size) {
     // simpler, this ensures a condition-variable wait owns the recursive mutex
     // only once, so appending bytes can always wake it.
     for (;;) {
-        // A streamed replay must never advance without a fresh input record. Prime
-        // two seconds before the first frame, and rebuild the full cushion after any
-        // starvation event. The condition wait releases playbackMutex so incoming
-        // network bytes and a user-requested stop can wake the emulation thread.
-        if (pb.streaming && (!pb.streamBufferPrimed || streamBufferedFrames(pb) == 0)) {
-            pb.streamBufferPrimed = false;
-            pb.streamBuffering = true;
-            playbackCondition.wait(lock, [&pb]() {
-                return !player_playing || !pb.streaming ||
-                       streamBufferedFrames(pb) >= n02::LIVE_REPLAY_BUFFER_FRAMES;
-            });
-            if (!player_playing || !pb.streaming)
-                return -1;
-            pb.streamBufferPrimed = true;
-            pb.streamBuffering = false;
-        }
+        if (!wait_for_stream_input(lock))
+            return -1;
 
         // File playback uses the historical "more than 10 bytes left" guard; a live
         // stream instead checks whether the full next record has actually arrived.
@@ -924,12 +973,15 @@ static int player_MPV(void* values, int size) {
             if (l > 0)
                 pb.load_bytes((char*)values, l);
             pb.currentFrameIdx++;
+            pb.framesSinceInput = 0;
             return l;
         }
         if (b == 20) {
             char playernick[100];
             pb.load_str(playernick, 100);
             int pn = pb.load_int();
+            if (pn & n02::KREC_PAK_MAP)
+                continue; // see playbackPakMapAtFrameEnd
             if (pn & n02::KREC_PORT_JOINED) {
                 // A late joiner took the port (see recordingQueuePortChange).
                 const int slot = pn & ~n02::KREC_PORT_JOINED;
@@ -1031,6 +1083,10 @@ static bool player_play(const char* fn) {
     playback_game_fixes.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
+    // Its controllers' paks, when it had them, come after all of those.
+    playback_controllers.clear();
+    playback_knows_controllers = pb.headerSize == 400 &&
+        (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_CONTROLLERS) != 0;
     const std::pair<unsigned char, std::string*> leadRecords[] = {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
@@ -1047,6 +1103,18 @@ static bool player_play(const char* fn) {
             return false;
         }
         contents->assign(pb.data.data() + pb.pos + 5, length);
+        pb.pos += 5 + length;
+        pb.scanPos = pb.pos;
+    }
+    if (pb.pos + 5 <= pb.size() &&
+        static_cast<unsigned char>(pb.data[pb.pos]) == n02::KREC_CONTROLLERS_RECORD) {
+        uint32_t length = 0;
+        memcpy(&length, pb.data.data() + pb.pos + 1, 4);
+        if (length > pb.size() - pb.pos - 5) {
+            pb.reset_all();
+            return false;
+        }
+        playback_controllers.assign(pb.data.data() + pb.pos + 5, length);
         pb.pos += 5 + length;
         pb.scanPos = pb.pos;
     }
@@ -1067,6 +1135,7 @@ static bool player_seekToFrame(int frameIdx) {
     if (frameIdx < 0 || frameIdx >= (int)PlayBackBuffer.frameIndex.size()) return false;
     PlayBackBuffer.pos = PlayBackBuffer.frameIndex[frameIdx];
     PlayBackBuffer.currentFrameIdx = frameIdx;
+    PlayBackBuffer.framesSinceInput = 0;
 
     // The seek skips the port changes in between; take the ports as they
     // stand just before input frameIdx.
@@ -1375,6 +1444,13 @@ void recordingRepeatPortChanges() {
         recording_repeat_ports = true;
 }
 
+void recordingWritePakMap(int map, int framesSinceInput) {
+    if (!recording_active.load(std::memory_order_acquire))
+        return;
+    recording_pak_map = map & 0xFF;
+    write_pak_map(recording_pak_map, framesSinceInput);
+}
+
 void recordingWriteInputs(const void* values, int size) {
     if (!recording_active.load(std::memory_order_acquire) || values == nullptr || size <= 0) {
         return;
@@ -1397,6 +1473,8 @@ void recordingWriteInputs(const void* values, int size) {
             if (memcmp(ports[i], recording_header_names[i], sizeof(ports[i])) != 0)
                 write_port_change(i + 1, ports[i], ports[i][0] != 0);
         }
+        if (recording_pak_map != n02::KREC_PAK_MAP_START)
+            write_pak_map(recording_pak_map, 0);
     }
 }
 
@@ -1451,6 +1529,11 @@ void recordingSetGameFixes(const std::string& gameFixes) {
 
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
+}
+
+void recordingSetControllers(bool sessionControllers, const std::string& controllers) {
+    recording_session_controllers = sessionControllers;
+    recording_controllers = sessionControllers ? controllers : std::string();
 }
 
 void chatSend(char *text) {
@@ -1577,6 +1660,44 @@ int playbackNumPlayers() {
     return numplayers;
 }
 
+int playbackPakMapAtFrameEnd() {
+    std::unique_lock<std::recursive_mutex> lock(playbackMutex);
+    if (!player_playing)
+        return -1;
+    PlayBackBufferC& pb = PlayBackBuffer;
+    // (before the first input, player_MPV does the waiting)
+    if (pb.streamBufferPrimed && !wait_for_stream_input(lock))
+        return -1;
+    const int waited = pb.framesSinceInput++;
+    int map = pb.streaming ? -1 : KREC_PAK_MAP_START;
+    bool movedHere = false;
+    for (const auto& event : pb.pakMapEvents) {
+        if (event.frame > pb.currentFrameIdx)
+            break;
+        // Not yet. The paks may be further along than the records before this
+        // one say, if a state was loaded, so those don't move them back.
+        if (event.frame == pb.currentFrameIdx && event.wait > waited)
+            return movedHere ? map : -1;
+        map = event.map;
+        movedHere = event.frame == pb.currentFrameIdx;
+    }
+    return map;
+}
+
+int playbackPakMapAtInput() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    if (!player_playing)
+        return -1;
+    const PlayBackBufferC& pb = PlayBackBuffer;
+    int map = pb.streaming ? -1 : KREC_PAK_MAP_START;
+    for (const auto& event : pb.pakMapEvents) {
+        if (event.frame >= pb.currentFrameIdx)
+            break;
+        map = event.map;
+    }
+    return map;
+}
+
 std::string playbackSaveData() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_save_data;
@@ -1605,6 +1726,16 @@ std::string playbackGameFixes() {
 bool playbackIsStream() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming;
+}
+
+bool playbackKnowsControllers() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return !PlayBackBuffer.streaming && (playback_knows_controllers || !playback_controllers.empty());
+}
+
+std::string playbackControllers() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_controllers;
 }
 
 void setPlaybackPortNamesCallback(std::function<void(const char (*names)[32])> callback) {

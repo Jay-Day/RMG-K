@@ -872,6 +872,9 @@ private:
     void onQuickMatchRefused(const QString& reason);
     void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
     int nextFreeController() const;
+    QSet<int> localControllersInUse(quint64 exceptUserId) const;
+    // Under the editor's controller: what it reads, or why it can't play.
+    void showRosterControllerNote();
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
     QWidget*     m_rosterBox      = nullptr;
@@ -880,6 +883,7 @@ private:
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
+    QLabel*      m_rosterControllerNote = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet

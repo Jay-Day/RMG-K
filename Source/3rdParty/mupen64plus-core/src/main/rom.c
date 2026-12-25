@@ -44,6 +44,7 @@
 #include "osal/preproc.h"
 #include "osd/osd.h"
 #include "rom.h"
+#include "session_controllers.h"
 #include "util.h"
 
 #define CHUNKSIZE 1024*128 /* Read files 128KB at a time. */
@@ -1005,4 +1006,30 @@ romdatabase_entry* ini_search_by_crc(unsigned int crc1, unsigned int crc2)
     return found_entry;
 }
 
+/* RMG-K: session_controllers.h */
+EXPORT int CALL get_rom_database_paks(const char* md5, unsigned int crc1, unsigned int crc2)
+{
+    md5_byte_t digest[16];
+    romdatabase_entry* entry = NULL;
+    int i;
+
+    if (md5 != NULL && strlen(md5) == 32)
+    {
+        for (i = 0; i < 16; ++i)
+        {
+            unsigned int byte = 0;
+            if (!isxdigit((unsigned char)md5[i * 2]) || !isxdigit((unsigned char)md5[i * 2 + 1]) ||
+                sscanf(md5 + i * 2, "%2x", &byte) != 1)
+                break;
+            digest[i] = (md5_byte_t)byte;
+        }
+        if (i == 16)
+            entry = ini_search_by_md5(digest);
+    }
+    if (entry == NULL)
+        entry = ini_search_by_crc(crc1, crc2);
+    if (entry == NULL)
+        return 3;
+    return (entry->mempak ? 1 : 0) | (entry->rumble ? 2 : 0);
+}
 

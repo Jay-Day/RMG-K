@@ -1749,6 +1749,28 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::RaphnetRaw_Player1AdapterPort:
         setting = {SETTING_SECTION_RAPHNET_INPUT, "Player1AdapterPort", 1};
         break;
+    // 0: the port the players before this one left it
+    case SettingsID::RaphnetRaw_Player2AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player2AdapterPort", 0};
+        break;
+    case SettingsID::RaphnetRaw_Player3AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player3AdapterPort", 0};
+        break;
+    case SettingsID::RaphnetRaw_Player4AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player4AdapterPort", 0};
+        break;
+    // Read only while the input plugin is RMG-Input-Mixed: empty when every
+    // player uses the input plugin's own type.
+    case SettingsID::GUI_InputPlayerTypes:
+        setting = {SETTING_SECTION_GUI, "InputPlayerTypes", "",
+            "Controller type of each player while they differ (0 USB/keyboard, 1 raphnet, 2 GameCube)"};
+        break;
+    // A GameCube controller has no pak: the game sees this one, offline and
+    // online, and a Rumble Pak's motor is the controller's own.
+    case SettingsID::GCAInput_Paks:
+        setting = {SETTING_SECTION_GCA, "Paks", "",
+            "Pak each player's GameCube controller stands in for (0 none, 2 Rumble Pak)"};
+        break;
 
     }
 

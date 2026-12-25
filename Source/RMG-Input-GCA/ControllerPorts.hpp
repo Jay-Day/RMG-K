@@ -17,15 +17,12 @@ inline std::array<int, 4> ResolveGameCubeControllerPorts(
         return result;
     }
 
-    std::array<bool, 4> used{};
+    // Players may share a port: each one set reads it.
     for (std::size_t slot = 0; slot < result.size(); ++slot)
     {
         const int port = configured[slot];
-        if (port >= 0 && port < 4 && !used[static_cast<std::size_t>(port)])
-        {
+        if (port >= 0 && port < 4)
             result[slot] = port;
-            used[static_cast<std::size_t>(port)] = true;
-        }
     }
     return result;
 }

@@ -85,6 +85,7 @@
 #include "rom.h"
 #include "savestates.h"
 #include "screenshot.h"
+#include "session_controllers.h"
 #include "util.h"
 #include "netplay.h"
 
@@ -3069,7 +3070,12 @@ m64p_error main_run(void)
 
     netplay_read_registration(cin_compats);
 
-    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+    /* A netplay session (or its replay) set its own controllers: the core
+     * emulates them with the session's paks, whatever this machine's input
+     * plugin has. Otherwise the input plugin's controllers as always. */
+    const int session_controllers = session_controllers_attach(&g_dev, joybus_devices, ijoybus_devices);
+
+    for (i = 0; i < GAME_CONTROLLERS_COUNT && !session_controllers; ++i) {
 
         //During netplay, we "trick" the input plugin
         //by replacing the regular control_id with the ID that is controlling the player during netplay
@@ -3335,6 +3341,7 @@ m64p_error main_run(void)
 
     /* reset pif */
     close_pif();
+    session_controllers_detach();
 
     if (ConfigGetParamBool(g_CoreConfig, "OnScreenDisplay"))
     {
@@ -3383,6 +3390,7 @@ on_gfx_open_failure:
 
     /* reset pif */
     close_pif();
+    session_controllers_detach();
 
     rmgk_pacing_trace_flush();
     return failure_rval;

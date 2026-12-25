@@ -47,9 +47,7 @@
 #define GCA_ENDPOINT_OUT 0x02
 
 #define GCA_COMMAND_POLL 0x13
-
-#define GCA_IS_WAVEBIRD_MASK 1 << 5
-#define GCA_IS_WIRED_GC_CONTROLLER_MASK 1 << 4
+#define GCA_COMMAND_RUMBLE 0x11
 
 //
 // Local Structures
@@ -95,6 +93,9 @@ static bool l_LiveConfigOpen = false;
 // Maps Control index (0-3) to physical adapter port index (0-3).
 // -1 means no controller mapped to this Control slot.
 static std::array<int, NUM_CONTROLLERS> l_ControlToPort = {-1, -1, -1, -1};
+// The players this plugin reads, one bit each: all of them, unless the
+// mixed-types plugin gives some to another plugin.
+static std::atomic<int> l_OwnedControllers{0xf};
 
 struct HintRequest
 {
@@ -114,6 +115,16 @@ static rmgk::input::ReportSchedule l_ReportSchedule; // protected by l_ReportSch
 
 // Config polling flag (true when config dialog started the poll thread)
 static bool l_ConfigPollingStarted = false;
+
+// Rumble (RMG-K): a Rumble Pak a player's GameCube controller stands in for
+// (SettingsID::GCAInput_Paks), the core's offline or an online match's. Each
+// adapter port's motor as the game last set it; the poll thread sends them
+// with the adapter's rumble command (0x11, then a byte per port), so the game
+// never waits on USB for it. The motors need the adapter's second USB plug.
+static std::array<std::atomic<uint8_t>, NUM_CONTROLLERS> l_RumbleWanted{};
+static std::atomic<bool> l_RumbleChanged{false};
+static std::array<uint8_t, NUM_CONTROLLERS> l_RumbleSent{}; // poll thread, or with it stopped
+static std::array<bool, NUM_CONTROLLERS> l_RumblePak{}; // protected by l_ControllerStateMutex
 
 // mupen64plus debug callback
 static void (*l_DebugCallback)(void *, int, const char *) = nullptr;
@@ -369,6 +380,54 @@ static void gca_quit(void)
 
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings);
 
+// A player's motor, for a controller this plugin reads (not another plugin's
+// under the mixed-types plugin). False for one it doesn't. It runs only for
+// a player whose own choice is a Rumble Pak (load_settings), whatever pak an
+// online match gave the seat (a late joiner's is its last player's); off
+// always goes, so a choice changed mid-game stops it.
+static bool set_rumble(int control, bool on)
+{
+    int port = -1;
+    {
+        std::lock_guard lock(l_ControllerStateMutex);
+        if (control >= 0 && control < NUM_CONTROLLERS)
+        {
+            port = l_ControlToPort[control];
+            on = on && l_RumblePak[static_cast<size_t>(control)];
+        }
+    }
+    if (port < 0)
+    {
+        return false;
+    }
+    l_RumbleWanted[port].store(on ? 1 : 0);
+    l_RumbleChanged.store(true);
+    return true;
+}
+
+// The poll thread, or with it stopped: sends the motors when they changed;
+// all of them off with off. A failed send isn't retried until the next change.
+static void send_rumble(bool off)
+{
+    std::array<uint8_t, NUM_CONTROLLERS> wanted{};
+    for (int i = 0; i < NUM_CONTROLLERS; i++)
+    {
+        wanted[i] = off ? 0 : l_RumbleWanted[i].load();
+    }
+    if (wanted == l_RumbleSent || l_DeviceHandle == nullptr)
+    {
+        return;
+    }
+    l_RumbleSent = wanted;
+    uint8_t cmd[1 + NUM_CONTROLLERS] = {GCA_COMMAND_RUMBLE, wanted[0], wanted[1], wanted[2], wanted[3]};
+    int transferred = 0;
+    const int ret = libusb_interrupt_transfer(l_DeviceHandle, l_EndpointOut, cmd, sizeof(cmd), &transferred, 16);
+    if (ret != LIBUSB_SUCCESS)
+    {
+        PluginDebugMessage(M64MSG_WARNING, std::string("send_rumble(): failed to send rumble cmd: ") + libusb_error_name(ret));
+    }
+}
+
 static void accept_report(const std::array<GameCubeAdapterControllerState, NUM_CONTROLLERS>& state)
 {
     HintRequest hint;
@@ -446,6 +505,21 @@ static void gca_poll_thread(void)
         accept_report(state);
         observe_report(arrivedUs);
 
+        // A port without a controller has its motor off, so that one
+        // plugged in later doesn't start shaking.
+        for (int i = 0; i < NUM_CONTROLLERS; i++)
+        {
+            if ((state[i].Status >> 4) == 0 && l_RumbleWanted[i].load() != 0)
+            {
+                l_RumbleWanted[i].store(0);
+                l_RumbleChanged.store(true);
+            }
+        }
+        if (l_RumbleChanged.exchange(false))
+        {
+            send_rumble(false);
+        }
+
         l_PolledState.store(true, std::memory_order_relaxed);
 
         // poll every 1ms
@@ -462,8 +536,16 @@ static void load_settings(void)
         CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled),
         CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled)
     };
-    const auto controlToPort = ResolveGameCubeControllerPorts(
+    auto controlToPort = ResolveGameCubeControllerPorts(
         CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts), portEnabled);
+    const int owned = l_OwnedControllers.load();
+    for (int player = 0; player < NUM_CONTROLLERS; ++player)
+        if (!(owned & (1 << player))) controlToPort[static_cast<size_t>(player)] = -1;
+    // 2: a Rumble Pak (RMG-Core's CoreNetplayPak), else none
+    const std::vector<int> paks = CoreSettingsGetIntListValue(SettingsID::GCAInput_Paks);
+    std::array<bool, NUM_CONTROLLERS> rumblePak{};
+    for (size_t player = 0; player < rumblePak.size(); ++player)
+        rumblePak[player] = player < paks.size() && paks[player] == 2;
     std::array<SettingsProfile, NUM_CONTROLLERS> profiles;
     for (int player = 0; player < NUM_CONTROLLERS; ++player)
     {
@@ -497,6 +579,7 @@ static void load_settings(void)
     std::lock_guard lock(l_ControllerStateMutex);
     l_Settings = profiles;
     l_ControlToPort = controlToPort;
+    l_RumblePak = rumblePak;
 }
 
 static int scale_axis(const double input, const double deadzone, const double n64Max)
@@ -591,6 +674,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
         return M64ERR_SYSTEM_FAIL;
     }
 
+    l_OwnedControllers = 0xf;
     load_settings();
     return M64ERR_SUCCESS;
 }
@@ -652,6 +736,14 @@ EXPORT m64p_error CALL PluginConfig(void* parent)
     return M64ERR_SUCCESS;
 }
 
+// From the mixed-types plugin: the players this plugin reads, one bit each.
+// The others read nothing here and aren't reported present.
+extern "C" EXPORT void CALL RMGKInputSetOwnedControllers(int mask)
+{
+    l_OwnedControllers = mask & 0xf;
+    load_settings();
+}
+
 extern "C" EXPORT void CALL RMGGameCubeReadControllerState(int port, GameCubeAdapterControllerState& state)
 {
     state = port >= 0 && port < NUM_CONTROLLERS ? GCA_GetControllerState(port) : GameCubeAdapterControllerState{};
@@ -682,6 +774,19 @@ extern "C" EXPORT m64p_error CALL RMGInputConfigureLive(void (*showDialog)(void*
 
 EXPORT void CALL ControllerCommand(int Control, unsigned char* Command)
 {
+    // The core's Rumble Pak for a player with one (InitiateControllers)
+    // writes its motor at 0xC000.
+    if (Command != nullptr && (Command[0] & 0x3f) == 0x23 && Command[2] == 0x03 && Command[3] == 0xc0)
+    {
+        set_rumble(Control, Command[5] != 0);
+    }
+}
+
+// RMG-K: an online match's rumble pak (RMG-Core's NetplayControllers.hpp)
+// shakes this player's GameCube controller, if they chose one (set_rumble).
+extern "C" EXPORT int CALL RMGKInputSetRumble(int control, int on)
+{
+    return set_rumble(control, on != 0) ? 1 : 0;
 }
 
 extern "C" EXPORT void CALL InputArmPadSamples(int control, std::uint64_t ticket, InputPadSample publish)
@@ -753,7 +858,8 @@ extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings)
 {
     BUTTONS keys{};
-    if (!state.Status)
+    // An empty port's sticks can read 0, which is held all the way down-left.
+    if (!GCA_IsControllerConnected(state))
     {
         return keys;
     }
@@ -822,12 +928,16 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
 
     // Report controller presence once for the emulated ports. Live settings
     // can change local routing without changing the game's controller setup.
+    // A player with a Rumble Pak gets the core's, whose motor writes come to
+    // ControllerCommand.
     std::lock_guard lock(l_ControllerStateMutex);
     for (int i = 0; i < NUM_CONTROLLERS; i++)
     {
         const int port = l_ControlToPort[i];
-        const bool connectedToAdapter = port >= 0 && l_ControllerState[port].Status & (GCA_IS_WAVEBIRD_MASK | GCA_IS_WIRED_GC_CONTROLLER_MASK);
+
+        const bool connectedToAdapter = port >= 0 && GCA_IsControllerConnected(l_ControllerState[port]);
         ControlInfo.Controls[i].Present = connectedToAdapter ? 1 : 0;
+        ControlInfo.Controls[i].Plugin = port >= 0 && l_RumblePak[i] ? PLUGIN_RUMBLE_PAK : PLUGIN_NONE;
     }
 }
 
@@ -848,6 +958,15 @@ EXPORT void CALL RomClosed(void)
         l_PollThreadRunning.store(false);
         l_PollThread.join();
     }
+
+    // every motor off before the adapter is let go
+    send_rumble(true);
+    for (std::atomic<uint8_t>& wanted : l_RumbleWanted)
+    {
+        wanted.store(0);
+    }
+    l_RumbleChanged.store(false);
+    l_RumbleSent = {};
 
     gca_quit();
     gca_reset_state();

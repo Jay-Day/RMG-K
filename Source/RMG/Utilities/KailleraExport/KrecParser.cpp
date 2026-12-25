@@ -217,6 +217,8 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             outData.header.playerNames[static_cast<size_t>(i)] =
                 readCStringField(buffer.data() + 272 + i * 32, 32);
         }
+        // the flags byte, the last of the appName field (n02_client.h)
+        outData.sessionControllers = (buffer[131] & 0x02) != 0;
     }
 
     int numPlayers = outData.header.numPlayers;
@@ -286,6 +288,13 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
 
             // a late joiner's record sets n02::KREC_PORT_JOINED in the player number
             constexpr int32_t kPortJoined = 0x100;
+            // and one that moves the paks n02::KREC_PAK_MAP
+            constexpr int32_t kPakMap = 0x10000;
+            if ((playerNumber & kPakMap) != 0)
+            {
+                outData.pakMaps.push_back({outData.totalInputFrames, (playerNumber >> 8) & 0xff, playerNumber & 0xff});
+                continue;
+            }
             KrecPortChange change;
             change.record = outData.totalInputFrames;
             change.slot = playerNumber & ~kPortJoined;
@@ -324,6 +333,24 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions
                 : type == 0x18 ? outData.romSettings : outData.gameFixes)
                 .assign(reinterpret_cast<const char*>(scan), length);
+            scan += length;
+        }
+        else if (type == 0x1A)
+        {
+            // the match's controllers, after the records above
+            uint32_t length = 0;
+            if (scan + 4 > end)
+            {
+                break;
+            }
+            memcpy(&length, scan, sizeof(uint32_t));
+            scan += 4;
+            if (static_cast<size_t>(end - scan) < length)
+            {
+                break;
+            }
+            outData.controllers.assign(reinterpret_cast<const char*>(scan), length);
+            outData.sessionControllers = true;
             scan += length;
         }
         else
