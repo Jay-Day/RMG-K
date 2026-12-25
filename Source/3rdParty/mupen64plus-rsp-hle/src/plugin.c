@@ -532,7 +532,7 @@ EXPORT int CALL RmgkHleStateLoad(const void* in, int size)
 
 EXPORT void CALL RomClosed(void)
 {
-    g_hle.cached_ucodes.count = 0;
+    g_hle.warned_ucodes_count = 0;
     /* the next game starts from the same state on every PC */
     rmgk_hle_state_clear();
     naudio_mix_rom_closed();

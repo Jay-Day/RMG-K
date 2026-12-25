@@ -214,6 +214,26 @@ static void unknown_task(struct hle_t* hle)
     }
 }
 
+/* Detection runs on every task: warn only once per ucode, and stop when the
+ * list is full. */
+static void warn_unknown_abi(struct hle_t* hle, int abi, uint32_t v)
+{
+    const int max = sizeof(hle->warned_ucodes) / sizeof(hle->warned_ucodes[0]);
+    int i;
+
+    for (i = 0; i < hle->warned_ucodes_count; ++i) {
+        if (hle->warned_ucodes[i].abi == abi && hle->warned_ucodes[i].v == v)
+            return;
+    }
+    if (i == max)
+        return;
+
+    hle->warned_ucodes[i].abi = abi;
+    hle->warned_ucodes[i].v = v;
+    hle->warned_ucodes_count = i + 1;
+    HleWarnMessage(hle->user_defined, "ABI%d identification regression: v=%08x", abi, v);
+}
+
 static ucode_func_t try_audio_task_detection(struct hle_t* hle)
 {
     /* identify audio ucode by using the content of ucode_data */
@@ -232,7 +252,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             case 0x1e3c1390: /* BlastCorp, DiddyKongRacing */
                 return &alist_process_audio_bc;
             default:
-                HleWarnMessage(hle->user_defined, "ABI1 identification regression: v=%08x", v);
+                warn_unknown_abi(hle, 1, v);
             }
         } else {
             v = *dram_u32(hle, ucode_data + 0x10);
@@ -267,7 +287,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             case 0x1f4c1230: /* FZeroX Expansion */
                 return &alist_process_nead_efz;
             default:
-                HleWarnMessage(hle->user_defined, "ABI2 identification regression: v=%08x", v);
+                warn_unknown_abi(hle, 2, v);
             }
         }
     } else {
@@ -291,7 +311,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             return &alist_process_naudio_cbfd;
 
         default:
-            HleWarnMessage(hle->user_defined, "ABI3 identification regression: v=%08x", v);
+            warn_unknown_abi(hle, 3, v);
         }
     }
 
