@@ -385,8 +385,9 @@ void VI_UpdateScreen()
 				pShown = nullptr;
 			const u32 earlyOrigin = splitNoOrigin != 0 ? splitNoOrigin : FBSplit_EarlyOrigin(*REG.VI_ORIGIN, pShown);
 			// the last picture stays on the screen
-			if (splitNoOrigin == 0 && FBSplit_TakeHoldScreen()) {
-				FBSplit_NoteShownBuffer(nullptr);
+			const FrameBuffer * pNext = nullptr;
+			if (splitNoOrigin == 0 && FBSplit_TakeHoldScreen(&pNext)) {
+				FBSplit_NoteShownBuffer(pNext);
 				wnd.noteKeptScreen();
 				VI.lastOrigin = *REG.VI_ORIGIN;
 				return;

@@ -25,6 +25,7 @@
 #include "BufferCopy/RDRAMtoColorBuffer.h"
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <climits>
 #include <map>
 #include <vector>
@@ -106,6 +107,10 @@ Origin s_origins[kOrigins] = {};
 const u32 kIdleFrames = 20;	// FBSplit_IdleMainStale
 u32 s_lastOrigin = 0;			// at the last screen update
 bool s_originSwitched = false;	// it was another one before
+const u32 kSwapSteps = 8;
+u32 s_swapSteps[kSwapSteps] = {};	// shown screen updates between the game's last swaps, a ring
+u32 s_swapPos = 0;
+u32 s_lastSwap = 0;
 const u32 kMainAgeFrames = 120;	// for main buffers in shown screen updates: a rollback's re-runs do not age them
 
 void _readSwitch()
@@ -544,8 +549,15 @@ void FBSplit_NoteOrigin(u32 _origin)
 {
 	FBSplit_NewCall();	// every screen update starts here (VI.cpp)
 	_origin &= 0x00FFFFFF;
-	s_originSwitched = _origin != s_lastOrigin;
-	s_lastOrigin = _origin;
+	if (!s_inHidden) {
+		s_originSwitched = _origin != s_lastOrigin;
+		s_lastOrigin = _origin;
+		if (s_originSwitched) {
+			s_swapSteps[s_swapPos] = s_shownVi - s_lastSwap;
+			s_swapPos = (s_swapPos + 1) % kSwapSteps;
+			s_lastSwap = s_shownVi;
+		}
+	}
 	if (_origin == 0)
 		return;
 	u32 oldest = 0;
@@ -1472,6 +1484,8 @@ static bool _usesDepth()
 static void _taskRerunFrame(int _frame);
 namespace { void _taskCycle(u32 _viOrigin); }
 static int _lastBeforeGuess(int _wait);
+static bool _pictureWaits();
+static void _screenKept();
 
 static void _nextList()
 {
@@ -1636,6 +1650,11 @@ bool FBSplit_KeepScreen(const FrameBuffer * _pBuffer, bool _cpuWrote)
 	// then what the frame's first run drew is shown, or it waits until it is drawn again (FBSplit_NoteShownBuffer)
 	const int over = s_runFrame - last - _drawInterval(last);
 	const bool keep = over < 0 || (over < 2 && !(s_heldAsked && _pBuffer->m_fbsStandsFrame == s_heldStood) && !_standsWhole(*_pBuffer));
+	// the screen does not show the newest picture yet: it comes when it is due (_evenSteps)
+	if (keep && _pictureWaits())
+		return false;
+	if (keep)
+		_screenKept();
 	// the game has shown its buffer all the same: that cycle of lists ends here
 	if (keep && FBSplit_Active())
 		_taskCycle(*REG.VI_ORIGIN);
@@ -2032,12 +2051,26 @@ void _taskReset()
 // frames' lists and cycles as shown ones. Every cycle of the frames that stand counts once this way, and one that
 // only a wrong guess had leaves nothing behind.
 const u32 kTaskSnaps = 16;
+
+// Even steps (_evenSteps): the game's own swaps come every n screen updates, but its drawing may end just before a
+// screen update or just after it. For each of the last pictures: was it finished n - 1 or n + 1 updates after the one
+// before? Many of those turn the waiting on, few turn it off.
+const u32 kSwapSame = 6;		// so many of the last kSwapSteps swaps came n after the one before, the last too
+const u32 kUnevenOn = 8, kUnevenOff = 4;
+struct FinishSteps {
+	std::bitset<64> uneven;
+	u32 address, vi;		// the last picture finished
+	bool wait;
+};
+FinishSteps s_finishSteps = {};
+
 struct TaskSnap {
 	u32 shownVi;
 	bool valid;
 	TaskCount counts[kOrigins];
 	TaskCount countsNew[kTaskNew];
 	TaskStall stall;
+	FinishSteps steps;
 	u32 tasksPerFrame, lowCycles, cyclePos, cycles[kTaskCycles];
 };
 TaskSnap s_taskSnaps[kTaskSnaps] = {};
@@ -2177,6 +2210,29 @@ TaskCount * _taskSlotAtOrigin(u32 _viOrigin)
 	return c;
 }
 
+// the screen updates from one swap of the game to the next, 0: not regular, or it has stopped
+u32 _swapInterval()
+{
+	const u32 step = s_swapSteps[(s_swapPos + kSwapSteps - 1) % kSwapSteps];
+	if (step < 2 || s_shownVi - s_lastSwap > step + 1)
+		return 0;
+	return std::count(s_swapSteps, s_swapSteps + kSwapSteps, step) >= static_cast<int>(kSwapSame) ? step : 0;
+}
+
+// a whole picture is in the main buffer at _address, at the shown screen update _vi
+void _finishStep(u32 _address, u32 _vi)
+{
+	FinishSteps & f = s_finishSteps;
+	if (_address == f.address)
+		return;
+	const u32 n = _swapInterval(), step = _vi - f.vi;
+	f.uneven <<= 1;
+	f.uneven[0] = n != 0 && (step + 1 == n || step == n + 1);
+	f.address = _address;
+	f.vi = _vi;
+	f.wait = f.uneven.count() >= (f.wait ? kUnevenOff : kUnevenOn);
+}
+
 // a list more in a main buffer, at the shown screen update _vi: a longer cycle raises the count at once
 void _taskList(TaskCount & _count, u32 _vi)
 {
@@ -2194,7 +2250,9 @@ void _taskList(TaskCount & _count, u32 _vi)
 	_count.vi = _vi;
 	if (_count.tasks == 0)
 		_count.tasks = _taskTakeNew(_count.address, _vi);
-	if (++_count.tasks <= s_tasksPerFrame || s_unpaced)
+	if (++_count.tasks >= s_tasksPerFrame)
+		_finishStep(_count.address, _vi);
+	if (_count.tasks <= s_tasksPerFrame || s_unpaced)
 		return;
 	s_tasksPerFrame = _count.tasks;
 	s_taskLowCycles = 0;
@@ -2265,6 +2323,7 @@ void _taskKeep(u32 _vi)
 	std::memcpy(sn.counts, s_taskCount, sizeof(s_taskCount));
 	std::memcpy(sn.countsNew, s_taskNew, sizeof(s_taskNew));
 	sn.stall = s_taskStall;
+	sn.steps = s_finishSteps;
 	sn.tasksPerFrame = s_tasksPerFrame;
 	sn.lowCycles = s_taskLowCycles;
 	sn.cyclePos = s_taskCyclePos;
@@ -2291,6 +2350,7 @@ void _taskRerunApply()
 	std::memcpy(s_taskCount, sn.counts, sizeof(s_taskCount));
 	std::memcpy(s_taskNew, sn.countsNew, sizeof(s_taskNew));
 	s_taskStall = sn.stall;
+	s_finishSteps = sn.steps;
 	s_tasksPerFrame = sn.tasksPerFrame;
 	s_taskLowCycles = sn.lowCycles;
 	s_taskCyclePos = sn.cyclePos;
@@ -2725,6 +2785,72 @@ u32 _earlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin)
 }
 } // namespace
 
+namespace {
+// Even steps. While pictures are often finished at uneven times (s_finishSteps), one finished before the last one
+// stood as long as between the game's own swaps waits: at most n - 1 updates, and never past the game's own swap to
+// it. The first picture shown at the regular pace sets the beat, however short the one before stood. Otherwise a
+// finished picture is shown at once.
+u32 s_onScreen = 0;				// Finished::seq of the picture on the screen (0: not known)
+u32 s_onScreenSince = 0;
+u32 s_onScreenInterval = 0;		// _swapInterval when it came
+Finished s_waiting = {};		// the picture that waits, seq 0: none
+u32 s_waitingSince = 0;
+
+// _early: the origin chosen (0: the VI's). The one to show; s_holdScreen: the picture waits
+u32 _evenSteps(u32 _early, u32 _viOrigin, const FrameBuffer * _pOrigin)
+{
+	const FrameBuffer * p = _early != 0 ? frameBufferList().findBuffer(_early) : _pOrigin;
+	if (p == nullptr || s_holdScreen)
+		return _early;
+	u32 seq = _finishedSeq(p->m_startAddress);
+	// one that waits is not passed over for the next
+	if (s_waiting.seq != 0 && s_waiting.seq < seq && s_waiting.seq > s_onScreen && _finishedSeq(s_waiting.address) == s_waiting.seq) {
+		const FrameBuffer * q = frameBufferList().findBuffer(s_waiting.address);
+		if (q != nullptr && q->m_startAddress == s_waiting.address && q->m_width == p->m_width && q->m_size == p->m_size &&
+			_stillHolds(*q, s_waiting.vi, s_waiting.frame)) {
+			p = q;
+			seq = s_waiting.seq;
+			_early = q == _pOrigin ? 0 : q->m_startAddress + ((_viOrigin & 0xFFFFFF) - _pOrigin->m_startAddress);
+			s_earlyWhy = 'Q';
+		}
+	}
+	if (seq != 0 && seq == s_onScreen)
+		return _early;
+	const u32 interval = _swapInterval();
+	const u32 stood = s_shownVi - s_onScreenSince;
+	if (seq != s_waiting.seq) {
+		s_waiting = {};
+		s_waitingSince = s_shownVi;
+	}
+	const u32 waited = s_shownVi - s_waitingSince;
+	if (s_finishSteps.wait && interval >= 2 && interval == s_onScreenInterval && _early != 0 && seq != 0 &&
+		s_shown.address != 0 && s_shown.vi + 1 == s_vi && waited + 1 < interval && stood < interval) {
+		s_waiting = { p->m_startAddress, p->m_width, p->m_size, seq, p->m_fbsLastDrawVi, false, p->m_fbsFrame, false };
+		s_holdScreen = true;
+		return _early;
+	}
+	s_onScreen = seq;
+	s_onScreenSince = s_shownVi;
+	s_onScreenInterval = interval;
+	s_waiting.seq = 0;
+	return _early;
+}
+} // namespace
+
+static bool _pictureWaits()
+{
+	const FrameBuffer * p = s_waiting.seq != 0 ? frameBufferList().findBuffer(s_waiting.address) : nullptr;
+	return p != nullptr && p->m_startAddress == s_waiting.address && _finishedSeq(s_waiting.address) == s_waiting.seq &&
+		!p->m_fbsLost && _stillHolds(*p, s_waiting.vi, s_waiting.frame);
+}
+
+// this screen update presents nothing (FBSplit_KeepScreen): the picture shown before is still there
+static void _screenKept()
+{
+	if (s_shown.address != 0 && s_shown.vi + 1 == s_vi)
+		s_shown.vi = s_vi;
+}
+
 u32 FBSplit_EarlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin)
 {
 	s_earlyWhy = '-';
@@ -2734,20 +2860,22 @@ u32 FBSplit_EarlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin)
 	_taskCycle(_viOrigin);
 	u32 early = _earlyOrigin(_viOrigin, _pOrigin);
 	if (_pOrigin != nullptr)
-		early = _noStepBack(early, _viOrigin);
+		early = _evenSteps(_noStepBack(early, _viOrigin), _viOrigin, _pOrigin);
 	if (s_holdScreen) {
 		s_shown.vi = s_vi;
 		if (s_log != nullptr)
-			std::fprintf(s_log, "O fr=%u vi=%u keep buf=%06x drawn=%u why=%c\n", s_frame, s_vi, s_shown.address, s_shown.drawVi, s_earlyWhy);
+			std::fprintf(s_log, "O fr=%u vi=%u keep buf=%06x drawn=%u why=%c waits=%06x\n", s_frame, s_vi, s_shown.address, s_shown.drawVi, s_earlyWhy,
+				s_waiting.seq != 0 ? s_waiting.address : 0);
 	} else
 		_noteShown(early != 0 ? early : _viOrigin);
 	return early;
 }
 
-bool FBSplit_TakeHoldScreen()
+bool FBSplit_TakeHoldScreen(const FrameBuffer ** _pNext)
 {
 	const bool hold = s_holdScreen;
 	s_holdScreen = false;
+	*_pNext = hold && s_waiting.seq != 0 ? frameBufferList().findBuffer(s_waiting.address) : nullptr;
 	return hold;
 }
 

@@ -120,7 +120,9 @@ void FBSplit_NoteFullSync();
 void FBSplit_TaskHiddenSkipped();
 void FBSplit_NoteDraw();		// FrameBufferList::setBufferChanged: a draw into the colour image
 u32 FBSplit_EarlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin);
-bool FBSplit_TakeHoldScreen();	// after FBSplit_EarlyOrigin: this screen update presents nothing
+// after FBSplit_EarlyOrigin: this screen update presents nothing. *_pNext: the finished picture that waits so that
+// each stands as long as between the game's own swaps, or nullptr
+bool FBSplit_TakeHoldScreen(const FrameBuffer ** _pNext);
 // No buffer at VI_ORIGIN (VI.cpp calls it before making one from RDRAM): the
 // origin of a whole picture finished at this or the previous screen update to
 // show instead, or 0. When it returns an origin, no buffer is made.
