@@ -1288,7 +1288,10 @@ bool OnScreenDisplayInit(bool vulkan)
     l_VulkanReady = false;
     l_VulkanFailed = false;
     l_FontsDirty = true;
-    l_Initialized = true;
+    {
+        std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = true;
+    }
     return true;
 }
 
@@ -1332,10 +1335,12 @@ void OnScreenDisplayShutdown(void)
     }
     l_FallbackFonts.clear();
     l_FallbackFontsAdded = false;
-    l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
 
     {
+        // No message can come in from another thread after this.
         std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = false;
+        l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
         l_MessageQueue.clear();
         l_InputPromptActive = false;
         l_InputPrompt.clear();
@@ -1349,7 +1354,6 @@ void OnScreenDisplayShutdown(void)
         l_CenterMessage.clear();
     }
     l_ViewerCount = -1;
-    l_Initialized     = false;
     l_RenderingPaused = false;
 }
 
@@ -1436,11 +1440,11 @@ bool OnScreenDisplaySetDisplaySize(int width, int height)
 
 void OnScreenDisplaySetMessage(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
     }
-    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
 
     if (message.empty())
     {
