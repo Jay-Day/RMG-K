@@ -30,6 +30,7 @@
 #include "hle_external.h"
 #include "hle_internal.h"
 #include "memory.h"
+#include "vector.h"
 
 /* various constants */
 enum { SUBFRAME_SIZE = 192 };
@@ -186,15 +187,29 @@ static void interleave_stage_v2(struct hle_t* hle, musyx_t *musyx,
                                 uint16_t mask_16, uint32_t ptr_18,
                                 uint32_t ptr_1c, uint32_t output_ptr);
 
-static int32_t dot4(const int16_t *x, const int16_t *y)
+/* every product is rounded, and every sum clamped, as the ucode does */
+static inline int16_t dot4(const int16_t *x, const int16_t *y)
 {
-    size_t i;
-    int32_t accu = 0;
+#ifdef __SSE2__
+    __m128i sum = vmulf8(_mm_loadl_epi64((const __m128i*)x), _mm_loadl_epi64((const __m128i*)y));
 
-    for (i = 0; i < 4; ++i)
-        accu = clamp_s16(accu + (((int32_t)x[i] * (int32_t)y[i]) >> 15));
+    sum = _mm_adds_epi16(sum, _mm_srli_epi32(sum, 16));
+    sum = _mm_adds_epi16(sum, _mm_srli_epi64(sum, 32));
+    return (int16_t)_mm_cvtsi128_si32(sum);
+#else
+    const int16_t first  = clamp_s16(clamp_s16(vmulf(x[0], y[0])) + clamp_s16(vmulf(x[1], y[1])));
+    const int16_t second = clamp_s16(clamp_s16(vmulf(x[2], y[2])) + clamp_s16(vmulf(x[3], y[3])));
 
-    return accu;
+    return clamp_s16(first + second);
+#endif
+}
+
+/* v as Q16.16, with the part before the point clamped */
+static int32_t clamp_s16_16(int64_t v)
+{
+    const int16_t high = (v > INT32_MAX) ? INT16_MAX : (v < INT32_MIN) ? INT16_MIN : (int16_t)(v >> 16);
+
+    return (int32_t)(((uint32_t)(uint16_t)high << 16) | (uint16_t)v);
 }
 
 /**************************************************************************
@@ -404,7 +419,7 @@ static void update_base_vol(struct hle_t* hle, int32_t *base_vol,
 
     /* apply 3% decay */
     for (k = 0; k < 4; ++k)
-        base_vol[k] = (base_vol[k] * 0x0000f850) >> 16;
+        base_vol[k] = (int32_t)(((int64_t)base_vol[k] * 0x0000f850) >> 16);
 
     HleVerboseMessage(hle->user_defined,
                       "AFTER: base_vol = %08x %08x %08x %08x",
@@ -682,18 +697,18 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
 
     const uint16_t u16_4e = *dram_u16(hle, voice_ptr + VOICE_U16_4E);
 
-    /* init values and pointers */
-    const int16_t       *sample         = samples + segbase + offset + u16_4e;
-    const int16_t *const sample_end     = samples + segbase + end_point;
-    const int16_t *const sample_restart = samples + (restart_point & 0x7fff) +
-                                          (((restart_point & 0x8000) != 0) ? 0x000 : segbase);
-
-
-    uint32_t pitch_accu = pitch_q16;
-    uint32_t pitch_step = pitch_shift << 4;
+    /* positions in samples. They are clamped to 16 bits, like the ucode's */
+    const int16_t start         = segbase + offset + u16_4e;
+    const int16_t end           = segbase + end_point;
+    const int16_t restart       = (restart_point & 0x7fff) +
+                                  (((restart_point & 0x8000) != 0) ? 0x000 : segbase);
+    const int32_t pitch_step    = pitch_shift << 4;
+    int32_t  position[8];
 
     int32_t  v4_env[4];
     int32_t  v4_env_step[4];
+    vec_t    v4_env_x8[4];
+    vec_t    v4_frac_x8[4];
     int16_t *v4_dst[4];
     int16_t  v4[4];
 
@@ -719,33 +734,54 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
                       v4_env[0],      v4_env[1],      v4_env[2],      v4_env[3],
                       v4_env_step[0], v4_env_step[1], v4_env_step[2], v4_env_step[3]);
 
-    for (i = 0; i < SUBFRAME_SIZE; ++i) {
-        /* update sample and lut pointers and then pitch_accu */
-        const int16_t *lut = (RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8));
-        int dist;
-        int16_t v;
+    /* The ucode does 8 samples at a time. Each of the 8 has its own position and
+     * volumes, which then go on by 8 steps. */
+    for (i = 0; i < 8; ++i)
+        position[i] = clamp_s16_16((int64_t)start * 0x10000 + pitch_q16 + i * pitch_step);
+    for (k = 0; k < 4; ++k) {
+        int16_t value[8];
+        int16_t frac[8];
 
-        sample += (pitch_accu >> 16);
-        pitch_accu &= 0xffff;
-        pitch_accu += pitch_step;
+        for (i = 0; i < 8; ++i) {
+            const int32_t env = clamp_s16_16((int64_t)v4_env[k] + clamp_s16_16((int64_t)v4_env_step[k] * i));
 
-        /* handle end/restart points */
-        dist = sample - sample_end;
-        if (dist >= 0)
-            sample = sample_restart + dist;
+            value[i] = env >> 16;
+            frac[i] = (int16_t)env;
+        }
+        v4_env_x8[k] = vload(value);
+        v4_frac_x8[k] = vload(frac);
+        v4_env_step[k] = (int32_t)((uint32_t)v4_env_step[k] << 3);
+    }
 
-        /* apply resample filter */
-        v = clamp_s16(dot4(sample, lut));
+    for (i = 0; i < SUBFRAME_SIZE; i += 8) {
+        int16_t resampled[8];
+        vec_t v;
+        int j;
+
+        for (j = 0; j < 8; ++j) {
+            /* handle end/restart points */
+            if ((position[j] >> 16) >= end)
+                position[j] += (int32_t)((uint32_t)(restart - end) << 16);
+
+            /* apply resample filter */
+            resampled[j] = dot4(samples + (position[j] >> 16), RESAMPLE_LUT + ((position[j] & 0xfc00) >> 8));
+            position[j] = clamp_s16_16((int64_t)position[j] + 8 * pitch_step);
+        }
+        v = vload(resampled);
 
         for (k = 0; k < 4; ++k) {
             /* envmix */
-            int32_t accu = (v * (v4_env[k] >> 16)) >> 15;
-            v4[k] = clamp_s16(accu);
-            *(v4_dst[k]) = clamp_s16(accu + *(v4_dst[k]));
+            vstore(v4_dst[k] + i, vmulfadd(v, v4_env_x8[k], vload(v4_dst[k] + i)));
 
-            /* update envelopes and dst pointers */
-            ++(v4_dst[k]);
-            v4_env[k] += v4_env_step[k];
+            /* update envelopes */
+            if (i + 8 < SUBFRAME_SIZE)
+                vstep(&v4_env_x8[k], &v4_frac_x8[k], v4_env_step[k]);
+            else {
+                int16_t last[8];
+
+                vstore(last, vmulf8(v, v4_env_x8[k]));
+                v4[k] = last[7];
+            }
         }
     }
 
@@ -895,16 +931,16 @@ static void mix_subframes(int16_t *y, const int16_t *x, int16_t hgain)
 static void mix_fir4(int16_t *y, const int16_t *x, int16_t hgain, const int16_t *hcoeffs)
 {
     unsigned int i;
-    int32_t h[4];
+    int16_t h[4];
 
-    h[0] = (hgain * hcoeffs[0]) >> 15;
-    h[1] = (hgain * hcoeffs[1]) >> 15;
-    h[2] = (hgain * hcoeffs[2]) >> 15;
-    h[3] = (hgain * hcoeffs[3]) >> 15;
+    for (i = 0; i < 4; ++i)
+        h[i] = clamp_s16(vmulf(hgain, hcoeffs[i]));
 
-    for (i = 0; i < SUBFRAME_SIZE; ++i) {
-        int32_t v = (h[0] * x[i] + h[1] * x[i + 1] + h[2] * x[i + 2] + h[3] * x[i + 3]) >> 15;
-        y[i] = clamp_s16(y[i] + v);
+    for (i = 0; i < SUBFRAME_SIZE; i += 8) {
+        const vec_t first  = vadds(vmulf8(vload(x + i), vset(h[0])), vmulf8(vload(x + i + 1), vset(h[1])));
+        const vec_t second = vadds(vmulf8(vload(x + i + 2), vset(h[2])), vmulf8(vload(x + i + 3), vset(h[3])));
+
+        vstore(y + i, vadds(vload(y + i), vadds(first, second)));
     }
 }
 
