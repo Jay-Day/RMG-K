@@ -49,9 +49,6 @@
 #define GCA_COMMAND_POLL 0x13
 #define GCA_COMMAND_RUMBLE 0x11
 
-#define GCA_IS_WAVEBIRD_MASK 1 << 5
-#define GCA_IS_WIRED_GC_CONTROLLER_MASK 1 << 4
-
 //
 // Local Structures
 //
@@ -861,7 +858,8 @@ extern "C" EXPORT int CALL InputGetPadStateAgeUs(int control)
 static BUTTONS map_controller(const GameCubeAdapterControllerState& state, const SettingsProfile& settings)
 {
     BUTTONS keys{};
-    if (!state.Status)
+    // An empty port's sticks can read 0, which is held all the way down-left.
+    if (!GCA_IsControllerConnected(state))
     {
         return keys;
     }
@@ -937,7 +935,7 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
     {
         const int port = l_ControlToPort[i];
 
-        const bool connectedToAdapter = port >= 0 && l_ControllerState[port].Status & (GCA_IS_WAVEBIRD_MASK | GCA_IS_WIRED_GC_CONTROLLER_MASK);
+        const bool connectedToAdapter = port >= 0 && GCA_IsControllerConnected(l_ControllerState[port]);
         ControlInfo.Controls[i].Present = connectedToAdapter ? 1 : 0;
         ControlInfo.Controls[i].Plugin = port >= 0 && l_RumblePak[i] ? PLUGIN_RUMBLE_PAK : PLUGIN_NONE;
     }
