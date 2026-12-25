@@ -52,6 +52,8 @@ const CURRENT_SCREEN_ADDR = 0x800a4ad0; // Global.current_screen
 const STAGE_ID_ADDR = 0x800a4d09; // Global.vs.stage (byte)
 
 // Character ID -> TSH codename (from config.json character_to_codename)
+// Fallback for ROMs without Remix's training menu name tables. Otherwise the
+// names are read from RAM, as custom builds assign their own IDs.
 const CHARACTER_CODENAMES = {
   0: "mario",
   1: "fox",
@@ -120,6 +122,136 @@ const CHARACTER_CODENAMES = {
   75: "dr_luigi",
   76: "lanky",
 };
+
+// Character names that don't turn into their TSH codename by themselves.
+// null = no codename, don't send.
+const NAME_CODENAMES = {
+  "Giant DK": "giant_donkey_kong",
+  "Lanky Kong": "lanky",
+  "Banjo & Kazooie": "banjo",
+  "J DK": "donkey_kong",
+  "J Falcon": "captain_falcon",
+  Purin: "jigglypuff",
+  Pummeluff: "jigglypuff",
+  Sandbag: null,
+};
+
+function nameToCodename(name) {
+  if (name in NAME_CODENAMES) return NAME_CODENAMES[name];
+  if (name.startsWith("Poly ")) return null;
+  return name
+    .replace(/^[JE] /, "") // regional variants use the base character
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9 ]/g, "")
+    .trim()
+    .replace(/ +/g, "_");
+}
+
+// Remix's training menu has two parallel lists: entry_id_to_char_id (bytes)
+// and string_table_char (name pointers). Their addresses change between builds,
+// so search the expansion pak for them, a chunk per frame to stay within the
+// callback time limit.
+const SCAN_START = 0x80400000;
+const SCAN_END = 0x80800000;
+const SCAN_CHUNK = 0x10000;
+const SCAN_RETRY_FRAMES = 300;
+
+let scanAddr = SCAN_START;
+let scanWait = 0;
+let scanDone = false; // at least one full pass, or tables found
+let idTableAddr = 0;
+let nameTableAddr = 0;
+let romCodenames = null; // charId -> codename, null until tables are found
+
+function readString(addr) {
+  let str = "";
+  for (let i = 0; i < 32; i++) {
+    const c = memory.read8(addr + i);
+    if (c === 0) break;
+    str += String.fromCharCode(c);
+  }
+  return str;
+}
+
+function isRamPointer(value) {
+  return value >= SCAN_START && value < SCAN_END;
+}
+
+function isNameTable(addr) {
+  const first = memory.read32(addr);
+  if (!isRamPointer(first)) return false;
+  // "Mario", "Fox", "Donkey Kong" are stored back to back
+  if (memory.read32(addr + 4) - first !== 6) return false;
+  if (memory.read32(addr + 8) - first !== 10) return false;
+  if (readString(first) !== "Mario") return false;
+  // other tables start the same way, but only this one has Kirby 9th
+  const ninth = memory.read32(addr + 8 * 4);
+  return isRamPointer(ninth) && readString(ninth) === "Kirby";
+}
+
+function isIdTable(addr) {
+  return (
+    memory.read32(addr) === 0x00010203 &&
+    memory.read32(addr + 4) === 0x04050607 &&
+    memory.read32(addr + 8) === 0x08090a0b &&
+    memory.read32(addr + 12) === 0x1d1e1f20
+  );
+}
+
+function readCodenames() {
+  const codenames = {};
+  for (let entry = 0; entry < 256; entry++) {
+    const ptr = memory.read32(nameTableAddr + entry * 4);
+    if (!isRamPointer(ptr)) break;
+    const name = readString(ptr);
+    codenames[memory.read8(idTableAddr + entry)] = nameToCodename(name);
+    if (name === "Random") break; // always the last entry
+  }
+  return codenames;
+}
+
+function scanForNameTables() {
+  // another ROM may have been loaded since the tables were found
+  if (romCodenames) {
+    if (isIdTable(idTableAddr) && isNameTable(nameTableAddr)) return;
+    romCodenames = null;
+    idTableAddr = nameTableAddr = 0;
+    scanAddr = SCAN_START;
+    scanWait = 0;
+    scanDone = false;
+  }
+
+  if (scanWait > 0) {
+    scanWait--;
+    return;
+  }
+
+  const end = Math.min(scanAddr + SCAN_CHUNK, SCAN_END);
+  for (; scanAddr < end; scanAddr += 4) {
+    const word = memory.read32(scanAddr);
+    if (word === 0x00010203) {
+      if (isIdTable(scanAddr)) idTableAddr = scanAddr;
+    } else if (word >>> 22 === 0x201) {
+      // 0x80400000-0x807fffff
+      if (!nameTableAddr && isNameTable(scanAddr)) nameTableAddr = scanAddr;
+    }
+  }
+
+  if (idTableAddr && nameTableAddr) {
+    romCodenames = readCodenames();
+    scanDone = true;
+    print(
+      "[TSH] Read " + Object.keys(romCodenames).length + " character names from ROM",
+    );
+  } else if (scanAddr >= SCAN_END) {
+    // not loaded yet, or not a Remix ROM
+    scanDone = true;
+    scanAddr = SCAN_START;
+    scanWait = SCAN_RETRY_FRAMES;
+    idTableAddr = nameTableAddr = 0;
+  }
+}
 
 // Stage ID -> TSH codename. Derived from add_stage display names in Stages.asm
 // cross-referenced against config.json stage_to_codename. BTT/BTP stages omitted.
@@ -328,7 +460,9 @@ let frameCount = 0;
 let prevInBattle = false;
 
 function getCharacterCodename(charId) {
-  return CHARACTER_CODENAMES[charId] || null;
+  if (romCodenames) return romCodenames[charId] || null;
+  // don't guess by ID while the first search is still running
+  return scanDone ? CHARACTER_CODENAMES[charId] || null : null;
 }
 
 function getStageName(stageId) {
@@ -418,6 +552,9 @@ try {
 if (!useOnPC) {
   const WINNER_FLAG_BASE = 0x80139bd0;
   const WINNER_CLEAR_BASE = 0x80139bb0;
+  const RESULTS_KIND_ADDR = 0x80139c10;
+  const RESULTS_KIND_NO_CONTEST = 4;
+  const RESULTS_TICS_ADDR = 0x80139b78; // frames spent on the results screen
 
   let winnerReported = false;
   let prevScreen = 0;
@@ -445,6 +582,12 @@ if (!useOnPC) {
 
     if (winnerReported) return;
 
+    // until the results screen has set up, this memory holds leftovers
+    const tics = memory.read32(RESULTS_TICS_ADDR);
+    if (tics < 10 || tics > 120) return;
+    // No Contest puts everyone in first place
+    if (memory.read32(RESULTS_KIND_ADDR) === RESULTS_KIND_NO_CONTEST) return;
+
     const w = getWinner();
     if (w < 0) return;
 
@@ -457,6 +600,7 @@ if (!useOnPC) {
 // Character/skin + stage updates
 emu.on_frame(() => {
   frameCount++;
+  scanForNameTables();
 
   const screen = memory.read8(CURRENT_SCREEN_ADDR);
   const inBattle = BATTLE_SCREENS.has(screen);
