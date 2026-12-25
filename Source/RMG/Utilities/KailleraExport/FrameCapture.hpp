@@ -23,7 +23,7 @@ struct PortLabelConfig
 void InitializeFrameCapture(EmulatorProxy* emulator,
                             FfmpegEncoder* encoder,
                             const FfmpegEncoderConfig& encoderConfig,
-                            int expectedFrameCount,
+                            int inputCount,
                             const PortLabelConfig& portLabelConfig = {},
                             bool chatOverlay = false);
 void FrameCaptureCallback(unsigned int frameIndex);

@@ -40,6 +40,8 @@ enum class EncodeSlotState
 };
 
 static constexpr int kEncodeSlotCount = 2;
+static constexpr int kMaxFramesWithoutInput = 3600;
+static constexpr int kMaxFramesAfterLastInput = 120;
 static constexpr std::array<int, 4> kPortLabelCenterOffset720p = { 19, 0, -19, -70 };
 
 static EmulatorProxy* s_Emulator = nullptr;
@@ -48,7 +50,10 @@ static FfmpegEncoderConfig s_EncoderConfig;
 static bool s_EncoderOpened = false;
 static std::atomic<int> s_CapturedFrames = 0;
 static int s_SubmittedFrames = 0;
-static int s_ExpectedFrameCount = 0;
+static std::atomic<int> s_ExpectedFrameCount = 0; // so far, and one for each input left
+static int s_InputCount = 0;
+static int s_InputsRead = 0;
+static int s_FramesSinceInput = 0;
 static bool s_SpeedLimiterDisabled = false;
 static bool s_EncodeThreadStarted = false;
 static bool s_EncodeShutdown = false;
@@ -402,7 +407,7 @@ static void EncodeWorkerMain()
                 fprintf(stderr,
                         "Captured %d / %d frames...\n",
                         capturedFrames,
-                        s_ExpectedFrameCount);
+                        s_ExpectedFrameCount.load());
             }
             else
             {
@@ -456,12 +461,26 @@ static void stopEncodeThread()
     s_EncodeThreadStarted = false;
 }
 
+// Once per frame: has the game stopped reading its controllers, so that it
+// won't get to the end of the replay? The number of frames can't tell: many
+// games read them in every second frame only, and loading screens may not
+// read them at all.
+static bool hasStoppedReadingInputs()
+{
+    const int inputsRead = GetPifReplayFrameIndex();
+    const int inputsLeft = std::max(0, s_InputCount - inputsRead);
+    s_FramesSinceInput = inputsRead != s_InputsRead ? 0 : s_FramesSinceInput + 1;
+    s_InputsRead = inputsRead;
+    s_ExpectedFrameCount = s_SubmittedFrames + 1 + inputsLeft;
+    return s_FramesSinceInput >= (inputsLeft > 0 ? kMaxFramesWithoutInput : kMaxFramesAfterLastInput);
+}
+
 } // namespace
 
 void InitializeFrameCapture(EmulatorProxy* emulator,
                             FfmpegEncoder* encoder,
                             const FfmpegEncoderConfig& encoderConfig,
-                            int expectedFrameCount,
+                            int inputCount,
                             const PortLabelConfig& portLabelConfig,
                             bool chatOverlay)
 {
@@ -471,7 +490,10 @@ void InitializeFrameCapture(EmulatorProxy* emulator,
     s_EncoderOpened = false;
     s_CapturedFrames.store(0);
     s_SubmittedFrames = 0;
-    s_ExpectedFrameCount = expectedFrameCount;
+    s_ExpectedFrameCount = inputCount;
+    s_InputCount = inputCount;
+    s_InputsRead = 0;
+    s_FramesSinceInput = 0;
     s_SpeedLimiterDisabled = false;
     s_EncodeThreadStarted = false;
     s_EncodeShutdown = false;
@@ -511,6 +533,14 @@ void FlushFrameCapture()
 {
     waitForEncodeThread();
     stopEncodeThread();
+    if (s_ExpectedFrameCount > 0 && !s_EncodeFailed.load())
+    {
+        // the last count tells the progress window that all frames are there
+        fprintf(stderr,
+                "Captured %d / %d frames...\n",
+                s_CapturedFrames.load(),
+                s_ExpectedFrameCount.load());
+    }
     for (int i = 0; i < kEncodeSlotCount; ++i)
     {
         s_RawBuffers[i].clear();
@@ -561,12 +591,12 @@ void FrameCaptureCallback(unsigned int)
     }
 
     if (s_ExpectedFrameCount > 0 &&
-        s_SubmittedFrames >= (s_ExpectedFrameCount + 120))
+        hasStoppedReadingInputs())
     {
         fprintf(stderr,
-                "Replay export reached safety frame limit (%d captured, %d expected), stopping.\n",
-                s_SubmittedFrames,
-                s_ExpectedFrameCount);
+                "The game has stopped reading its controllers (%d of %d inputs read), stopping.\n",
+                s_InputsRead,
+                s_InputCount);
         s_Emulator->stop();
         return;
     }
