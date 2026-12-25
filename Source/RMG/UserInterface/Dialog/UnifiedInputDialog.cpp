@@ -3316,13 +3316,23 @@ void UnifiedInputDialog::clearPreview(void)
 
 void UnifiedInputDialog::openPreviewSource(void)
 {
-    // Both player tabs share one raw HID interface. Changing the selected
-    // channel only changes the next read. A device refresh closes it first.
-    if (this->selectedPlugin == InputPluginType::Raphnet && this->previewBackend == PreviewBackend::Raphnet)
+    // Players on one adapter share its raw HID interface: with it open, another
+    // port of it only changes the next read. A device refresh closes it first.
+    if (this->previewBackend == PreviewBackend::Raphnet && this->hidDevice != nullptr &&
+        this->typeOf(this->currentPageIndex()) == InputPluginType::Raphnet)
     {
-        this->clearPreview();
-        this->pollPreview();
-        return;
+        const int pageIndex = this->currentPageIndex();
+        const int port = this->raphnetPorts[static_cast<size_t>(pageIndex)];
+        if (port < this->raphnetChannels.size() && this->raphnetChannels[port].path == this->raphnetMeasurementDevice)
+        {
+            this->raphnetPreviewChannel = this->raphnetChannels[port].channel;
+            this->clearPreview();
+            clear_status(this->controllerPages[pageIndex]->statusLabel);
+            this->updateRaphnetDiagnostics();
+            this->updateWarningLabel();
+            this->pollPreview();
+            return;
+        }
     }
     this->closePreviewSource();
     this->clearPreview();
