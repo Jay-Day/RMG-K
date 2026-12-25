@@ -320,6 +320,8 @@ public:
     // (session_controllers.h).
     void setSessionPakMap(int map);
     void setPifCallback(pif_sync_callback_t callback);
+    // Plays with the interrupt timing of a rollback match, or without it.
+    bool setRollbackMatchTiming(bool enabled);
     void setFrameCallback(m64p_frame_callback callback);
     m64p_error execute();
     void stop();
@@ -350,6 +352,7 @@ private:
     using CoreOverrideVidExtFn = m64p_error (*)(m64p_video_extension_functions*);
     using ConfigOpenSectionFn = m64p_error (*)(const char*, m64p_handle*);
     using ConfigSetParameterFn = m64p_error (*)(m64p_handle, const char*, m64p_type, const void*);
+    using SetRollbackMatchTimingFn = void (*)(int);
     using SetPifSyncCallbackFn = void (*)(pif_sync_callback_t);
     using SetSessionControllersFn = void (*)(int, int, const unsigned char*);
     using SetSessionPakMapFn = int (*)(int);
@@ -363,6 +366,7 @@ private:
     CoreOverrideVidExtFn m_CoreOverrideVidExt = nullptr;
     ConfigOpenSectionFn m_ConfigOpenSection = nullptr;
     ConfigSetParameterFn m_ConfigSetParameter = nullptr;
+    SetRollbackMatchTimingFn m_SetRollbackMatchTiming = nullptr;
     SetPifSyncCallbackFn m_SetPifCallback = nullptr;
     SetSessionControllersFn m_SetSessionControllers = nullptr;
     SetSessionPakMapFn m_SetSessionPakMap = nullptr;

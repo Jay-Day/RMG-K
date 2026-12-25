@@ -394,6 +394,11 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
         }
     }
 
+    // As n02::playbackKnowsRomSettings(): KREC_HEADER_FLAG_ROM_SETTINGS in the
+    // header's flags byte.
+    outData.lobbyMatch = !outData.romSettings.empty() ||
+        (isKrc1 && (buffer[131] & 0x01) != 0);
+
     if (outData.totalInputFrames <= 0)
     {
         return fail(errorMessage, "Recording file does not contain any input frames");

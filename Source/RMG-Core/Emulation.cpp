@@ -689,6 +689,11 @@ static void playback_seek_step(void)
 // keeps it across ROMs). -1 = not playing back.
 static std::atomic<int> s_PlaybackSpeedRestore{-1};
 
+// Whether the running playback is of a lobby match, from a file or live. It then
+// needs what differs between a rollback match and a Kaillera game: the timing of
+// PI and SI interrupts and the answer to the controller check.
+static bool s_LobbyMatchPlayback = false;
+
 // Kaillera PIF sync callback (called from mupen64plus-core after netplay sync)
 static void KailleraPifSyncCallback(struct pif* pif)
 {
@@ -996,7 +1001,9 @@ static void KailleraPifSyncCallback(struct pif* pif)
             if (cmd == JCMD_STATUS || cmd == JCMD_RESET) {
                 // Controller detection - force standard controller type response
                 if (pif_channel_has_lengths(pif->channels[i], 1, 3)) {
-                    uint16_t type = 0x0500; // JDT_JOY_ABS_COUNTERS | JDT_JOY_PORT
+                    // JDT_JOY_ABS_COUNTERS | JDT_JOY_PORT, in the byte order a rollback
+                    // match answers with, or the other one Kaillera games always had
+                    uint16_t type = s_LobbyMatchPlayback ? 0x0005 : 0x0500;
                     pif->channels[i].rx_buf[0] = (uint8_t)(type >> 0);
                     pif->channels[i].rx_buf[1] = (uint8_t)(type >> 8);
                     pif->channels[i].rx_buf[2] = 0; // No pak status
@@ -1760,6 +1767,16 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 #endif
 
 #if defined(SCRIPTING_ENABLED) || defined(NETPLAY)
+        // Set at every start, so a game never keeps the one before's.
+        bool lobbyMatchPlayback = false;
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        lobbyMatchPlayback = address == "KAILLERA" && CoreIsKailleraPlaybackMode() &&
+            (n02::playbackIsStream() || n02::playbackKnowsRomSettings());
+#endif
+#ifdef NETPLAY
+        s_LobbyMatchPlayback = lobbyMatchPlayback;
+#endif
+
         // Register PIF sync callback for scripting input capture and/or Kaillera netplay.
         // Get function pointer dynamically since mupen64plus is loaded at runtime.
         typedef void (*set_pif_sync_callback_t)(pif_sync_callback_t);
@@ -1802,6 +1819,19 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
             {
                 set_replay_players(address == "KAILLERA" && CoreIsKailleraPlaybackMode() ?
                     CoreGetKailleraNumPlayers() : 0);
+            }
+
+            typedef void (*set_rollback_match_timing_t)(int);
+#ifdef _WIN32
+            set_rollback_match_timing_t set_match_timing =
+                (set_rollback_match_timing_t)GetProcAddress((HMODULE)coreHandle, "set_rollback_match_timing");
+#else
+            set_rollback_match_timing_t set_match_timing =
+                (set_rollback_match_timing_t)dlsym(coreHandle, "set_rollback_match_timing");
+#endif
+            if (set_match_timing)
+            {
+                set_match_timing(lobbyMatchPlayback ? 1 : 0);
             }
         }
 

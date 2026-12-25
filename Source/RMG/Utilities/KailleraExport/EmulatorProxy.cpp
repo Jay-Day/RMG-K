@@ -102,6 +102,7 @@ bool EmulatorProxy::loadCore(const std::string& path)
 
 #undef RESOLVE
 
+    m_SetRollbackMatchTiming = reinterpret_cast<SetRollbackMatchTimingFn>(GET_PROC(m_CoreHandle, "set_rollback_match_timing"));
     m_SetPifCallback = reinterpret_cast<SetPifSyncCallbackFn>(GET_PROC(m_CoreHandle, "set_pif_sync_callback"));
     m_SetSessionControllers = reinterpret_cast<SetSessionControllersFn>(GET_PROC(m_CoreHandle, "set_session_controllers"));
     m_SetSessionPakMap = reinterpret_cast<SetSessionPakMapFn>(GET_PROC(m_CoreHandle, "set_session_pak_map"));
@@ -522,6 +523,16 @@ void EmulatorProxy::setPifCallback(pif_sync_callback_t callback)
     {
         m_SetPifCallback(callback);
     }
+}
+
+bool EmulatorProxy::setRollbackMatchTiming(bool enabled)
+{
+    if (m_SetRollbackMatchTiming == nullptr)
+    {
+        return !enabled;
+    }
+    m_SetRollbackMatchTiming(enabled ? 1 : 0);
+    return true;
 }
 
 void EmulatorProxy::setFrameCallback(m64p_frame_callback callback)

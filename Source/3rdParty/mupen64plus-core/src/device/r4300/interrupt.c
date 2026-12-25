@@ -93,6 +93,7 @@ struct rollback_interrupt_stats
 static struct rollback_interrupt_stats l_RollbackInterruptStats;
 static int l_RollbackInterruptStatsEnabled = 0;
 static int l_RollbackInputActive = 0;
+static int l_RollbackMatchTiming = 0;
 
 static uint64_t rollback_interrupt_now_us(void)
 {
@@ -266,6 +267,11 @@ void interrupt_set_rollback_input_active(int active)
     l_RollbackInputActive = active != 0;
 }
 
+EXPORT void CALL set_rollback_match_timing(int enabled)
+{
+    l_RollbackMatchTiming = enabled != 0;
+}
+
 unsigned int add_random_interrupt_time(struct r4300_core* r4300)
 {
     if (r4300->randomize_interrupt) {
@@ -279,8 +285,9 @@ unsigned int add_random_interrupt_time(struct r4300_core* r4300)
     }
 
     /* Rollback peers need identical timing, but a zero PI/SI offset can leave
-     * Bomberman 64 waiting forever during its startup polling sequence. */
-    return l_RollbackInputActive ? 1 : 0;
+     * Bomberman 64 waiting forever during its startup polling sequence. A
+     * match's replay needs the match's timing. */
+    return (l_RollbackInputActive || l_RollbackMatchTiming) ? 1 : 0;
 }
 
 void add_interrupt_event(struct cp0* cp0, int type, unsigned int delay)

@@ -54,6 +54,9 @@ struct KrecData
     std::vector<uint8_t> inputData;
     int totalInputFrames = 0;
     int delayFrames = 0;
+    // Whether a lobby match was recorded, going by its header's flag for ROM
+    // settings, which only those have.
+    bool lobbyMatch = false;
     // The save the match started from (its 0x16 record), empty when blank.
     std::string saveData;
     // The game options it was played with (its 0x17 record, RMG-Core's

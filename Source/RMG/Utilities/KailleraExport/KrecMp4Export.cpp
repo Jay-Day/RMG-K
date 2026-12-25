@@ -592,6 +592,17 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     encoderConfig.fps = options.fps;
     encoderConfig.crf = options.crf;
 
+    // A lobby match's replay needs the interrupt timing the match had.
+    if (!emulator.setRollbackMatchTiming(krecData.lobbyMatch))
+    {
+        shutdownGuard();
+        if (errorMessage != nullptr)
+        {
+            *errorMessage = "The core can't play the replay with its match's timing";
+        }
+        return false;
+    }
+
     InitializePifReplay(&krecData);
     if (!joinState.empty())
     {
