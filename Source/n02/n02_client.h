@@ -114,6 +114,15 @@ constexpr int KREC_HEADER_FLAGS_OFFSET = 131;
 constexpr unsigned char KREC_HEADER_FLAG_ROM_SETTINGS = 0x01;
 void recordingSetRomSettings(const std::string& romSettings);
 
+// The game fixes the next lobby capture's match is played with (RMG-Core's
+// serialized "RMGKFIX1" section), or empty for none. recordingOpen() writes
+// them as a 0x19 record (u32 length + section) after the header and any
+// 0x16, 0x17 and 0x18 records, in the local file only: a live replay viewer
+// gets them from the match's manifest. Readers before game fixes stop at that
+// record; a match without fixes gets none, so it reads as it always did.
+constexpr unsigned char KREC_GAME_FIXES_RECORD = 0x19;
+void recordingSetGameFixes(const std::string& gameFixes);
+
 // Register a sink for replay bytes (header + every flushed record), independent
 // of local file saving. Pass nullptr to clear. Set/clear only while emulation
 // is stopped; the sink is invoked on the emulation thread during play.
@@ -267,6 +276,10 @@ std::string playbackGameOptions();
 // stream, whose viewer gets them from the match's manifest.
 bool playbackKnowsRomSettings();
 std::string playbackRomSettings();
+
+// The game fixes a loaded .krec's match was played with (its 0x19 record),
+// empty when it had none. Empty for a stream too.
+std::string playbackGameFixes();
 
 // True while the playback is a live stream rather than a file.
 bool playbackIsStream();
