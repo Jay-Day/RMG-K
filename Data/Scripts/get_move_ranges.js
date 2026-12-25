@@ -106,6 +106,18 @@ var relativeminx = Infinity,
 var relativeminy = Infinity,
   relativemaxy = -Infinity;
 
+// Clears the extents collected for the current action
+function resetRanges() {
+  minx = Infinity;
+  maxx = -Infinity;
+  miny = Infinity;
+  maxy = -Infinity;
+  relativeminx = Infinity;
+  relativemaxx = -Infinity;
+  relativeminy = Infinity;
+  relativemaxy = -Infinity;
+}
+
 function readString(addr) {
   var s = "";
   for (var i = 0; i < 256; i++) {
@@ -125,6 +137,7 @@ emu.on_frame(function () {
       warnedNotInTraining = true;
     }
     lastAction = -1;
+    resetRanges();
     return;
   }
   warnedNotInTraining = false;
@@ -201,15 +214,7 @@ emu.on_frame(function () {
       }
     }
 
-    // Reset accumulators for the new action
-    minx = Infinity;
-    maxx = -Infinity;
-    miny = Infinity;
-    maxy = -Infinity;
-    relativeminx = Infinity;
-    relativemaxx = -Infinity;
-    relativeminy = Infinity;
-    relativemaxy = -Infinity;
+    resetRanges();
     lastAction = action;
     frameCounter = 1;
     frameStart = -1;

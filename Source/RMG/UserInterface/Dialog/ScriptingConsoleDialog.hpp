@@ -91,6 +91,7 @@ class ScriptingConsoleDialog : public QDialog
         std::mutex              mutex;
         std::condition_variable cv;
         bool                    waiting = false;
+        bool                    cancelled = false; // stopped: further prompts throw at once
         std::string             result;
         QEventLoop*             loop = nullptr; // set when the script runs on the UI thread
     };

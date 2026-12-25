@@ -25,6 +25,12 @@ class ScriptEngine;
 // the call then throws instead of returning text.
 inline constexpr const char* kScriptInputCancelled = "\x1f""rmg-input-cancelled";
 
+// How a script's run ended on its own, without the user stopping it.
+enum class ScriptEnd {
+    Done,   // ran to completion, leaving no callbacks
+    Stopped // emulation stopped
+};
+
 // Global script manager — owns one ScriptEngine per running script instance.
 // A script file may run several times at once; each run is an instance with its
 // own id (see NewInstanceId). Id 0 means "no instance" (e.g. a general message).
@@ -41,7 +47,8 @@ public:
     // returns and is not left running.
     bool LoadScript(const std::string& filepath, uint64_t instanceId = 0);
 
-    // Stop one instance. Returns false if it isn't running.
+    // Stop one instance, also one whose top level is still running (from a
+    // nested event loop). Returns false if it is neither.
     bool StopInstance(uint64_t instanceId);
 
     // Stop every instance of a script (by filepath). Returns false if none ran.
@@ -68,8 +75,12 @@ public:
     // Deliver a user-typed input line to all running scripts.
     void SubmitInput(const std::string& text);
 
-    // Deliver a user-typed input line to one instance.
-    void SubmitInputTo(uint64_t instanceId, const std::string& text);
+    // Deliver a user-typed input line to one instance. Returns false if it
+    // couldn't be: the script isn't running, or is busy.
+    bool SubmitInputTo(uint64_t instanceId, const std::string& text);
+
+    // Told when a run ends on its own. May be called from any thread.
+    void SetEndCallback(std::function<void(uint64_t, ScriptEnd)> callback);
 
     // Set a blocking callback used by emu.input() to prompt the user for a string.
     void SetInputPromptCallback(std::function<std::string(uint64_t, const std::string&)> callback);
@@ -102,11 +113,20 @@ private:
         std::shared_ptr<ScriptEngine> engine;
     };
 
-    // Guards m_engines. The emulation thread holds it while it runs the
-    // scripts' frame and breakpoint callbacks.
+    using EngineList = std::vector<std::shared_ptr<ScriptEngine>>;
+
+    // Guards m_engines and m_snapshot. Never held while a script runs: a script
+    // can wait in emu.input() for the UI thread, which takes this lock.
     mutable std::mutex m_mutex;
     // instance id → script
     std::unordered_map<uint64_t, Instance> m_engines;
+    // Engines still running their top level, so that they can be stopped there.
+    std::unordered_map<uint64_t, std::shared_ptr<ScriptEngine>> m_loading;
+    // The engines of m_engines, rebuilt when it changes, so that running them
+    // unlocked doesn't copy the list every instruction.
+    std::shared_ptr<const EngineList> m_snapshot;
+    void UpdateSnapshot(); // needs m_mutex
+    std::shared_ptr<const EngineList> Snapshot() const;
     // Whether m_engines has any script, readable without m_mutex, so the
     // per-frame and per-instruction calls skip the lock when none are loaded.
     std::atomic<bool> m_hasEngines{false};
@@ -114,6 +134,7 @@ private:
     std::function<void(uint64_t, const std::string&)>         m_outputCallback;
     std::function<std::string(uint64_t, const std::string&)>  m_inputPromptCallback;
     std::function<void(uint64_t, bool)>                       m_inputStateCallback;
+    std::function<void(uint64_t, ScriptEnd)>                  m_endCallback;
 
     // The callbacks for one instance, tagged with its id.
     std::function<void(const std::string&)>        MakeOutputCallback(uint64_t id);

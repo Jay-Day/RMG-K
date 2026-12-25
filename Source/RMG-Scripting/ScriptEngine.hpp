@@ -18,6 +18,7 @@
 #include <functional>
 #include <vector>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 using ScriptOutputCallbackFunc  = std::function<void(const std::string&)>;
@@ -39,8 +40,9 @@ public:
     void FireFrameCallbacks();
     void FireBreakpointCallback(uint32_t pc);
 
-    // Called from the UI thread when the user submits text input.
-    void FireInputCallback(const std::string& text);
+    // Called from the UI thread when the user submits text input. Returns false
+    // when the script is busy and the text wasn't delivered.
+    bool FireInputCallback(const std::string& text);
 
     bool IsRunning() const { return m_running; }
     bool HasCallbacks() const {
@@ -48,6 +50,10 @@ public:
                !m_bpCallbackRefs.empty()   ||
                !m_inputCallbackRefs.empty();
     }
+    // Stops the script. Never blocks: while its JavaScript is running (also
+    // further up this thread's stack, in a nested event loop) the runtime is
+    // freed once that returns, and meanwhile the script is interrupted and
+    // emu.input() throws.
     void Shutdown();
 
     void SetOutputCallback(ScriptOutputCallbackFunc callback);
@@ -71,14 +77,45 @@ public:
 private:
     JSRuntime* m_rt  = nullptr;
     JSContext* m_ctx = nullptr;
-    bool m_running = false;
+    std::atomic<bool> m_running{false};
 
     std::vector<JSValue>                               m_frameCallbackRefs;
     std::unordered_map<uint32_t, std::vector<JSValue>> m_bpCallbackRefs;
     std::vector<JSValue>                               m_inputCallbackRefs;
 
     // Serializes all JS context access (load vs. fire can come from different threads).
-    std::mutex m_jsMutex;
+    std::timed_mutex m_jsMutex;
+    std::atomic<std::thread::id> m_jsOwner{};
+    std::atomic<bool> m_stopRequested{false};
+
+    // Holds m_jsMutex; releasing it frees a runtime that was stopped meanwhile.
+    class JsLock {
+    public:
+        explicit JsLock(ScriptEngine& engine) : m_engine(engine), m_owns(true) {
+            m_engine.m_jsMutex.lock();
+            m_engine.m_jsOwner = std::this_thread::get_id();
+        }
+        JsLock(ScriptEngine& engine, std::chrono::milliseconds timeout) : m_engine(engine) {
+            // locking it twice on one thread is undefined, so that fails too
+            m_owns = m_engine.m_jsOwner != std::this_thread::get_id() &&
+                     m_engine.m_jsMutex.try_lock_for(timeout);
+            if (m_owns) m_engine.m_jsOwner = std::this_thread::get_id();
+        }
+        ~JsLock() {
+            if (!m_owns) return;
+            m_engine.m_jsOwner = std::thread::id();
+            m_engine.m_jsMutex.unlock();
+            m_engine.FreeRuntimeIfStopped();
+        }
+        explicit operator bool() const { return m_owns; }
+
+    private:
+        ScriptEngine& m_engine;
+        bool m_owns;
+    };
+
+    void FreeRuntimeIfStopped();
+    void FreeRuntime(); // needs m_jsMutex
 
     ScriptOutputCallbackFunc        m_outputCallback;
     std::mutex                      m_outputMutex;

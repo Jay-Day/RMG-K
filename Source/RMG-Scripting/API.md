@@ -70,8 +70,8 @@ emu.on_frame(callback);
 emu.on_pc(addr, callback);
 
 // Register a function to be called when the user submits text via the input bar
-// at the bottom of the Scripting Console. The callback receives the text as a string.
-// Multiple scripts can each register their own on_input handler.
+// at the bottom of the Scripting Console while this script's tab is in front.
+// The callback receives the text as a string.
 emu.on_input(callback);
 
 // Block script execution, print message to the output panel, and wait for the
@@ -327,7 +327,7 @@ See `Data/Scripts/` for ready-to-load example scripts:
 - Each `on_frame` or breakpoint callback gets 10 ms. One that runs longer is interrupted, and that script's `on_frame` and breakpoint callbacks stop until you stop and load the script again. Time spent inside native calls (`os.sleep`, blocking `fetch`) isn't interrupted, but it counts: the script is stopped as soon as the call returns.
 - `emu.on_input` callbacks fire when the user presses Enter in the input bar; they are safe to call any time (emulation running or stopped).
 - `emu.input(msg)` prints the message then waits for the next input bar submission. Subsequent submissions are delivered to `on_input` handlers as usual once the wait completes.
-- Input from the bar is broadcast to every running script that has registered an `on_input` handler, unless a script is currently blocking in `emu.input()`.
+- Input from the bar goes only to the script of the tab in front: to its pending `emu.input()` if it has one, else to its `on_input` handlers.
 - `fetch` makes real network requests; use sparingly inside `on_frame`.
 - Player name availability by mode:
   - **Rollback P2P**: both local and remote player names are set at session start.

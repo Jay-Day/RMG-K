@@ -79,7 +79,7 @@ fi
 mkdir -p "$bin_dir/usr/share/RMG/Translations"
 cp "$qtbase_translation" "$bin_dir/usr/share/RMG/Translations/"
 # the scripting console copies these into the user's Scripts folder
-if ! ls "$bin_dir"/usr/share/RMG/Scripts/*.js >/dev/null 2>&1
+if ! ls "$bin_dir"/usr/share/RMG/DefaultScripts/*.js >/dev/null 2>&1
 then
 	echo "the default scripts are missing from the install, is SCRIPTING enabled?" >&2
 	exit 1

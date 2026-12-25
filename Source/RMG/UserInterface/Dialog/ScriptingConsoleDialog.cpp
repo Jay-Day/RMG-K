@@ -276,6 +276,13 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
         }, Qt::QueuedConnection);
     });
 
+    ScriptManager::GetInstance().SetEndCallback([this](uint64_t id, ScriptEnd end) {
+        // queued like the output, so it lands after the script's last line
+        QMetaObject::invokeMethod(this, [this, id, end]() {
+            this->markEnded(id, end == ScriptEnd::Stopped ? Instance::Stopped : Instance::Done);
+        }, Qt::QueuedConnection);
+    });
+
     ScriptManager::GetInstance().SetInputStateCallback([this](uint64_t id, bool waiting) {
         // queued: a blocked UI-thread prompt keeps handling events, so this still lands
         QMetaObject::invokeMethod(this, [this, id, waiting]() {
@@ -304,10 +311,14 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
             // input bar stays responsive and we can capture the next submission.
             // (Nested loops end last-in first-out: answering an older prompt
             // while a newer one waits takes effect once the newer one is answered.)
-            this->appendInstanceLine(id, qmsg);
+            QMetaObject::invokeMethod(this, [this, id, qmsg]() {
+                this->appendInstanceLine(id, qmsg);
+            }, Qt::QueuedConnection);
             QEventLoop loop;
             {
                 std::lock_guard<std::mutex> lock(slot->mutex);
+                if (slot->cancelled)
+                    return std::string(kScriptInputCancelled);
                 slot->waiting = true;
                 slot->loop = &loop;
                 slot->result.clear();
@@ -324,13 +335,14 @@ ScriptingConsoleDialog::ScriptingConsoleDialog(QWidget* parent) : QDialog(parent
                 this->appendInstanceLine(id, qmsg);
             }, Qt::QueuedConnection);
             std::unique_lock<std::mutex> lock(slot->mutex);
+            if (slot->cancelled)
+                return std::string(kScriptInputCancelled);
             slot->waiting = true;
             slot->loop = nullptr;
             slot->result.clear();
             slot->cv.wait(lock, [&slot] { return !slot->waiting; });
             return slot->result;
         }
-        return {};
     });
 
     this->updateTabsVisibility();
@@ -342,6 +354,7 @@ ScriptingConsoleDialog::~ScriptingConsoleDialog(void)
     ScriptManager::GetInstance().SetOutputCallback(nullptr);
     ScriptManager::GetInstance().SetInputPromptCallback(nullptr);
     ScriptManager::GetInstance().SetInputStateCallback(nullptr);
+    ScriptManager::GetInstance().SetEndCallback(nullptr);
 }
 
 // The buttons' icons and the running scripts' marks, in the current theme's
@@ -370,7 +383,8 @@ void ScriptingConsoleDialog::changeEvent(QEvent* event)
 
 static QString userScriptsPath()
 {
-    return QString::fromStdString((CoreGetUserDataDirectory() / "Scripts").string());
+    // UTF-16, as string() loses non-ASCII names on Windows
+    return QString::fromStdU16String((CoreGetUserDataDirectory() / "Scripts").u16string());
 }
 
 static QStringList extraScriptFolders()
@@ -395,19 +409,16 @@ static void syncBundledScripts(QWidget* parent, const QString& userDir)
 {
     QDir().mkpath(userDir);
 
-    QStringList sources;
-    sources << QString::fromStdString((CoreGetSharedDataDirectory() / "Scripts").string())
-            << QDir::currentPath() + "/Data/Scripts"
-            << QCoreApplication::applicationDirPath() + "/Data/Scripts";
+    // a folder of its own: a portable install's Scripts folder is the user's,
+    // and extracting a newer version must not overwrite their edits
+    const QDir source(QString::fromStdU16String((CoreGetSharedDataDirectory() / "DefaultScripts").u16string()));
 
-    // first source that has a given file wins
     QMap<QString, QString> bundled; // file name -> path
-    for (const QString& src : sources)
-        for (const QFileInfo& fi : QDir(src).entryInfoList(QStringList() << "*.js", QDir::Files))
-            if (!bundled.contains(fi.fileName()))
-                bundled.insert(fi.fileName(), fi.absoluteFilePath());
+    for (const QFileInfo& fi : source.entryInfoList(QStringList() << "*.js", QDir::Files))
+        bundled.insert(fi.fileName(), fi.absoluteFilePath());
 
-    QSettings settings("RMG-K", "n02");
+    // per Scripts folder, so one install's record doesn't skip another's update
+    QSettings settings(userDir + "/bundled-scripts.ini", QSettings::IniFormat);
     QStringList conflicts;
 
     for (auto it = bundled.constBegin(); it != bundled.constEnd(); ++it)
@@ -674,14 +685,6 @@ void ScriptingConsoleDialog::appendInstanceLine(uint64_t id, const QString& line
         it = this->m_instances.find(id);
     }
 
-    // the manager's state markers become the faded closing line, not log text
-    if (line.startsWith("[stopped]") || line.startsWith("[failed]") || line.startsWith("[done]"))
-    {
-        this->markEnded(id, line.startsWith("[stopped]") ? Instance::Stopped
-                          : line.startsWith("[failed]")  ? Instance::Failed
-                                                         : Instance::Done);
-        return;
-    }
     it->edit->appendPlainText(line);
 }
 
@@ -693,6 +696,7 @@ void ScriptingConsoleDialog::markEnded(uint64_t id, Instance::End end)
     if (it == this->m_instances.end() || it->end != Instance::None || end == Instance::None)
         return;
     it->end = end;
+    this->deliverInput(id, kScriptInputCancelled); // an ended run asks no more
 
     const QString what = end == Instance::Stopped ? "Script stopped"
                        : end == Instance::Failed  ? "Script failed"
@@ -896,8 +900,23 @@ void ScriptingConsoleDialog::startScript(const QString& path, const QString& nam
     const bool ok = ScriptManager::GetInstance().LoadScript(path.toStdString(), id);
 
     auto it = this->m_instances.find(id);
-    if (it != this->m_instances.end())
+    if (it == this->m_instances.end() || it->end != Instance::None)
     {
+        // stopped or closed while its top level ran: don't leave it running
+        ScriptManager::GetInstance().StopInstance(id);
+        if (it != this->m_instances.end())
+        {
+            it->starting = false;
+            this->updateInstance(id);
+        }
+        return;
+    }
+
+    // queued, so these lines come after the script's own output
+    QMetaObject::invokeMethod(this, [this, id, name, ok]() {
+        auto it = this->m_instances.find(id);
+        if (it == this->m_instances.end())
+            return;
         it->starting = false;
         if (it->end == Instance::None)
         {
@@ -909,7 +928,7 @@ void ScriptingConsoleDialog::startScript(const QString& path, const QString& nam
                 this->markEnded(id, Instance::Done); // ran to completion
         }
         this->updateInstance(id);
-    }
+    }, Qt::QueuedConnection);
 }
 
 void ScriptingConsoleDialog::stopInstance(uint64_t id)
@@ -924,8 +943,7 @@ void ScriptingConsoleDialog::stopInstance(uint64_t id)
 
     if (it->waiting) // make the blocked emu.input() throw so the script ends
         this->deliverInput(id, kScriptInputCancelled);
-    if (registered)
-        ScriptManager::GetInstance().StopInstance(id);
+    ScriptManager::GetInstance().StopInstance(id); // registered, or in its top level
     this->markEnded(id, Instance::Stopped);
 }
 
@@ -948,10 +966,6 @@ void ScriptingConsoleDialog::onTabCloseRequested(int index)
     const QString path = this->m_instances.value(id).path;
     this->m_instances.remove(id);
     this->m_closedIds.insert(id);
-    {
-        std::lock_guard<std::mutex> lock(this->m_slotsMutex);
-        this->m_slots.erase(id);
-    }
     this->tabWidget->removeTab(index);
     widget->deleteLater();
     this->updateTabsVisibility();
@@ -1017,12 +1031,17 @@ bool ScriptingConsoleDialog::deliverInput(uint64_t id, const std::string& text)
     {
         std::lock_guard<std::mutex> lock(this->m_slotsMutex);
         auto it = this->m_slots.find(id);
-        if (it == this->m_slots.end())
+        if (it != this->m_slots.end())
+            slot = it->second;
+        else if (text == kScriptInputCancelled) // may be about to prompt
+            slot = this->m_slots[id] = std::make_shared<PromptSlot>();
+        else
             return false;
-        slot = it->second;
     }
 
     std::lock_guard<std::mutex> lock(slot->mutex);
+    if (text == kScriptInputCancelled)
+        slot->cancelled = true;
     if (!slot->waiting)
         return false;
     slot->result  = text;
@@ -1054,7 +1073,10 @@ void ScriptingConsoleDialog::onSendInput()
 
     const auto it = this->m_instances.constFind(id);
     if (it != this->m_instances.constEnd() && it->end == Instance::None)
-        ScriptManager::GetInstance().SubmitInputTo(id, text.toStdString());
+    {
+        if (!ScriptManager::GetInstance().SubmitInputTo(id, text.toStdString()))
+            edit->appendPlainText("[script is busy - input ignored]");
+    }
     else
         edit->appendPlainText("[script has ended - input ignored]");
 }
