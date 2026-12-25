@@ -127,14 +127,16 @@ static unsigned int get_dma_duration(struct ai_controller* ai)
 
 static void do_dma(struct ai_controller* ai, struct ai_dma* dma)
 {
-    /* lazy initialization of sample format */
-    if (ai->samples_format_changed)
+    /* Tell the audio plugin the sample rate when it isn't the one it was told
+     * last. Hidden rollback frames send it nothing, so a rate set in one
+     * arrives with the next visible transfer. */
+    if (!main_rollback_hidden_frame_active())
     {
         unsigned int frequency = (ai->regs[AI_DACRATE_REG] == 0)
             ? 44100 /* default sample rate */
             : ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
 
-        if (!main_rollback_hidden_frame_active())
+        if (frequency != ai->plugin_frequency)
         {
             uint64_t begin = l_AiRollbackStatsEnabled ? ai_rollback_now_us() : 0;
             ai->iaout->set_frequency(ai->aout, frequency);
@@ -143,8 +145,8 @@ static void do_dma(struct ai_controller* ai, struct ai_dma* dma)
                 l_AiRollbackStats.set_frequency_count++;
                 l_AiRollbackStats.set_frequency_us += ai_rollback_now_us() - begin;
             }
+            ai->plugin_frequency = frequency;
         }
-        ai->samples_format_changed = 0;
     }
 
     ai->last_read = dma->length;
@@ -216,13 +218,13 @@ void init_ai(struct ai_controller* ai,
     ai->aout = aout;
     ai->iaout = iaout;
     ai->dma_modifier = dma_modifier;
+    ai->plugin_frequency = 0;
 }
 
 void poweron_ai(struct ai_controller* ai)
 {
     memset(ai->regs, 0, AI_REGS_COUNT*sizeof(uint32_t));
     memset(ai->fifo, 0, AI_DMA_FIFO_SIZE*sizeof(struct ai_dma));
-    ai->samples_format_changed = 0;
     ai->last_read = 0;
     ai->delayed_carry = 0;
 }
@@ -285,14 +287,6 @@ void write_ai_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 
     case AI_STATUS_REG:
         clear_rcp_interrupt(ai->mi, MI_INTR_AI);
-        return;
-
-    case AI_DACRATE_REG:
-        /* lazy audio format setting */
-        if ((ai->regs[reg]) != (value & mask))
-            ai->samples_format_changed = 1;
-
-        masked_write(&ai->regs[reg], value, mask);
         return;
     }
 
