@@ -17,6 +17,7 @@
 #include "Plugins.hpp"
 #include "Error.hpp"
 #include "Core.hpp"
+#include "rmgk_logwriter.hpp"
 
 #include "m64p/Api.hpp"
 #include "m64p/api/version.h"
@@ -187,6 +188,8 @@ CORE_EXPORT bool CoreUserFilesReadOnly(void)
 
 CORE_EXPORT void CoreShutdown(void)
 {
+    rmgk_logwriter::flush();
+
     CorePluginsShutdown();
 
     // The ROM cache file belongs to the RMG-K that owns the user folders.

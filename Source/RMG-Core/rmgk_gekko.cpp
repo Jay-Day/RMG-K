@@ -32,6 +32,7 @@
 #include "NetplaySave.hpp"
 #include "Plugins.hpp"
 #include "Settings.hpp"
+#include "rmgk_logwriter.hpp"
 #ifdef NETPLAY
 #include "LobbyIce.hpp"
 #include "LobbyButtonHints.hpp"
@@ -312,6 +313,7 @@ int g_GekkoDelayStepWaitFrames = 0;
 std::mutex g_GekkoLogMutex;
 std::filesystem::path g_GekkoLogDirectory;
 std::string g_GekkoLogPrefix;
+std::filesystem::path g_GekkoLogFile; // the one being written
 int g_GekkoLogFrames = 0;
 uint32_t g_GekkoLastSubmittedInput = 0xffffffffu;
 std::vector<unsigned char> g_GekkoLastLatchedInput;
@@ -1662,9 +1664,10 @@ void reset_gekko_log()
 
     std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
     const std::filesystem::path path = get_gekko_log_path();
-    std::ofstream file(path, std::ios::out | std::ios::trunc);
-    file << "RMG-K GekkoNet log (verbose=" << (g_GekkoLogEnabled ? 1 : 0)
-         << " stall_only=" << ((g_GekkoStallLogEnabled && !g_GekkoLogEnabled) ? 1 : 0) << ")\n";
+    g_GekkoLogFile = path;
+    rmgk_logwriter::create(path);
+    rmgk_logwriter::append(path, "RMG-K GekkoNet log (verbose=" + std::to_string(g_GekkoLogEnabled ? 1 : 0) +
+        " stall_only=" + std::to_string((g_GekkoStallLogEnabled && !g_GekkoLogEnabled) ? 1 : 0) + ")\n");
     g_GekkoLogFrames = 0;
     g_GekkoLastSubmittedInput = 0xffffffffu;
     g_GekkoLastLatchedInput.clear();
@@ -1680,6 +1683,33 @@ void reset_gekko_log()
     g_GekkoLastPendingSaveUs = 0;
 }
 
+void close_gekko_log()
+{
+    std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
+    if (!g_GekkoLogFile.empty())
+    {
+        rmgk_logwriter::close(g_GekkoLogFile);
+        g_GekkoLogFile.clear();
+    }
+}
+
+void append_gekko_log_line(const std::string& message)
+{
+    std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
+    const std::filesystem::path path = get_gekko_log_path();
+    // The name follows the local port, which a port swap changes.
+    if (path != g_GekkoLogFile)
+    {
+        if (!g_GekkoLogFile.empty())
+        {
+            rmgk_logwriter::close(g_GekkoLogFile);
+        }
+        g_GekkoLogFile = path;
+    }
+    rmgk_logwriter::append(path,
+        "core_frame=" + std::to_string(CoreGetCurrentFrameCount()) + " " + message + "\n");
+}
+
 void write_gekko_log(const std::string& message)
 {
     if (!g_GekkoLogEnabled)
@@ -1687,16 +1717,12 @@ void write_gekko_log(const std::string& message)
         return;
     }
 
-    std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
-    const std::filesystem::path path = get_gekko_log_path();
-    std::ofstream file(path, std::ios::out | std::ios::app);
-    file << "core_frame=" << CoreGetCurrentFrameCount() << " " << message << "\n";
+    append_gekko_log_line(message);
 }
 
 // Stall-diagnostics writer: fires when EITHER verbose logging or the lightweight
 // stall-only toggle is on, so stall records show up in both modes (and in the
-// stall-only mode they are the only thing written). Same one-line-append shape as
-// write_gekko_log.
+// stall-only mode they are the only thing written).
 void write_gekko_stall_log(const std::string& message)
 {
     if (!g_GekkoLogEnabled && !g_GekkoStallLogEnabled)
@@ -1704,10 +1730,7 @@ void write_gekko_stall_log(const std::string& message)
         return;
     }
 
-    std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
-    const std::filesystem::path path = get_gekko_log_path();
-    std::ofstream file(path, std::ios::out | std::ios::app);
-    file << "core_frame=" << CoreGetCurrentFrameCount() << " " << message << "\n";
+    append_gekko_log_line(message);
 }
 
 #ifdef RMGK_HAVE_P2P_TRANSPORT
@@ -5905,6 +5928,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
             user_save_finish(-1);
         }
     }
+    close_gekko_log();
 #endif
 }
 
