@@ -30,10 +30,12 @@
 #define GAMEID_LEN 5
 #define REGION_LEN 18
 
+// The cache keeps each ROM's default settings: raise the number when
+// mupen64plus.ini changes them.
 #ifdef _WIN32
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_10"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_11"
 #else // Linux
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_10"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_11"
 #endif // _WIN32
 #define CACHE_FILE_ITEMS_MAX 250000
 
