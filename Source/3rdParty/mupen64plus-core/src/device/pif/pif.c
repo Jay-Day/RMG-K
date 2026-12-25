@@ -776,7 +776,7 @@ void update_pif_ram(struct pif* pif)
             rollback_log_pif_channel("skip-after", k, &pif->channels[k]);
             continue;
         }
-        if (rollback_should_force_absent_channel(k)) {
+        if (rollback_should_force_absent_channel(k) || pif_sync_port_is_absent(k)) {
             if (Controls[k].RawData) {
                 skipped_raw_pif_channel = 1;
             }

@@ -1821,6 +1821,21 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
                     CoreGetKailleraNumPlayers() : 0);
             }
 
+            // A lobby match answered the ports without a player as empty.
+            // Controllers this PC has there mustn't join its replay.
+            typedef void (*set_pif_sync_first_absent_port_t)(int);
+#ifdef _WIN32
+            set_pif_sync_first_absent_port_t set_first_absent_port =
+                (set_pif_sync_first_absent_port_t)GetProcAddress((HMODULE)coreHandle, "set_pif_sync_first_absent_port");
+#else
+            set_pif_sync_first_absent_port_t set_first_absent_port =
+                (set_pif_sync_first_absent_port_t)dlsym(coreHandle, "set_pif_sync_first_absent_port");
+#endif
+            if (set_first_absent_port)
+            {
+                set_first_absent_port(lobbyMatchPlayback ? CoreGetKailleraNumPlayers() : 0);
+            }
+
             typedef void (*set_rollback_match_timing_t)(int);
 #ifdef _WIN32
             set_rollback_match_timing_t set_match_timing =
