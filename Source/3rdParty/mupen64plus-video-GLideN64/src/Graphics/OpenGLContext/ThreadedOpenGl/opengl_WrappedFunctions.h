@@ -4271,6 +4271,36 @@ private:
 	GLint m_value;
 };
 
+class GlMaxShaderCompilerThreadsCommand : public OpenGlCommand
+{
+public:
+	GlMaxShaderCompilerThreadsCommand() :
+		OpenGlCommand(false, false, "glMaxShaderCompilerThreadsKHR")
+	{
+	}
+
+	static std::shared_ptr<OpenGlCommand> get(GLuint count)
+	{
+		static int poolId = OpenGlCommandPool::get().getNextAvailablePool();
+		auto ptr = getFromPool<GlMaxShaderCompilerThreadsCommand>(poolId);
+		ptr->set(count);
+		return ptr;
+	}
+
+	void commandToExecute() override
+	{
+		ptrMaxShaderCompilerThreadsKHR(m_count);
+	}
+
+private:
+	void set(GLuint count)
+	{
+		m_count = count;
+	}
+
+	GLuint m_count;
+};
+
 class GlTexStorage2DCommand : public OpenGlCommand
 {
 public:
