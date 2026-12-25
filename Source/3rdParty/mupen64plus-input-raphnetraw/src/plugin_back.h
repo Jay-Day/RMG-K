@@ -34,5 +34,21 @@ int pb_readController(int Control, unsigned char *Command);
 int pb_controllerCommand(int Control, unsigned char *Command);
 int pb_romOpen(void);
 int pb_romClosed(void);
+/* RMG-K: turns the motor of a Rumble Pak in the channel's controller on or
+ * off, for a rumble pak emulated in its place (an online match's, or the
+ * core's on a cached channel). Only a pak that answers as a Rumble Pak gets
+ * the write. Returns 1 when it was sent, or handed to the cached worker. */
+int pb_setRumble(int channel, int on);
+/* RMG-K, before a game, for a cached channel (a direct channel passes the
+ * game's own pak commands instead): 2 when its controller has a Rumble Pak
+ * (the core emulates one in its place that drives it), 1 for another pak (a
+ * Controller Pak: the game's pak commands are passed to it, while its button
+ * reads still come from the cache), 0 for no pak or no clean answer. */
+int pb_cachedPak(int channel);
+/* RMG-K: the pak in a channel's controller as the worker last found it while
+ * no game ran: -1 not known (no controller answering, or no clean answer), 0
+ * none, 1 another pak than a Rumble Pak (a Controller Pak), 2 a Rumble Pak.
+ * Never waits on the USB. */
+int pb_getSeenPak(int channel);
 
 #endif // _plugin_back_h__

@@ -27,6 +27,7 @@ static constexpr int kRollbackLoadDeferSentinel = 0x44454645; // 'DEFE'
 
 static const KrecData* s_KrecData = nullptr;
 static int s_InputFrameIndex = 0;
+static int s_FramesSinceInput = 0; // frames that ended since the one that read it
 static bool s_SyncedThisFrame = false;
 static bool s_ReplayFinished = false;
 static uint32_t s_CachedInput[4] = {};
@@ -39,6 +40,7 @@ void InitializePifReplay(const KrecData* krecData)
 {
     s_KrecData = krecData;
     s_InputFrameIndex = 0;
+    s_FramesSinceInput = 0;
     s_SyncedThisFrame = false;
     s_ReplayFinished = false;
     s_CachedNumPlayers = 0;
@@ -67,6 +69,25 @@ void ResetPifReplayFrameSync(void)
 int GetPifReplayFrameIndex(void)
 {
     return s_InputFrameIndex;
+}
+
+int GetPifReplayPakMapAtFrameEnd(void)
+{
+    const int waited = s_FramesSinceInput++;
+    int map = -1;
+    if (s_KrecData != nullptr && s_KrecData->sessionControllers)
+    {
+        for (const KrecPakMap& change : s_KrecData->pakMaps)
+        {
+            if (change.record > s_InputFrameIndex ||
+                (change.record == s_InputFrameIndex && change.wait > waited))
+            {
+                break;
+            }
+            map = change.map;
+        }
+    }
+    return map;
 }
 
 bool IsPifReplayFinished(void)
@@ -129,6 +150,7 @@ void PifReplayCallback(struct pif* pifState)
                 memcpy(&s_CachedInput[i], source, 4);
             }
             s_InputFrameIndex++;
+            s_FramesSinceInput = 0;
         }
         else
         {
@@ -144,6 +166,23 @@ void PifReplayCallback(struct pif* pifState)
         if (pifState->channels[i].tx == nullptr || pifState->channels[i].rx == nullptr ||
             pifState->channels[i].tx_buf == nullptr)
         {
+            continue;
+        }
+
+        // A match on its own controllers (KrecData::sessionControllers): the
+        // core answered every command as the match did, paks included. Only
+        // the buttons and stick come from here.
+        if (s_KrecData->sessionControllers)
+        {
+            if (pifState->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&
+                pifState->channels[i].rx_buf != nullptr)
+            {
+                const uint32_t value = i < s_CachedNumPlayers ? s_CachedInput[i] : 0;
+                pifState->channels[i].rx_buf[0] = static_cast<uint8_t>((value >> 24) & 0xFF);
+                pifState->channels[i].rx_buf[1] = static_cast<uint8_t>((value >> 16) & 0xFF);
+                pifState->channels[i].rx_buf[2] = static_cast<uint8_t>((value >> 8) & 0xFF);
+                pifState->channels[i].rx_buf[3] = static_cast<uint8_t>(value & 0xFF);
+            }
             continue;
         }
 

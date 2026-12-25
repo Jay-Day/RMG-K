@@ -113,6 +113,7 @@
 #include <RMG-Core/SpeedLimiter.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
@@ -1867,6 +1868,16 @@ void MainWindow::closeEvent(QCloseEvent *event)
         QCoreApplication::processEvents();
     }
 
+#ifdef _WIN32
+    // The thread is still exiting when isRunning() turns false. Wait for its
+    // end too: the render widget must not be destroyed before (see
+    // retireRenderWidget), and it goes with this window.
+    while (!this->ui_RetiredRenderWidgets.isEmpty())
+    {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    }
+#endif
+
     this->ui_Widget_RomBrowser->StopRefreshRomList();
 
     this->coreCallBacks->Stop();
@@ -2323,6 +2334,12 @@ void MainWindow::applyAutomaticInputSelection(void)
 {
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
     const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
+    // Players given different controller types chose them themselves: their
+    // setup is kept, also when an adapter isn't plugged in.
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        return;
+    }
     // Automatic selection covers the built-in controller backends. Preserve
     // an explicitly configured third-party input plugin.
     if (!currentFile.empty() && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
@@ -2377,11 +2394,58 @@ bool MainWindow::applyInputPluginSelection(InputPluginType plugin, bool remember
     return true;
 }
 
+bool MainWindow::applyInputPlayerTypes(const std::array<InputPluginType, 4>& types, bool rememberPreference)
+{
+    const std::vector<int> previousTypes = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);
+    if (std::all_of(types.begin(), types.end(), [&types](InputPluginType type) { return type == types[0]; }))
+    {
+        // one type for everyone: that type's own plugin, as before types could differ
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, std::vector<int>{});
+        if (this->applyInputPluginSelection(types[0], rememberPreference)) return true;
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        return false;
+    }
+
+    std::vector<int> values;
+    for (const InputPluginType type : types) values.push_back(static_cast<int>(type));
+    CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, values);
+    const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        // already in use: it starts and stops the types' plugins as needed
+        CoreSettingsSave();
+        CorePluginsInputSettingsChanged();
+        if (rememberPreference) this->rememberInputPluginPreference();
+        return true;
+    }
+
+    CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string(CORE_MIXED_INPUT_PLUGIN));
+    CoreSettingsSave();
+    if (!CoreApplyPluginSettings())
+    {
+        const QString error = QString::fromStdString(CoreGetError());
+        CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, currentFile);
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        CoreApplyPluginSettings();
+        this->showErrorMessage("CoreApplyPluginSettings() Failed", error);
+        return false;
+    }
+
+    if (rememberPreference) this->rememberInputPluginPreference();
+    this->updateActions(CoreIsEmulationRunning(), CoreIsEmulationPaused());
+    return true;
+}
+
 void MainWindow::rememberInputPluginPreference(void)
 {
     const std::string file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType plugin = plugin_type_from_filename(file);
-    const bool builtIn = QFileInfo(QString::fromStdString(file)).fileName().compare(
+    // (with types that differ, Player 1's)
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const InputPluginType plugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(file);
+    const bool builtIn = mixed || QFileInfo(QString::fromStdString(file)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(plugin)), Qt::CaseInsensitive) == 0;
     CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, builtIn ? static_cast<int>(plugin) : -1);
     CoreSettingsSave();
@@ -3287,6 +3351,7 @@ void MainWindow::connectActionSignals(void)
     connect(this->action_View_GameList, &QAction::toggled, this, &MainWindow::on_Action_View_GameList);
     connect(this->action_View_GameGrid, &QAction::toggled, this, &MainWindow::on_Action_View_GameGrid);
     connect(this->action_View_UniformSize, &QAction::toggled, this, &MainWindow::on_Action_View_UniformSize);
+    this->action_View_Fullscreen->setAutoRepeat(false);
     connect(this->action_View_Fullscreen, &QAction::triggered, this, &MainWindow::on_Action_View_Fullscreen);
     connect(this->action_View_RefreshRoms, &QAction::triggered, this, &MainWindow::on_Action_View_RefreshRoms);
     connect(this->action_View_ClearRomCache, &QAction::triggered, this, &MainWindow::on_Action_View_ClearRomCache);
@@ -4572,7 +4637,8 @@ void MainWindow::showInputSettings(QWidget* over, int player)
             if (dialog.ShouldRememberInputChoice())
             {
                 // The running ROM can override the globally configured plugin.
-                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
+                // (Player 1's type: with types that differ, the dialog has them.)
+                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(dialog.GetSelectedPlugin()));
                 CoreSettingsSave();
             }
         }, &settings))
@@ -4583,8 +4649,11 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     }
 
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
-    if (QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
+    // (with types that differ, the dialog reads each player's)
+    const bool mixed = CoreIsMixedInputPlugin(currentFile);
+    const InputPluginType currentPlugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(currentFile);
+    if (!mixed && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(currentPlugin)), Qt::CaseInsensitive) != 0)
     {
         CorePluginsOpenConfig(CorePluginType::Input, this);
@@ -4597,8 +4666,7 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     const int result = dialog.exec();
     if (result == QDialog::Accepted)
     {
-        const InputPluginType selectedPlugin = dialog.GetSelectedPlugin();
-        this->applyInputPluginSelection(selectedPlugin, dialog.ShouldRememberInputChoice());
+        this->applyInputPlayerTypes(dialog.GetPlayerTypes(), dialog.ShouldRememberInputChoice());
     }
 }
 
@@ -4873,6 +4941,7 @@ void MainWindow::cleanupLobbySpectateSession()
     }
     this->ui_SpectateCleanupPending = false;
     CoreSetNetplayCheats({}); // also clear a manifest staged before the ROM opened
+    CoreClearNetplayControllers();
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
@@ -5722,6 +5791,18 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
     if (!CoreGetNetplayGameOptions().IsEmpty())
         CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
     n02::recordingSetGameOptions(gameOptions);
+    // And whether it emulates its own controllers, with their paks when
+    // a port has one (on the ports the header counts), as its manifest
+    // gave them.
+    CoreNetplayControllers controllers;
+    const bool sessionControllers = CoreGetNetplayControllers(controllers);
+    controllers.Ports = std::clamp(seatCount, 1, 4);
+    for (size_t port = static_cast<size_t>(controllers.Ports); port < controllers.Paks.size(); ++port)
+        controllers.Paks[port] = CoreNetplayPak::None;
+    const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
+        [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
+    n02::recordingSetControllers(sessionControllers,
+        sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
     // And one that runs on its host's own per-game ROM settings.
     CoreNetplayRomSettings romSettings;
     n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)

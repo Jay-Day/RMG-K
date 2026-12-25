@@ -43,6 +43,9 @@ struct LobbyLocalSeat
 struct LobbySeatLayout
 {
     int localPlayer = 0;                  // 1-indexed N64 controller slot
+    // The two ports (1-4) that trade players: their controller paks go along.
+    int swapA = 0;
+    int swapB = 0;
     std::vector<LobbyLocalSeat> extraLocals;
 };
 

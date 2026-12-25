@@ -28,6 +28,8 @@ class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QRadioButton;
+class QScrollArea;
+class QShowEvent;
 class QSlider;
 class QTabWidget;
 class QTimer;
@@ -82,13 +84,29 @@ class UnifiedInputDialog : public QDialog
     // Turns to a player's tab, 0 for Player 1's.
     void ShowPlayer(int player);
 
+    // Player 1's controller type, and each player's.
     InputPluginType GetSelectedPlugin(void) const;
+    std::array<InputPluginType, 4> GetPlayerTypes(void) const { return this->playerTypes; }
     bool ShouldRememberInputChoice(void) const { return this->result() == QDialog::Accepted && this->manualInputChoice; }
 
     static InputDetectionReport ScanInputDevices(void);
     static bool IsUsbModeGamecubeAdapter(uint16_t vendorId, uint16_t productId, const QString& name);
     static InputPluginType DetectStartupPlugin(InputPluginType currentPlugin, const InputDetectionReport& report,
         std::optional<InputPluginType> preferredPlugin = std::nullopt);
+
+    // What an emulated controller reads with the input plugin in use, as Input
+    // settings have it, for the lobby's controller choice. The name is empty
+    // with another input plugin, which decides for itself.
+    struct ControllerSource
+    {
+        QString name;           // "adapter port 2", "GameCube port 2", a controller's name, "the keyboard"
+        QString key;            // the same for controllers reading the same thing; empty when it can't be told
+        bool on = true;         // turned on (Enable Port)
+        bool connected = true;  // plugged in now, as far as can be seen
+        bool bound = true;      // something set to play with: USB/keyboard players need a button or stick direction
+        bool keyboard = false;  // reads the keyboard (it has keys, not buttons)
+    };
+    static std::array<ControllerSource, 4> DescribeControllers(void);
 
   private:
     enum class PreviewBackend
@@ -103,6 +121,21 @@ class UnifiedInputDialog : public QDialog
     static QString backendName(InputPluginType type);
 
     void setupUi(void);
+    // The window's size for its content, as far as its screen has room (the
+    // content scrolls in the rest): its first size; taller for content just
+    // shown (Advanced settings), and back once it's hidden again; or, when
+    // shown, inside the screen it opens on.
+    enum class SizeFit
+    {
+        Initial,
+        Grow,
+        Restore,
+        Screen
+    };
+    void sizeToContent(SizeFit fit);
+    int fittingHeight(int width) const;
+    void updateContentMinimumWidth(int maxWidth);
+    void showEvent(QShowEvent* event) override;
     QWidget* createControllerPage(int playerIndex);
     void refreshDetection(void);
     QStringList deviceTopology(void);
@@ -110,13 +143,18 @@ class UnifiedInputDialog : public QDialog
     void offerRaphnetInputType(int pageIndex);
     void refreshUsbDevices(void);
     void updateAllPages(void);
-    void updateBackendChoices(void);
+    void updateBackendChoices(int pageIndex);
     void updatePageMode(int pageIndex);
     void updatePagePortControls(int pageIndex);
     void updatePageDeviceChoices(int pageIndex);
     void updatePageBindingButtons(int pageIndex);
     void updateSliderLabels(int pageIndex);
-    void setSelectedPlugin(InputPluginType plugin);
+    // Gives a player a controller type. Player 1's takes along the players
+    // who had the same type, as when the type was one for all four.
+    void setPlayerType(int pageIndex, InputPluginType type);
+    void readyPlayerForType(int pageIndex);
+    InputPluginType typeOf(int pageIndex) const { return this->playerTypes[static_cast<size_t>(pageIndex)]; }
+    bool anyPlayerUses(InputPluginType type) const;
     int currentPageIndex(void) const;
     void saveAllSettings(void);
     void saveGamecubeSettings(void);
@@ -139,6 +177,7 @@ class UnifiedInputDialog : public QDialog
     void pollPreview(void);
     void clearPreview(void);
 
+    QList<int> playersSharingSource(int pageIndex) const;
     bool openRaphnetPreview(void);
     bool pollRaphnetPreview(void);
     void updateRaphnetDiagnostics(void);
@@ -182,6 +221,9 @@ class UnifiedInputDialog : public QDialog
     {
         QComboBox* backendComboBox = nullptr;
         QComboBox* deviceComboBox = nullptr;
+        // GameCube adapter only: the pak the game sees, offline and online
+        QLabel* gamecubePakLabel = nullptr;
+        QComboBox* gamecubePakComboBox = nullptr;
         QWidget* profileControls = nullptr;
         ProfileComboBox* profileComboBox = nullptr;
         QPushButton* usbOptionsButton = nullptr;
@@ -264,9 +306,10 @@ class UnifiedInputDialog : public QDialog
     void selectProfile(int player);
     void addProfile(int player);
     // Why a new profile, or this one, can't have the name; empty when it can.
-    QString profileNameError(const QString& newName, const QString& name = QString()) const;
-    void renameProfile(const QString& name, const QString& newName);
-    void removeProfile(const QString& name);
+    // (usb: among the USB/keyboard profiles, else the GameCube ones)
+    QString profileNameError(bool usb, const QString& newName, const QString& name = QString()) const;
+    void renameProfile(bool usb, const QString& name, const QString& newName);
+    void removeProfile(bool usb, const QString& name);
     void openUsbOptions(int player);
     void openUsbHotkeys(int player);
     void assignUsbBinding(int player, int binding, const BindingValue& value);
@@ -280,7 +323,8 @@ class UnifiedInputDialog : public QDialog
     UserInterface::HotkeysDialog* currentHotkeysDialog = nullptr;
     int usbControllerMode = 0;
 
-    InputPluginType selectedPlugin = InputPluginType::USB;
+    std::array<InputPluginType, 4> playerTypes{{ InputPluginType::USB, InputPluginType::USB,
+        InputPluginType::USB, InputPluginType::USB }};
     bool inGame = false;
     ReadGameCubeControllerState readGameCubeState = nullptr;
     InputDetectionReport detectionReport;
@@ -288,6 +332,10 @@ class UnifiedInputDialog : public QDialog
 
     QVector<ControllerPage*> controllerPages;
     QVector<UsbDeviceChoice> usbDevices;
+    QScrollArea* settingsScrollArea = nullptr;
+    // the height before Advanced settings made the window taller, and after
+    int grownFromHeight = -1;
+    int grownToHeight = -1;
     QTabWidget* tabWidget = nullptr;
     QCheckBox* debugDevicesCheckBox = nullptr;
     QGroupBox* detectedDevicesGroupBox = nullptr;
@@ -304,7 +352,11 @@ class UnifiedInputDialog : public QDialog
     int initialRaphnetPollingMode = 0;
     bool raphnetDirectWarningAccepted = false;
     QElapsedTimer listeningTimer;
-    int raphnetPlayer1Port = 0;
+    // Each player's adapter port: an index into raphnetChannels, as the plugin numbers them.
+    std::array<int, 4> raphnetPorts{{ 0, 1, 2, 3 }};
+    // Each GameCube player's pak (CoreNetplayPak values: 0 none, 2 Rumble Pak),
+    // offline and in online matches.
+    std::array<int, 4> gamecubePaks{{ 0, 0, 0, 0 }};
     RaphnetPollingHealth raphnetPollingHealth;
     QString raphnetMeasurementDevice;
     QElapsedTimer raphnetMeasurementTimer;
@@ -317,7 +369,20 @@ class UnifiedInputDialog : public QDialog
 
     hid_device* hidDevice = nullptr;
     int raphnetReportSize = 63;
-    int raphnetChannelCount = 1;
+    // The raw channels of every raphnet adapter, in the plugin's order: adapters
+    // as HID lists them, each one's channels in turn.
+    struct RaphnetChannel
+    {
+        QString path;
+        int reportSize = 63;
+        int adapter = 0;
+        int channel = 0;
+    };
+    static QVector<RaphnetChannel> FindRaphnetChannels(void);
+    static QString RaphnetPortName(const QVector<RaphnetChannel>& channels, int port);
+    QVector<RaphnetChannel> raphnetChannels;
+    // The open adapter's channel the input test reads.
+    int raphnetPreviewChannel = 0;
 
     libusb_context* usbContext = nullptr;
     libusb_device_handle* gamecubeHandle = nullptr;
