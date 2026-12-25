@@ -494,7 +494,9 @@ void RSP_Init()
 		config.generalEmulation.hacks |= hack_paper_mario_subscreen;
 	// RMG-K: FrameBufferTransitions.cpp reads the RAM of Super Smash Bros. (U) and
 	// of Smash Remix, which is built on it (PAL builds too). Other regions differ.
+	// Remix Extra's 0.5.0 and 0.6.0 releases are named "REMIX EXTRA".
 	else if (strstr(RSP.romname, (const char *)"SMASH REMIX") != nullptr ||
+		strstr(RSP.romname, (const char *)"REMIX EXTRA") != nullptr ||
 		(strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'E'))
 		config.generalEmulation.hacks |= hack_SmashTransitions;
 	// RMG-K: the Japanese release: CameraSmooth.cpp has its addresses, the
