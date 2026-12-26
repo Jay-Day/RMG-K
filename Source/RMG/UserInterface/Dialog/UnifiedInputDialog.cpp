@@ -4606,7 +4606,11 @@ std::array<UnifiedInputDialog::ControllerSource, 4> UnifiedInputDialog::Describe
         // match's start. SDL gives every connection a new id, so what was read
         // holds until it's unplugged.
         static std::map<SDL_JoystickID, InputDeviceIdentity> known;
-        std::erase_if(known, [&](const auto& entry) { return std::find(list, list + count, entry.first) == list + count; });
+        for (auto it = known.begin(); it != known.end();)
+        {
+            const bool connected = std::find(list, list + count, it->first) != list + count;
+            it = connected ? std::next(it) : known.erase(it);
+        }
         for (int i = 0; i < count; ++i)
         {
             auto it = known.find(list[i]);
