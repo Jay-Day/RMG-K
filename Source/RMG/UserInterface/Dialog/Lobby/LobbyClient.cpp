@@ -440,7 +440,7 @@ namespace
         std::string saveSection;
         std::string gameOptionsSection;
 
-        if (!CoreGetEnabledNetplayCheats(romFile.toStdU32String(), cheats) || !CoreSetNetplayCheats(cheats) ||
+        if (!CoreGetEnabledNetplayCheats(romFile.toStdU32String(), cheats) || !CoreCheckNetplayCheats(cheats) ||
             !CoreSerializeNetplayCheats(cheats, cheatManifest))
             return false;
         if (saveData != nullptr)

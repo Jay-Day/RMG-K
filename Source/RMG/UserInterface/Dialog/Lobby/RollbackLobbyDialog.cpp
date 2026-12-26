@@ -51,6 +51,7 @@
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 
 #include <RMG-Core/Callback.hpp>
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Volume.hpp>
 #include <RMG-Core/Directories.hpp>
@@ -7677,6 +7678,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
     CoreClearNetplayGameFixes();
+    CoreSetNetplayCheats({});
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -10054,6 +10056,8 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
     m_awaitingEmulationStart = false;
     m_currentMatchId = 0;
     endLiveRollbackSettings();
+    // a Kaillera or direct game would start with them
+    CoreSetNetplayCheats({});
     if (m_client)
         m_client->setMatchTransportActive(false);
     emit liveReplayViewerCountCleared();
