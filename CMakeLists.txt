@@ -251,13 +251,35 @@ install(FILES ${MUPEN64PLUS_PLUGIN_GFX_PARALLEL}
 )
 
 if (INSTALL_DESKTOP_FILE)
-    install(FILES Package/com.github.Rosalie241.RMG.desktop
+    install(FILES Package/io.github.jay_day.RMG-K.desktop
         DESTINATION ${DESKTOP_INSTALL_PATH}
     )
-    install(FILES Package/com.github.Rosalie241.RMG.svg
+    install(FILES Package/io.github.jay_day.RMG-K.svg
         DESTINATION ${ICON_INSTALL_PATH}
     )
-    install(FILES Package/com.github.Rosalie241.RMG.metainfo.xml
+    # the release entry is generated so it never goes stale
+    set(RMGK_METAINFO_VERSION "${GIT_VERSION}")
+    set(RMGK_METAINFO_TYPE "stable")
+    if (NOT GIT_VERSION MATCHES "^v[0-9]+(\\.[0-9]+)*$")
+        set(RMGK_METAINFO_TYPE "development")
+    endif()
+    set(RMGK_METAINFO_DATE "")
+    if (GIT_FOUND)
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} log -1 --format=%cs
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE RMGK_METAINFO_DATE
+            ERROR_QUIET
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    endif()
+    if (NOT RMGK_METAINFO_DATE)
+        string(TIMESTAMP RMGK_METAINFO_DATE "%Y-%m-%d" UTC)
+    endif()
+    configure_file(Package/io.github.jay_day.RMG-K.metainfo.xml.in
+        ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG-K.metainfo.xml @ONLY
+    )
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG-K.metainfo.xml
         DESTINATION ${METAINFO_INSTALL_PATH}
     )
 endif(INSTALL_DESKTOP_FILE)

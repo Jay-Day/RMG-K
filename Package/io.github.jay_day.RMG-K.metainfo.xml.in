@@ -1,0 +1,52 @@
+<?xml version='1.0' encoding='utf-8'?>
+<component type="desktop-application">
+  <id>io.github.jay_day.RMG-K</id>
+  <name>RMG-K</name>
+  <summary>Nintendo 64 emulator focused on online play</summary>
+  <developer id="io.github.jay_day">
+    <name>JayDay</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>RMG-K is a fork of Rosalie's Mupen GUI, a free and open-source mupen64plus front-end, focused on netplay.</p>
+    <p>It supports peer-to-peer play with connect codes (no port forwarding needed) as well as traditional Kaillera servers, with a server browser, selectable frame delay, in-game chat and replay recording.</p>
+  </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The ROM browser</caption>
+      <image type="source">https://github.com/Jay-Day/RMG-K/raw/master/Package/Screenshots/RomBrowser.png</image>
+    </screenshot>
+    <screenshot type="default">
+      <caption>During a game</caption>
+      <image type="source">https://github.com/Jay-Day/RMG-K/raw/master/Package/Screenshots/InGame.png</image>
+    </screenshot>
+    <screenshot type="default">
+      <caption>Input settings</caption>
+      <image type="source">https://github.com/Jay-Day/RMG-K/raw/master/Package/Screenshots/InputSettings.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="@RMGK_METAINFO_VERSION@" date="@RMGK_METAINFO_DATE@" type="@RMGK_METAINFO_TYPE@"/>
+  </releases>
+  <url type="homepage">https://github.com/Jay-Day/RMG-K</url>
+  <url type="bugtracker">https://github.com/Jay-Day/RMG-K/issues</url>
+  <categories>
+    <category>Game</category>
+    <category>Emulator</category>
+    <category>Qt</category>
+  </categories>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>gamepad</control>
+  </recommends>
+  <content_rating type="oars-1.1"/>
+  <launchable type="desktop-id">io.github.jay_day.RMG-K.desktop</launchable>
+  <keywords>
+    <keyword>mupen64plus</keyword>
+    <keyword>N64</keyword>
+    <keyword>netplay</keyword>
+    <keyword>kaillera</keyword>
+  </keywords>
+</component>
