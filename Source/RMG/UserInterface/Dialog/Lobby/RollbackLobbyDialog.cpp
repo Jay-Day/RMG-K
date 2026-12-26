@@ -12112,6 +12112,14 @@ void RollbackLobbyDialog::launchAsLateJoiner()
         abortLateJoin(QStringLiteral("rom_missing"), true);
         return;
     }
+    // as syncPrematchManifest: a host too old to send this ROM's settings
+    CoreNetplayRomSettings hostSettings;
+    if (!CoreGetNetplayRomSettings(hostSettings) && CoreRomNeedsHostSettings(romFile.toStdU32String()))
+    {
+        appendChatSystemLine(CHANNEL_ROOM, tr("The host's RMG-K is too old for this game. Ask them to update."));
+        abortLateJoin(QStringLiteral("manifest_failed"), true);
+        return;
+    }
 
     // This room's "Save replay" switch decides whether the joiner's replay is
     // saved, as onMatchBegin does for those who start the match. It starts
