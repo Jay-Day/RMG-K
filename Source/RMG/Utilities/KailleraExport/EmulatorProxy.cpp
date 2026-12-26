@@ -1,4 +1,5 @@
 #include "EmulatorProxy.hpp"
+#include "PifReplay.hpp"
 #include "VidExtProxy.hpp"
 
 #include <algorithm>
@@ -64,8 +65,12 @@ static void debugCallback(void*, int level, const char* message)
     writeLog(level, "[m64p] %s", message);
 }
 
-static void stateCallback(void*, m64p_core_param, int)
+static void stateCallback(void*, m64p_core_param param, int value)
 {
+    if (param == M64CORE_STATE_LOADCOMPLETE)
+    {
+        PifReplayStateLoaded(value != 0);
+    }
 }
 
 bool EmulatorProxy::loadCore(const std::string& path)
@@ -90,13 +95,17 @@ bool EmulatorProxy::loadCore(const std::string& path)
     RESOLVE(m_CoreAttachPlugin, CoreAttachPluginFn, "CoreAttachPlugin");
     RESOLVE(m_CoreDetachPlugin, CoreDetachPluginFn, "CoreDetachPlugin");
     RESOLVE(coreDoCommand, CoreDoCommandFn, "CoreDoCommand");
+    RESOLVE(m_CoreAddCheat, CoreAddCheatFn, "CoreAddCheat");
     RESOLVE(m_CoreOverrideVidExt, CoreOverrideVidExtFn, "CoreOverrideVidExt");
     RESOLVE(m_ConfigOpenSection, ConfigOpenSectionFn, "ConfigOpenSection");
     RESOLVE(m_ConfigSetParameter, ConfigSetParameterFn, "ConfigSetParameter");
 
 #undef RESOLVE
 
+    m_SetRollbackMatchTiming = reinterpret_cast<SetRollbackMatchTimingFn>(GET_PROC(m_CoreHandle, "set_rollback_match_timing"));
     m_SetPifCallback = reinterpret_cast<SetPifSyncCallbackFn>(GET_PROC(m_CoreHandle, "set_pif_sync_callback"));
+    m_SetSessionControllers = reinterpret_cast<SetSessionControllersFn>(GET_PROC(m_CoreHandle, "set_session_controllers"));
+    m_SetSessionPakMap = reinterpret_cast<SetSessionPakMapFn>(GET_PROC(m_CoreHandle, "set_session_pak_map"));
     m_ReadScreen2 = nullptr;
     return true;
 }
@@ -490,12 +499,40 @@ void EmulatorProxy::configureControllersForReplay(int numPlayers)
     }
 }
 
+bool EmulatorProxy::setSessionControllers(int ports, const unsigned char* paks)
+{
+    if (m_SetSessionControllers == nullptr)
+    {
+        return false;
+    }
+    m_SetSessionControllers(1, ports, paks);
+    return true;
+}
+
+void EmulatorProxy::setSessionPakMap(int map)
+{
+    if (m_SetSessionPakMap != nullptr)
+    {
+        m_SetSessionPakMap(map);
+    }
+}
+
 void EmulatorProxy::setPifCallback(pif_sync_callback_t callback)
 {
     if (m_SetPifCallback != nullptr)
     {
         m_SetPifCallback(callback);
     }
+}
+
+bool EmulatorProxy::setRollbackMatchTiming(bool enabled)
+{
+    if (m_SetRollbackMatchTiming == nullptr)
+    {
+        return !enabled;
+    }
+    m_SetRollbackMatchTiming(enabled ? 1 : 0);
+    return true;
 }
 
 void EmulatorProxy::setFrameCallback(m64p_frame_callback callback)
@@ -575,6 +612,28 @@ bool EmulatorProxy::patchRom(const std::vector<CoreGameOptionPatch>& patches)
     if (result != M64ERR_SUCCESS)
     {
         writeLog(M64MSG_ERROR, "M64CMD_ROM_PATCH failed with error %d", result);
+        return false;
+    }
+    return true;
+}
+
+bool EmulatorProxy::addCheat(const std::string& name, const std::vector<CoreCheatCode>& codes)
+{
+    if (m_CoreAddCheat == nullptr || !m_RomOpen)
+    {
+        return false;
+    }
+
+    std::vector<m64p_cheat_code> list;
+    list.reserve(codes.size());
+    for (const CoreCheatCode& code : codes)
+    {
+        list.push_back({ code.Address, code.Value });
+    }
+    const m64p_error result = m_CoreAddCheat(name.c_str(), list.data(), static_cast<int>(list.size()));
+    if (result != M64ERR_SUCCESS)
+    {
+        writeLog(M64MSG_ERROR, "CoreAddCheat failed with error %d", result);
         return false;
     }
     return true;

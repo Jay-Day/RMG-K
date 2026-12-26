@@ -285,6 +285,23 @@ CORE_EXPORT bool CoreGetNetplayRomSettings(CoreNetplayRomSettings& settings)
     return true;
 }
 
+CORE_EXPORT bool CoreGetMatchRomSettings(std::filesystem::path file, CoreNetplayRomSettings& settings)
+{
+    CoreRomSettings defaultSettings;
+
+    if (CoreGetNetplayRomSettings(settings))
+    {
+        return true;
+    }
+    if (!CoreGetCachedRomHeaderAndSettings(file, nullptr, nullptr, &defaultSettings, nullptr))
+    {
+        return false;
+    }
+
+    settings = to_netplay_settings(defaultSettings);
+    return is_valid_netplay_settings(settings);
+}
+
 CORE_EXPORT std::string CoreSerializeNetplayRomSettings(const CoreNetplayRomSettings& settings)
 {
     std::string out(l_NetplayRomSettingsMagic, sizeof(l_NetplayRomSettingsMagic));

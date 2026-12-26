@@ -351,12 +351,12 @@ Source: [`src/smash-remix-2.0.1-stage-list.asm`](src/smash-remix-2.0.1-stage-lis
 
 | Preset | Options | With 4 players, also | Old ids (aliases) |
 |---|---|---|---|
-| Vanilla Tournament (`vanilla-tournament`) | `vanilla-css`, `vanilla-sss`, `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-vanilla`, `teams-vanilla` |
+| Vanilla Tournament (`vanilla-tournament`) | `vanilla-css`, `stage-list` (Dream Land only), `skip-to-css`, `tournament-profile` | `teams-default` | `1v1-vanilla`, `teams-vanilla` |
 | Remix Tournament (`remix-tournament`) | `skip-to-css`, `tournament-profile`, `stage-list` (Competitive stages) | `teams-default` | `1v1-remix`, `teams-remix` |
 
 - Both start at character select with Remix tournament settings and a blank save.
 - There's no separate teams preset: a match that starts with 4 players (players on the same PC count) starts on Team Battle, and players can still switch to free-for-all in the game's menu (`teams-default`). With 2 or 3, it starts on free-for-all. The preset adds the option at match start. Turning that switch on makes the set custom, starting on Team Battle with any number of players.
-- Remix Tournament uses the Competitive stages custom list. Saved sets that used the old `tournament-layout` option load that list too.
+- Vanilla Tournament uses the Dream Land only list and keeps stage select enabled. Remix Tournament uses Competitive stages. Saved sets that used the old `tournament-layout` option load Competitive stages too.
 - They replaced four presets (1v1 Vanilla, 1v1 Remix, Teams Vanilla, Teams Remix). A host whose last room was on one of those gets the tournament preset with the same roster.
 - `audio-enhancements` is in neither preset.
 

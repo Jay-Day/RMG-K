@@ -10,6 +10,7 @@
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/RomSettings.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Input-GCA/ControllerPorts.hpp>
 #include <RMG-Input-GCA/GCInput.hpp>
 #include <RMG-Input-GCA/PlayerSettings.hpp>
@@ -42,7 +43,10 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyle>
@@ -53,10 +57,12 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariant>
+#include <QWindow>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -383,6 +389,52 @@ const RaphnetAdapterDef* find_raphnet_adapter(uint16_t productId, int interfaceN
     }
 
     return nullptr;
+}
+
+// Each player's adapter port as the plugin maps them (plugin_front.c,
+// load_port_map_config): player 1 defaults to port 1, and whoever had that
+// port gets player 1's, as in configs from before the others could be set. 0,
+// the others' default, leaves them there; a port set is theirs, even if
+// another player reads it too.
+std::array<int, 4> raphnet_player_ports(const std::array<int, 4>& settings)
+{
+    std::array<int, 4> ports = {{ 0, 1, 2, 3 }};
+    for (int player = 0; player < 4; ++player)
+    {
+        int port = settings[static_cast<size_t>(player)];
+        if (port < 1 || port > 4)
+        {
+            if (player > 0) continue;
+            port = 1;
+        }
+        if (player == 0)
+        {
+            const auto holder = std::find(ports.begin() + 1, ports.end(), port - 1);
+            if (holder != ports.end()) *holder = ports[0];
+        }
+        ports[static_cast<size_t>(player)] = port - 1;
+    }
+    return ports;
+}
+
+std::array<int, 4> raphnet_player_ports(void)
+{
+    return raphnet_player_ports({{
+        CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort),
+        CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player2AdapterPort),
+        CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player3AdapterPort),
+        CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player4AdapterPort) }});
+}
+
+// "2", "2 and 3", "1, 2 and 4": the other players' numbers in a sentence.
+QString player_numbers(const QList<int>& players)
+{
+    QStringList numbers;
+    for (const int player : players) numbers.append(QString::number(player + 1));
+    if (numbers.size() < 2) return numbers.join(QString());
+    const QString last = numbers.takeLast();
+    return QCoreApplication::translate("UserInterface::Dialog::UnifiedInputDialog", "%1 and %2")
+        .arg(numbers.join(QStringLiteral(", ")), last);
 }
 
 QString string_from_const_char(const char* text)
@@ -1035,15 +1087,31 @@ class UserInterface::Dialog::ProfileComboBox final : public UserInterface::Widge
 UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentPlugin, bool inGame,
     ReadGameCubeControllerState readGameCubeState)
     : QDialog(parent),
-      selectedPlugin(currentPlugin),
       inGame(inGame),
       readGameCubeState(readGameCubeState)
 {
+    // Each player's type as saved while they differ; otherwise the one given.
+    // In a game that goes by the running plugin: the game can override the
+    // configured one.
+    std::string pluginFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    if (CorePlugin running; this->inGame && CorePluginsGetCurrent(CorePluginType::Input, running))
+        pluginFile = running.File;
+    const bool mixed = CoreIsMixedInputPlugin(pluginFile);
+    const auto savedTypes = CoreGetInputPlayerTypes(pluginFile);
+    for (size_t i = 0; i < this->playerTypes.size(); ++i)
+        this->playerTypes[i] = mixed ? static_cast<InputPluginType>(savedTypes[i]) : currentPlugin;
     this->raphnetPollingHealth.connection.cached = CoreRaphnetAutoUsesCache();
     this->raphnetPollingHealth.initialLatencyWarning = CoreHasRaphnetLatencyWarning();
     this->raphnetMeasurementTimer.start();
     if (!this->inGame) CorePauseRaphnetMonitoring(true);
-    this->raphnetPlayer1Port = std::clamp(CoreSettingsGetIntValue(SettingsID::RaphnetRaw_Player1AdapterPort), 1, 4) - 1;
+    this->raphnetPorts = raphnet_player_ports();
+    {
+        const std::vector<int> gamecubePaks = CoreSettingsGetIntListValue(SettingsID::GCAInput_Paks);
+        constexpr int rumble = static_cast<int>(CoreNetplayPak::Rumble);
+        constexpr int none = static_cast<int>(CoreNetplayPak::None);
+        for (size_t i = 0; i < this->gamecubePaks.size(); ++i)
+            this->gamecubePaks[i] = i < gamecubePaks.size() && gamecubePaks[i] == rumble ? rumble : none;
+    }
     this->raphnetPollingMode = raphnet_polling_mode_from_int(CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode));
     this->initialRaphnetPollingMode = this->raphnetPollingMode;
     this->gamecubeTriggerPromptShown = CoreSettingsGetBoolValue(SettingsID::GCAInput_TriggerModePromptShown);
@@ -1057,7 +1125,7 @@ UnifiedInputDialog::UnifiedInputDialog(QWidget* parent, InputPluginType currentP
     for (auto* widget : this->findChildren<QWidget*>()) widget->ensurePolished();
     this->settingsLoaded = true;
     this->refreshDetection();
-    this->resize(QSize(1100, 760).boundedTo(this->screen()->availableGeometry().size() - QSize(40, 60)));
+    this->sizeToContent(SizeFit::Initial);
     this->lastDeviceTopology = this->deviceTopology();
     this->deviceTimer->start();
     qApp->installEventFilter(this);
@@ -1081,42 +1149,159 @@ void UnifiedInputDialog::ShowPlayer(int player)
 
 UnifiedInputDialog::InputPluginType UnifiedInputDialog::GetSelectedPlugin(void) const
 {
-    return this->selectedPlugin;
+    return this->playerTypes[0];
+}
+
+bool UnifiedInputDialog::anyPlayerUses(InputPluginType type) const
+{
+    return std::find(this->playerTypes.begin(), this->playerTypes.end(), type) != this->playerTypes.end();
+}
+
+// The frame around a window: its title bar and borders. Known once the
+// window is made; before that, about what Windows draws.
+static QMargins window_frame(const QWidget* window)
+{
+    if (const QWindow* handle = window->windowHandle(); handle != nullptr && handle->handle() != nullptr)
+    {
+        const QMargins frame = handle->frameMargins();
+        if (frame.top() > 0) return frame;
+    }
+    const int title = std::max(window->style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, window), 32);
+    return QMargins(8, title, 8, 8);
+}
+
+// The screen a window is on, or, not shown yet, the one it opens on: its parent's.
+static QScreen* window_screen(const QWidget* window)
+{
+    if (window->isVisible() && window->windowHandle() != nullptr) return window->windowHandle()->screen();
+    if (window->parentWidget() != nullptr) return window->parentWidget()->screen();
+    return window->screen();
+}
+
+void UnifiedInputDialog::updateContentMinimumWidth(int maxWidth)
+{
+    // No sideways scrolling while the screen has room: as wide as the
+    // content's least width beside the scroll bar.
+    QWidget* content = this->settingsScrollArea->widget();
+    const QMargins margins = this->layout()->contentsMargins();
+    const int wanted = content->minimumSizeHint().width() + this->settingsScrollArea->verticalScrollBar()->sizeHint().width();
+    this->settingsScrollArea->setMinimumWidth(std::min(wanted, std::max(maxWidth - margins.left() - margins.right(), 0)));
+}
+
+int UnifiedInputDialog::fittingHeight(int width) const
+{
+    // the window's height with all of its content in view at that width
+    QWidget* content = this->settingsScrollArea->widget();
+    const QMargins margins = this->layout()->contentsMargins();
+    const int contentWidth = std::max(width - margins.left() - margins.right(), content->minimumSizeHint().width());
+    const int contentHeight = content->hasHeightForWidth() ? content->heightForWidth(contentWidth) : content->sizeHint().height();
+    return margins.top() + margins.bottom() + this->layout()->spacing() + this->buttonBox->sizeHint().height() +
+        std::max(contentHeight, content->minimumSizeHint().height());
+}
+
+void UnifiedInputDialog::sizeToContent(SizeFit fit)
+{
+    const QRect area = window_screen(this)->availableGeometry();
+    const QMargins frame = window_frame(this);
+    const int maxWidth = std::max(area.width() - frame.left() - frame.right(), 0);
+    const int maxHeight = std::max(area.height() - frame.top() - frame.bottom(), 0);
+    this->updateContentMinimumWidth(maxWidth);
+    this->layout()->activate();
+
+    int width = this->width();
+    int height = this->height();
+    switch (fit)
+    {
+    case SizeFit::Initial:
+        width = std::clamp(std::min(1100, area.width() - 40), std::min(this->minimumWidth(), maxWidth), maxWidth);
+        height = std::min(this->fittingHeight(width), maxHeight);
+        this->grownFromHeight = -1;
+        break;
+    case SizeFit::Grow:
+    {
+        const int wanted = std::min(this->fittingHeight(width), maxHeight);
+        if (wanted > height)
+        {
+            this->grownFromHeight = height;
+            this->grownToHeight = height = wanted;
+        }
+        break;
+    }
+    case SizeFit::Restore:
+        // back to the height it had, unless the window was resized since
+        if (this->grownFromHeight >= 0 && height == this->grownToHeight) height = this->grownFromHeight;
+        this->grownFromHeight = -1;
+        break;
+    case SizeFit::Screen:
+        break;
+    }
+    width = std::max(std::min(width, maxWidth), this->minimumWidth());
+    height = std::max(std::min(height, maxHeight), this->minimumHeight());
+    if (QSize(width, height) != this->size()) this->resize(width, height);
+    if (!this->isVisible()) return; // placed when shown
+
+    // all of it on its screen, frame and all
+    const QSize outer(width + frame.left() + frame.right(), height + frame.top() + frame.bottom());
+    const int x = std::max(area.left(), std::min(this->pos().x(), area.right() + 1 - outer.width()));
+    const int y = std::max(area.top(), std::min(this->pos().y(), area.bottom() + 1 - outer.height()));
+    if (QPoint(x, y) != this->pos()) this->move(x, y);
+}
+
+void UnifiedInputDialog::showEvent(QShowEvent* event)
+{
+    QDialog::showEvent(event);
+    // the screen it opens on can be smaller than the one it was sized for
+    if (!event->spontaneous()) this->sizeToContent(SizeFit::Screen);
 }
 
 void UnifiedInputDialog::setupUi(void)
 {
     this->setWindowTitle(tr("Input Settings"));
 
+    // Settings' margins and rhythm. The window can be smaller than its content
+    // (a small screen, Advanced settings shown): the content scrolls, and the
+    // buttons below it stay in view. On the right the window keeps 8px and the
+    // content 8px of its own (16px, as on the left); a scroll bar, when there
+    // is one, goes between the two.
     auto* mainLayout = new QVBoxLayout(this);
-    mainLayout->setSizeConstraint(QLayout::SetMinimumSize);
-    // Settings' margins and rhythm
-    mainLayout->setContentsMargins(16, 16, 16, 12);
+    mainLayout->setContentsMargins(16, 16, 8, 12);
     mainLayout->setSpacing(10);
 
-    this->tabWidget = new QTabWidget(this);
+    this->settingsScrollArea = new QScrollArea(this);
+    this->settingsScrollArea->setObjectName("inputSettingsScroll");
+    this->settingsScrollArea->setFrameShape(QFrame::NoFrame);
+    this->settingsScrollArea->setWidgetResizable(true);
+    this->settingsScrollArea->viewport()->setAutoFillBackground(false);
+    auto* content = new QWidget(this->settingsScrollArea);
+    content->setObjectName("inputSettingsContent");
+    content->setAutoFillBackground(false);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 8, 0);
+    contentLayout->setSpacing(10);
+
+    this->tabWidget = new QTabWidget(content);
     this->tabWidget->setObjectName("players");
     for (int i = 0; i < 4; i++)
     {
         QWidget* pageWidget = this->createControllerPage(i);
-        // Let the page layout set the dialog's usable minimum size. Wrapping it
-        // in a scroll area hid layout overflow instead of keeping controls visible.
+        // The page layout sets the content's minimum size: the scroll area
+        // keeps the content at least that big and scrolls the rest.
         pageWidget->setAutoFillBackground(false);
         this->tabWidget->addTab(pageWidget, tr("Player %1").arg(i + 1));
     }
-    mainLayout->addWidget(this->tabWidget, 1);
+    contentLayout->addWidget(this->tabWidget, 1);
 
-    this->raphnetSummaryLabel = new QLabel(this);
+    this->raphnetSummaryLabel = new QLabel(content);
     this->raphnetSummaryLabel->setObjectName("raphnetSummary");
     this->raphnetSummaryLabel->setWordWrap(true);
     this->raphnetSummaryLabel->setProperty("role", "muted");
-    mainLayout->addWidget(this->raphnetSummaryLabel);
+    contentLayout->addWidget(this->raphnetSummaryLabel);
 
-    this->debugDevicesCheckBox = new QCheckBox(tr("Device details and troubleshooting"), this);
+    this->debugDevicesCheckBox = new QCheckBox(tr("Device details and troubleshooting"), content);
     this->debugDevicesCheckBox->setObjectName("advancedInputSettings");
-    mainLayout->addWidget(this->debugDevicesCheckBox);
+    contentLayout->addWidget(this->debugDevicesCheckBox);
 
-    this->detectedDevicesGroupBox = new QGroupBox(tr("Device details"), this);
+    this->detectedDevicesGroupBox = new QGroupBox(tr("Device details"), content);
     auto* detectedLayout = new QVBoxLayout(this->detectedDevicesGroupBox);
     detectedLayout->setContentsMargins(8, 8, 8, 8);
     this->detectedDevicesPlainTextEdit = new QPlainTextEdit(this->detectedDevicesGroupBox);
@@ -1144,9 +1329,13 @@ void UnifiedInputDialog::setupUi(void)
     connect(this->raphnetPollingModeComboBox, &QComboBox::currentIndexChanged,
         this, &UnifiedInputDialog::selectRaphnetPollingMode);
     this->detectedDevicesGroupBox->setVisible(false);
-    mainLayout->addWidget(this->detectedDevicesGroupBox);
+    contentLayout->addWidget(this->detectedDevicesGroupBox);
+    this->settingsScrollArea->setWidget(content);
+    mainLayout->addWidget(this->settingsScrollArea, 1);
 
     this->buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, this);
+    // in line with the content, not under the scroll bar
+    this->buttonBox->setContentsMargins(0, 0, 8, 0);
     if (QPushButton* okButton = this->buttonBox->button(QDialogButtonBox::Ok))
     {
         okButton->setText(tr("Save and Close"));
@@ -1185,7 +1374,16 @@ void UnifiedInputDialog::setupUi(void)
         }
     });
 
-    connect(this->debugDevicesCheckBox, &QCheckBox::toggled, this->detectedDevicesGroupBox, &QGroupBox::setVisible);
+    connect(this->debugDevicesCheckBox, &QCheckBox::toggled, this, [this](bool checked)
+    {
+        this->detectedDevicesGroupBox->setVisible(checked);
+        // taller for it, as far as the screen has room; then it scrolls
+        this->sizeToContent(checked ? SizeFit::Grow : SizeFit::Restore);
+        // where it is, once laid out, when there was no room for all of it
+        if (checked)
+            QTimer::singleShot(0, this, [this]()
+                { this->settingsScrollArea->ensureWidgetVisible(this->detectedDevicesGroupBox, 0, 0); });
+    });
     connect(this->pollTimer, &QTimer::timeout, this, &UnifiedInputDialog::pollPreview);
     connect(this->tabWidget, &QTabWidget::currentChanged, this, [this](int pageIndex)
     {
@@ -1199,25 +1397,10 @@ void UnifiedInputDialog::setupUi(void)
     connect(this->buttonBox, &QDialogButtonBox::accepted, this, [this]()
     {
         // Recheck if measurements arrived after the user selected direct mode.
-        if (this->selectedPlugin == InputPluginType::Raphnet &&
+        if (this->anyPlayerUses(InputPluginType::Raphnet) &&
             this->raphnetPollingMode == RAPHNET_POLLING_DIRECT &&
             this->raphnetPollingMode != this->initialRaphnetPollingMode &&
             !this->confirmRaphnetDirectPolling()) return;
-        if (this->selectedPlugin == InputPluginType::Gamecube)
-        {
-            std::array<bool, 4> usedPorts{};
-            for (ControllerPage* page : this->controllerPages)
-            {
-                if (!page->gamecubeEnabled) continue;
-                if (usedPorts[static_cast<size_t>(page->gamecubePort)])
-                {
-                    QMessageBox::warning(this, tr("Adapter ports"),
-                        tr("Choose a different adapter port for each enabled player."));
-                    return;
-                }
-                usedPorts[static_cast<size_t>(page->gamecubePort)] = true;
-            }
-        }
         this->saveAllSettings();
         this->accept();
     });
@@ -1285,8 +1468,8 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         return label;
     };
 
-    // The type picks the input plugin, so it's one for all four players: set
-    // on Player 1's tab, shown greyed out on the others.
+    // Each player has a type of their own. Player 1's takes along the players
+    // who had the same one, as when there was one type for all four.
     page->backendComboBox = new ElidingComboBox(page->portGroupBox);
     page->backendComboBox->setObjectName(playerIndex == 0 ? QStringLiteral("controllerType") :
         QStringLiteral("controllerType%1").arg(playerIndex));
@@ -1296,26 +1479,17 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         headerFieldMaxWidth);
     page->backendComboBox->setFixedWidth(headerFieldWidth);
     portLayout->addRow(headerLabel(tr("Controller type:")), page->backendComboBox);
-    if (playerIndex > 0)
+    connect(page->backendComboBox, &QComboBox::activated, this, [this](int)
     {
-        page->backendComboBox->setEnabled(false);
-        page->backendComboBox->setToolTip(tr("Set on the Player 1 tab. It applies to all players."));
-    }
-    else
+        this->manualInputChoice = true;
+    });
+    connect(page->backendComboBox, &QComboBox::currentIndexChanged, this, [this, page, playerIndex](int)
     {
-        page->backendComboBox->setToolTip(tr("The controller type applies to all four players."));
-        connect(page->backendComboBox, &QComboBox::activated, this, [this](int)
+        if (page->backendComboBox->currentIndex() >= 0)
         {
-            this->manualInputChoice = true;
-        });
-        connect(page->backendComboBox, &QComboBox::currentIndexChanged, this, [this, page](int)
-        {
-            if (page->backendComboBox->currentIndex() >= 0)
-            {
-                this->setSelectedPlugin(static_cast<InputPluginType>(page->backendComboBox->currentData().toInt()));
-            }
-        });
-    }
+            this->setPlayerType(playerIndex, static_cast<InputPluginType>(page->backendComboBox->currentData().toInt()));
+        }
+    });
 
     page->deviceComboBox = new ElidingComboBox(page->portGroupBox);
     new ClippedFieldToolTip(page->deviceComboBox);
@@ -1333,6 +1507,23 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     deviceRowLayout->addWidget(page->pluggedInCheckBox);
     deviceRowLayout->addStretch(1);
     portLayout->addRow(headerLabel(playerIndex == 0 ? tr("Device / port:") : tr("Device:")), deviceRowWidget);
+    // A GameCube controller has no pak of its own: the game sees the one
+    // chosen here, offline and online.
+    page->gamecubePakLabel = headerLabel(tr("Pak:"));
+    page->gamecubePakComboBox = new QComboBox(page->portGroupBox);
+    page->gamecubePakComboBox->setObjectName(QStringLiteral("gamecubePak%1").arg(playerIndex));
+    page->gamecubePakComboBox->addItem(tr("None"), static_cast<int>(CoreNetplayPak::None));
+    page->gamecubePakComboBox->addItem(tr("Rumble Pak"), static_cast<int>(CoreNetplayPak::Rumble));
+    page->gamecubePakComboBox->setFixedWidth(headerFieldWidth);
+    page->gamecubePakComboBox->setToolTip(tr("The game sees this pak in the controller, also in online matches. "
+        "A Rumble Pak shakes the GameCube controller (the adapter's second USB plug powers it)."));
+    page->gamecubePakComboBox->setCurrentIndex(std::max(0, page->gamecubePakComboBox->findData(
+        this->gamecubePaks[static_cast<size_t>(playerIndex)])));
+    portLayout->addRow(page->gamecubePakLabel, page->gamecubePakComboBox);
+    connect(page->gamecubePakComboBox, &QComboBox::currentIndexChanged, this, [this, page, playerIndex](int)
+    {
+        this->gamecubePaks[static_cast<size_t>(playerIndex)] = page->gamecubePakComboBox->currentData().toInt();
+    });
     page->mappingsGroupBox = new QGroupBox(tr("Controller bindings"), root);
     page->mappingsGroupBox->setProperty("plainSurface", true);
     // The profile in its frame (the list and new), and beside it what
@@ -1387,9 +1578,18 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     profileActionsLayout->addWidget(page->usbHotkeysButton);
     connect(page->profileComboBox, &QComboBox::activated, this, [this, playerIndex] { this->selectProfile(playerIndex); });
     connect(addProfile, &QPushButton::clicked, this, [this, playerIndex] { this->addProfile(playerIndex); });
-    page->profileComboBox->nameError = [this](const QString& name, const QString& newName) { return this->profileNameError(newName, name); };
-    page->profileComboBox->rename = [this](const QString& name, const QString& newName) { this->renameProfile(name, newName); };
-    page->profileComboBox->remove = [this](const QString& name) { this->removeProfile(name); };
+    page->profileComboBox->nameError = [this, playerIndex](const QString& name, const QString& newName)
+    {
+        return this->profileNameError(this->typeOf(playerIndex) == InputPluginType::USB, newName, name);
+    };
+    page->profileComboBox->rename = [this, playerIndex](const QString& name, const QString& newName)
+    {
+        this->renameProfile(this->typeOf(playerIndex) == InputPluginType::USB, name, newName);
+    };
+    page->profileComboBox->remove = [this, playerIndex](const QString& name)
+    {
+        this->removeProfile(this->typeOf(playerIndex) == InputPluginType::USB, name);
+    };
     connect(page->usbOptionsButton, &QPushButton::clicked, this, [this, playerIndex] { this->openUsbOptions(playerIndex); });
     connect(page->usbHotkeysButton, &QPushButton::clicked, this, [this, playerIndex] { this->openUsbHotkeys(playerIndex); });
     connect(page->deviceComboBox, &QComboBox::activated, this, [this, playerIndex](int)
@@ -1400,17 +1600,18 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     connect(page->deviceComboBox, &QComboBox::currentIndexChanged, this, [this, playerIndex](int)
     {
         ControllerPage* page = this->controllerPages[playerIndex];
-        if (this->settingsLoaded && this->selectedPlugin == InputPluginType::USB) page->usbDirty = true;
+        const InputPluginType type = this->typeOf(playerIndex);
+        if (this->settingsLoaded && type == InputPluginType::USB) page->usbDirty = true;
         const int value = page->deviceComboBox->currentData().toInt();
-        if (this->selectedPlugin == InputPluginType::USB && value >= 0 && value < this->usbDevices.size())
+        if (type == InputPluginType::USB && value >= 0 && value < this->usbDevices.size())
             page->usbDevice = this->usbDevices[value];
-        else if (this->selectedPlugin == InputPluginType::Gamecube)
+        else if (type == InputPluginType::Gamecube)
             page->gamecubePort = std::clamp(value, 0, 3);
-        else if (this->selectedPlugin == InputPluginType::Raphnet && playerIndex == 0)
+        else if (type == InputPluginType::Raphnet)
         {
-            this->raphnetPlayer1Port = std::clamp(value, 0, 3);
-            for (int i = 1; i < this->controllerPages.size(); ++i)
-                this->updatePageDeviceChoices(i);
+            // Only this player's port changes: players may share one.
+            this->raphnetPorts[static_cast<size_t>(playerIndex)] = std::clamp(value, 0, 3);
+            this->updatePageDeviceChoices(playerIndex);
         }
         this->stopListeningForBinding(true);
         if (playerIndex == this->currentPageIndex())
@@ -1421,12 +1622,13 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
     });
     connect(page->pluggedInCheckBox, &QCheckBox::toggled, this, [this, page, playerIndex](bool checked)
     {
-        if (this->selectedPlugin == InputPluginType::USB)
+        if (this->typeOf(playerIndex) == InputPluginType::USB)
         {
             page->usbEnabled = checked;
             if (this->settingsLoaded) page->usbDirty = true;
         }
-        if (this->selectedPlugin == InputPluginType::Gamecube) page->gamecubeEnabled = checked;
+        if (this->typeOf(playerIndex) == InputPluginType::Gamecube) page->gamecubeEnabled = checked;
+        this->updateWarningLabel();
         this->stopListeningForBinding(true);
         this->updatePagePortControls(playerIndex);
         this->openPreviewSource();
@@ -1679,7 +1881,7 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
 
     auto updateSliders = [this, playerIndex](int)
     {
-        if (this->settingsLoaded && this->selectedPlugin == InputPluginType::USB)
+        if (this->settingsLoaded && this->typeOf(playerIndex) == InputPluginType::USB)
             this->controllerPages[playerIndex]->usbDirty = true;
         this->updateSliderLabels(playerIndex);
     };
@@ -1715,7 +1917,8 @@ void UnifiedInputDialog::refreshDetection(void)
     this->closePreviewSource();
     this->keyboardState.clear();
     this->detectionReport = this->inGame ? InputDetectionReport{} : UnifiedInputDialog::ScanInputDevices();
-    if (!this->inGame || this->selectedPlugin == InputPluginType::USB) this->refreshUsbDevices();
+    if (!this->inGame) this->raphnetChannels = FindRaphnetChannels();
+    if (!this->inGame || this->anyPlayerUses(InputPluginType::USB)) this->refreshUsbDevices();
 
     if (this->detectedDevicesPlainTextEdit != nullptr)
     {
@@ -1728,7 +1931,7 @@ void UnifiedInputDialog::refreshDetection(void)
 
 QStringList UnifiedInputDialog::deviceTopology(void)
 {
-    if (this->inGame && this->selectedPlugin == InputPluginType::Gamecube) return {};
+    if (this->inGame && !this->anyPlayerUses(InputPluginType::USB)) return {};
 
     // Enumerate identities without reopening the active preview or interrupting
     // its measurements. Only an actual device change requires a full refresh.
@@ -1783,15 +1986,16 @@ void UnifiedInputDialog::updateWarningLabel(void)
         auto* page = this->controllerPages[pageIndex];
         if (page->messages == nullptr) continue;
         QStringList warnings;
+        const InputPluginType type = this->typeOf(pageIndex);
 
-        if (this->selectedPlugin == InputPluginType::Raphnet && this->raphnetPollingHealth.shouldWarn())
+        if (type == InputPluginType::Raphnet && this->raphnetPollingHealth.shouldWarn())
             warnings.append(tr("Slow controller USB polling detected.\nTry another USB port directly on your computer, without a hub."));
 
         // This warning describes the adapter's physical mode, not the input type.
         if (this->detectionReport.foundUsbModeMayflash)
             warnings.append(tr("GameCube adapter is in USB mode.\nSet its switch to Wii U/NS (native) mode."));
 
-        if (this->selectedPlugin == InputPluginType::Gamecube)
+        if (type == InputPluginType::Gamecube)
         {
             if (this->detectionReport.foundBlockedNativeGamecube)
                 warnings.append(tr("Cannot access the native GameCube adapter.\nCheck its driver and close other apps using it."));
@@ -1799,7 +2003,7 @@ void UnifiedInputDialog::updateWarningLabel(void)
                 warnings.append(tr("No GameCube controller answered on the selected adapter port."));
         }
 
-        if (this->selectedPlugin == InputPluginType::USB && page->deviceComboBox != nullptr)
+        if (type == InputPluginType::USB && page->deviceComboBox != nullptr)
         {
             const int deviceIndex = page->deviceComboBox->currentData().toInt();
             if (deviceIndex >= 0 && deviceIndex < this->usbDevices.size())
@@ -1810,7 +2014,31 @@ void UnifiedInputDialog::updateWarningLabel(void)
                     if (usb_device_supports_raphnet_raw(device))
                         warnings.prepend(tr("Raphnet adapter selected as USB input.\nChoose N64 Controller (Raphnet) for better support."));
                 }
+
+                // A player who is on but has nothing bound can't play: say what to do.
+                const bool on = pageIndex == 0 || page->usbEnabled;
+                if (on && std::all_of(page->usbBindings.begin(), page->usbBindings.end(), binding_is_empty))
+                    warnings.append(device.type == InputDeviceType::Keyboard ?
+                        tr("No keys are set yet. Click a box, then press a key.") :
+                        tr("No buttons are set yet. Click a box, then press a button."));
             }
+        }
+
+        // Players may share a port or controller; it's only pointed out.
+        const QList<int> sharing = this->playersSharingSource(pageIndex);
+        if (!sharing.isEmpty())
+        {
+            const QString players = player_numbers(sharing);
+            const bool one = sharing.size() == 1;
+            if (type == InputPluginType::Raphnet)
+                warnings.append(one ? tr("Player %1 reads this adapter port too.").arg(players) :
+                    tr("Players %1 read this adapter port too.").arg(players));
+            else if (type == InputPluginType::Gamecube)
+                warnings.append(one ? tr("Player %1 reads this GameCube port too.").arg(players) :
+                    tr("Players %1 read this GameCube port too.").arg(players));
+            else
+                warnings.append(one ? tr("Player %1 uses this controller too.").arg(players) :
+                    tr("Players %1 use this controller too.").arg(players));
         }
 
         const QString message = warnings.join(QStringLiteral("\n\n"));
@@ -1821,7 +2049,7 @@ void UnifiedInputDialog::updateWarningLabel(void)
 void UnifiedInputDialog::offerRaphnetInputType(int pageIndex)
 {
     if (this->inGame) return;
-    if (this->selectedPlugin != InputPluginType::USB) return;
+    if (this->typeOf(pageIndex) != InputPluginType::USB) return;
     const auto* page = this->controllerPages[pageIndex];
     const int index = page->deviceComboBox->currentData().toInt();
     if (index < 0 || index >= this->usbDevices.size()) return;
@@ -1841,7 +2069,7 @@ void UnifiedInputDialog::offerRaphnetInputType(int pageIndex)
     prompt.button(QMessageBox::Yes)->setText(tr("Use Raphnet"));
     prompt.button(QMessageBox::No)->setText(tr("Keep USB"));
     prompt.setDefaultButton(QMessageBox::Yes);
-    if (prompt.exec() == QMessageBox::Yes) this->setSelectedPlugin(InputPluginType::Raphnet);
+    if (prompt.exec() == QMessageBox::Yes) this->setPlayerType(pageIndex, InputPluginType::Raphnet);
 }
 
 void UnifiedInputDialog::refreshUsbDevices(void)
@@ -1890,17 +2118,26 @@ void UnifiedInputDialog::refreshUsbDevices(void)
             playerIndex >= 0 ? playerIndex : i);
     }
 
-    // Hardware names are not guaranteed to be unique (two identical pads, for
-    // example). Number any remaining duplicates without changing saved names.
-    QHash<QString, int> totals, ordinals;
-    for (const auto& device : this->usbDevices)
-        if (device.type == InputDeviceType::Joystick) ++totals[device.displayName];
-    for (auto& device : this->usbDevices)
-        if (device.type == InputDeviceType::Joystick && totals[device.displayName] > 1)
+    // Hardware names are not guaranteed to be unique (two identical pads, or the
+    // two ports of a dual adapter). Number any remaining duplicates without
+    // changing saved names, in path order rather than SDL's list order, so a dual
+    // adapter's port 1 (interface 0) is "(1)" and the numbers stay put between runs.
+    QHash<QString, QVector<int>> sameName;
+    for (int i = 0; i < this->usbDevices.size(); ++i)
+        if (this->usbDevices[i].type == InputDeviceType::Joystick) sameName[this->usbDevices[i].displayName].append(i);
+    for (const QVector<int>& places : sameName)
+    {
+        if (places.size() < 2) continue;
+        QVector<UsbDeviceChoice> devices;
+        for (const int place : places) devices.append(this->usbDevices[place]);
+        std::stable_sort(devices.begin(), devices.end(),
+            [](const UsbDeviceChoice& a, const UsbDeviceChoice& b) { return a.path < b.path; });
+        for (int k = 0; k < places.size(); ++k)
         {
-            const QString base = device.displayName;
-            device.displayName += QStringLiteral(" (%1)").arg(++ordinals[base]);
+            this->usbDevices[places[k]] = devices[k];
+            this->usbDevices[places[k]].displayName += QStringLiteral(" (%1)").arg(k + 1);
         }
+    }
 
     if (joysticks != nullptr)
     {
@@ -1938,6 +2175,8 @@ void UnifiedInputDialog::updateAllPages(void)
     this->updateRaphnetDiagnostics();
     for (auto* layout : this->tabWidget->findChildren<QLayout*>()) layout->invalidate();
     this->tabWidget->updateGeometry();
+    const QMargins frame = window_frame(this);
+    this->updateContentMinimumWidth(window_screen(this)->availableGeometry().width() - frame.left() - frame.right());
     this->layout()->invalidate();
     this->layout()->activate();
 }
@@ -1958,47 +2197,42 @@ QString UnifiedInputDialog::backendName(InputPluginType type)
     return tr("USB Controller / Keyboard");
 }
 
-void UnifiedInputDialog::updateBackendChoices(void)
+void UnifiedInputDialog::updateBackendChoices(int pageIndex)
 {
-    if (this->controllerPages.isEmpty() || this->controllerPages[0]->backendComboBox == nullptr)
+    QComboBox* comboBox = this->controllerPages[pageIndex]->backendComboBox;
+    if (comboBox == nullptr)
     {
         return;
     }
 
-    QComboBox* comboBox = this->controllerPages[0]->backendComboBox;
+    const InputPluginType type = this->typeOf(pageIndex);
     QSignalBlocker blocker(comboBox);
     comboBox->clear();
 
-    if (this->detectionReport.foundRaphnet || this->selectedPlugin == InputPluginType::Raphnet)
+    // the adapters found, and the type the player has even if its adapter isn't
+    if (this->detectionReport.foundRaphnet || type == InputPluginType::Raphnet)
     {
         comboBox->addItem(backendName(InputPluginType::Raphnet), static_cast<int>(InputPluginType::Raphnet));
     }
-    if (this->detectionReport.foundNativeGamecube || this->selectedPlugin == InputPluginType::Gamecube)
+    if (this->detectionReport.foundNativeGamecube || type == InputPluginType::Gamecube)
     {
         comboBox->addItem(backendName(InputPluginType::Gamecube), static_cast<int>(InputPluginType::Gamecube));
     }
-    if (!this->inGame || this->selectedPlugin == InputPluginType::USB)
+    if (!this->inGame || type == InputPluginType::USB)
     {
         comboBox->addItem(backendName(InputPluginType::USB), static_cast<int>(InputPluginType::USB));
     }
 
-    const int targetIndex = comboBox->findData(static_cast<int>(this->selectedPlugin));
+    const int targetIndex = comboBox->findData(static_cast<int>(type));
     comboBox->setCurrentIndex(targetIndex >= 0 ? targetIndex : 0);
     if (this->inGame)
     {
         comboBox->setEnabled(false);
         comboBox->setToolTip(tr("Controller type can be changed after the game ends."));
     }
-
-    // the other tabs show the same type, greyed out
-    for (int i = 1; i < this->controllerPages.size(); ++i)
+    else if (pageIndex == 0)
     {
-        QComboBox* mirror = this->controllerPages[i]->backendComboBox;
-        if (mirror == nullptr) continue;
-        QSignalBlocker mirrorBlocker(mirror);
-        mirror->clear();
-        mirror->addItem(comboBox->currentText());
-        if (this->inGame) mirror->setToolTip(comboBox->toolTip());
+        comboBox->setToolTip(tr("Changing this also changes Players 2–4 who use the same type."));
     }
 }
 
@@ -2006,15 +2240,11 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
 {
     ControllerPage* page = this->controllerPages[pageIndex];
 
-    if (pageIndex == 0 && page->backendComboBox != nullptr)
-    {
-        this->updateBackendChoices();
-    }
-
+    this->updateBackendChoices(pageIndex);
     this->updatePageDeviceChoices(pageIndex);
 
-    const bool usbMode = this->selectedPlugin == InputPluginType::USB;
-    const bool gamecubeMode = this->selectedPlugin == InputPluginType::Gamecube;
+    const bool usbMode = this->typeOf(pageIndex) == InputPluginType::USB;
+    const bool gamecubeMode = this->typeOf(pageIndex) == InputPluginType::Gamecube;
 
     page->mappingsGroupBox->setVisible(true);
     page->profileControls->setVisible(usbMode || gamecubeMode);
@@ -2028,6 +2258,8 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
     // Native adapters have fixed stick axes; four disabled mapping rows add no controls.
     page->analogMappingsGroupBox->setVisible(!gamecubeMode);
     page->pluggedInCheckBox->setVisible(pageIndex > 0 && (usbMode || gamecubeMode));
+    page->gamecubePakLabel->setVisible(gamecubeMode);
+    page->gamecubePakComboBox->setVisible(gamecubeMode);
     QSignalBlocker enabledBlocker(page->pluggedInCheckBox);
     page->pluggedInCheckBox->setChecked(usbMode ? page->usbEnabled : page->gamecubeEnabled);
 
@@ -2060,10 +2292,10 @@ void UnifiedInputDialog::updatePageMode(int pageIndex)
 void UnifiedInputDialog::updatePagePortControls(int pageIndex)
 {
     ControllerPage* page = this->controllerPages[pageIndex];
-    const bool raphnetMode = this->selectedPlugin == InputPluginType::Raphnet;
+    const bool raphnetMode = this->typeOf(pageIndex) == InputPluginType::Raphnet;
     const bool enabled = pageIndex == 0 || raphnetMode || page->pluggedInCheckBox->isChecked();
     page->mappingsGroupBox->setEnabled(enabled);
-    page->deviceComboBox->setEnabled(enabled && (!raphnetMode || pageIndex == 0));
+    page->deviceComboBox->setEnabled(enabled);
     if (this->buttonBox && pageIndex == this->currentPageIndex())
         this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setEnabled(enabled);
     this->updateSliderLabels(pageIndex);
@@ -2074,7 +2306,7 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
     ControllerPage* page = this->controllerPages[pageIndex];
     QSignalBlocker blocker(page->deviceComboBox);
     page->deviceComboBox->clear();
-    if (this->selectedPlugin == InputPluginType::USB)
+    if (this->typeOf(pageIndex) == InputPluginType::USB)
     {
         const int matchedDevice = find_usb_device(page->usbDevice, this->usbDevices);
         int selectedIndex = -1;
@@ -2105,7 +2337,7 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
         return;
     }
 
-    if (this->selectedPlugin == InputPluginType::Gamecube)
+    if (this->typeOf(pageIndex) == InputPluginType::Gamecube)
     {
         for (int port = 0; port < 4; ++port)
             page->deviceComboBox->addItem(tr("Adapter port %1").arg(port + 1), port);
@@ -2113,27 +2345,59 @@ void UnifiedInputDialog::updatePageDeviceChoices(int pageIndex)
         return;
     }
 
-    // raphnet swaps Player 1 with the selected channel; other slots follow that same map.
-    const int portCount = std::max(this->raphnetChannelCount, this->raphnetPlayer1Port + 1);
-    if (pageIndex == 0)
-    {
-        for (int port = 0; port < portCount; ++port)
-            page->deviceComboBox->addItem(tr("Adapter port %1").arg(port + 1), port);
-        page->deviceComboBox->setCurrentIndex(this->raphnetPlayer1Port);
-    }
-    else
-    {
-        const int port = pageIndex == this->raphnetPlayer1Port ? 0 : pageIndex;
-        page->deviceComboBox->addItem(port < this->raphnetChannelCount ?
-            tr("Adapter port %1").arg(port + 1) : tr("No adapter port"), port);
-    }
+    // Every port of every adapter; with none found, one adapter's single port.
+    // A player whose port no adapter has keeps it, shown as disconnected.
+    const int portCount = std::max(static_cast<int>(this->raphnetChannels.size()), 1);
+    const int port = this->raphnetPorts[static_cast<size_t>(pageIndex)];
+    for (int i = 0; i < portCount; ++i)
+        page->deviceComboBox->addItem(RaphnetPortName(this->raphnetChannels, i), i);
+    if (port >= portCount)
+        page->deviceComboBox->addItem(tr("%1 (disconnected)").arg(RaphnetPortName(this->raphnetChannels, port)), port);
+    page->deviceComboBox->setCurrentIndex(page->deviceComboBox->findData(port));
+}
+
+QString UnifiedInputDialog::RaphnetPortName(const QVector<RaphnetChannel>& channels, int port)
+{
+    if (port >= channels.size() || channels.last().adapter == 0)
+        return tr("Adapter port %1").arg(port + 1);
+    return tr("Adapter %1, port %2").arg(channels[port].adapter + 1).arg(channels[port].channel + 1);
+}
+
+// The other players of the same controller type reading the same adapter port,
+// GameCube port or USB controller as this one, among those turned on. A shared
+// keyboard or automatic choice isn't counted: players split those by keys or
+// by order.
+QList<int> UnifiedInputDialog::playersSharingSource(int pageIndex) const
+{
+    const InputPluginType type = this->typeOf(pageIndex);
+    const auto on = [this, type](int i) {
+        const ControllerPage* page = this->controllerPages[i];
+        if (this->typeOf(i) != type) return false;
+        if (type == InputPluginType::Raphnet) return true;
+        return i == 0 || (type == InputPluginType::Gamecube ? page->gamecubeEnabled : page->usbEnabled);
+    };
+    const auto source = [this, type](int i) -> int {
+        const ControllerPage* page = this->controllerPages[i];
+        if (type == InputPluginType::Raphnet)
+        {
+            const int port = this->raphnetPorts[static_cast<size_t>(i)];
+            return port < this->raphnetChannels.size() ? port : -1;
+        }
+        if (type == InputPluginType::Gamecube) return page->gamecubePort;
+        return page->usbDevice.type == InputDeviceType::Joystick ? find_usb_device(page->usbDevice, this->usbDevices) : -1;
+    };
+    QList<int> players;
+    if (!on(pageIndex) || source(pageIndex) < 0) return players;
+    for (int i = 0; i < this->controllerPages.size(); ++i)
+        if (i != pageIndex && on(i) && source(i) == source(pageIndex)) players.append(i);
+    return players;
 }
 
 void UnifiedInputDialog::updatePageBindingButtons(int pageIndex)
 {
     ControllerPage* page = this->controllerPages[pageIndex];
-    const bool usbMode = this->selectedPlugin == InputPluginType::USB;
-    const bool gamecubeMode = this->selectedPlugin == InputPluginType::Gamecube;
+    const bool usbMode = this->typeOf(pageIndex) == InputPluginType::USB;
+    const bool gamecubeMode = this->typeOf(pageIndex) == InputPluginType::Gamecube;
 
     for (int i = 0; i < static_cast<int>(page->bindingButtons.size()); i++)
     {
@@ -2156,6 +2420,9 @@ void UnifiedInputDialog::updatePageBindingButtons(int pageIndex)
             page->bindingButtons[i]->setText(tr("Fixed"));
         }
     }
+
+    // (the "no keys set" note follows the bindings)
+    if (this->settingsLoaded) this->updateWarningLabel();
 }
 
 void UnifiedInputDialog::updateSliderLabels(int pageIndex)
@@ -2192,14 +2459,61 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
     }
 }
 
-void UnifiedInputDialog::setSelectedPlugin(InputPluginType plugin)
+void UnifiedInputDialog::setPlayerType(int pageIndex, InputPluginType type)
 {
-    if (this->inGame) return;
+    if (this->inGame || this->typeOf(pageIndex) == type) return;
     this->stopListeningForBinding(true);
     this->rememberProfile(this->currentPageIndex());
-    this->selectedPlugin = plugin;
+    const InputPluginType previous = this->typeOf(pageIndex);
+    for (int i = 0; i < this->controllerPages.size(); ++i)
+    {
+        if (i != pageIndex && !(pageIndex == 0 && this->typeOf(i) == previous)) continue;
+        this->playerTypes[static_cast<size_t>(i)] = type;
+    }
+    if (pageIndex > 0) this->readyPlayerForType(pageIndex);
     this->updateAllPages();
     this->openPreviewSource();
+}
+
+// Player 2, 3 or 4 given a type of their own is to play with it: their port
+// turns on, on an adapter port or GameCube port no other player of the type
+// reads when theirs is taken or missing.
+void UnifiedInputDialog::readyPlayerForType(int pageIndex)
+{
+    ControllerPage* page = this->controllerPages[pageIndex];
+    const InputPluginType type = this->typeOf(pageIndex);
+    const auto takenByOthers = [this, pageIndex, type](int port) {
+        for (int i = 0; i < this->controllerPages.size(); ++i)
+        {
+            if (i == pageIndex || this->typeOf(i) != type) continue;
+            const ControllerPage* other = this->controllerPages[i];
+            if (type == InputPluginType::Raphnet && this->raphnetPorts[static_cast<size_t>(i)] == port) return true;
+            if (type == InputPluginType::Gamecube && (i == 0 || other->gamecubeEnabled) && other->gamecubePort == port) return true;
+        }
+        return false;
+    };
+    const auto firstFree = [&takenByOthers](int count, int fallback) {
+        for (int port = 0; port < count; ++port)
+            if (!takenByOthers(port)) return port;
+        return fallback;
+    };
+
+    if (type == InputPluginType::USB && !page->usbEnabled)
+    {
+        page->usbEnabled = true;
+        page->usbDirty = true;
+    }
+    else if (type == InputPluginType::Gamecube && !page->gamecubeEnabled)
+    {
+        page->gamecubeEnabled = true;
+        page->gamecubePort = firstFree(4, page->gamecubePort);
+    }
+    else if (type == InputPluginType::Raphnet && !this->raphnetChannels.isEmpty())
+    {
+        int& port = this->raphnetPorts[static_cast<size_t>(pageIndex)];
+        if (port >= this->raphnetChannels.size() || takenByOthers(port))
+            port = firstFree(static_cast<int>(this->raphnetChannels.size()), port);
+    }
 }
 
 int UnifiedInputDialog::currentPageIndex(void) const
@@ -2393,8 +2707,8 @@ void UnifiedInputDialog::writeProfile(bool usb, const std::string& section, cons
 
 void UnifiedInputDialog::rememberProfile(int player)
 {
-    if (this->selectedPlugin == InputPluginType::Raphnet) return;
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    if (this->typeOf(player) == InputPluginType::Raphnet) return;
+    const bool usb = this->typeOf(player) == InputPluginType::USB;
     const auto* source = this->controllerPages[player];
     const auto section = usb ? source->usbSection : source->gamecubeSection;
     const auto state = this->captureProfile(player, usb);
@@ -2411,7 +2725,7 @@ void UnifiedInputDialog::rememberProfile(int player)
 void UnifiedInputDialog::updateProfileChoices(int player)
 {
     auto* page = this->controllerPages[player];
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    const bool usb = this->typeOf(player) == InputPluginType::USB;
     QList<ProfileComboBox::Profile> profiles;
     profiles.append({tr("Player %1 settings").arg(player + 1), QString::fromStdString(usb ? usb_profile_section(player) : GameCubePlayerSection(player)), QString()});
     if (usb && !page->usbGameSection.empty()) profiles.append({tr("Current game"), QString::fromStdString(page->usbGameSection), QString()});
@@ -2430,7 +2744,7 @@ void UnifiedInputDialog::selectProfile(int player)
     if (section.empty()) return;
     this->stopListeningForBinding(true);
     this->rememberProfile(player);
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    const bool usb = this->typeOf(player) == InputPluginType::USB;
     auto& edits = usb ? this->usbProfileEdits : this->gamecubeProfileEdits;
     const auto previous = this->captureProfile(player, usb);
     (usb ? page->usbSection : page->gamecubeSection) = section;
@@ -2449,9 +2763,9 @@ void UnifiedInputDialog::addProfile(int player)
     this->stopListeningForBinding(true);
     const QString name = QInputDialog::getText(this, tr("New Profile"), tr("Profile name:")).trimmed();
     if (name.isEmpty()) return;
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
+    const bool usb = this->typeOf(player) == InputPluginType::USB;
     auto& names = usb ? this->usbProfileNames : this->gamecubeProfileNames;
-    if (const QString error = this->profileNameError(name); !error.isEmpty())
+    if (const QString error = this->profileNameError(usb, name); !error.isEmpty())
     {
         QMessageBox::warning(this, tr("Profile name"), error);
         return;
@@ -2469,20 +2783,18 @@ void UnifiedInputDialog::addProfile(int player)
     for (int i = 0; i < this->controllerPages.size(); ++i) this->updateProfileChoices(i);
 }
 
-QString UnifiedInputDialog::profileNameError(const QString& newName, const QString& name) const
+QString UnifiedInputDialog::profileNameError(bool usb, const QString& newName, const QString& name) const
 {
     if (newName.isEmpty()) return tr("Give the profile a name.");
     // Not told apart by case: the settings file's sections, with these in their names, aren't.
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
     bool valid = !newName.contains(QRegularExpression(QStringLiteral("[;\\[\\]\"\\n\\r]")));
     for (const auto& other : usb ? this->usbProfileNames : this->gamecubeProfileNames)
         valid = valid && (other == name || other.compare(newName, Qt::CaseInsensitive) != 0);
     return valid ? QString() : tr("Use a unique name without quotes, semicolons, brackets, or line breaks.");
 }
 
-void UnifiedInputDialog::renameProfile(const QString& name, const QString& newName)
+void UnifiedInputDialog::renameProfile(bool usb, const QString& name, const QString& newName)
 {
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
     auto& names = usb ? this->usbProfileNames : this->gamecubeProfileNames;
     const auto index = names.indexOf(name);
     if (index < 0) return;
@@ -2514,9 +2826,8 @@ void UnifiedInputDialog::renameProfile(const QString& name, const QString& newNa
     this->manualInputChoice = true;
 }
 
-void UnifiedInputDialog::removeProfile(const QString& name)
+void UnifiedInputDialog::removeProfile(bool usb, const QString& name)
 {
-    const bool usb = this->selectedPlugin == InputPluginType::USB;
     this->stopListeningForBinding(true);
     (usb ? this->usbProfileEdits : this->gamecubeProfileEdits).erase(named_profile_section(usb, name));
     (usb ? this->usbProfileNames : this->gamecubeProfileNames).removeAll(name);
@@ -2667,14 +2978,13 @@ void UnifiedInputDialog::loadPageSettings(int pageIndex)
 void UnifiedInputDialog::saveAllSettings(void)
 {
     this->rememberProfile(this->currentPageIndex());
-    if (this->selectedPlugin != InputPluginType::Raphnet)
+    // Each player's settings for their own controller type.
+    for (int i = 0; i < this->controllerPages.size(); ++i)
     {
-        const bool usb = this->selectedPlugin == InputPluginType::USB;
-        for (int i = 0; i < this->controllerPages.size(); ++i)
-        {
-            const auto* page = this->controllerPages[i];
-            (usb ? this->usbProfileEdits : this->gamecubeProfileEdits)[usb ? page->usbSection : page->gamecubeSection] = this->captureProfile(i, usb);
-        }
+        if (this->typeOf(i) == InputPluginType::Raphnet) continue;
+        const bool usb = this->typeOf(i) == InputPluginType::USB;
+        const auto* page = this->controllerPages[i];
+        (usb ? this->usbProfileEdits : this->gamecubeProfileEdits)[usb ? page->usbSection : page->gamecubeSection] = this->captureProfile(i, usb);
     }
     // First: a renamed profile's section may differ from its old one only in
     // case, which is the same one to the settings file.
@@ -2708,8 +3018,8 @@ void UnifiedInputDialog::saveAllSettings(void)
                 CoreSettingsSetValue(SettingsID::GCAInput_UseProfile, base, name.toStdString());
         }
     }
-    if (this->selectedPlugin == InputPluginType::Gamecube) this->saveGamecubeSettings();
-    else if (this->selectedPlugin == InputPluginType::Raphnet) this->saveRaphnetSettings();
+    if (this->anyPlayerUses(InputPluginType::Gamecube)) this->saveGamecubeSettings();
+    if (this->anyPlayerUses(InputPluginType::Raphnet)) this->saveRaphnetSettings();
     CoreSettingsSave();
 }
 
@@ -2723,15 +3033,17 @@ void UnifiedInputDialog::saveGamecubeSettings(void)
     }};
     std::array<bool, 4> enabledPorts = {{ false, false, false, false }};
     std::vector<int> controllerPorts(4, -1);
+    // Every player's GameCube choice is kept, also of those with another
+    // controller type now: the plugin only reads the GameCube players.
     for (int i = 0; i < static_cast<int>(this->controllerPages.size()); i++)
     {
-        ControllerPage* playerPage = this->controllerPages[i];
-        if (i > 0 && !playerPage->pluggedInCheckBox->isChecked())
+        const ControllerPage* playerPage = this->controllerPages[i];
+        if (i > 0 && !playerPage->gamecubeEnabled)
         {
             continue;
         }
 
-        const int port = std::clamp(playerPage->deviceComboBox->currentData().toInt(), 0, 3);
+        const int port = std::clamp(playerPage->gamecubePort, 0, 3);
         enabledPorts[static_cast<size_t>(port)] = true;
         controllerPorts[static_cast<size_t>(i)] = port;
     }
@@ -2741,18 +3053,18 @@ void UnifiedInputDialog::saveGamecubeSettings(void)
     {
         CoreSettingsSetValue(portSettings[static_cast<size_t>(i)], enabledPorts[static_cast<size_t>(i)]);
     }
-
+    CoreSettingsSetValue(SettingsID::GCAInput_Paks,
+        std::vector<int>(this->gamecubePaks.begin(), this->gamecubePaks.end()));
 }
 
 void UnifiedInputDialog::saveRaphnetSettings(void)
 {
-    if (this->controllerPages.isEmpty())
-    {
-        return;
-    }
-
-    const int port = std::max(0, this->controllerPages[0]->deviceComboBox->currentData().toInt());
-    CoreSettingsSetValue(SettingsID::RaphnetRaw_Player1AdapterPort, port + 1);
+    const std::array<SettingsID, 4> portSettings = {{
+        SettingsID::RaphnetRaw_Player1AdapterPort, SettingsID::RaphnetRaw_Player2AdapterPort,
+        SettingsID::RaphnetRaw_Player3AdapterPort, SettingsID::RaphnetRaw_Player4AdapterPort
+    }};
+    for (size_t player = 0; player < portSettings.size(); ++player)
+        CoreSettingsSetValue(portSettings[player], this->raphnetPorts[player] + 1);
     CoreSettingsSetValue(SettingsID::RaphnetInput_PollingMode, this->raphnetPollingMode);
 }
 
@@ -2763,13 +3075,14 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
 
     this->stopListeningForBinding(true);
 
-    if (this->selectedPlugin == InputPluginType::Raphnet)
+    const InputPluginType type = this->typeOf(pageIndex);
+    if (type == InputPluginType::Raphnet)
     {
         this->raphnetPollingModeComboBox->setCurrentIndex(
             this->raphnetPollingModeComboBox->findData(RAPHNET_POLLING_AUTOMATIC));
     }
 
-    if (this->selectedPlugin == InputPluginType::USB)
+    if (type == InputPluginType::USB)
     {
         page->usbDirty = true;
         page->pluggedInCheckBox->setChecked(pageIndex == 0);
@@ -2781,8 +3094,10 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
             clear_binding(binding);
         }
     }
-    else if (this->selectedPlugin == InputPluginType::Gamecube)
+    else if (type == InputPluginType::Gamecube)
     {
+        page->gamecubePakComboBox->setCurrentIndex(
+            page->gamecubePakComboBox->findData(static_cast<int>(CoreNetplayPak::None)));
         page->gamecubeDeadzoneSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_Deadzone));
         page->gamecubeSensitivitySlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_Sensitivity));
         page->gamecubeTriggerThresholdSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GCAInput_TriggerTreshold));
@@ -2815,12 +3130,12 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
 
 void UnifiedInputDialog::startListeningForBinding(int pageIndex, int bindingIndex)
 {
-    if (this->selectedPlugin == InputPluginType::Raphnet)
+    if (this->typeOf(pageIndex) == InputPluginType::Raphnet)
     {
         return;
     }
 
-    if (this->selectedPlugin == InputPluginType::Gamecube &&
+    if (this->typeOf(pageIndex) == InputPluginType::Gamecube &&
         !kBindingTargets[static_cast<size_t>(bindingIndex)].hasGamecubeMapping)
     {
         return;
@@ -2851,13 +3166,13 @@ void UnifiedInputDialog::clearBinding(int pageIndex, int bindingIndex)
 {
     ControllerPage* page = this->controllerPages[pageIndex];
     this->stopListeningForBinding(true);
-    if (this->selectedPlugin == InputPluginType::USB)
+    if (this->typeOf(pageIndex) == InputPluginType::USB)
     {
         page->usbDirty = true;
         clear_binding(page->usbBindings[bindingIndex]);
         this->manualInputChoice = true;
     }
-    else if (this->selectedPlugin == InputPluginType::Gamecube &&
+    else if (this->typeOf(pageIndex) == InputPluginType::Gamecube &&
              kBindingTargets[static_cast<size_t>(bindingIndex)].hasGamecubeMapping)
     {
         page->gamecubeBindings[bindingIndex] = static_cast<int>(GCInput::None);
@@ -2869,8 +3184,8 @@ void UnifiedInputDialog::clearBinding(int pageIndex, int bindingIndex)
 
 void UnifiedInputDialog::setGamecubeTriggerAnalog(int pageIndex, bool leftTrigger, bool analog)
 {
-    if (this->selectedPlugin != InputPluginType::Gamecube ||
-        this->controllerPages.isEmpty())
+    if (this->controllerPages.isEmpty() ||
+        this->typeOf(pageIndex) != InputPluginType::Gamecube)
     {
         return;
     }
@@ -2896,9 +3211,9 @@ void UnifiedInputDialog::keyPressEvent(QKeyEvent* event)
         return;
     }
 
-    if (this->selectedPlugin == InputPluginType::USB &&
-        this->listeningPageIndex >= 0 &&
-        this->listeningBindingIndex >= 0)
+    if (this->listeningPageIndex >= 0 &&
+        this->listeningBindingIndex >= 0 &&
+        this->typeOf(this->listeningPageIndex) == InputPluginType::USB)
     {
         if (key == SDL_SCANCODE_UNKNOWN) return;
         ControllerPage* page = this->controllerPages[this->listeningPageIndex];
@@ -3002,6 +3317,23 @@ void UnifiedInputDialog::clearPreview(void)
 
 void UnifiedInputDialog::openPreviewSource(void)
 {
+    // An adapter's ports share one raw HID interface, so between players on the
+    // same adapter only the next read's channel changes. A device refresh
+    // closes it first.
+    const size_t player = static_cast<size_t>(this->currentPageIndex());
+    const int raphnetPort = this->raphnetPorts[player];
+    if (this->previewBackend == PreviewBackend::Raphnet &&
+        this->typeOf(this->currentPageIndex()) == InputPluginType::Raphnet &&
+        raphnetPort < this->raphnetChannels.size() &&
+        this->raphnetChannels[raphnetPort].path == this->raphnetMeasurementDevice)
+    {
+        this->raphnetPreviewChannel = this->raphnetChannels[raphnetPort].channel;
+        this->clearPreview();
+        this->updateRaphnetDiagnostics();
+        this->updateWarningLabel();
+        this->pollPreview();
+        return;
+    }
     this->closePreviewSource();
     this->clearPreview();
     this->gamecubeSelectedPortMissingController = false;
@@ -3009,8 +3341,9 @@ void UnifiedInputDialog::openPreviewSource(void)
     this->updateRaphnetDiagnostics();
     this->updateWarningLabel();
     ControllerPage* page = this->controllerPages[this->currentPageIndex()];
-    const bool disabledGamecubePort = this->selectedPlugin == InputPluginType::Gamecube && !page->gamecubeEnabled;
-    if ((this->selectedPlugin == InputPluginType::USB && !page->usbEnabled) ||
+    const InputPluginType type = this->typeOf(this->currentPageIndex());
+    const bool disabledGamecubePort = type == InputPluginType::Gamecube && !page->gamecubeEnabled;
+    if ((type == InputPluginType::USB && !page->usbEnabled) ||
         (disabledGamecubePort && this->gamecubeTriggerPromptShown))
     {
         clear_status(page->statusLabel);
@@ -3018,7 +3351,7 @@ void UnifiedInputDialog::openPreviewSource(void)
     }
 
     bool opened = false;
-    switch (this->selectedPlugin)
+    switch (type)
     {
     case InputPluginType::Raphnet:
         opened = this->openRaphnetPreview();
@@ -3124,61 +3457,69 @@ void UnifiedInputDialog::pollPreview(void)
     }
 }
 
+// As the plugin numbers them (plugin_back.c, pb_scanControllersInternal): at
+// most four adapters and four channels in all. Only lists them, so it leaves
+// hidapi as it was for the input plugin, which may have them open.
+QVector<UnifiedInputDialog::RaphnetChannel> UnifiedInputDialog::FindRaphnetChannels(void)
+{
+    QVector<RaphnetChannel> channels;
+    struct hid_device_info* devices = hid_enumerate(kRaphnetVendorId, 0);
+    int adapters = 0;
+    for (auto* current = devices; current != nullptr && adapters < 4; current = current->next)
+    {
+        const RaphnetAdapterDef* adapter = find_raphnet_adapter(
+            static_cast<uint16_t>(current->product_id), current->interface_number);
+        if (adapter == nullptr) continue;
+        for (int channel = 0; channel < adapter->rawChannels && channels.size() < 4; ++channel)
+            channels.append({QString::fromUtf8(current->path), adapter->reportSize, adapters, channel});
+        ++adapters;
+    }
+    hid_free_enumeration(devices);
+    return channels;
+}
+
 bool UnifiedInputDialog::openRaphnetPreview(void)
 {
     const int pageIndex = this->currentPageIndex();
     ControllerPage* page = this->controllerPages[pageIndex];
 
-    hid_init();
-
-    struct hid_device_info* devices = hid_enumerate(kRaphnetVendorId, 0);
-    struct hid_device_info* current = devices;
-    bool adapterPresent = false;
-
-    while (current != nullptr)
+    // The adapter with this player's port.
+    const int port = this->raphnetPorts[static_cast<size_t>(pageIndex)];
+    if (this->raphnetChannels.isEmpty())
     {
-        const RaphnetAdapterDef* adapter = find_raphnet_adapter(
-            static_cast<uint16_t>(current->product_id), current->interface_number);
-        if (adapter != nullptr)
-        {
-            adapterPresent = true;
-            this->hidDevice = hid_open_path(current->path);
-            if (this->hidDevice != nullptr)
-            {
-                const QString path = QString::fromUtf8(current->path);
-                if (!this->raphnetMeasurementDevice.isEmpty() && this->raphnetMeasurementDevice != path)
-                {
-                    this->raphnetPollingHealth.reset();
-                }
-                this->raphnetMeasurementDevice = path;
-                this->raphnetReportSize = adapter->reportSize;
-                this->raphnetChannelCount = adapter->rawChannels;
-                hid_set_nonblocking(this->hidDevice, 1);
-                break;
-            }
-        }
-
-        current = current->next;
+        this->raphnetPollingHealth.reset();
+        this->raphnetMeasurementDevice.clear();
+        show_status(page->statusLabel, tr("No raphnet raw-access adapter was detected."));
+        return false;
     }
+    if (port >= this->raphnetChannels.size())
+    {
+        show_status(page->statusLabel, tr("No connected adapter has this player's port. Choose another adapter port."));
+        return false;
+    }
+    const RaphnetChannel& channel = this->raphnetChannels[port];
 
-    hid_free_enumeration(devices);
-
+    hid_init();
+    this->hidDevice = hid_open_path(channel.path.toUtf8().constData());
     if (this->hidDevice == nullptr)
     {
-        if (!adapterPresent)
-        {
-            this->raphnetPollingHealth.reset();
-            this->raphnetMeasurementDevice.clear();
-        }
         show_status(page->statusLabel, tr("No raphnet raw-access adapter was detected."));
         hid_exit();
         return false;
     }
+    if (!this->raphnetMeasurementDevice.isEmpty() && this->raphnetMeasurementDevice != channel.path)
+    {
+        this->raphnetPollingHealth.reset();
+    }
+    this->raphnetMeasurementDevice = channel.path;
+    this->raphnetReportSize = channel.reportSize;
+    this->raphnetPreviewChannel = channel.channel;
+    hid_set_nonblocking(this->hidDevice, 1);
+    this->raphnetUnanswered = 0;
 
-    for (int i = 0; i < this->controllerPages.size(); ++i) this->updatePageDeviceChoices(i);
     if (!this->setRaphnetPollingSuspended(true))
     {
-        show_status(page->statusLabel, tr("Could not start the raphnet input test. Close other apps using the adapter; RMG-K will retry automatically."));
+        show_status(page->statusLabel, tr("The Raphnet adapter didn't respond. Retrying automatically."));
         return false;
     }
     this->previewBackend = PreviewBackend::Raphnet;
@@ -3198,13 +3539,24 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
     buffer[0] = 0x00;
     std::memcpy(buffer + 1, command, static_cast<size_t>(commandLength));
 
+    const bool answeredLast = this->raphnetUnanswered == 0;
+    ++this->raphnetUnanswered; // until it answers
     int result = hid_send_feature_report(this->hidDevice, buffer, this->raphnetReportSize + 1);
     if (result < 0)
     {
         return false;
     }
 
-    for (int attempt = 0; attempt < 8; attempt++)
+    // Empty reports mean the adapter is still busy. With both ports in
+    // use, suspending its own polling can take dozens of USB transfers.
+    // Keep ordinary reads bounded by the preview timer's interval, and so the
+    // resume sent to an adapter that has just stopped answering: this waits on
+    // the UI thread.
+    const int timeoutMs = command[0] == kRaphnetSuspendPolling && answeredLast ?
+        100 : this->pollTimer->interval();
+    QElapsedTimer wait;
+    wait.start();
+    do
     {
         std::memset(buffer, 0, sizeof(buffer));
         buffer[0] = 0x00;
@@ -3223,9 +3575,10 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
         std::memcpy(response, buffer + 1, static_cast<size_t>(responseLength));
         if (response[0] == command[0])
         {
+            this->raphnetUnanswered = 0;
             return true;
         }
-    }
+    } while (wait.elapsed() < timeoutMs);
 
     return false;
 }
@@ -3247,7 +3600,7 @@ bool UnifiedInputDialog::pollRaphnetPreview(void)
 
     const int pageIndex = this->currentPageIndex();
     ControllerPage* page = this->controllerPages[pageIndex];
-    const int channel = std::max(0, page->deviceComboBox->currentData().toInt());
+    const int channel = this->raphnetPreviewChannel;
     unsigned char command[4] = { kRaphnetRawSiCommand, static_cast<unsigned char>(channel), 0x01, kN64GetStatus };
     unsigned char response[64] = {};
     int responseLength = 0;
@@ -3261,6 +3614,16 @@ bool UnifiedInputDialog::pollRaphnetPreview(void)
         this->raphnetPollingHealth.missingResponse();
         this->updateWarningLabel();
         this->updateRaphnetDiagnostics();
+        // An adapter without a controller still answers. One that doesn't would
+        // hold up the UI thread at every tick: let it go, and the device timer
+        // tries again.
+        constexpr int kMaxUnanswered = 3;
+        if (this->raphnetUnanswered >= kMaxUnanswered)
+        {
+            this->closePreviewSource();
+            show_status(page->statusLabel, tr("The Raphnet adapter didn't respond. Retrying automatically."));
+            return false;
+        }
         show_status(page->statusLabel, tr("No valid controller response. Check the selected adapter port and connection."));
         return false;
     }
@@ -3287,7 +3650,8 @@ bool UnifiedInputDialog::pollRaphnetPreview(void)
 void UnifiedInputDialog::updateRaphnetDiagnostics(void)
 {
     if (this->raphnetTimingLabel == nullptr) return;
-    const bool raphnet = this->selectedPlugin == InputPluginType::Raphnet;
+    // (the shared box below the tabs: about the shown player's type)
+    const bool raphnet = this->typeOf(this->currentPageIndex()) == InputPluginType::Raphnet;
     this->raphnetSummaryLabel->setVisible(raphnet);
     this->debugDevicesCheckBox->setText(raphnet ? tr("Advanced settings") : tr("Device details and troubleshooting"));
     this->detectedDevicesGroupBox->setTitle(raphnet ? tr("Advanced settings") : tr("Device details"));
@@ -3485,7 +3849,7 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
 
     if (!page->gamecubeEnabled) return false;
     const auto& state = states[port];
-    if (!state.Status)
+    if (!GCA_IsControllerConnected(state))
     {
         clear_status(page->statusLabel);
         if (!this->gamecubeSelectedPortMissingController)
@@ -3557,7 +3921,7 @@ bool UnifiedInputDialog::pollGamecubePreview(void)
 
 void UnifiedInputDialog::GamecubeTriggerObservation::observe(const GameCubeAdapterControllerState& state)
 {
-    if (!state.Status)
+    if (!GCA_IsControllerConnected(state))
     {
         *this = {};
         return;
@@ -3622,8 +3986,11 @@ bool UnifiedInputDialog::openUsbPreview(void)
     UsbDeviceChoice device = this->usbDevices[deviceIndex];
     if (device.type == InputDeviceType::Automatic)
     {
-        const auto found = std::find_if(this->usbDevices.begin(), this->usbDevices.end(), [](const UsbDeviceChoice& candidate)
-            { return candidate.connected && candidate.type == InputDeviceType::Joystick; });
+        // (as the game does: raphnet adapters are left to the raphnet players)
+        const bool raphnetPlayers = this->anyPlayerUses(InputPluginType::Raphnet);
+        const auto found = std::find_if(this->usbDevices.begin(), this->usbDevices.end(), [raphnetPlayers](const UsbDeviceChoice& candidate)
+            { return candidate.connected && candidate.type == InputDeviceType::Joystick &&
+                     !(raphnetPlayers && candidate.vendorId == kRaphnetVendorId); });
         if (found != this->usbDevices.end()) device = *found;
         else device.type = InputDeviceType::Keyboard;
     }
@@ -4147,4 +4514,188 @@ UnifiedInputDialog::InputPluginType UnifiedInputDialog::DetectStartupPlugin(
 
     // A missing preferred adapter falls back to keyboard without forgetting it.
     return InputPluginType::USB;
+}
+
+std::array<UnifiedInputDialog::ControllerSource, 4> UnifiedInputDialog::DescribeControllers(void)
+{
+    std::array<ControllerSource, 4> sources{};
+    const QString plugin = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin)).toLower();
+    if (!plugin.contains(QStringLiteral("raphnetraw")) && !plugin.contains(QStringLiteral("rmg-input")))
+        return sources;
+
+    // each player as their own controller type has them
+    const auto types = CoreGetInputPlayerTypes();
+    const auto typeOf = [&types](size_t i) { return static_cast<InputPluginType>(types[i]); };
+    const auto anyUses = [&](InputPluginType type) {
+        for (size_t i = 0; i < types.size(); ++i)
+            if (typeOf(i) == type) return true;
+        return false;
+    };
+
+    if (anyUses(InputPluginType::Raphnet))
+    {
+        const auto channels = FindRaphnetChannels();
+        const auto ports = raphnet_player_ports();
+        const unsigned responding = CoreRaphnetRespondingPorts();
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            if (typeOf(i) != InputPluginType::Raphnet) continue;
+            const int port = ports[i];
+            sources[i].name = port >= channels.size() || channels.last().adapter == 0 ?
+                tr("adapter port %1").arg(port + 1) :
+                tr("adapter %1, port %2").arg(channels[port].adapter + 1).arg(channels[port].channel + 1);
+            sources[i].key = QStringLiteral("raphnet:%1").arg(port);
+            sources[i].connected = port < channels.size();
+            sources[i].answering = responding & (1u << port);
+        }
+    }
+
+    if (anyUses(InputPluginType::Gamecube))
+    {
+        std::array<bool, 4> enabled{};
+        const std::array<SettingsID, 4> enabledSettings = {{
+            SettingsID::GCAInput_Port1Enabled, SettingsID::GCAInput_Port2Enabled,
+            SettingsID::GCAInput_Port3Enabled, SettingsID::GCAInput_Port4Enabled
+        }};
+        for (size_t port = 0; port < enabled.size(); ++port)
+            enabled[port] = CoreSettingsGetBoolValue(enabledSettings[port]);
+        const auto ports = ResolveGameCubeControllerPorts(
+            CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts), enabled);
+        // Only the adapter can be seen from here, not the controllers in it.
+        bool adapter = false;
+        libusb_context* context = nullptr;
+        if (libusb_init(&context) == LIBUSB_SUCCESS)
+        {
+            libusb_device** devices = nullptr;
+            const ssize_t count = libusb_get_device_list(context, &devices);
+            for (ssize_t i = 0; i < count && !adapter; ++i)
+            {
+                libusb_device_descriptor descriptor = {};
+                adapter = libusb_get_device_descriptor(devices[i], &descriptor) == LIBUSB_SUCCESS &&
+                    descriptor.idVendor == kGameCubeAdapterVendorId && descriptor.idProduct == kGameCubeAdapterProductId;
+            }
+            if (count >= 0) libusb_free_device_list(devices, 1);
+            libusb_exit(context);
+        }
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            if (typeOf(i) != InputPluginType::Gamecube) continue;
+            const int port = ports[i] >= 0 ? ports[i] : static_cast<int>(i);
+            sources[i].name = tr("GameCube port %1").arg(port + 1);
+            sources[i].key = QStringLiteral("gamecube:%1").arg(port);
+            sources[i].on = ports[i] >= 0;
+            sources[i].connected = adapter;
+        }
+    }
+
+    if (!anyUses(InputPluginType::USB))
+        return sources;
+
+    // The USB controllers RMG-Input can use, in its order (open_controllers).
+    // Automatic leaves raphnet adapters to the raphnet players, when there are.
+    const bool raphnetPlayers = anyUses(InputPluginType::Raphnet);
+    std::vector<SDL_JoystickID> joysticks;
+    std::vector<InputDeviceIdentity> identities;
+    std::vector<int> automaticChoices;
+    const bool sdl = SDL_WasInit(SDL_INIT_GAMEPAD) || SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (sdl)
+    {
+        SDL_UpdateJoysticks();
+        int count = 0;
+        SDL_JoystickID* list = SDL_GetJoysticks(&count);
+        // Reading one opens it, which can take a while, and the lobby asks at a
+        // match's start. SDL gives every connection a new id, so what was read
+        // holds until it's unplugged.
+        static std::map<SDL_JoystickID, InputDeviceIdentity> known;
+        for (auto it = known.begin(); it != known.end();)
+        {
+            const bool connected = std::find(list, list + count, it->first) != list + count;
+            it = connected ? std::next(it) : known.erase(it);
+        }
+        for (int i = 0; i < count; ++i)
+        {
+            auto it = known.find(list[i]);
+            if (it == known.end())
+            {
+                auto read = ReadInputDeviceIdentity(list[i]);
+                // (also when it couldn't be opened: read again next time)
+                if (!read.hasInputs) continue;
+                it = known.emplace(list[i], std::move(read)).first;
+            }
+            InputDeviceIdentity identity = it->second;
+            if (!raphnetPlayers || SDL_GetJoystickVendorForID(list[i]) != kRaphnetVendorId)
+                automaticChoices.push_back(static_cast<int>(joysticks.size()));
+            joysticks.push_back(list[i]);
+            identities.push_back(std::move(identity));
+        }
+        if (list != nullptr) SDL_free(list);
+    }
+    const auto describe = [&](ControllerSource& source, int found) {
+        UsbDeviceChoice device;
+        device.type = InputDeviceType::Joystick;
+        device.name = QString::fromStdString(identities[static_cast<size_t>(found)].name);
+        device.path = QString::fromStdString(identities[static_cast<size_t>(found)].path);
+        source.name = usb_device_label(device, string_from_const_char(SDL_GetJoystickNameForID(joysticks[static_cast<size_t>(found)])));
+        // SDL's id for the connected device: some have no path to tell them apart.
+        source.key = QStringLiteral("usb:%1").arg(joysticks[static_cast<size_t>(found)]);
+    };
+    // (the place among the USB/keyboard players, which Automatic goes by)
+    size_t usbRank = 0;
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        if (typeOf(i) != InputPluginType::USB) continue;
+        const size_t rank = usbRank++;
+        ControllerSource& source = sources[i];
+        const std::string section = usb_effective_section(static_cast<int>(i));
+        const bool exists = CoreSettingsSectionExists(section);
+        source.on = exists && CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
+        // (RMG-Input has no stock layout: with nothing bound, nothing reaches the game)
+        source.bound = exists && std::any_of(kBindingTargets.begin(), kBindingTargets.end(),
+            [&section](const BindingTarget& target) { return !binding_is_empty(load_usb_binding(target, section)); });
+        const auto type = exists ? InputDeviceType(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section)) :
+            InputDeviceType::Automatic;
+        if (type == InputDeviceType::Keyboard)
+        {
+            source.name = tr("the keyboard");
+            source.keyboard = true;
+        }
+        else if (type == InputDeviceType::Joystick)
+        {
+            const InputDeviceIdentity saved{
+                CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section),
+                CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section),
+                CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section),
+                CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section) };
+            const int found = FindInputDevice(saved, identities);
+            if (found >= 0)
+            {
+                describe(source, found);
+            }
+            else
+            {
+                source.name = saved.name.empty() ? tr("USB controller %1").arg(i + 1) : QString::fromStdString(saved.name);
+                source.connected = !sdl;
+            }
+        }
+        else
+        {
+            // Automatic: the Nth USB/keyboard player takes the Nth one; the
+            // first, the keyboard when there's none.
+            if (rank < automaticChoices.size())
+            {
+                describe(source, automaticChoices[rank]);
+            }
+            else if (rank == 0)
+            {
+                source.name = tr("the keyboard");
+                source.keyboard = true;
+            }
+            else
+            {
+                source.name = tr("USB controller %1").arg(i + 1);
+                source.connected = !sdl;
+            }
+        }
+    }
+    return sources;
 }

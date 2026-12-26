@@ -83,5 +83,7 @@ extern const struct joybus_device_interface
 /* Controller flavors */
 extern const struct game_controller_flavor g_standard_controller_flavor;
 extern const struct game_controller_flavor g_mouse_controller_flavor;
+/* A standard controller in a netplay session (main/session_controllers.c) */
+extern const struct game_controller_flavor g_netplay_controller_flavor;
 
 #endif

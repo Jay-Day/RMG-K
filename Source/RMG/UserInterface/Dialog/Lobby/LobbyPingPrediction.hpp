@@ -3,9 +3,9 @@
 
 // The lobby's ping prediction for a player this PC has no live measurement
 // to, kept free of Qt so it can be tested on its own. In order: a remembered
-// measurement, the lobby's learned table, the region table, each adjusted for
-// both PCs' last mile where known, then held within what both pings to the
-// lobby allow. Also the pieces it is built from: the buckets the learned table
+// measurement as it is, the lobby's learned table, the region table. The two
+// tables are adjusted for both PCs' last mile where known, then held within
+// what both pings to the lobby allow. Also the pieces it is built from: the buckets the learned table
 // is filed under, the remembered measurements, this PC's last mile, and the
 // STUN binding request that measures it.
 
@@ -28,8 +28,12 @@ namespace LobbyPing
 // A last mile counts for at most this much in a sum: the nearest node of an
 // anycast service can still be far away.
 inline constexpr int kLastMileCapMs = 80;
-// What the region table's same-region 30 ms stands for: two last miles.
+// Taken off a region table value for the two last miles it includes; the rest
+// is its backbone.
 inline constexpr int kTableLastMileAllowanceMs = 30;
+// The least backbone kept. A same-region value is 30 ms in all, but a region
+// is still hundreds of miles across.
+inline constexpr int kMinTableBackboneMs = 10;
 // A side whose last mile is unknown, when the other's is known.
 inline constexpr int kUnknownLastMileMs = 15;
 
@@ -77,12 +81,11 @@ inline int predictPingMs(const PredictionInputs& in)
 {
     const bool selfKnown = in.selfLastMileMs > 0;
     const bool peerKnown = in.peerLastMileMs > 0;
-    int predicted = 0;
+    // A real measurement of this very path beats what the lobby's pings suggest.
     if (in.rememberedMs > 0)
-    {
-        predicted = in.rememberedMs;
-    }
-    else if (in.cellMs > 0)
+        return in.rememberedMs;
+    int predicted = 0;
+    if (in.cellMs > 0)
     {
         predicted = selfKnown && peerKnown && in.cellBackboneMs >= 0
             ? in.cellBackboneMs + cappedLastMile(in.selfLastMileMs) + cappedLastMile(in.peerLastMileMs)
@@ -93,7 +96,7 @@ inline int predictPingMs(const PredictionInputs& in)
         predicted = in.tableMs;
         if (selfKnown || peerKnown)
         {
-            predicted = std::max(0, in.tableMs - kTableLastMileAllowanceMs) +
+            predicted = std::max(kMinTableBackboneMs, in.tableMs - kTableLastMileAllowanceMs) +
                         (selfKnown ? cappedLastMile(in.selfLastMileMs) : kUnknownLastMileMs) +
                         (peerKnown ? cappedLastMile(in.peerLastMileMs) : kUnknownLastMileMs);
         }

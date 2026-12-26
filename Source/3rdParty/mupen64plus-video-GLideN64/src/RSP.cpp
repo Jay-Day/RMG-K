@@ -54,7 +54,8 @@ void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered)
 // and reports whether its top level ends with gDPFullSync. Calls are followed
 // for the segments they set (_segments is updated); a conditional inside a call
 // can only cut that call short, but one at the top level could end the task
-// before the sync.
+// before the sync. A list whose texture rectangles may write game memory
+// (GraphicsDrawer.cpp) is not skipped either.
 static
 bool _canSkipDList(u32 * _segments)
 {
@@ -81,6 +82,20 @@ bool _canSkipDList(u32 * _segments)
 		return false;
 	}
 
+	const bool writers = texrectsWriteRDRAM();
+	bool s2dex = false; // its backgrounds are drawn as texture rectangles
+	switch (GBI.getMicrocodeType()) {
+	case S2DEX_1_03:
+	case S2DEX_1_05:
+	case S2DEX_1_07:
+	case S2DEX2:
+		s2dex = true;
+	}
+	if (s2dex && (config.generalEmulation.hacks & hack_Ogre64) != 0)
+		return false; // its YUV sprites go to memory (S2DEX.cpp)
+	u32 ciAddress = gDP.colorImage.address, ciWidth = gDP.colorImage.width, ciSize = gDP.colorImage.size;
+	u32 scissorXl = static_cast<u32>(gDP.scissor.xl), scissorYl = static_cast<u32>(gDP.scissor.yl);
+
 	u32 pc[sizeof(RSP.PC) / sizeof(RSP.PC[0])];
 	u32 depth = 0;
 	pc[0] = RSP.PC[0];
@@ -93,6 +108,21 @@ bool _canSkipDList(u32 * _segments)
 		const u32 cmd = _SHIFTR(w0, 24, 8);
 		pc[depth] += 8;
 
+		if (writers) {
+			if (cmd == G_SETCIMG) {
+				ciAddress = (_segments[(w1 >> 24) & 0x0F] + (w1 & RDRAMSize)) & RDRAMSize;
+				ciWidth = _SHIFTR(w0, 0, 12) + 1;
+				ciSize = _SHIFTR(w0, 19, 2);
+			} else if (cmd == G_SETSCISSOR) {
+				scissorXl = _SHIFTR(w1, 12, 12);
+				scissorYl = _SHIFTR(w1, 0, 12);
+			} else if (cmd == G_BRANCH_Z || cmd == G_BRANCH_W) {
+				return false; // what it branches to is not followed
+			} else if ((cmd == G_TEXRECT || cmd == G_TEXRECTFLIP || s2dex) &&
+				texrectsWriteRDRAM(ciAddress, ciWidth, ciSize, scissorXl, scissorYl)) {
+				return false;
+			}
+		}
 		if (cmd == G_ENDDL) {
 			if (depth == 0)
 				return previous == G_RDPFULLSYNC;
@@ -220,7 +250,7 @@ void RSP_ProcessDList()
 {
 	RSP.LLE = false;
 
-	if (ConfigOpen || dwnd().isResizeWindow()) {
+	if (ConfigOpen) {
 		*REG.MI_INTR |= MI_INTR_DP;
 		CheckInterrupts();
 		return;
@@ -238,7 +268,7 @@ void RSP_ProcessDList()
 		if (g_camSmoothMode != 0)
 			CamSmooth_BeginDList(s_skipHiddenRendering);
 
-		if (*REG.VI_ORIGIN != VI.lastOrigin) {
+		if (*REG.VI_ORIGIN != VI.lastOrigin || VI_SizeRegsChanged()) {
 			VI_UpdateSize();
 			dwnd().updateScale();
 		}
@@ -285,7 +315,10 @@ void RSP_ProcessDList()
 			*REG.SP_STATUS |= 0x800;   // set sig4
 		}
 
-		const bool skipHidden = s_skipHiddenRendering && config.frameBufferEmulation.enable == 0;
+		// RMG-K: nor does anybody see what is drawn while a resize waits for the
+		// next VI. Players resize at different times, so the same rule applies.
+		const bool unseen = s_skipHiddenRendering || dwnd().isResizeWindow();
+		const bool skipHidden = unseen && config.frameBufferEmulation.enable == 0;
 		if (s_skipRendering || skipHidden) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
@@ -494,7 +527,9 @@ void RSP_Init()
 		config.generalEmulation.hacks |= hack_paper_mario_subscreen;
 	// RMG-K: FrameBufferTransitions.cpp reads the RAM of Super Smash Bros. (U) and
 	// of Smash Remix, which is built on it (PAL builds too). Other regions differ.
+	// Remix Extra's 0.5.0 and 0.6.0 releases are named "REMIX EXTRA".
 	else if (strstr(RSP.romname, (const char *)"SMASH REMIX") != nullptr ||
+		strstr(RSP.romname, (const char *)"REMIX EXTRA") != nullptr ||
 		(strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'E'))
 		config.generalEmulation.hacks |= hack_SmashTransitions;
 	// RMG-K: the Japanese release: CameraSmooth.cpp has its addresses, the

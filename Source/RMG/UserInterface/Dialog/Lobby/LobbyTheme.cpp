@@ -111,45 +111,16 @@ namespace
     }
 
     // A preset's or a custom color's part of the tokens (see ColorScheme).
-    void deriveAccent(Tokens& t, const QColor& base)
+    void deriveAccent(Tokens& t, const QColor& fill)
     {
+        // Keep the chosen RGB in both modes. Adapt the label to the fill,
+        // and separately adapt accent-colored text to its background below.
         const QColor white(Qt::white);
-        // Near-black for a label on a pale fill: dark's panel, as Cream's
-        // label is; on light a step under the ink, which leaves the fill room
-        // to be both dark enough for the window and light enough for it.
         const QColor dark = t.dark ? t.panel : QColor("#16140f");
-
-        // A fill that stands 3:1 off the window: on light, off its darkest
-        // surface (bg); on dark, off its lightest panel.
-        const auto standsOut = [&t](const QColor& color) {
-            return contrast(color, t.dark ? t.panel2 : t.bg) >= 3.0;
-        };
-        QColor fill = t.dark ? lightenTo(base, t.panel2, 3.0) : darkenTo(base, t.bg, 3.0);
-        // Its label, white or near-black, whichever reads better, at 4.5:1:
-        // the fill moves until it does. Where lighter for a dark label would
-        // fade it into the window (only on light), white it is, a step darker.
-        bool whiteLabel = contrast(white, fill) >= contrast(dark, fill);
-        if (!whiteLabel)
-        {
-            const QColor lighter = lightenTo(fill, dark, 4.5);
-            if (standsOut(lighter))
-                fill = lighter;
-            else
-                whiteLabel = true;
-        }
-        // A white label gets Green's margins: the fill a little past 4.5:1,
-        // the face's lighter top no lower than Green's 4.2:1, so the label's
-        // middle stays about 4.5:1.
-        if (whiteLabel)
-            fill = darkenTo(fill, white, 4.8);
-
         t.accent = fill;
         t.primaryFill = fill;
-        t.onAccent = whiteLabel ? white : dark;
-        // the face's top, border and lip, as Green's are to its fill
+        t.onAccent = contrast(white, fill) >= contrast(dark, fill) ? white : dark;
         t.accentHi = fill.lighter(t.dark ? 113 : 111);
-        if (whiteLabel)
-            t.accentHi = darkenTo(t.accentHi, white, 4.2);
         t.accentLo = fill.darker(t.dark ? 133 : 122);
         t.accentLip = fill.darker(t.dark ? 187 : 156);
         // The tint is the fill at this strength. Text in the accent reads at
@@ -282,7 +253,10 @@ namespace
         t.secondaryA = QColor("#5c5861");
         t.secondaryB = QColor("#4e4a53");
         t.secondaryBorder = QColor("#706b76");
-        t.secondaryLip = QColor("#0e0d0f");
+        // About the green lip's luminance: as plain against the dark surfaces
+        // (1.3:1 to 1.6:1), and a clear step down from the face.
+        t.secondaryLip = QColor("#3a373d");
+        t.flatLip = t.line;
         t.chromeA = QColor("#322f35");
         t.chromeB = QColor("#28262b");
         t.chromeBorder = QColor("#423f46");
@@ -338,6 +312,7 @@ namespace
         t.secondaryB = QColor("#d3cbb6");
         t.secondaryBorder = QColor("#a79d86");
         t.secondaryLip = QColor("#c7beaa");
+        t.flatLip = t.secondaryLip;
         t.chromeA = QColor("#fffdf7");
         t.chromeB = QColor("#efeadc");
         t.chromeBorder = QColor("#c7beaa");
@@ -900,14 +875,14 @@ QRectF paintButton(QPainter& painter, const QRectF& outer, const Tokens& t, Butt
     {
         top = bottom = QColor(Qt::transparent);
         border = t.line2;
-        lipColor = t.secondaryLip;
+        lipColor = t.flatLip;
         text = t.muted;
     }
     else if (!enabled)
     {
         top = bottom = t.panel2;
         border = t.line;
-        lipColor = t.secondaryLip;
+        lipColor = t.flatLip;
         text = t.faint;
     }
     else
@@ -1234,7 +1209,8 @@ QString styleSheet()
         QLineEdit[state="error"] { border-color: @bad; }
 
         QLineEdit#ComposeInput { background: transparent; border: none; padding: 0; }
-        QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
+        /* Composer and tabs sit 8px inside the chat card's 12px corners. */
+        QFrame#Compose { background-color: @well; border: 1px solid @line2; border-radius: 4px; }
 
         QTextEdit { background: transparent; border: none; color: @ink2;
             selection-background-color: @accent; selection-color: @onAccent; }
@@ -1248,18 +1224,17 @@ QString styleSheet()
 
         QLabel#NoRomLabel { color: @muted; border: 1px dashed @line2; border-radius: 6px; padding: 3px 8px; }
 
-        QFrame#ChatTabRow, QFrame#ChatSplitRow { background: transparent; border: none; border-bottom: 1px solid @line; }
         QTabBar#ChatTabs, QTabBar#ChatSplitTabs { background: transparent; qproperty-drawBase: 0; }
         /* 2px of the height on top: the display font's capitals sit high in their line. */
         QTabBar#ChatTabs::tab, QTabBar#ChatSplitTabs::tab {
-            height: 24px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
-            border: 1px solid transparent; border-top-left-radius: 7px; border-top-right-radius: 7px;
+            height: 27px; padding: 2px 10px 0 10px; margin-right: 2px; color: @muted; background: transparent;
+            border: 1px solid transparent; border-top-left-radius: 4px; border-top-right-radius: 4px;
         }
         /* The app's one way of marking where you are (tabs, the Settings list):
            a faint tint and ink on hover; selected, the surface of what it shows,
            ink, and a 2px accent bar on its outer edge (AppTheme paints the bar,
            clipped to the rounded corners: no accent border here). */
-        QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; }
+        QTabBar#ChatTabs::tab:hover, QTabBar#ChatSplitTabs::tab:hover { color: @ink; background: @tint; background-clip: padding; }
         QTabBar#ChatTabs::tab:selected, QTabBar#ChatSplitTabs::tab:selected {
             color: @ink; background: @panel; border-color: @line; border-bottom-color: @panel;
         }
@@ -1288,8 +1263,10 @@ QString styleSheet()
         }
         QComboBox:focus { border-color: @accent; }
         QComboBox:disabled { color: @faint; }
-        QComboBox::drop-down { border: none; width: 16px; }
-        QComboBox::down-arrow { image: url(@chevron); width: 12px; height: 12px; }
+        /* 16 px: at 12 the chevron's 24 px drawing lands its right arm
+           between pixels, which reads as cut off. */
+        QComboBox::drop-down { border: none; width: 22px; }
+        QComboBox::down-arrow { image: url(@chevron); width: 16px; height: 16px; }
 
         /* Guests (and the host mid-match) read the room's game settings here:
            a choice only the host can change, not a faded control. */
@@ -1329,14 +1306,6 @@ QString styleSheet()
         QListWidget#StartingSaveList::item:hover { background-color: @tint; }
         QListWidget#StartingSaveList::item:selected { background-color: @accentTint; color: @ink; }
 
-        QComboBox#LiveSort {
-            background: transparent; border: 1px solid @line2; border-radius: 6px;
-            padding: 0 6px 0 9px; min-height: 22px; max-height: 22px; color: @muted;
-        }
-        QComboBox#LiveSort:hover { color: @ink; }
-        QComboBox#LiveSort::drop-down { border: none; width: 15px; }
-        QComboBox#LiveSort::down-arrow { image: url(@chevron); width: 12px; height: 12px; }
-
         QPushButton[chip="true"] {
             min-height: 22px; max-height: 22px; padding: 0 9px; border-radius: 6px;
             border: 1px solid @line2; background: transparent; color: @muted;
@@ -1348,12 +1317,8 @@ QString styleSheet()
            doesn't show through it. */
         QPushButton#StageVariantChip { background-color: @panel; }
         QPushButton#StageVariantChip:checked { background-color: @accentPanel; color: @ink; border-color: @accent; }
-        QFrame#ChipSeg { background-color: @well; border: 1px solid @line2; border-radius: 8px; }
-        QFrame#ChipSeg QPushButton[chip="true"] {
-            min-height: 18px; max-height: 18px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px;
-        }
         /* chips that are a choice of one, marked as a segmented control's */
-        QFrame#ChipSeg QPushButton[chip="true"]:checked, QPushButton[chip="true"][choice="true"]:checked {
+        QPushButton[chip="true"][choice="true"]:checked {
             background-color: @accentTint; color: @ink; border-color: @accent;
         }
 
@@ -1365,11 +1330,19 @@ QString styleSheet()
         QPushButton[seg="true"]:hover { color: @ink; }
         QPushButton[seg="true"]:disabled { color: @faint; }
         /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; border-color: @accent; }
-        QPushButton[seg="true"]:checked:disabled { color: @muted; border-color: @line2; }
+        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
+        QPushButton[seg="true"]:checked:disabled { color: @muted; }
         QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
+        /* a game option that can't go on (the limit), or is on because another is */
+        QCheckBox#GameOptionBox:disabled { color: @faint; }
+        QCheckBox#GameOptionBox:checked:disabled { color: @muted; }
+        /* the room settings' switches: one the host sets, or that's locked for
+           the match, still reads which way it is */
+        QCheckBox[roomRule="true"] { color: @ink2; spacing: 8px; }
+        QCheckBox[roomRule="true"]:disabled { color: @faint; }
+        QCheckBox[roomRule="true"]:checked:disabled { color: @muted; }
 
-        QFrame#FieldSeparator { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
+        QFrame#FieldSeparator, QFrame#PlayBarDivider { background-color: @line; max-width: 1px; min-width: 1px; border: none; }
         QFrame#FieldRule { background-color: @line; max-height: 1px; min-height: 1px; border: none; }
         QFrame#BrandSeparator { background-color: @line2; max-width: 1px; min-width: 1px; border: none; }
 

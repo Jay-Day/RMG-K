@@ -12,6 +12,7 @@
 #include "MediaLoader.hpp"
 #include "Directories.hpp"
 #include "RomSettings.hpp"
+#include "GameFixes.hpp"
 #include "m64p/Api.hpp"
 #include "Archive.hpp"
 #include "Library.hpp"
@@ -155,6 +156,8 @@ CORE_EXPORT bool CoreOpenRom(std::filesystem::path file)
         CoreApplyRomSettingsOverlay();
         // update cached rom header and settings entry
         CoreUpdateCachedRomHeaderAndSettings(file);
+        // find where the game fixes go, in the bytes as they opened
+        CoreFindOpenRomGameFixes(l_HasDisk ? nullptr : buf.data(), l_HasDisk ? 0 : buf.size());
     }
 
     return l_HasRomOpen;

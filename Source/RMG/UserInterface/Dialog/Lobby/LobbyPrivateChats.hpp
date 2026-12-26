@@ -63,6 +63,8 @@ public:
     void noteMessage(quint64 localId, quint64 remoteId, qint64 timeMs, bool incoming);
     // Hides the tab; the conversation stays.
     void close(int tab);
+    void watchBar(ChatTabBar* tabs);
+    void moveTab(int tab, ChatTabBar* tabs);
     // All of them, tabs and pages: the connection is over.
     void clear();
 
@@ -73,6 +75,8 @@ public:
     quint64 localFor(quint64 remoteId) const;
     ChatView* existingView(quint64 remoteId) const;
     QList<ChatView*> views() const;
+    // Everyone this PC has a conversation with.
+    QList<quint64> remoteIds() const;
 
     // How the remote player reads in the headers of their conversations.
     void setRemoteStatus(quint64 remoteId, const QString& state, const QString& statusText,
@@ -88,9 +92,12 @@ signals:
     void currentChanged();
     // A conversation's tab showed or hid.
     void tabsChanged();
+    void tabOpening(int tab, bool activate);
+    void focusRequested(int tab);
+    void returnRequested(int tab);
     void userActivated(quint64 userId, const QPoint& globalPos);
     void challengeRequested(quint64 remoteId);
-    void menuRequested(quint64 remoteId, const QPoint& globalPos);
+    void menuRequested(quint64 remoteId, const QPoint& globalPos, QWidget* opener = nullptr);
 
 private:
     class Face;
@@ -98,6 +105,8 @@ private:
     struct Entry
     {
         PrivateConversation conversation;
+        int tab = -1;
+        ChatTabBar* bar = nullptr;
         Page* page = nullptr;
         QPointer<Face> face; // the tab bar deletes it with its tab
     };
@@ -105,7 +114,6 @@ private:
     static quint64 keyOf(quint64 localId, quint64 remoteId) { return (localId << 32) ^ remoteId; }
     Entry* entryAt(int tab);
     const Entry* entryAt(int tab) const;
-    int tabOf(const Entry& entry) const;
     void refreshTab(const Entry& entry);
     void setUnread(Entry& entry, int unread);
     void onCurrentChanged(int index);
@@ -113,7 +121,7 @@ private:
     ChatTabBar* m_tabs;
     QStackedWidget* m_stack;
     QHash<quint64, Entry> m_entries;
-    QHash<const QWidget*, quint64> m_keyOfPage;
+    QHash<int, quint64> m_keyOfTab;
     // The page shown before the current one, where closing the current tab goes back to.
     QPointer<QWidget> m_currentPage;
     QPointer<QWidget> m_previousPage;

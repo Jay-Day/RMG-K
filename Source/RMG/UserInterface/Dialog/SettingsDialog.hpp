@@ -99,7 +99,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     QButtonGroup* appearanceGroup = nullptr;
     QComboBox* accentCombo = nullptr;   // the presets, then Custom…
     QPushButton* accentSwatch = nullptr; // Custom's color; picks another
-    QLabel* accentNote = nullptr;
     // the stored ones, which Cancel goes back to
     int savedAppearance = 0;
     int savedAccent = 0;
@@ -107,7 +106,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     int appliedStyleKey = -1;
     void setupAppearanceControls(void);
     void refreshAppearanceIcons(void);
-    void refreshAccentNote(void);
     void pickCustomAccent(void);
     void selectAppearance(int appearance, int accentCode);
     void applySettingsStyle(void);

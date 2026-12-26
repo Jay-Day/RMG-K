@@ -3,6 +3,7 @@
 #include "StreamViewerHost.hpp"
 
 #include <RMG-Core/Core.hpp>
+#include <RMG-Core/Settings.hpp>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -30,6 +31,13 @@ namespace
     constexpr int kCloseTimeoutMs = 5'000;
     // An ended stream's window shows that for a few seconds before closing.
     constexpr int kEndedTimeoutMs = 15'000;
+
+    QByteArray overlaySettings()
+    {
+        return fields(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled),
+                      CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels),
+                      CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
+    }
 
     QByteArray randomHex(int bytes)
     {
@@ -347,6 +355,8 @@ void StreamViewerHost::onSocketReadyRead(QLocalSocket* socket)
         stream->socket = socket;
         send(*stream, Message::Init, fields(stream->info.matchId, stream->info.title, stream->info.game,
                                             stream->romPath, stream->startMuted));
+        // Also covers any change made while the viewer was starting up.
+        send(*stream, Message::Overlays, overlaySettings());
     }
     else
     {
@@ -532,6 +542,13 @@ void StreamViewerHost::setAppearance(int appearance)
     m_appearance = appearance;
     for (Stream* stream : std::as_const(m_streams))
         send(*stream, Message::Appearance, fields(qint32(appearance)));
+}
+
+void StreamViewerHost::refreshOverlays()
+{
+    const QByteArray settings = overlaySettings();
+    for (Stream* stream : std::as_const(m_streams))
+        send(*stream, Message::Overlays, settings);
 }
 
 void StreamViewerHost::setMuted(quint64 matchId, bool muted)

@@ -108,45 +108,14 @@ void hle_init(struct hle_t* hle,
 
 void hle_execute(struct hle_t* hle)
 {
-    uint32_t uc_start = *dmem_u32(hle, TASK_UCODE);
-    uint32_t uc_dstart = *dmem_u32(hle, TASK_UCODE_DATA);
-    uint32_t uc_dsize = *dmem_u32(hle, TASK_UCODE_DATA_SIZE);
+    /* RMG-K: detect the ucode on every task instead of caching it by task
+     * address. Detection reads only save-state data; an address-keyed cache
+     * depends on earlier tasks, so after a rollback load or on a late joiner
+     * a ucode at the same addresses could get a different handler. */
+    ucode_func_t uc_pfunc = task_detection(hle);
 
-    bool match = false;
-    struct cached_ucodes_t * cached_ucodes = &hle->cached_ucodes;
-    struct ucode_info_t *info = NULL;
-    if (cached_ucodes->count > 0)
-        info = &cached_ucodes->infos[cached_ucodes->count-1];
-    for (int i = 0; i < cached_ucodes->count; i++)
-    {
-        if (info->uc_start == uc_start && info->uc_dstart == uc_dstart && info->uc_dsize == uc_dsize)
-        {
-            match = true;
-            break;
-        }
-        info--;
-    }
-
-    if (!match)
-    {
-        /* wrap around when needed */
-        if (cached_ucodes->count >= CACHED_UCODES_MAX_SIZE)
-            cached_ucodes->count = 0;
-
-        info = &cached_ucodes->infos[cached_ucodes->count];
-        info->uc_start = uc_start;
-        info->uc_dstart = uc_dstart;
-        info->uc_dsize = uc_dsize;
-        info->uc_pfunc = task_detection(hle);
-
-        /* ensure we stay within bounds */
-        if (cached_ucodes->count < CACHED_UCODES_MAX_SIZE)
-            cached_ucodes->count++;
-
-        assert(info->uc_pfunc != NULL);
-    }
-
-    info->uc_pfunc(hle);
+    assert(uc_pfunc != NULL);
+    uc_pfunc(hle);
 }
 
 /* local functions */
@@ -245,6 +214,26 @@ static void unknown_task(struct hle_t* hle)
     }
 }
 
+/* Detection runs on every task: warn only once per ucode, and stop when the
+ * list is full. */
+static void warn_unknown_abi(struct hle_t* hle, int abi, uint32_t v)
+{
+    const int max = sizeof(hle->warned_ucodes) / sizeof(hle->warned_ucodes[0]);
+    int i;
+
+    for (i = 0; i < hle->warned_ucodes_count; ++i) {
+        if (hle->warned_ucodes[i].abi == abi && hle->warned_ucodes[i].v == v)
+            return;
+    }
+    if (i == max)
+        return;
+
+    hle->warned_ucodes[i].abi = abi;
+    hle->warned_ucodes[i].v = v;
+    hle->warned_ucodes_count = i + 1;
+    HleWarnMessage(hle->user_defined, "ABI%d identification regression: v=%08x", abi, v);
+}
+
 static ucode_func_t try_audio_task_detection(struct hle_t* hle)
 {
     /* identify audio ucode by using the content of ucode_data */
@@ -263,7 +252,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             case 0x1e3c1390: /* BlastCorp, DiddyKongRacing */
                 return &alist_process_audio_bc;
             default:
-                HleWarnMessage(hle->user_defined, "ABI1 identification regression: v=%08x", v);
+                warn_unknown_abi(hle, 1, v);
             }
         } else {
             v = *dram_u32(hle, ucode_data + 0x10);
@@ -298,7 +287,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             case 0x1f4c1230: /* FZeroX Expansion */
                 return &alist_process_nead_efz;
             default:
-                HleWarnMessage(hle->user_defined, "ABI2 identification regression: v=%08x", v);
+                warn_unknown_abi(hle, 2, v);
             }
         }
     } else {
@@ -322,7 +311,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             return &alist_process_naudio_cbfd;
 
         default:
-            HleWarnMessage(hle->user_defined, "ABI3 identification regression: v=%08x", v);
+            warn_unknown_abi(hle, 3, v);
         }
     }
 

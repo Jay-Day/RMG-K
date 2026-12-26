@@ -211,7 +211,7 @@ class SearchBox : public QWidget
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        paintLip(painter, boxOuter(QRectF(this->rect())), LobbyTheme::appTokens().secondaryLip);
+        paintLip(painter, boxOuter(QRectF(this->rect())), LobbyTheme::appTokens().flatLip);
     }
 };
 } // namespace
@@ -494,7 +494,7 @@ void HeaderButton::paintEvent(QPaintEvent*)
             {
                 // the face out to where a raised button's border reaches, so
                 // the box is the same size as theirs
-                paintLip(painter, outer, t.secondaryLip);
+                paintLip(painter, outer, t.flatLip);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(t.raise);
                 painter.drawRoundedRect(face.adjusted(-0.5, -0.5, 0.5, 0), kRadius + 0.5, kRadius + 0.5);

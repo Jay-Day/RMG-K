@@ -66,6 +66,21 @@ const struct game_controller_flavor g_standard_controller_flavor =
     standard_controller_reset
 };
 
+/* RMG-K netplay: a standard controller whose status without a pak is 0x00,
+ * the answer every online match and recording has always given, instead of
+ * 0x02 ("pak changed"). */
+static void netplay_controller_reset(struct game_controller* cont)
+{
+    cont->status = (cont->ipak != NULL) ? CONT_STATUS_PAK_PRESENT : 0x00;
+}
+
+const struct game_controller_flavor g_netplay_controller_flavor =
+{
+    "Standard controller",
+    JDT_JOY_ABS_COUNTERS | JDT_JOY_PORT,
+    netplay_controller_reset
+};
+
 /* Pak handling functions */
 void change_pak(struct game_controller* cont,
                 void* pak, const struct pak_interface* ipak)
@@ -173,7 +188,8 @@ static void poweron_game_controller(void* jbd)
 
     cont->flavor->reset(cont);
 
-    if (cont->flavor == &g_standard_controller_flavor && cont->ipak != NULL) {
+    if ((cont->flavor == &g_standard_controller_flavor || cont->flavor == &g_netplay_controller_flavor)
+     && cont->ipak != NULL) {
         cont->ipak->plug(cont->pak);
     }
 }

@@ -69,10 +69,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __SSE2__
-#include <emmintrin.h>
-#endif
-
 #include "m64p_types.h"
 
 #include "alist.h"
@@ -714,29 +710,7 @@ static void mix_voices(const struct input_t* input)
     }
 }
 
-/* alist_mix, alist_clear and alist_move, quicker for what the game does with them */
-static void mix(uint16_t dmemo, uint16_t dmemi, int16_t gain)
-{
-#ifdef __SSE2__
-    int16_t* dst = (int16_t*)(l_mix.alist_buffer + dmemo);
-    const int16_t* src = (const int16_t*)(l_mix.alist_buffer + dmemi);
-    const __m128i gains = _mm_set1_epi16(gain);
-
-    if (gain != INT16_MIN && (dmemo + SUBFRAME <= dmemi || dmemi + SUBFRAME <= dmemo)) {
-        for (int k = 0; k < SAMPLES; k += 8) {
-            __m128i sample = _mm_loadu_si128((const __m128i*)(src + k));
-            __m128i high = _mm_slli_epi16(_mm_mulhi_epi16(sample, gains), 1);
-            __m128i low = _mm_srli_epi16(_mm_mullo_epi16(sample, gains), 15);
-
-            sample = _mm_adds_epi16(_mm_loadu_si128((const __m128i*)(dst + k)), _mm_or_si128(high, low));
-            _mm_storeu_si128((__m128i*)(dst + k), sample);
-        }
-        return;
-    }
-#endif
-    alist_mix(&l_mix, dmemo, dmemi, SUBFRAME, gain);
-}
-
+/* alist_clear and alist_move, quicker for what the game does with them */
 static void clear(uint16_t dmem, uint16_t count)
 {
     if (((dmem | count) & 3) == 0 && dmem + count <= 0x1000)
@@ -770,7 +744,7 @@ static void mix_buses(uint32_t w1, uint32_t w2)
         for (int k = 0; k < SAMPLES; ++k)
             samples[k] = scale(samples[k], reverb[k]);
     }
-    mix(dmemo, dmemi, w1);
+    alist_mix(&l_mix, dmemo, dmemi, SUBFRAME, w1);
 }
 
 /* delay line */

@@ -1162,12 +1162,6 @@ void SettingsDialog::setupAppearanceControls(void)
     accentRow->addWidget(this->accentCombo);
     grid->addLayout(accentRow, 1, 1);
 
-    this->accentNote = new QLabel(this->appearanceSection);
-    this->accentNote->setWordWrap(true);
-    this->accentNote->setProperty("role", "muted");
-    grid->addWidget(this->accentNote, 2, 0, 1, 2);
-    this->refreshAccentNote();
-
     // A pick previews across the whole app (not stored until Save).
     connect(this->appearanceGroup, &QButtonGroup::idClicked, this, [](int id) {
         AppTheme::setAppearance(static_cast<AppTheme::Appearance>(id), false);
@@ -1204,33 +1198,6 @@ void SettingsDialog::pickCustomAccent(void)
     this->selectAppearance(this->appearanceGroup->checkedId(), LobbyTheme::accentCode());
 }
 
-void SettingsDialog::refreshAccentNote(void)
-{
-    if (this->accentNote == nullptr)
-    {
-        return;
-    }
-    // A custom color too dark for dark mode, or too light for light (or for
-    // its label), is drawn a step lighter or darker: say so, or the swatch
-    // looks wrong. Otherwise there's no note, and no row for it.
-    QString text;
-    const QColor picked = LobbyTheme::customAccent();
-    if (LobbyTheme::colorScheme() == LobbyTheme::ColorScheme::Custom && picked.isValid())
-    {
-        const QColor shown = LobbyTheme::tokens().primaryFill;
-        const int distance = std::abs(shown.red() - picked.red()) + std::abs(shown.green() - picked.green()) +
-                             std::abs(shown.blue() - picked.blue());
-        if (distance > 12)
-        {
-            const bool lighter = shown.lightness() > picked.lightness();
-            text = lighter ? tr("This mode shows it a little lighter, so it stays readable.")
-                           : tr("This mode shows it a little darker, so it stays readable.");
-        }
-    }
-    this->accentNote->setText(text);
-    this->accentNote->setVisible(!text.isEmpty());
-}
-
 void SettingsDialog::refreshAppearanceIcons(void)
 {
     if (this->appearanceGroup == nullptr)
@@ -1262,11 +1229,9 @@ void SettingsDialog::refreshAppearanceIcons(void)
     const QColor custom = LobbyTheme::customAccent();
     if (custom.isValid())
     {
-        // the color as picked (the note says when this mode shows it otherwise)
         this->accentSwatch->setIcon(accentDot(custom, ratio));
         this->accentSwatch->setText(custom.name().toUpper());
     }
-    this->refreshAccentNote();
 }
 
 void SettingsDialog::selectAppearance(int appearance, int accentCode)

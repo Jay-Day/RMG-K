@@ -218,6 +218,11 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
 
 void FrameBuffer::copyRdram()
 {
+	// With frame buffer emulation off nothing checks a buffer's validity
+	// (isValid needs emulation on), so neither the fingerprint nor the snapshot
+	// is taken: the fingerprint wrote game memory only on frames that were drawn.
+	if (config.frameBufferEmulation.enable == 0)
+		return;
 	const u32 stride = m_width << m_size >> 1;
 	const u32 height = _cutHeight(m_startAddress, m_height, stride);
 	if (height == 0)
@@ -1756,9 +1761,19 @@ void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress)
 	gDP.changed |= CHANGED_FB_TEXTURE;
 }
 
+// RMG-K: on while a session has to stay in sync with other machines. A copy
+// that isn't synchronous hands the game the picture of the copy before, which
+// can be from a frame a rollback has discarded since.
+static bool s_syncCopies = false;
+
+void FrameBuffer_SetSyncCopies(bool _on)
+{
+	s_syncCopies = _on;
+}
+
 void FrameBuffer_CopyToRDRAM(u32 _address, bool _sync)
 {
-	ColorBufferToRDRAM::get().copyToRDRAM(_address, _sync);
+	ColorBufferToRDRAM::get().copyToRDRAM(_address, _sync || s_syncCopies);
 }
 
 void FrameBuffer_CopyChunkToRDRAM(u32 _address)
