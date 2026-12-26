@@ -108,13 +108,13 @@ void recordingSetSaveData(const std::string& saveData);
 constexpr unsigned char KREC_GAME_OPTIONS_RECORD = 0x17;
 void recordingSetGameOptions(const std::string& gameOptions);
 
-// The host's per-game ROM settings the next lobby capture's match runs on
-// (RMG-Core's serialized "RMGKROM1" section), or empty when it runs on the ROM
-// database's. recordingOpen() writes them as a 0x18 record (u32 length +
-// section) after the header and any 0x16 and 0x17 records, in the local file
-// only: a live replay viewer gets them from the match's manifest. Readers
-// before ROM settings stop at that record, so a match on the database's
-// settings, as nearly all are, gets none and reads as it always did.
+// The ROM settings the next lobby capture's match runs on, its host's or the
+// ROM database's (RMG-Core's serialized "RMGKROM1" section), or empty when
+// they aren't known. recordingOpen() writes them as a 0x18 record (u32 length
+// + section) after the header and any 0x16 and 0x17 records, in the local
+// file only: a live replay viewer gets them from the match's manifest.
+// Readers before ROM settings stop at that record. Files from before the
+// database's were written have a record only for a host's own settings.
 //
 // A lobby capture also sets KREC_HEADER_FLAG_ROM_SETTINGS in the header's
 // flags byte, the last byte of the appName field, which was always 0 before.

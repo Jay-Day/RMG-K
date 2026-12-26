@@ -5803,9 +5803,10 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
     n02::recordingSetControllers(sessionControllers,
         sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
-    // And one that runs on its host's own per-game ROM settings.
+    // And the ROM settings it runs on, its host's or the ROM database's: a
+    // later version's database can have others.
     CoreNetplayRomSettings romSettings;
-    n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
+    n02::recordingSetRomSettings(CoreGetMatchRomSettings(romFile.toStdU32String(), romSettings)
         ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
     // And with game fixes, so its replay plays with them too.
     n02::recordingSetGameFixes(CoreGetNetplayGameFixes() != 0
