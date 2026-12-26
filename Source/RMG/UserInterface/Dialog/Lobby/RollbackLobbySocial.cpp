@@ -13,7 +13,6 @@
 
 #include "LobbyBrowsePanels.hpp"
 #include "LobbyPrivateChats.hpp"
-#include "LobbyRegions.hpp"
 #include "LobbyPanelLayout.hpp"
 #include "LobbySocialDialogs.hpp"
 #include "LobbySocialWidgets.hpp"
@@ -569,7 +568,7 @@ void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const
     else
         status = stateGlyph(user.state);
     const int measured = m_client->measuredPingMs(userId);
-    const int estimate = LobbyRegions::estimatedRttMs(m_client->selfRegion(), user.region);
+    const int estimate = m_client->predictedPingMs(userId);
     if (measured >= 0)
         status += tr(" · %1 ms").arg(measured);
     else if (estimate > 0)
@@ -1065,7 +1064,7 @@ void RollbackLobbyDialog::startChallenge(quint64 userId, const QString& preferre
     target.pingEstimate = target.pingMs < 0;
     if (target.pingEstimate)
     {
-        const int estimate = LobbyRegions::estimatedRttMs(m_client->selfRegion(), found->region);
+        const int estimate = m_client->predictedPingMs(userId);
         target.pingMs = estimate > 0 ? estimate : -1;
     }
 
@@ -1239,10 +1238,7 @@ int RollbackLobbyDialog::challengePingMs(const LobbyClient::Challenge& challenge
     *estimate = measured < 0;
     if (measured >= 0)
         return measured;
-    const auto user = m_client->users().constFind(other);
-    if (user == m_client->users().constEnd())
-        return -1;
-    const int guess = LobbyRegions::estimatedRttMs(m_client->selfRegion(), user->region);
+    const int guess = m_client->predictedPingMs(other);
     return guess > 0 ? guess : -1;
 }
 
@@ -1871,7 +1867,7 @@ void RollbackLobbyDialog::refreshPrivateMessageStatus(quint64 userId)
         return;
     QString status = stateGlyph(found->state);
     const int measured = m_client->measuredPingMs(userId);
-    const int estimate = LobbyRegions::estimatedRttMs(m_client->selfRegion(), found->region);
+    const int estimate = m_client->predictedPingMs(userId);
     if (measured >= 0)
         status += tr(" · %1 ms").arg(measured);
     else if (estimate > 0)

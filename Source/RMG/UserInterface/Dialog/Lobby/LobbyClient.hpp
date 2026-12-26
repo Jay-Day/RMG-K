@@ -23,9 +23,12 @@
 #include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 
+#include "LobbyPingMemory.hpp"
 #include "LobbyPingTracker.hpp"
 
 #include <optional>
+#include <string>
+#include <unordered_map>
 
 class QWebSocket;
 class QUdpSocket;
@@ -37,6 +40,8 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+class LobbyLastMile;
 
 // LobbyClient is the Qt-side wrapper around the WebSocket protocol spoken by
 // rmgk-lobby. It owns one QWebSocket plus a UDP socket that talks to the
@@ -73,6 +78,9 @@ public:
         // region string itself still flows for ping estimation.
         bool anonymous = false;
         quint16 pingToServer = 0;
+        // Their PC's round trip to the lobby's nearest STUN node, roughly its
+        // access link; 0 when unknown (or the server doesn't relay it).
+        quint16 lastMile = 0;
         quint64 currentRoomId = 0;
         QString currentRoomName;
         QString searchingRom;    // ROM the user is queued for while state == searching
@@ -371,6 +379,14 @@ public:
     // connection to them is up, or for two minutes after it was taken.
     int measuredPingMs(quint64 userId) const;
 
+    // What the ping to this user is likely to be while there's no measurement,
+    // shown as an estimate; 0 when there's nothing to go on. In order: the
+    // last ping measured to them (kept on disk), the lobby's learned table for
+    // the two countries, the region table, each adjusted for both PCs' last
+    // mile where known and held within what both pings to the lobby allow
+    // (LobbyPing::predictPingMs).
+    int predictedPingMs(quint64 userId) const;
+
     // Worst measured RTT across every unordered pair in `roomUserIds`.
     // Host-local paths come from our probes; non-host paths are reported to
     // the host over ICE. `complete` is true only when every pair is known.
@@ -544,6 +560,9 @@ signals:
     void pingProbeMeasured(quint64 targetUserId, int rttMs);
     // A measurement stopped counting (see measuredPingMs): show the estimate.
     void pingMeasurementExpired(quint64 userId);
+    // predictedPingMs may have changed for everyone: the lobby's learned
+    // table arrived, or this PC's own last mile or lobby round trip changed.
+    void pingPredictionsChanged();
     // A startPingCheck ended: pingMs to the host when measured, else -1.
     void pingCheckFinished(quint64 roomId, int pingMs, bool measured);
     // Emitted whenever libjuice advances a peer's ICE state. `connected` is
@@ -680,6 +699,15 @@ private:
     void recordPingSample(quint64 sampleId, int rttMs, bool fromProbe);
     void checkMeasurementExpiry();
     void sendRoomPingReport(quint64 targetUserId, int rttMs);
+
+    // Ping predictions (predictedPingMs). PING_TABLE: the lobby's learned table.
+    void handlePingTable(const QJsonObject& data);
+    // A real measurement to a peer: remembered on disk, and gathered for a
+    // PING_REPORT to a lobby that learns from them.
+    void notePeerMeasurement(quint64 sampleId, int rttMs);
+    // Sends the PING_REPORTs whose few samples are in (or whose wait is over).
+    void flushPingReports();
+    void savePingMemory();
 
     // Probe-only ICE agents for ping checks (see pingCheckSupported). Keyed by
     // the id signals go to; never room members, never a match's transport.
@@ -1004,6 +1032,36 @@ private:
     };
     PingCheck m_pingCheck;
     quint32 m_pingCheckSeq = 0;
+
+    // The lobby's learned table (PING_TABLE), by LobbyPing::pingTableKey of
+    // the two buckets. Empty with a lobby that doesn't send one.
+    struct PingTableCell
+    {
+        int ms = 0;
+        int backboneMs = -1; // -1: unknown
+    };
+    std::unordered_map<std::string, PingTableCell> m_pingTable;
+    // HELLO_OK said the lobby takes PING_REPORTs.
+    bool m_pingReportsSupported = false;
+    // A PING_REPORT per peer at most every 10 minutes, carrying the lowest of
+    // the first few samples after the last one.
+    struct PingReport
+    {
+        qint64 sentAtMs = -1;     // monotonic; -1 before the first
+        qint64 firstSampleMs = 0; // monotonic, of the samples gathered so far
+        int samples = 0;
+        int bestMs = 0;
+    };
+    QHash<quint64, PingReport> m_pingReports;
+    // The last ping measured to each player, on disk across sessions; saved a
+    // minute after a change, and on disconnect.
+    LobbyPingMemory m_pingMemory;
+    QTimer* m_pingMemorySaveTimer = nullptr;
+    // Peers measured on this connection: their later samples are smoothed
+    // into the remembered value rather than replacing it.
+    QSet<quint64> m_rememberedPeers;
+    // This PC's last mile, probed when the lobby lists STUN endpoints.
+    LobbyLastMile* m_lastMile = nullptr;
 };
 
 } // namespace Dialog
