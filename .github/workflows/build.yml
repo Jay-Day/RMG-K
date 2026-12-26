@@ -144,8 +144,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           echo "GIT_REVISION=$(git describe --tags --always --match "v*")" >> $GITHUB_ENV
-          # the sandboxed build has no .git, so the version comes from this file,
-          # in the same format CMake derives from git (vdev-* marks a test build)
+          # CMake reads the version from git; this file is its fallback when git
+          # fails in the sandbox, in the same format (vdev-* marks a test build)
           if ! git describe --tags --exact-match --match "v*" > VERSION 2>/dev/null; then
             echo "vdev-$(git rev-list --count HEAD)-$(git rev-parse --short=8 HEAD)" > VERSION
           fi
