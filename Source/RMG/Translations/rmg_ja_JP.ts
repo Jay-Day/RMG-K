@@ -8934,6 +8934,10 @@ Press any button to keep playing, or the match closes in %1.</source>
             <source>The match was closed because it reached the lobby&apos;s time limit.</source>
             <translation>ロビーの制限時間に達したため、対戦が終了しました。</translation>
         </message>
+        <message>
+            <source>The lobby closed the match because it sat idle or reached the time limit.</source>
+            <translation>しばらく入力がなかったか、制限時間に達したため、ロビーが対戦を終了しました。</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>

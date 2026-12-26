@@ -180,6 +180,8 @@ private:
     // What the choice turned on when the list was last filled.
     QStringList  m_gameSettingsOptions;
     QMap<QString, QString> m_gameSettingsLists;
+    // ...and whether it was one of the lobby's rulesets, not a pack's preset.
+    bool         m_gameSettingsRuleset = false;
     QStringList  m_customGameOptions;
     QMap<QString, QString> m_customGameLists;
     bool         m_customGameSettingsOpen = false;

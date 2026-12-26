@@ -274,7 +274,9 @@ public:
     // its operator adds, changes and takes back while it runs (HELLO_OK
     // "gameRulesets", then GAME_RULESETS, each one the whole set): the message's
     // data as compact JSON, { "rulesets": [...], "hidden": [...] }, with what
-    // isn't shaped like a ruleset left out. Empty while the lobby sends none.
+    // isn't shaped like a ruleset left out. A lobby that has taken all of them
+    // back gives empty arrays; an empty string is no connection, or a lobby
+    // without rulesets.
     // What the packs make of them is CoreSetGameOptionRulesets's business.
     const QByteArray& gameRulesets() const { return m_gameRulesets; }
 

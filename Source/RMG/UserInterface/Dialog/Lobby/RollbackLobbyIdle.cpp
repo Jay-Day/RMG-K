@@ -238,9 +238,10 @@ RollbackLobbyDialog::IdleClosed RollbackLobbyDialog::idleClosedKind() const
         return IdleClosed::Room;
     if (m_idleWarning.roomId == m_currentRoomId && m_idleWarning.scope == QLatin1String("match"))
         return m_idleWarning.answerable() ? IdleClosed::Match : IdleClosed::MatchTime;
-    // A warning this PC missed (it reconnected): what was going on.
+    // A warning this PC missed (it reconnected, or joined after it: the lobby
+    // sends each one once): what was going on, but not why a match closed.
     const bool match = m_currentRoomState == QLatin1String("in_game") || m_emulationActive || m_awaitingEmulationStart;
-    return match ? IdleClosed::Match : IdleClosed::Room;
+    return match ? IdleClosed::MatchUnknown : IdleClosed::Room;
 }
 
 void RollbackLobbyDialog::showIdleClosed(IdleClosed kind)
@@ -326,6 +327,8 @@ void RollbackLobbyDialog::refreshIdleNotices()
                 closedText = tr("The match was closed because nobody pressed anything for a while.");
             else if (m_idleClosed == IdleClosed::MatchTime)
                 closedText = tr("The match was closed because it reached the lobby's time limit.");
+            else if (m_idleClosed == IdleClosed::MatchUnknown)
+                closedText = tr("The lobby closed the match because it sat idle or reached the time limit.");
             show(m_idleBrowseNotice, browseBox, true, QStringLiteral("information-line"), t.ink2, t.tint,
                  m_idleClosed == IdleClosed::Room ? tr("Room closed") : tr("Match closed"), closedText, false, true);
         }

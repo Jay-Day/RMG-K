@@ -635,6 +635,9 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     m_gameSettingsData = current.data();
     m_gameSettingsOptions = current.Options;
     m_gameSettingsLists = current.Lists;
+    const CoreGameOptionPresetInfo* preset =
+        current.Type == GameSettingsChoice::Kind::Preset ? catalog.offeredPreset(current.Id) : nullptr;
+    m_gameSettingsRuleset = preset && preset->Server;
     QString tip = catalog.choiceTip(current, items.at(index));
     if (current.Type != GameSettingsChoice::Kind::Default)
         tip += QLatin1Char('\n') + tr("Every player's game is changed for the match, and so is its replay.");
@@ -668,9 +671,12 @@ void CreateRoomDialog::refreshGameSettings()
     const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
     // The lobby took back the ruleset that's picked: the host keeps its
     // options, as a set of their own, rather than the room quietly going
-    // without them.
-    if (m_gameSettingsData.startsWith(QLatin1String("preset:")) && !catalog.offeredPreset(m_gameSettingsData.mid(7)) &&
-        !m_gameSettingsOptions.isEmpty())
+    // without them. A pack's preset the ruleset replaced has its id again, but
+    // isn't what was picked.
+    const CoreGameOptionPresetInfo* offered = m_gameSettingsData.startsWith(QLatin1String("preset:"))
+        ? catalog.offeredPreset(m_gameSettingsData.mid(7)) : nullptr;
+    const bool gone = !offered || (m_gameSettingsRuleset && !offered->Server);
+    if (m_gameSettingsData.startsWith(QLatin1String("preset:")) && gone && !m_gameSettingsOptions.isEmpty())
     {
         m_customGameOptions = m_gameSettingsOptions;
         m_customGameLists = m_gameSettingsLists;

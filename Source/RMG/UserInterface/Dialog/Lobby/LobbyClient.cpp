@@ -1711,8 +1711,9 @@ void LobbyClient::handleGameRulesets(const QJsonObject& data)
     QJsonObject set;
     set["rulesets"] = rulesets;
     set["hidden"] = hidden;
-    const QByteArray json = rulesets.isEmpty() && hidden.isEmpty() ? QByteArray()
-                                                                   : QJsonDocument(set).toJson(QJsonDocument::Compact);
+    // Never empty here, even with nothing in it: an empty set takes back what
+    // was offered, which rooms may still be on; no set at all forgets it.
+    const QByteArray json = QJsonDocument(set).toJson(QJsonDocument::Compact);
     if (json != m_gameRulesets)
         qInfo() << "Rollback lobby game rulesets" << rulesets.size() << "hidden presets" << hidden.size();
     setGameRulesets(json);

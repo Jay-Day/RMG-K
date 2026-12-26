@@ -748,8 +748,9 @@ private:
         IconButton*  dismiss   = nullptr; // what was closed, gone when read
     };
     // What the lobby closed for sitting idle: a match nobody played, a match
-    // that reached its time limit, or a waiting room.
-    enum class IdleClosed { None, Match, MatchTime, Room };
+    // that reached its time limit, a match it's one of the two for (this PC
+    // never got the warning that says which), or a waiting room.
+    enum class IdleClosed { None, Match, MatchTime, MatchUnknown, Room };
     IdleNotice makeIdleNotice(QWidget* parent);
     // This PC plays match matchId from now on: reports start with one.
     void startIdleReports(quint64 matchId);

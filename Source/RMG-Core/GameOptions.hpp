@@ -250,8 +250,9 @@ std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const std::string
 // to offer. Rulesets this client's packs can't use (an option they don't
 // have, a set the pack's rules don't allow, a code their stage list can't
 // read) are left out and logged, once per set; so is anything else that
-// doesn't fit. Each call replaces the last set; an empty string drops it,
-// and with it the ones taken back before. Read again with the packs
+// doesn't fit. Each call replaces the last set, and what it no longer has is
+// Withdrawn, also when it has none (empty arrays); an empty string (no lobby)
+// drops the set and the ones taken back before. Read again with the packs
 // (CoreReloadGameOptionPacks). UI thread.
 void CoreSetGameOptionRulesets(const std::string& json);
 
