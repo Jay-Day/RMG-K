@@ -527,10 +527,15 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         {
             error = CoreGetError();
         }
+        // with the limits a match and its playback have
+        else if (!CoreSetNetplayCheats(cheats))
+        {
+            error = CoreGetError();
+        }
         std::vector<CoreCheatCode> codes;
         for (const CoreCheat& cheat : cheats)
         {
-            if (CoreGetNetplayCheatCodes(cheat, codes) && !emulator.addCheat(cheat.Name, codes))
+            if (error.empty() && CoreGetNetplayCheatCodes(cheat, codes) && !emulator.addCheat(cheat.Name, codes))
             {
                 error = "Failed to set the replay's cheats";
                 break;
