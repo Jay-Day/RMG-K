@@ -135,7 +135,8 @@ private:
     QString resolveExportFfmpegPath();
     QString promptForFfmpegPath();
     QString downloadManagedFfmpeg();
-    void showExportFinishedDialog(const QString& outputPath);
+    // incomplete: why the video is shorter than the replay, or empty
+    void showExportFinishedDialog(const QString& outputPath, const QString& incomplete);
     void resetExportUi();
     void startExportProcess(const QString& recordingPath,
                             const QString& romPath,
@@ -199,6 +200,7 @@ private:
     QString m_exportPendingOutput;
     QString m_exportStatusLine;
     QString m_exportVideoEncoder;
+    QString m_exportIncomplete; // see showExportFinishedDialog
     int m_exportCapturedFrames = 0;
     int m_exportTotalFrames = 0;
     qint64 m_exportCaptureCompleteElapsedMs = -1;

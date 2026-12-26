@@ -740,6 +740,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     removeFileIfPresent(tempVideoPath);
     removeFileIfPresent(tempAudioPath);
+
+    // the export window tells the user (KailleraPlaybackDialog)
+    if (GetPifReplayFrameIndex() < krecData.totalInputFrames)
+    {
+        fprintf(stderr, "Replay export incomplete: %d of %d inputs\n",
+                GetPifReplayFrameIndex(), krecData.totalInputFrames);
+    }
     return true;
 }
 

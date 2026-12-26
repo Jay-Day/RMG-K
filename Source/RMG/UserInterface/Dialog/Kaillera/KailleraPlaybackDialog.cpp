@@ -1885,7 +1885,7 @@ QString KailleraPlaybackDialog::downloadManagedFfmpeg()
     return ffmpegPath;
 }
 
-void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
+void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath, const QString& incomplete)
 {
     // the lobby's dialog: a band saying it's done, where the file went, and
     // what to do with it
@@ -1898,13 +1898,21 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    mainLayout->addWidget(makePlaybackDialogHeader(new PlaybackBadge(QStringLiteral("check-line"), nullptr),
-                                                   tr("Export finished"), QFileInfo(outputPath).fileName(), &dialog));
+    mainLayout->addWidget(makePlaybackDialogHeader(new PlaybackBadge(incomplete.isEmpty() ? QStringLiteral("check-line")
+                                                                                          : QStringLiteral("error-warning-line"), nullptr),
+                                                   incomplete.isEmpty() ? tr("Export finished") : tr("Export ended early"), QFileInfo(outputPath).fileName(), &dialog));
     mainLayout->addWidget(makePlaybackRule(&dialog));
 
     auto* body = new QVBoxLayout();
     body->setContentsMargins(18, 14, 18, 16);
     body->setSpacing(6);
+    if (!incomplete.isEmpty())
+    {
+        auto* incompleteLabel = new QLabel(incomplete, &dialog);
+        incompleteLabel->setWordWrap(true);
+        body->addWidget(incompleteLabel);
+        body->addSpacing(6);
+    }
     body->addWidget(makePlaybackFieldLabel(tr("Saved to"), &dialog));
     // a path breaks badly over lines: one read-only field, to copy it from
     auto* pathField = new QLineEdit(QDir::toNativeSeparators(outputPath), &dialog);
@@ -1952,6 +1960,7 @@ void KailleraPlaybackDialog::resetExportUi()
     m_exportPendingOutput.clear();
     m_exportStatusLine.clear();
     m_exportVideoEncoder.clear();
+    m_exportIncomplete.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = 0;
     m_exportCaptureCompleteElapsedMs = -1;
@@ -1993,6 +2002,7 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
     m_exportPendingOutput.clear();
     m_exportStatusLine = "Starting export...";
     m_exportVideoEncoder.clear();
+    m_exportIncomplete.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = std::max(0, totalFrames);
     m_exportCaptureCompleteElapsedMs = -1;
@@ -2863,6 +2873,7 @@ void KailleraPlaybackDialog::onExportProcessFinished(int exitCode, QProcess::Exi
 
     const bool canceled = m_exportCanceled;
     const QString outputPath = m_exportOutputPath;
+    const QString incomplete = m_exportIncomplete;
     const QString logSummary = summarizeExportLog(m_exportLog);
 
     resetExportUi();
@@ -2875,7 +2886,7 @@ void KailleraPlaybackDialog::onExportProcessFinished(int exitCode, QProcess::Exi
 
     if (exitStatus == QProcess::NormalExit && exitCode == 0)
     {
-        showExportFinishedDialog(outputPath);
+        showExportFinishedDialog(outputPath, incomplete);
         return;
     }
 
@@ -2949,6 +2960,17 @@ void KailleraPlaybackDialog::processExportOutputLine(const QString& rawLine)
     if (line.startsWith("Using FFmpeg video encoder: "))
     {
         m_exportVideoEncoder = normalizeStatusLine(line.mid(QString("Using FFmpeg video encoder: ").size()));
+        return;
+    }
+
+    static const QRegularExpression incompleteRegex("^Replay export incomplete: (\\d+) of (\\d+) inputs$");
+    const QRegularExpressionMatch incompleteMatch = incompleteRegex.match(line);
+    if (incompleteMatch.hasMatch())
+    {
+        m_exportIncomplete = tr("The game stopped reading its controllers after %1 of %2 inputs, so the video "
+                                "ends there. The replay probably didn't play as the match did.")
+                                 .arg(QLocale().toString(incompleteMatch.captured(1).toInt()),
+                                      QLocale().toString(incompleteMatch.captured(2).toInt()));
         return;
     }
 
