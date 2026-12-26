@@ -3908,6 +3908,13 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
                 error = QString::fromStdString(CoreGetError());
                 return false;
             }
+            CoreNetplayRomSettings hostSettings;
+            if (!CoreGetNetplayRomSettings(hostSettings) && CoreRomNeedsHostSettings(romFile.toStdU32String()))
+            {
+                error = QStringLiteral("Pre-match sync failed: the host's RMG-K is too old for this game. "
+                                       "Ask them to update.");
+                return false;
+            }
             // A seat whose pak the match doesn't have though this PC's ROM
             // database allows it: the host didn't hear of it in time. (The
             // database only tells the two apart here; the table goes as given.)

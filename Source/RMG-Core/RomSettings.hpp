@@ -90,10 +90,16 @@ struct CoreNetplayRomSettings
 };
 
 // What the host of a match on this ROM file sends: its own per-game settings
-// when they differ from the ROM database's, or nothing when they don't. Fails,
+// when they differ from the ROM database's, or nothing when they don't, except
+// that a ROM the database only knows by internal name always sends them. Fails,
 // with CoreGetError() saying why, when the ROM can't be read or its settings
 // are out of range.
 bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings);
+
+// Whether the ROM database knows this ROM only by its internal name. Builds
+// without that lookup run it with other settings and send none, so a match
+// whose host sent none must be refused.
+bool CoreRomNeedsHostSettings(std::filesystem::path file);
 
 // Stages what the next lobby match, late join, live replay or replay runs
 // its ROM with: the host's settings, or the ROM database's when there are

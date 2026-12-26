@@ -33,6 +33,9 @@ static std::optional<CoreNetplayRomSettings> l_NetplayRomSettings;
 
 static const char l_NetplayRomSettingsMagic[8] = {'R', 'M', 'G', 'K', 'R', 'O', 'M', '1'};
 
+// The GoodName of the ROM database's [internal_name:] sections
+static const char l_NameOnlyGoodName[] = "Smash Remix +Extra";
+
 //
 // Local Functions
 //
@@ -225,6 +228,14 @@ CORE_EXPORT bool CoreApplyRomSettingsOverlay(void)
     return CoreApplyRomSettings(settings);
 }
 
+CORE_EXPORT bool CoreRomNeedsHostSettings(std::filesystem::path file)
+{
+    CoreRomSettings defaultSettings;
+
+    return CoreGetCachedRomHeaderAndSettings(file, nullptr, nullptr, &defaultSettings, nullptr) &&
+            defaultSettings.GoodName == l_NameOnlyGoodName;
+}
+
 CORE_EXPORT bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings)
 {
     CoreRomSettings defaultSettings;
@@ -235,20 +246,23 @@ CORE_EXPORT bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::
         return false;
     }
 
-    // the same test as CoreApplyRomSettingsOverlay
-    if (!CoreSettingsSectionExists(defaultSettings.MD5) ||
-        !CoreSettingsGetBoolValue(SettingsID::Game_OverrideSettings, defaultSettings.MD5))
-    {
-        return true;
-    }
+    // A ROM the database only knows by its internal name gets other settings on
+    // builds without that lookup, so the host always sends them, and replays
+    // record them. Builds that can't read them refuse the match.
+    const bool nameOnly = CoreRomNeedsHostSettings(file);
 
-    CoreNetplayRomSettings own;
-    own.SaveType = static_cast<uint16_t>(CoreSettingsGetIntValue(SettingsID::Game_SaveType, defaultSettings.MD5));
-    own.DisableExtraMem = CoreSettingsGetBoolValue(SettingsID::Game_DisableExtraMem, defaultSettings.MD5);
-    own.TransferPak = CoreSettingsGetBoolValue(SettingsID::Game_TransferPak, defaultSettings.MD5);
-    own.CountPerOp = CoreSettingsGetIntValue(SettingsID::Game_CountPerOp, defaultSettings.MD5);
-    own.SiDMADuration = CoreSettingsGetIntValue(SettingsID::Game_SiDmaDuration, defaultSettings.MD5);
-    if (own == to_netplay_settings(defaultSettings))
+    CoreNetplayRomSettings own = to_netplay_settings(defaultSettings);
+    // the same test as CoreApplyRomSettingsOverlay
+    if (CoreSettingsSectionExists(defaultSettings.MD5) &&
+        CoreSettingsGetBoolValue(SettingsID::Game_OverrideSettings, defaultSettings.MD5))
+    {
+        own.SaveType = static_cast<uint16_t>(CoreSettingsGetIntValue(SettingsID::Game_SaveType, defaultSettings.MD5));
+        own.DisableExtraMem = CoreSettingsGetBoolValue(SettingsID::Game_DisableExtraMem, defaultSettings.MD5);
+        own.TransferPak = CoreSettingsGetBoolValue(SettingsID::Game_TransferPak, defaultSettings.MD5);
+        own.CountPerOp = CoreSettingsGetIntValue(SettingsID::Game_CountPerOp, defaultSettings.MD5);
+        own.SiDMADuration = CoreSettingsGetIntValue(SettingsID::Game_SiDmaDuration, defaultSettings.MD5);
+    }
+    if (!nameOnly && own == to_netplay_settings(defaultSettings))
     {
         return true;
     }

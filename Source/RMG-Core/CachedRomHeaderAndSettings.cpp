@@ -30,10 +30,11 @@
 #define GAMEID_LEN 5
 #define REGION_LEN 18
 
+// bump on a ROM database change that renames games or changes their settings
 #ifdef _WIN32
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_10"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_11"
 #else // Linux
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_10"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_11"
 #endif // _WIN32
 #define CACHE_FILE_ITEMS_MAX 250000
 
