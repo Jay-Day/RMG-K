@@ -378,6 +378,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     size_t memory_offset = 0;
     unsigned int version;
     int i;
+    uint32_t pif_layout;
+    int8_t pif_offsets[PIF_CHANNELS_COUNT];
     uint32_t FCR31;
     uint64_t rollback_load_start = 0;
     uint64_t rollback_parse_start = 0;
@@ -1230,7 +1232,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         curr += 4; /* used to be cart_rom.rom_written */
 
         /* extra sp state */
-        curr += 4; /* here there used to be rsp_task_locked */
+        pif_layout = GETDATA(curr, uint32_t); /* rsp_task_locked in very old savestates */
 
         /* extra af-rtc state */
         dev->cart.af_rtc.control = GETDATA(curr, uint16_t);
@@ -1334,16 +1336,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         }
 
         /* extra pif channels state */
-        for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-            int offset = GETDATA(curr, int8_t);
-            if (offset >= 0 && offset < PIF_RAM_SIZE) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
-                    PIF_RAM_SIZE - offset);
-            }
-            else {
-                disable_pif_channel(&dev->pif.channels[i]);
-            }
-        }
+        COPYARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
+        load_pif_channels(&dev->pif, pif_offsets, pif_layout);
 
         /* extra vi state */
         dev->vi.count_per_scanline = ALIGNED_GETDATA(curr, uint32_t);
@@ -1381,7 +1375,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         curr +=4; /* used to be cart_rom.rom_written */
 
         /* extra sp state */
-        curr += 4; /* here there used to be rsp_task_locked */
+        pif_layout = GETDATA(curr, uint32_t); /* rsp_task_locked in very old savestates */
 
         /* extra af-rtc state */
         dev->cart.af_rtc.control = GETDATA(curr, uint16_t);
@@ -1484,16 +1478,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         }
 
         /* extra pif channels state */
-        for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-            int offset = GETDATA(curr, int8_t);
-            if (offset >= 0 && offset < PIF_RAM_SIZE) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
-                    PIF_RAM_SIZE - offset);
-            }
-            else {
-                disable_pif_channel(&dev->pif.channels[i]);
-            }
-        }
+        COPYARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
+        load_pif_channels(&dev->pif, pif_offsets, pif_layout);
 
         /* extra si state */
         dev->si.dma_dir = GETDATA(curr, uint8_t);
@@ -2395,6 +2381,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 {
     unsigned char outbuf[4];
     int i;
+    uint32_t pif_layout;
+    int8_t pif_offsets[PIF_CHANNELS_COUNT];
     int memory_save;
     int rollback_buffer_save;
     int rollback_delta_state = 0;
@@ -2830,7 +2818,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->cart.cart_rom.last_write);
     PUTDATA(curr, uint32_t, 0); /* used to be cart_rom.rom_written */
 
-    PUTDATA(curr, uint32_t, 0); /* here there used to be rsp_task_locked */
+    pif_layout = save_pif_channels(&dev->pif, pif_offsets);
+    PUTDATA(curr, uint32_t, pif_layout); /* here there used to be rsp_task_locked */
 
     PUTDATA(curr, uint16_t, dev->cart.af_rtc.control);
     PUTDATA(curr, uint16_t, 0); /* padding to keep things aligned */
@@ -2874,11 +2863,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         }
     }
 
-    for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-       PUTDATA(curr, int8_t, (dev->pif.channels[i].tx == NULL)
-               ? (int8_t)-1
-               : (int8_t)(dev->pif.channels[i].tx - dev->pif.ram));
-    }
+    PUTARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
 
     PUTDATA(curr, uint8_t, dev->si.dma_dir);
 
