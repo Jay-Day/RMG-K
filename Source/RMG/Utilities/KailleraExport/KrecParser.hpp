@@ -38,6 +38,16 @@ struct KrecPortChange
     std::string name; // empty when the port was left
 };
 
+// A port swap moved the match's paks (n02::KREC_PAK_MAP), in effect from
+// input record `record` on: `wait` frames after the one that read the record
+// before it ended.
+struct KrecPakMap
+{
+    int record = 0;
+    int wait = 0;
+    int map = 0;
+};
+
 struct KrecData
 {
     KrecHeader header;
@@ -52,8 +62,21 @@ struct KrecData
     // The host's per-game ROM settings it ran on (its 0x18 record, RMG-Core's
     // serialized section), empty for the ROM database's.
     std::string romSettings;
+    // The game fixes it was played with (its 0x19 record, RMG-Core's
+    // serialized section), empty when none.
+    std::string gameFixes;
+    // A late joiner's replay: the state it starts from (its 0x1B record's
+    // payload, see n02::KREC_JOIN_STATE_RECORD), empty for any other.
+    std::string joinState;
     std::vector<KrecChatLine> chat;
     std::vector<KrecPortChange> portChanges;
+    std::vector<KrecPakMap> pakMaps;
+    // Whether the match emulated the same controllers on every PC (its
+    // header's flag or a 0x1A record), and then those (its 0x1A record,
+    // RMG-Core's serialized CoreNetplayControllers), empty when no port had
+    // a pak.
+    bool sessionControllers = false;
+    std::string controllers;
 };
 
 bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::string* errorMessage);

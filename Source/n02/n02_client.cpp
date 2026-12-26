@@ -13,6 +13,7 @@
 #include "kailleraclient.h"
 #include "n02_client.h"
 
+#include <algorithm>
 #include <ctime>
 #include <cstdio>
 #include <cstdarg>
@@ -148,6 +149,7 @@ static char recording_header_names[4][32];
 static char recording_port_names[4][32];
 static int recording_local_player = 0;
 static bool recording_repeat_ports = false;
+static int recording_pak_map = n02::KREC_PAK_MAP_START;
 
 // Set while a rollback lobby match owns the capture (recordingOpen). The
 // Kaillera state machine closes its recording whenever it sits idle, and an
@@ -220,6 +222,13 @@ static std::filesystem::path pathFromUtf8String(const char* utf8) {
     return pathFromUtf8String(std::string(utf8));
 }
 
+// The match's controllers (KREC_HEADER_FLAG_CONTROLLERS, 0x1A record), for
+// the next lobby capture and from a loaded file.
+static bool recording_session_controllers = false;
+static std::string recording_controllers;
+static bool playback_knows_controllers = false;
+static std::string playback_controllers;
+
 // The save the next lobby capture starts from (recordingSetSaveData), and the
 // one a loaded file's match started from. Game options likewise.
 static std::string recording_save_data;
@@ -231,6 +240,38 @@ static std::string playback_game_options;
 static std::string recording_rom_settings;
 static std::string playback_rom_settings;
 static bool playback_knows_rom_settings = false;
+// And the match's game fixes.
+static std::string recording_game_fixes;
+static std::string playback_game_fixes;
+
+// A late joiner's capture while it waits for the state it starts from (see
+// recordingOpen's fromJoinState): set on the UI thread, taken on the
+// emulation thread once the state has loaded. Guarded by recording_join_mutex.
+struct RecordingJoinCapture {
+    bool waiting = false;
+    std::string appName;
+    std::string gameName;
+    int localPlayer = 0;
+    int numPlayers = 0;
+    // The header's names as of the join. The shared table can change before
+    // the state arrives (a replay playing in another window rewrites it).
+    char names[4][32] = {};
+    std::string joinState; // the 0x1B record's payload
+};
+static std::mutex recording_join_mutex;
+static RecordingJoinCapture recording_join;
+// Set while it waits: no input is recorded before the state it starts from.
+static std::atomic<bool> recording_join_waiting{false};
+// The open file is a late joiner's. One that never got an input past the
+// state plays nothing, so it's removed when it closes.
+static bool recording_file_from_join_state = false;
+static std::filesystem::path recording_file_path;
+// A late joiner's capture goes to their file only. A live stream starts at
+// the match's start and viewers catch up from keyframes; one that began
+// mid-game would have nothing to start from.
+static bool recording_skip_stream = false;
+// And the state a loaded file's playback starts from.
+static std::string playback_join_state;
 
 // Local saving and live streaming are independent destinations for the same
 // replay bytes. A stream-only session never opens a file or creates a directory.
@@ -239,7 +280,7 @@ static void writeRecordingBytes(const void* data, int size) {
         recording_file.write(static_cast<const char*>(data), size);
         recording_file.flush();
     }
-    if (recording_stream_sink)
+    if (recording_stream_sink && !recording_skip_stream)
         recording_stream_sink(data, size);
 }
 
@@ -287,6 +328,13 @@ public:
 static void close_recording() {
     const bool wasActive = recording_active.exchange(false, std::memory_order_acq_rel);
     recording_lobby_owned.store(false, std::memory_order_release);
+    // A late joiner's capture still waiting for its state never started:
+    // the join ended first, and there's no file to keep.
+    recording_join_waiting.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(recording_join_mutex);
+        recording_join = RecordingJoinCapture{};
+    }
     {
         std::lock_guard<std::mutex> lk(recording_chat_mutex);
         recording_chat_queue.clear();
@@ -296,12 +344,19 @@ static void close_recording() {
         RecordingBuffer.write();
     if (recording_file.is_open()) {
         recording_file.close();
+        if (recording_file_from_join_state &&
+            recording_frame_count.load(std::memory_order_relaxed) == 0) {
+            std::error_code removeError;
+            std::filesystem::remove(recording_file_path, removeError);
+        }
 
         auto& callbacks = n02::getUICallbacks();
         if (callbacks.recordingFileClosedCallback) {
             callbacks.recordingFileClosedCallback();
         }
     }
+    recording_file_from_join_state = false;
+    recording_skip_stream = false;
 }
 
 // The Kaillera/P2P state machine's own close: it leaves a lobby match's
@@ -314,9 +369,15 @@ static void close_kaillera_recording() {
 // Emulation thread: write one port change as a 0x14 record (nick\0, then the
 // player number) to the stream and the local file.
 static void write_port_change(int slot, const char* name, bool joined) {
-    // A drop of the recording's own player ends playback in every reader.
-    if (slot < 1 || slot > 4 || (!joined && slot == recording_local_player))
+    if (slot < 1 || slot > 4)
         return;
+    // A drop of the recording's own port ends playback in every reader. After
+    // a port swap someone else may play there; their drop only clears its name.
+    if (!joined && slot == recording_local_player)
+    {
+        joined = true;
+        name = "";
+    }
     char nick[32] = {};
     if (name)
         strncpy(nick, name, sizeof(nick) - 1);
@@ -329,6 +390,16 @@ static void write_port_change(int slot, const char* name, bool joined) {
         memcpy(recording_port_names[slot - 1], nick, sizeof(nick));
     else
         memset(recording_port_names[slot - 1], 0, sizeof(nick));
+}
+
+// Emulation thread: the match's paks by port (see recordingWritePakMap).
+static void write_pak_map(int map, int framesSinceInput) {
+    const int wait = std::clamp(framesSinceInput, 0, n02::KREC_PAK_MAP_MAX_WAIT);
+    const int value = n02::KREC_PAK_MAP | (wait << 8) | (map & 0xFF);
+    RecordingBuffer.put_char(0x14);
+    RecordingBuffer.put_char(0);
+    RecordingBuffer.put_bytes((char*)&value, 4);
+    RecordingBuffer.write();
 }
 
 static void drain_recording_ports() {
@@ -380,15 +451,22 @@ static void writeFileRecord(unsigned char type, const std::string& bytes) {
 }
 
 // Begin a replay capture and write its KRC1 header to the selected destinations.
-// The caller fills recording_player_names first (used for filename and header).
+// The caller fills recording_player_names first (used for filename and header),
+// or passes the names to use instead.
 // Legacy n02 sessions save locally; rollback lobby sessions may stream only.
 // Only a lobby capture writes the lobby match's save and game options: a
 // Kaillera or P2P game never has them, whatever an earlier match left set.
+// joinState is a late joiner's 0x1B payload; their capture began when they
+// launched, so what was queued since stays queued.
 static void openRecordingFile(const char* appName, const char* game, int player,
                               int numplayers_arg, bool saveLocally = true,
-                              bool lobbyCapture = false) {
+                              bool lobbyCapture = false,
+                              const char (*headerNames)[32] = recording_player_names,
+                              const std::string* joinState = nullptr) {
     RecordingBuffer.reset();
     recording_frame_count.store(0, std::memory_order_relaxed);
+    recording_file_from_join_state = false;
+    recording_skip_stream = joinState != nullptr;
 
     if (saveLocally) {
         // A local filesystem error must not prevent an otherwise valid stream.
@@ -408,9 +486,9 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         std::vector<std::string> names;
         for (int i = 0; i < numplayers_arg && i < 4; i++)
         {
-            if (recording_player_names[i][0] != 0)
+            if (headerNames[i][0] != 0)
             {
-                std::string name = validUtf8Name(recording_player_names[i]);
+                std::string name = validUtf8Name(std::string(headerNames[i], strnlen(headerNames[i], 32)));
                 // Replace characters unsafe for filenames
                 for (char& c : name)
                 {
@@ -490,10 +568,13 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         if (!recording_file.is_open()) {
             std::string pathString = recordingPath.string();
             kprintf("recording %s failed", pathString.c_str());
+        } else {
+            recording_file_path = recordingPath;
+            recording_file_from_join_state = joinState != nullptr;
         }
     }
 
-    const bool captureEnabled = recording_file.is_open() || recording_stream_sink;
+    const bool captureEnabled = recording_file.is_open() || (recording_stream_sink && !recording_skip_stream);
     if (captureEnabled) {
         // Build the 400-byte KRC1 header in one zero-filled buffer. Bounded
         // strncpy avoids reading past appName/game (which may be shorter than
@@ -508,17 +589,22 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         memcpy(header + 260, &mytime, 4);                 // [260,264) timestamp
         memcpy(header + 264, &player, 4);                 // [264,268) local player
         memcpy(header + 268, &numplayers_arg, 4);         // [268,272) num players
-        memcpy(header + 272, recording_player_names, 128);// [272,400) player names
+        memcpy(header + 272, headerNames, 128);           // [272,400) player names
         // A lobby capture says which ROM settings its match runs on: the
         // record below, or the ROM database's without one.
         if (lobbyCapture)
             header[n02::KREC_HEADER_FLAGS_OFFSET] = static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS);
+        // and whether it emulates its own controllers (the 0x1A record below)
+        if (lobbyCapture && recording_session_controllers)
+            header[n02::KREC_HEADER_FLAGS_OFFSET] |= static_cast<char>(n02::KREC_HEADER_FLAG_CONTROLLERS);
 
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
-        // ROM settings, file only (see recordingSetSaveData,
-        // recordingSetGameOptions and recordingSetRomSettings).
+        // ROM settings, then its game fixes, file only (see
+        // recordingSetSaveData, recordingSetGameOptions,
+        // recordingSetRomSettings and recordingSetGameFixes). Then, for a late
+        // joiner, the state they joined from (KREC_JOIN_STATE_RECORD).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
@@ -526,17 +612,26 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_GAME_OPTIONS_RECORD, recording_game_options);
             if (!recording_rom_settings.empty())
                 writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
+            if (!recording_game_fixes.empty())
+                writeFileRecord(n02::KREC_GAME_FIXES_RECORD, recording_game_fixes);
+            // Then its controllers' paks (recordingSetControllers).
+            if (recording_session_controllers && !recording_controllers.empty())
+                writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
+            // The state is always the last one.
+            if (joinState != nullptr)
+                writeFileRecord(n02::KREC_JOIN_STATE_RECORD, *joinState);
         }
     }
 
     // Fresh capture: drop old chat and enable capture for either destination.
-    {
+    if (joinState == nullptr) {
         std::lock_guard<std::mutex> lk(recording_chat_mutex);
         recording_chat_queue.clear();
         recording_port_queue.clear();
     }
-    memcpy(recording_header_names, recording_player_names, sizeof(recording_header_names));
-    memcpy(recording_port_names, recording_player_names, sizeof(recording_port_names));
+    memcpy(recording_header_names, headerNames, sizeof(recording_header_names));
+    memcpy(recording_port_names, headerNames, sizeof(recording_port_names));
+    recording_pak_map = n02::KREC_PAK_MAP_START;
     recording_local_player = player;
     recording_repeat_ports = false;
     recording_active.store(captureEnabled, std::memory_order_release);
@@ -651,6 +746,7 @@ public:
 
     std::vector<size_t> frameIndex;  // offsets of 0x12 (input) records
     int currentFrameIdx = 0;
+    int framesSinceInput = 0;        // frames that ended since the one that read it
 
     // 0x14 records by the number of input records before them, so a seek can
     // tell who holds each port where it lands.
@@ -660,6 +756,13 @@ public:
         char name[32];
     };
     std::vector<PortEvent> portEvents;
+    // Likewise the records that move the paks (KREC_PAK_MAP).
+    struct PakMapEvent {
+        int frame;
+        int wait; // frames without a read before it
+        int map;
+    };
+    std::vector<PakMapEvent> pakMapEvents;
     char headerNames[4][32] = {};
 
     void reset_all() {
@@ -668,8 +771,9 @@ public:
         streaming = false; headerParsed = false;
         streamBufferPrimed = false; streamBuffering = false;
         malformed = false;
-        frameIndex.clear(); currentFrameIdx = 0;
+        frameIndex.clear(); currentFrameIdx = 0; framesSinceInput = 0;
         portEvents.clear();
+        pakMapEvents.clear();
         memset(headerNames, 0, sizeof(headerNames));
     }
 
@@ -842,7 +946,11 @@ static void scanFrames() {
             event.frame = static_cast<int>(pb.frameIndex.size());
             memcpy(&event.playernb, d + z, 4);
             strncpy(event.name, d + scan + 1, sizeof(event.name) - 1);
-            pb.portEvents.push_back(event);
+            if (event.playernb & n02::KREC_PAK_MAP)
+                pb.pakMapEvents.push_back({event.frame,
+                    (event.playernb >> 8) & n02::KREC_PAK_MAP_MAX_WAIT, event.playernb & 0xFF});
+            else
+                pb.portEvents.push_back(event);
             scan = z + 4;
         } else if (t == 0x08) {
             size_t z = find_record_str_end(d, scan + 1, n, MAX_RECORD_NICK_BYTES, pb.malformed);
@@ -860,6 +968,28 @@ static void scanFrames() {
 
 static void player_EndGame();
 
+// A streamed replay must never advance without a fresh input record. Prime two
+// seconds before the first frame, and rebuild the full cushion after any
+// starvation event. The condition wait releases playbackMutex so incoming
+// network bytes and a user-requested stop can wake the emulation thread.
+// Returns false when the replay ended meanwhile.
+static bool wait_for_stream_input(std::unique_lock<std::recursive_mutex>& lock) {
+    PlayBackBufferC& pb = PlayBackBuffer;
+    if (!pb.streaming || (pb.streamBufferPrimed && streamBufferedFrames(pb) > 0))
+        return true;
+    pb.streamBufferPrimed = false;
+    pb.streamBuffering = true;
+    playbackCondition.wait(lock, [&pb]() {
+        return !player_playing || !pb.streaming ||
+               streamBufferedFrames(pb) >= n02::LIVE_REPLAY_BUFFER_FRAMES;
+    });
+    if (!player_playing || !pb.streaming)
+        return false;
+    pb.streamBufferPrimed = true;
+    pb.streamBuffering = false;
+    return true;
+}
+
 static int player_MPV(void* values, int size) {
     std::unique_lock<std::recursive_mutex> lock(playbackMutex);
     if (!player_playing)
@@ -871,22 +1001,8 @@ static int player_MPV(void* values, int size) {
     // simpler, this ensures a condition-variable wait owns the recursive mutex
     // only once, so appending bytes can always wake it.
     for (;;) {
-        // A streamed replay must never advance without a fresh input record. Prime
-        // two seconds before the first frame, and rebuild the full cushion after any
-        // starvation event. The condition wait releases playbackMutex so incoming
-        // network bytes and a user-requested stop can wake the emulation thread.
-        if (pb.streaming && (!pb.streamBufferPrimed || streamBufferedFrames(pb) == 0)) {
-            pb.streamBufferPrimed = false;
-            pb.streamBuffering = true;
-            playbackCondition.wait(lock, [&pb]() {
-                return !player_playing || !pb.streaming ||
-                       streamBufferedFrames(pb) >= n02::LIVE_REPLAY_BUFFER_FRAMES;
-            });
-            if (!player_playing || !pb.streaming)
-                return -1;
-            pb.streamBufferPrimed = true;
-            pb.streamBuffering = false;
-        }
+        if (!wait_for_stream_input(lock))
+            return -1;
 
         // File playback uses the historical "more than 10 bytes left" guard; a live
         // stream instead checks whether the full next record has actually arrived.
@@ -912,12 +1028,15 @@ static int player_MPV(void* values, int size) {
             if (l > 0)
                 pb.load_bytes((char*)values, l);
             pb.currentFrameIdx++;
+            pb.framesSinceInput = 0;
             return l;
         }
         if (b == 20) {
             char playernick[100];
             pb.load_str(playernick, 100);
             int pn = pb.load_int();
+            if (pn & n02::KREC_PAK_MAP)
+                continue; // see playbackPakMapAtFrameEnd
             if (pn & n02::KREC_PORT_JOINED) {
                 // A late joiner took the port (see recordingQueuePortChange).
                 const int slot = pn & ~n02::KREC_PORT_JOINED;
@@ -1011,16 +1130,27 @@ static bool player_play(const char* fn) {
         return false;
     }
     // A lobby match's starting save, then its game options, then its host's
-    // ROM settings, when it had them, come right after the header.
+    // ROM settings, then its game fixes, when it had them, come right after
+    // the header, and then the state a late joiner's replay starts from.
     playback_save_data.clear();
     playback_game_options.clear();
     playback_rom_settings.clear();
+    playback_game_fixes.clear();
+    playback_join_state.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
+    // Its controllers' paks, when it had them, come after those and ahead of
+    // the state.
+    playback_controllers.clear();
+    playback_knows_controllers = pb.headerSize == 400 &&
+        (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_CONTROLLERS) != 0;
     const std::pair<unsigned char, std::string*> leadRecords[] = {
         { n02::KREC_SAVE_DATA_RECORD, &playback_save_data },
         { n02::KREC_GAME_OPTIONS_RECORD, &playback_game_options },
         { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
+        { n02::KREC_GAME_FIXES_RECORD, &playback_game_fixes },
+        { n02::KREC_CONTROLLERS_RECORD, &playback_controllers },
+        { n02::KREC_JOIN_STATE_RECORD, &playback_join_state },
     };
     for (const auto& [type, contents] : leadRecords) {
         if (pb.pos + 5 > pb.size() || static_cast<unsigned char>(pb.data[pb.pos]) != type)
@@ -1034,6 +1164,14 @@ static bool player_play(const char* fn) {
         contents->assign(pb.data.data() + pb.pos + 5, length);
         pb.pos += 5 + length;
         pb.scanPos = pb.pos;
+    }
+    // A state that can't be what a recorder wrote fails the load here rather
+    // than once the game has started.
+    uint32_t joinStateSize = 0;
+    if (!playback_join_state.empty() && !n02::krecJoinStateSize(playback_join_state, joinStateSize)) {
+        playback_join_state.clear();
+        pb.reset_all();
+        return false;
     }
     scanFrames(); // whole file present → indexes every frame
 
@@ -1052,6 +1190,7 @@ static bool player_seekToFrame(int frameIdx) {
     if (frameIdx < 0 || frameIdx >= (int)PlayBackBuffer.frameIndex.size()) return false;
     PlayBackBuffer.pos = PlayBackBuffer.frameIndex[frameIdx];
     PlayBackBuffer.currentFrameIdx = frameIdx;
+    PlayBackBuffer.framesSinceInput = 0;
 
     // The seek skips the port changes in between; take the ports as they
     // stand just before input frameIdx.
@@ -1360,8 +1499,17 @@ void recordingRepeatPortChanges() {
         recording_repeat_ports = true;
 }
 
+void recordingWritePakMap(int map, int framesSinceInput) {
+    if (!recording_active.load(std::memory_order_acquire) ||
+        recording_join_waiting.load(std::memory_order_acquire))
+        return;
+    recording_pak_map = map & 0xFF;
+    write_pak_map(recording_pak_map, framesSinceInput);
+}
+
 void recordingWriteInputs(const void* values, int size) {
-    if (!recording_active.load(std::memory_order_acquire) || values == nullptr || size <= 0) {
+    if (!recording_active.load(std::memory_order_acquire) || values == nullptr || size <= 0 ||
+        recording_join_waiting.load(std::memory_order_acquire)) {
         return;
     }
     drain_recording_chat(); // flush any queued chat just ahead of this frame
@@ -1382,6 +1530,8 @@ void recordingWriteInputs(const void* values, int size) {
             if (memcmp(ports[i], recording_header_names[i], sizeof(ports[i])) != 0)
                 write_port_change(i + 1, ports[i], ports[i][0] != 0);
         }
+        if (recording_pak_map != n02::KREC_PAK_MAP_START)
+            write_pak_map(recording_pak_map, 0);
     }
 }
 
@@ -1400,7 +1550,8 @@ void recordingSetPlayerName(int index, const char* utf8Name) {
     memcpy(recording_player_names[index], name.data(), length);
 }
 
-void recordingOpen(const char* appName, const char* gameName, int localPlayer, int numPlayers) {
+void recordingOpen(const char* appName, const char* gameName, int localPlayer, int numPlayers,
+                   bool fromJoinState) {
     // Close any recording left open from a previous match, then start a fresh
     // one when either local saving or streaming is enabled. The local flag only
     // controls disk output; a live replay can capture without creating a file.
@@ -1409,9 +1560,70 @@ void recordingOpen(const char* appName, const char* gameName, int localPlayer, i
     if (!n02_kaillera_recording_enabled && !recording_stream_sink) {
         return;
     }
+    if (fromJoinState) {
+        // A late joiner's replay is a local file only (recording_skip_stream).
+        if (!n02_kaillera_recording_enabled)
+            return;
+        // Everything but the state is known now; the file is written once the
+        // state has loaded (recordingJoinStateLoaded).
+        {
+            std::lock_guard<std::mutex> lk(recording_join_mutex);
+            recording_join = RecordingJoinCapture{};
+            recording_join.waiting = true;
+            recording_join.appName = appName != nullptr ? appName : "";
+            recording_join.gameName = gameName != nullptr ? gameName : "";
+            recording_join.localPlayer = localPlayer;
+            recording_join.numPlayers = numPlayers;
+            memcpy(recording_join.names, recording_player_names, sizeof(recording_join.names));
+        }
+        recording_join_waiting.store(true, std::memory_order_release);
+        recording_lobby_owned.store(true, std::memory_order_release);
+        // Chat and port changes from here on go in after the state.
+        recording_active.store(true, std::memory_order_release);
+        return;
+    }
     openRecordingFile(appName, gameName, localPlayer, numPlayers,
                       n02_kaillera_recording_enabled, true);
     recording_lobby_owned.store(true, std::memory_order_release);
+}
+
+void recordingSetJoinState(const void* zlibStream, size_t size, uint32_t stateSize) {
+    std::lock_guard<std::mutex> lk(recording_join_mutex);
+    if (!recording_join.waiting)
+        return;
+    recording_join.joinState.clear();
+    if (zlibStream == nullptr || size == 0 || size > KREC_JOIN_STATE_MAX_ZLIB_BYTES ||
+        stateSize == 0 || stateSize > KREC_JOIN_STATE_MAX_BYTES)
+        return;
+    std::string payload;
+    payload.reserve(4 + size);
+    for (int shift = 0; shift < 32; shift += 8)
+        payload.push_back(static_cast<char>((stateSize >> shift) & 0xFF));
+    payload.append(static_cast<const char*>(zlibStream), size);
+    recording_join.joinState = std::move(payload);
+}
+
+void recordingJoinStateLoaded() {
+    RecordingJoinCapture join;
+    {
+        std::lock_guard<std::mutex> lk(recording_join_mutex);
+        if (!recording_join.waiting)
+            return;
+        join = std::move(recording_join);
+        recording_join = RecordingJoinCapture{};
+    }
+    if (join.joinState.empty()) {
+        // A replay of the inputs alone would start nowhere: capture nothing.
+        recording_join_waiting.store(false, std::memory_order_release);
+        recording_active.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(recording_chat_mutex);
+        recording_chat_queue.clear();
+        recording_port_queue.clear();
+        return;
+    }
+    openRecordingFile(join.appName.c_str(), join.gameName.c_str(), join.localPlayer, join.numPlayers,
+                      true, true, join.names, &join.joinState);
+    recording_join_waiting.store(false, std::memory_order_release);
 }
 
 void recordingClose() {
@@ -1430,8 +1642,17 @@ void recordingSetRomSettings(const std::string& romSettings) {
     recording_rom_settings = romSettings;
 }
 
+void recordingSetGameFixes(const std::string& gameFixes) {
+    recording_game_fixes = gameFixes;
+}
+
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
+}
+
+void recordingSetControllers(bool sessionControllers, const std::string& controllers) {
+    recording_session_controllers = sessionControllers;
+    recording_controllers = sessionControllers ? controllers : std::string();
 }
 
 void chatSend(char *text) {
@@ -1558,6 +1779,50 @@ int playbackNumPlayers() {
     return numplayers;
 }
 
+// The pak map before a playback's first record of one: a live stream's and a
+// late joiner's replay start from a state that has its own, so -1 leaves it.
+static int playbackFirstPakMap() {
+    return PlayBackBuffer.streaming || !playback_join_state.empty() ? -1 : KREC_PAK_MAP_START;
+}
+
+int playbackPakMapAtFrameEnd() {
+    std::unique_lock<std::recursive_mutex> lock(playbackMutex);
+    if (!player_playing)
+        return -1;
+    PlayBackBufferC& pb = PlayBackBuffer;
+    // (before the first input, player_MPV does the waiting)
+    if (pb.streamBufferPrimed && !wait_for_stream_input(lock))
+        return -1;
+    const int waited = pb.framesSinceInput++;
+    int map = playbackFirstPakMap();
+    bool movedHere = false;
+    for (const auto& event : pb.pakMapEvents) {
+        if (event.frame > pb.currentFrameIdx)
+            break;
+        // Not yet. The paks may be further along than the records before this
+        // one say, if a state was loaded, so those don't move them back.
+        if (event.frame == pb.currentFrameIdx && event.wait > waited)
+            return movedHere ? map : -1;
+        map = event.map;
+        movedHere = event.frame == pb.currentFrameIdx;
+    }
+    return map;
+}
+
+int playbackPakMapAtInput() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    if (!player_playing)
+        return -1;
+    const PlayBackBufferC& pb = PlayBackBuffer;
+    int map = playbackFirstPakMap();
+    for (const auto& event : pb.pakMapEvents) {
+        if (event.frame >= pb.currentFrameIdx)
+            break;
+        map = event.map;
+    }
+    return map;
+}
+
 std::string playbackSaveData() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_save_data;
@@ -1578,9 +1843,29 @@ std::string playbackRomSettings() {
     return PlayBackBuffer.streaming ? std::string() : playback_rom_settings;
 }
 
+std::string playbackGameFixes() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_game_fixes;
+}
+
+std::string playbackJoinState() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_join_state;
+}
+
 bool playbackIsStream() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming;
+}
+
+bool playbackKnowsControllers() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return !PlayBackBuffer.streaming && (playback_knows_controllers || !playback_controllers.empty());
+}
+
+std::string playbackControllers() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_controllers;
 }
 
 void setPlaybackPortNamesCallback(std::function<void(const char (*names)[32])> callback) {

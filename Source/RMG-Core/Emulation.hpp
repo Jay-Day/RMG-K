@@ -98,4 +98,9 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
+#ifdef CORE_INTERNAL
+// the core finished loading a state, or failed to; on the emulation thread
+void CoreEmulationStateLoaded(bool loaded);
+#endif // CORE_INTERNAL
+
 #endif // CORE_EMULATION_HPP

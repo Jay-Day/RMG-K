@@ -42,6 +42,7 @@ class LobbyMenu : public QMenu
 
 public:
     explicit LobbyMenu(QWidget* parent = nullptr);
+    void execBelow(QAbstractButton* button, Qt::Alignment alignment = Qt::AlignLeft);
 
     QAction* addItem(const QString& iconName, const QString& text);
     // Red, for what can't be taken back.
@@ -77,21 +78,14 @@ private:
     LobbyMenu* m_overflow = nullptr;
 };
 
-// The chat tabs. An icon-only tab is only as wide as its icon and badge; left to
-// itself, QTabBar reserves room for text it doesn't have. A tab can have a face
-// instead of text: a widget it's sized by and that covers it. When the bar runs
-// out of room, tabs with a face shrink, all alike, toward their face's minimum
-// (the current one keeps room for its close button: a face says how much in the
-// chatTabFaceCurrentMinimum property); the other tabs keep their size. Past that,
-// the last tabs that still don't fit leave the row, never the current one, and a
-// "⋯" button at its end lists them. The bar never scrolls. With two tabs or more
-// in the row, dragging one moves it.
+// Chat tabs share the row equally and fade long labels at the right edge.
+// The overflow menu lists tabs that don't fit. The current tab stays visible.
 class ChatTabBar : public QTabBar
 {
     Q_OBJECT
 
 public:
-    explicit ChatTabBar(QWidget* parent = nullptr);
+    explicit ChatTabBar(PanelHeader* header);
     ~ChatTabBar() override;
 
     // A tab's index is its place in the bar, which dragging changes. Its id is
@@ -110,8 +104,8 @@ public:
     // leave a gap where it was.
     void showTab(int index, bool visible);
 
-    // The tab takes the face's size; give it no text. The bar owns the face
-    // from here, and deletes it with its tab.
+    // A conversation's face fills its tab. The bar owns the face and deletes
+    // it with its tab.
     void setTabFace(int index, QWidget* face);
     QWidget* tabFace(int index) const;
     // A face's tab has something unread. The "⋯" button says so while it's out of the row.
@@ -128,6 +122,7 @@ signals:
     void tabMenuRequested(int index, const QPoint& globalPos);
     // A drag left the tabs in another order.
     void tabsReordered();
+    void panelDragStarted(int id, const QPoint& globalPos);
 
 protected:
     bool event(QEvent* event) override;
@@ -147,14 +142,13 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void updateDivider();
     void positionBadges();
     // Puts a tab's face and badge where they go, which QTabBar doesn't know.
     void placeTabButtons(int index);
-    // A tab's width with room to spare, and the least it gives way to.
-    int naturalWidth(int index) const;
-    int leastWidth(int index) const;
     // Every tab's width as the bar lays them out now: 0 for one out of the row.
     QList<int> fittedWidths() const;
+    QRect channelTextRect(int index) const;
     void showOverflowMenu();
     // What the tabs out of the row have unread. A lobby mention alone is the
     // quieter of the two, as its badge is.
@@ -180,6 +174,7 @@ private:
     void endSlide();
     void refreshHand();
 
+    PanelHeader* m_header;
     QToolButton* m_overflow = nullptr;
     LiftedTab* m_lifted = nullptr;
     int m_liftedTab = -1;       // dragged, or sliding home after it

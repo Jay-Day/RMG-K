@@ -51,6 +51,7 @@ signals:
     void colorSchemeRequested(int scheme);
     // The appearance (an AppTheme::Appearance) changed.
     void appearanceRequested(int appearance);
+    void overlaysRequested(bool enabled, bool labels, bool viewers);
     // The main window is gone (it quit or crashed), or never answered.
     void lost();
 

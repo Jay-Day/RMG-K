@@ -1358,11 +1358,22 @@ void KailleraPlaybackDialog::populatePlaybackList()
                     while (scan < scanEnd && *scan != 0) scan++;
                     if (scan < scanEnd) scan++;
                 }
-                else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
-                         type == n02::KREC_ROM_SETTINGS_RECORD)
+                else if (type == n02::KREC_CONTROLLERS_RECORD)
                 {
-                    // The match's starting save, game options and host's ROM
-                    // settings, right after the header.
+                    // The match's controllers, after the records below.
+                    if (scan + 4 > scanEnd) break;
+                    unsigned int slen = *(unsigned int*)scan;
+                    scan += 4;
+                    if ((size_t)(scanEnd - scan) < slen) break;
+                    scan += slen;
+                }
+                else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
+                         type == n02::KREC_ROM_SETTINGS_RECORD || type == n02::KREC_GAME_FIXES_RECORD ||
+                         type == n02::KREC_JOIN_STATE_RECORD)
+                {
+                    // The match's starting save, game options, host's ROM
+                    // settings and game fixes, right after the header, and a
+                    // late joiner's state.
                     if (scan + 4 > scanEnd) break;
                     unsigned int slen = *(unsigned int*)scan;
                     scan += 4;

@@ -28,6 +28,7 @@
 #include "Error.hpp"
 #include "GameOptions.hpp"
 #include "Library.hpp"
+#include "NetplayControllers.hpp"
 #include "NetplaySave.hpp"
 #include "Plugins.hpp"
 #include "Settings.hpp"
@@ -218,6 +219,9 @@ bool g_GekkoLatchedRunningAhead = false;
 // corrected input before it gets committed to the .krec file.
 std::map<int, std::vector<unsigned char>> g_GekkoFrameInputBuffer;
 int g_GekkoMaxObservedFrame = -1;
+// The frames an earlier session of this match ended with that didn't read the
+// controllers, for a port swap's record in the replay.
+int g_GekkoFramesSinceInput = 0;
 constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
@@ -233,6 +237,17 @@ unsigned int g_GekkoStateCapacity = kGekkoFullStateCapacity;
 // GekkoNet session (which is single-threaded on the emulation thread).
 std::mutex g_GekkoDisconnectMutex;
 std::vector<int> g_GekkoPendingDisconnectSlots;
+// Lobby identities queued by request_disconnect_peer(), under the same mutex.
+std::vector<std::uint64_t> g_GekkoPendingDisconnectPeers;
+// For each seat of a lobby session, the lobby identity of the remote PC that
+// plays it (0: ours, empty, or a session without identities). Emulation
+// thread only.
+std::vector<std::uint64_t> g_GekkoSeatPeers;
+// PCs dropped since the last cut was armed. A drop the lobby reports while the
+// players hold at a cut may come after this PC released it with that player
+// still in the new session, so the new session drops them again. Emulation
+// thread only.
+std::vector<std::uint64_t> g_GekkoCutDepartedPeers;
 
 // Late join (see rmgk_gekko::arm_admit_cut). The UI thread arms, releases or
 // cancels a cut under g_GekkoAdmitMutex; the emulation thread acts on it at
@@ -253,6 +268,9 @@ bool g_GekkoAdmitRelease = false;
 bool g_GekkoAdmitCancel = false;
 std::vector<LobbyRemotePeer> g_GekkoAdmitRemotes;
 int g_GekkoAdmitEpoch = 0;
+// A port swap's seats for this PC in the new session (see release_admit_cut).
+bool g_GekkoAdmitHasLayout = false;
+LobbySeatLayout g_GekkoAdmitLayout;
 std::vector<unsigned char> g_GekkoAdmitState;
 std::atomic_int g_GekkoCurrentFrame{-1};
 std::atomic_int g_GekkoSessionEpoch{-1};
@@ -2107,7 +2125,7 @@ void configure_gekko_state_storage(GekkoConfig& config)
     }
     g_GekkoDeltaSaves = fullReason.empty();
     g_GekkoStateCapacity = (g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity) +
-        CoreGetNetplayExtraRam();
+        CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
     config.state_size = g_GekkoStateCapacity;
     std::ostringstream stream;
     stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
@@ -2320,7 +2338,7 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (captureKeyframe && save.frame >= 0)
     {
         std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
-        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam();
+        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
         if (keyframe.capacity() < keyframeCapacity)
         {
             // what it holds is an old keyframe's bytes at most: don't copy them over
@@ -3521,37 +3539,71 @@ void commit_oldest_recorded_frame()
 }
 #endif
 
+// Drop the remote player in `slot` from the session now.
+void disconnect_seat(int slot, const char* reason)
+{
+    if (slot < 1 || slot > g_GekkoPlayers || is_local_seat(slot) ||
+        static_cast<size_t>(slot) > g_GekkoPlayerHandles.size())
+    {
+        return;
+    }
+    const int handle = g_GekkoPlayerHandles[static_cast<size_t>(slot - 1)];
+    if (handle < 0)
+    {
+        return;
+    }
+    gekko_disconnect_player(g_GekkoSession, handle);
+#ifdef NETPLAY
+    if (g_GekkoUsingIceAdapter)
+        LobbyButtonHints::drop(slot);
+#endif
+    std::ostringstream stream;
+    stream << "force_disconnect slot=" << slot << " handle=" << handle
+           << " reason=" << reason;
+    write_gekko_log(stream.str());
+}
+
+// Drop every seat the remote PC `peerId` plays in the session now.
+void disconnect_peer_seats(std::uint64_t peerId, const char* reason)
+{
+    if (peerId == 0)
+    {
+        return;
+    }
+    for (int slot = 1; slot <= g_GekkoPlayers && static_cast<size_t>(slot) <= g_GekkoSeatPeers.size(); slot++)
+    {
+        if (g_GekkoSeatPeers[static_cast<size_t>(slot - 1)] == peerId)
+        {
+            disconnect_seat(slot, reason);
+        }
+    }
+}
+
 void process_pending_disconnects()
 {
     std::vector<int> slots;
+    std::vector<std::uint64_t> peers;
     {
         std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
-        if (g_GekkoPendingDisconnectSlots.empty())
+        if (g_GekkoPendingDisconnectSlots.empty() && g_GekkoPendingDisconnectPeers.empty())
         {
             return;
         }
         slots.swap(g_GekkoPendingDisconnectSlots);
+        peers.swap(g_GekkoPendingDisconnectPeers);
     }
     for (int slot : slots)
     {
-        if (slot < 1 || slot > g_GekkoPlayers || is_local_seat(slot))
+        disconnect_seat(slot, "lobby_peer_left");
+    }
+    for (std::uint64_t peer : peers)
+    {
+        disconnect_peer_seats(peer, "lobby_peer_left");
+        if (std::find(g_GekkoCutDepartedPeers.begin(), g_GekkoCutDepartedPeers.end(), peer) ==
+            g_GekkoCutDepartedPeers.end())
         {
-            continue;
+            g_GekkoCutDepartedPeers.push_back(peer);
         }
-        const int handle = g_GekkoPlayerHandles[static_cast<size_t>(slot - 1)];
-        if (handle < 0)
-        {
-            continue;
-        }
-        gekko_disconnect_player(g_GekkoSession, handle);
-#ifdef NETPLAY
-        if (g_GekkoUsingIceAdapter)
-            LobbyButtonHints::drop(slot);
-#endif
-        std::ostringstream stream;
-        stream << "force_disconnect slot=" << slot << " handle=" << handle
-               << " reason=lobby_peer_left";
-        write_gekko_log(stream.str());
     }
 }
 
@@ -3576,7 +3628,13 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     CorePlugin plugin;
     std::string file = CorePluginsGetCurrent(CorePluginType::Input, plugin) ? plugin.File : std::string();
     file.erase(0, file.find_last_of("/\\") + 1); // npos + 1 erases nothing
-    const bool rmgInput = file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
+    // With RMG-Input-Mixed each controller has its own type (0 USB/keyboard,
+    // 1 raphnet, 2 GameCube); with another plugin they all have its one.
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes(file) : std::array<int, 4>{};
+    const bool anyRaphnet = file.find("raphnet") != std::string::npos ||
+        std::find(controllerTypes.begin(), controllerTypes.end(), 1) != controllerTypes.end();
+    const bool rmgInput = !mixed && file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
     std::ostringstream stream;
     stream << "local_inputs plugin=" << log_token(file)
            << " pad_schedule=" << (CoreGetInputPadSchedule() != nullptr)
@@ -3584,7 +3642,7 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
            << " hint_pad_samples=" << (CoreGetInputArmPadSamples() != nullptr)
            << " hint_raphnet_buttons=" << (CoreGetRaphnetArmHint() != nullptr)
            << " hint_raphnet_samples=" << (CoreGetRaphnetArmPadSamples() != nullptr);
-    if (file.find("raphnet") != std::string::npos)
+    if (anyRaphnet)
     {
         static constexpr const char* modes[] = {"automatic", "cached", "direct"};
         const int mode = CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode);
@@ -3599,7 +3657,15 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     {
         const std::string key = " seat" + std::to_string(seat) + "_";
         stream << key << "controller=" << controller;
-        if (!rmgInput)
+        if (mixed)
+        {
+            static constexpr const char* typeNames[] = {"usb", "raphnet", "gamecube"};
+            const int type = controller >= 0 && controller < 4 ? controllerTypes[static_cast<size_t>(controller)] : -1;
+            stream << key << "type=" << (type >= 0 && type <= 2 ? typeNames[type] : "unknown");
+            if (type != 0)
+                continue;
+        }
+        else if (!rmgInput)
             continue;
         const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
         if (!CoreSettingsSectionExists(section))
@@ -3696,6 +3762,10 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
                 write_gekko_log(stream.str());
             }
             continue;
+        }
+        if (static_cast<size_t>(player) <= g_GekkoSeatPeers.size())
+        {
+            g_GekkoSeatPeers[static_cast<size_t>(player - 1)] = remotes[remoteIndex].userId;
         }
         std::string& addrString = remoteAddrStrings[static_cast<size_t>(remoteIndex)];
         GekkoNetAddress address = {};
@@ -3802,6 +3872,7 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     g_GekkoLocalHandle = -1;
     g_GekkoRemoteHandle = -1;
     g_GekkoPlayerHandles.assign(static_cast<size_t>(g_GekkoPlayers), -1);
+    g_GekkoSeatPeers.assign(static_cast<size_t>(g_GekkoPlayers), 0);
     g_GekkoLocalHandles.assign(static_cast<size_t>(g_GekkoPlayers), -1);
     g_GekkoLatchedInput.assign(static_cast<size_t>(g_GekkoPlayers * g_GekkoInputSize), 0);
     g_GekkoHasLatchedInput = false;
@@ -3825,11 +3896,76 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     return add_lobby_actors(remotes.data(), static_cast<int>(remotes.size()), localDelay, epoch);
 }
 
-// Leave the session held at a late join's cut for one that includes the
-// joiner. The emulator keeps its state: every frame before the cut is final
-// on every peer, so the new session simply continues from it.
-bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
+// Take this PC's seats from a port swap: its player's port and any other
+// players on it, checked against the remote players of the new session. The
+// number of ports stays the match's.
+bool apply_seat_layout(const LobbySeatLayout& layout, const std::vector<LobbyRemotePeer>& remotes)
 {
+    const int players = g_GekkoPlayers;
+    if (layout.localPlayer < 1 || layout.localPlayer > players)
+    {
+        return false;
+    }
+    bool slotSeen[5] = { false, false, false, false, false }; // index 1..4
+    slotSeen[layout.localPlayer] = true;
+    std::vector<int> controllers;
+    if (!layout.extraLocals.empty())
+    {
+        controllers.assign(static_cast<size_t>(players), -1);
+        controllers[static_cast<size_t>(layout.localPlayer - 1)] = 0;
+    }
+    for (const LobbyLocalSeat& seat : layout.extraLocals)
+    {
+        if (seat.slot < 1 || seat.slot > players || slotSeen[seat.slot] ||
+            seat.controller < 0 || seat.controller > 3)
+        {
+            return false;
+        }
+        slotSeen[seat.slot] = true;
+        controllers[static_cast<size_t>(seat.slot - 1)] = seat.controller;
+    }
+    for (const LobbyRemotePeer& remote : remotes)
+    {
+        if (remote.slot < 1 || remote.slot > players || slotSeen[remote.slot])
+        {
+            return false;
+        }
+        slotSeen[remote.slot] = true;
+    }
+    g_GekkoLocalPlayer = layout.localPlayer;
+    g_GekkoSeatControllers = std::move(controllers);
+    return true;
+}
+
+// Leave the session held at a cut for the next one: with a late joiner in it,
+// or with a port swap's new ports (layout). The emulator keeps its state:
+// every frame before the cut is final on every peer, so the new session
+// simply continues from it. cutFrame is the frame it was cut at, not run yet.
+bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout, int cutFrame)
+{
+    if (layout != nullptr)
+    {
+        // A live replay viewer who starts at the cut itself would start from a
+        // state in which the paks haven't moved yet: take that keyframe again
+        // in the new session.
+        bool dropped = g_GekkoKeyframePending;
+        g_GekkoKeyframePending = false;
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        {
+            std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
+            if (g_GekkoKeyframeReady && g_GekkoFrameInputBuffer.empty() &&
+                g_GekkoKeyframeReadyFrame == n02::recordingFrameCount())
+            {
+                g_GekkoKeyframeReady = false;
+                dropped = true;
+            }
+        }
+#endif
+        if (dropped)
+        {
+            g_GekkoKeyframeRequested.store(true, std::memory_order_relaxed);
+        }
+    }
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // The new session numbers its frames from 0 again, so commit everything
     // the replay is still holding back; none of it can roll back any more.
@@ -3838,6 +3974,9 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
         commit_oldest_recorded_frame();
     }
 #endif
+    g_GekkoFramesSinceInput = g_GekkoMaxObservedFrame >= 0
+        ? std::max(cutFrame - 1 - g_GekkoMaxObservedFrame, 0)
+        : g_GekkoFramesSinceInput + cutFrame;
     g_GekkoMaxObservedFrame = -1;
     // The new session's frame numbers start over too.
     CoreNetplaySaveTrackReset();
@@ -3871,11 +4010,57 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
     CoreRollbackSetTimesyncScale(1.0);
     g_RollbackPresentPacerInitialized = false;
 
+    if (layout != nullptr)
+    {
+        std::ostringstream stream;
+        stream << "port swap local_player=" << g_GekkoLocalPlayer << "->" << layout->localPlayer;
+        for (const LobbyLocalSeat& seat : layout->extraLocals)
+            stream << " local=slot" << seat.slot << "@controller" << seat.controller;
+        log_late_join(stream.str());
+        if (!apply_seat_layout(*layout, remotes))
+        {
+            log_late_join("port swap result=fail reason=bad_layout");
+            CoreSetError("Couldn't move the players to their new ports.");
+            return false;
+        }
+
+        // Their paks go with them, on every PC at this same frame, and in the
+        // replay ahead of the new session's first input.
+        const int pakMap = CoreGetSessionPakMap();
+        const int nextPakMap = CoreSwapPakMapPorts(pakMap, layout->swapA, layout->swapB);
+        if (nextPakMap != pakMap)
+        {
+            if (!CoreSetSessionPakMap(nextPakMap))
+            {
+                log_late_join("port swap result=fail reason=paks");
+                CoreSetError("Couldn't move the players' controller paks to their new ports.");
+                return false;
+            }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            n02::recordingWritePakMap(nextPakMap, g_GekkoFramesSinceInput);
+#endif
+            std::ostringstream pakStream;
+            pakStream << "port swap pak_map=0x" << std::hex << pakMap << "->0x" << nextPakMap << std::dec
+                      << " frames_since_input=" << g_GekkoFramesSinceInput;
+            log_late_join(pakStream.str());
+        }
+    }
+
     if (!create_ice_session(remotes, g_GekkoTargetLocalDelay, g_GekkoPredictionWindow, epoch))
     {
-        CoreSetError("Couldn't start the rollback session that adds the new player.");
+        CoreSetError(layout != nullptr
+            ? "Couldn't start the rollback session with the new ports."
+            : "Couldn't start the rollback session that adds the new player.");
         return false;
     }
+
+    // A player the lobby dropped while everyone held at the cut may still
+    // have been in the session this PC released into.
+    for (std::uint64_t peer : g_GekkoCutDepartedPeers)
+    {
+        disconnect_peer_seats(peer, "left_during_cut");
+    }
+    g_GekkoCutDepartedPeers.clear();
     return true;
 }
 
@@ -3953,6 +4138,7 @@ int run_admit_cut()
         {
             g_GekkoAdmitCancel = false;
             g_GekkoAdmitRelease = false;
+            g_GekkoAdmitHasLayout = false;
             if (g_GekkoAdmitPhase != AdmitCutPhase::None)
             {
                 gekko_set_advance_limit(g_GekkoSession, -1);
@@ -3980,6 +4166,8 @@ int run_admit_cut()
             }
             gekko_set_advance_limit(g_GekkoSession, frame);
             g_GekkoAdmitPhase = AdmitCutPhase::Armed;
+            // Only drops from here on can miss the new session's roster.
+            g_GekkoCutDepartedPeers.clear();
             stream << "cut armed frame=" << frame << " current=" << current;
             log_late_join(stream.str());
         }
@@ -4007,6 +4195,8 @@ int run_admit_cut()
     }
     std::vector<LobbyRemotePeer> remotes;
     int epoch = 0;
+    bool hasLayout = false;
+    LobbySeatLayout layout;
     for (;;)
     {
         if (g_GekkoStopRequested.load(std::memory_order_relaxed))
@@ -4064,6 +4254,7 @@ int run_admit_cut()
             {
                 g_GekkoAdmitCancel = false;
                 g_GekkoAdmitRelease = false;
+                g_GekkoAdmitHasLayout = false;
                 g_GekkoAdmitPhase = AdmitCutPhase::None;
                 g_GekkoAdmitState.clear();
                 gekko_set_advance_limit(g_GekkoSession, -1);
@@ -4079,6 +4270,9 @@ int run_admit_cut()
                 g_GekkoAdmitState.clear();
                 remotes = g_GekkoAdmitRemotes;
                 epoch = g_GekkoAdmitEpoch;
+                hasLayout = g_GekkoAdmitHasLayout;
+                layout = g_GekkoAdmitLayout;
+                g_GekkoAdmitHasLayout = false;
                 break;
             }
         }
@@ -4095,7 +4289,7 @@ int run_admit_cut()
                       std::chrono::steady_clock::now() - holdBegin).count();
         log_late_join(stream.str());
     }
-    return start_next_session(remotes, epoch) ? 1 : 0;
+    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr, frame) ? 1 : 0;
 }
 
 // A late joiner's start, checked at the start of every frame while it lasts.
@@ -4154,6 +4348,11 @@ int run_join_hold()
         stream << "joiner loaded state len=" << state.size();
         log_late_join(stream.str());
     }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // The joiner's replay starts here, from this state: the session that
+    // starts next records its inputs, the first after this state first.
+    n02::recordingJoinStateLoaded();
+#endif
 
     g_GekkoJoinHoldPhase = JoinHoldPhase::None;
     if (!create_ice_session(g_GekkoJoinRemotes, g_GekkoJoinDelay, g_GekkoJoinPredictionWindow, g_GekkoJoinEpoch))
@@ -4165,6 +4364,63 @@ int run_join_hold()
     return 2;
 }
 #endif // NETPLAY
+
+// The controllers (0-3) whose rumble is on for a rumble pak of the session's
+// (NetplayControllers.hpp).
+int g_GekkoRumbleControllers = 0;
+
+// A rumble pak on a port this PC plays turns that player's controller's
+// motor on and off with the game: the session's pak only keeps the game's
+// latch, so a rollback re-running frames never touches a motor. As
+// submit_local_input picks the controller of each port.
+void update_session_rumble()
+{
+    const int ports = CoreGetSessionRumbleMask();
+    if (ports == 0 && g_GekkoRumbleControllers == 0)
+    {
+        return;
+    }
+
+    const bool localOnlySession = g_GekkoSeatControllers.empty() && g_GekkoRemoteHandle < 0 &&
+        std::count_if(g_GekkoLocalHandles.begin(), g_GekkoLocalHandles.end(),
+            [](int handle) { return handle >= 0; }) > 1;
+    int controllers = 0;
+    for (size_t port = 0; port < g_GekkoLocalHandles.size() && port < 4; port++)
+    {
+        if (g_GekkoLocalHandles[port] < 0 || ((ports >> port) & 1) == 0)
+        {
+            continue;
+        }
+        const int controller = !g_GekkoSeatControllers.empty() ?
+            (port < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[port] : -1) :
+            localOnlySession ? static_cast<int>(port) : 0;
+        if (controller >= 0 && controller < 4)
+        {
+            controllers |= 1 << controller;
+        }
+    }
+
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if (((controllers ^ g_GekkoRumbleControllers) >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, ((controllers >> controller) & 1) != 0);
+        }
+    }
+    g_GekkoRumbleControllers = controllers;
+}
+
+void stop_session_rumble()
+{
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if ((g_GekkoRumbleControllers >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, false);
+        }
+    }
+    g_GekkoRumbleControllers = 0;
+}
 
 int rollback_execute_begin_frame(void* userData)
 {
@@ -4865,6 +5121,7 @@ int rollback_execute_end_frame(void* userData)
         }
     }
     g_GekkoHasLatchedInput = false;
+    update_session_rumble();
 
     const auto traceEndTotalUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4988,6 +5245,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     if (g_GekkoLogEnabled)
@@ -5318,6 +5576,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     g_GekkoLocalHandle = -1;
     g_GekkoRemoteHandle = -1;
     g_GekkoPlayerHandles.assign(static_cast<size_t>(players), -1);
+    g_GekkoSeatPeers.assign(static_cast<size_t>(players), 0);
     g_GekkoLocalHandles.assign(static_cast<size_t>(players), -1);
     g_GekkoLatchedInput.assign(static_cast<size_t>(players * inputSize), 0);
     g_GekkoHasLatchedInput = false;
@@ -5434,6 +5693,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     for (int player = 1; player <= players; player++)
@@ -5501,6 +5761,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     log_pad_wait_summary();
     log_local_freeze_summary();
     log_desync_summary();
+    stop_session_rumble();
     g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();
@@ -5544,6 +5805,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
         g_GekkoAdmitRelease = false;
         g_GekkoAdmitCancel = false;
         g_GekkoAdmitRemotes.clear();
+        g_GekkoAdmitHasLayout = false;
+        g_GekkoAdmitLayout = {};
         g_GekkoAdmitState.clear();
         g_GekkoJoinStateReady = false;
         g_GekkoJoinState.clear();
@@ -5563,9 +5826,12 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoPlayerHandles.clear();
     g_GekkoLocalHandles.clear();
     g_GekkoSeatControllers.clear();
+    g_GekkoSeatPeers.clear();
+    g_GekkoCutDepartedPeers.clear();
     {
         std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
         g_GekkoPendingDisconnectSlots.clear();
+        g_GekkoPendingDisconnectPeers.clear();
     }
     g_GekkoLatchedInput.clear();
     g_GekkoHasLatchedInput = false;
@@ -5580,6 +5846,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #endif
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
     // Reset spectate keyframe capture state for the next session.
@@ -5672,6 +5939,24 @@ CORE_EXPORT void rmgk_gekko::request_disconnect_player(int slot)
 #endif
 }
 
+CORE_EXPORT void rmgk_gekko::request_disconnect_peer(std::uint64_t peerId)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    if (peerId == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
+    if (std::find(g_GekkoPendingDisconnectPeers.begin(), g_GekkoPendingDisconnectPeers.end(), peerId) ==
+        g_GekkoPendingDisconnectPeers.end())
+    {
+        g_GekkoPendingDisconnectPeers.push_back(peerId);
+    }
+#else
+    (void)peerId;
+#endif
+}
+
 CORE_EXPORT void rmgk_gekko::set_live_local_delay(int delay)
 {
 #ifdef RMGK_HAVE_GEKKONET
@@ -5737,6 +6022,7 @@ CORE_EXPORT void rmgk_gekko::arm_admit_cut(int frame, bool captureState)
     g_GekkoAdmitFrame = frame;
     g_GekkoAdmitCaptureState = captureState;
     g_GekkoAdmitRelease = false;
+    g_GekkoAdmitHasLayout = false;
     g_GekkoAdmitCancel = false;
     g_GekkoAdmitState.clear();
 #else
@@ -5783,16 +6069,20 @@ CORE_EXPORT bool rmgk_gekko::take_admit_state(std::vector<unsigned char>& out)
 #endif
 }
 
-CORE_EXPORT void rmgk_gekko::release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch)
+CORE_EXPORT void rmgk_gekko::release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch,
+    const LobbySeatLayout* layout)
 {
 #ifdef RMGK_HAVE_GEKKONET
     std::lock_guard<std::mutex> lock(g_GekkoAdmitMutex);
     g_GekkoAdmitRemotes = remotes;
     g_GekkoAdmitEpoch = epoch;
+    g_GekkoAdmitHasLayout = layout != nullptr;
+    g_GekkoAdmitLayout = layout != nullptr ? *layout : LobbySeatLayout{};
     g_GekkoAdmitRelease = true;
 #else
     (void)remotes;
     (void)epoch;
+    (void)layout;
 #endif
 }
 

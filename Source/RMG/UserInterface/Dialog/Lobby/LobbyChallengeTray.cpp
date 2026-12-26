@@ -36,7 +36,6 @@ namespace
     constexpr int kBandHeight = 24;
     constexpr int kCountdownHeight = 3;
     constexpr int kRowHeight = 46;
-    constexpr int kPanelHeaderHeight = 40;
     constexpr int kPanelFooterHeight = 36;
     constexpr int kPanelEmptyHeight = 56;
     constexpr int kReasonMaxWidth = 128;
@@ -456,7 +455,6 @@ namespace
             const Tokens& t = LobbyTheme::tokens();
             const QPainterPath shape = cardShape(this);
             painter.fillPath(shape, t.panel2);
-            painter.fillRect(QRectF(1, kPanelHeaderHeight - 1, width() - 2, 1), t.line);
             strokeCard(painter, shape, t.line2);
         }
     };
@@ -1019,8 +1017,7 @@ ChallengeTray::ChallengeTray(QWidget* parent)
     auto* panel = new QVBoxLayout(m_logPanel);
     panel->setContentsMargins(1, 0, 1, 1);
     panel->setSpacing(0);
-    auto* header = new QWidget(m_logPanel);
-    header->setFixedHeight(kPanelHeaderHeight);
+    auto* header = new PanelHeader(m_logPanel, "ChallengeLogHeader");
     auto* head = new QHBoxLayout(header);
     head->setContentsMargins(12, 0, 12, 0);
     head->setSpacing(6);

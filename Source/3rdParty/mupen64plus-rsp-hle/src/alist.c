@@ -25,6 +25,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #include "alist.h"
 #include "arithmetics.h"
@@ -95,6 +98,74 @@ static int16_t ramp_step(struct ramp_t* ramp)
 
     return (int16_t)(ramp->value >> 16);
 }
+
+#ifdef __SSE2__
+/* The SSE2 versions have to give the same bytes as the plain loops. They take 8
+ * samples at a time; what is left, and buffers that overlap, go to those loops. */
+
+/* whether all n areas of size bytes are inside alist_buffer, and none overlap */
+static bool are_separate(const uint16_t* dmem, size_t n, size_t size)
+{
+    size_t i, j;
+
+    for (i = 0; i < n; ++i) {
+        if (dmem[i] + size > 0x1000)
+            return false;
+        for (j = 0; j < i; ++j) {
+            if (dmem[i] < dmem[j] + size && dmem[j] < dmem[i] + size)
+                return false;
+        }
+    }
+    return true;
+}
+
+/* sample_mix. gain: not INT16_MIN */
+static void sample_mix_x8(int16_t* dst, __m128i src, __m128i gain)
+{
+    const __m128i high = _mm_slli_epi16(_mm_mulhi_epi16(src, gain), 1);
+    const __m128i low = _mm_srli_epi16(_mm_mullo_epi16(src, gain), 15);
+    const __m128i old = _mm_loadu_si128((const __m128i*)dst);
+
+    _mm_storeu_si128((__m128i*)dst, _mm_adds_epi16(old, _mm_or_si128(high, low)));
+}
+
+/* clamp_s16((x * y + 0x4000) >> 15), never INT16_MIN */
+static __m128i scale_gain_x8(__m128i x, __m128i y)
+{
+    const __m128i high = _mm_mulhi_epi16(x, y);
+    const __m128i low = _mm_srli_epi16(_mm_mullo_epi16(x, y), 14);
+    const __m128i round = _mm_srli_epi16(_mm_add_epi16(low, _mm_set1_epi16(1)), 1);
+
+    return _mm_adds_epi16(_mm_adds_epi16(high, high), round);
+}
+
+/* 8 times ramp_step, in the order of the samples in alist_buffer */
+static __m128i ramp_step_x8(struct ramp_t* ramp)
+{
+    const uint32_t step = (uint32_t)ramp->step;
+    const int64_t end = ramp->value + 8 * ramp->step;
+    __m128i first, second;
+
+    if ((ramp->step <= 0) ? (end <= ramp->target) : (end >= ramp->target)) {
+        int16_t volumes[8];
+        unsigned k;
+
+        if (ramp->step == 0) {
+            ramp->value = ramp->target;
+            return _mm_set1_epi16((int16_t)(ramp->value >> 16));
+        }
+        for (k = 0; k < 8; ++k)
+            volumes[k^S] = ramp_step(ramp);
+        return _mm_loadu_si128((const __m128i*)volumes);
+    }
+
+    first = _mm_add_epi32(_mm_set1_epi32((int32_t)ramp->value),
+                          _mm_set_epi32(3 * step, 4 * step, step, 2 * step));
+    second = _mm_add_epi32(first, _mm_set1_epi32(4 * step));
+    ramp->value = end;
+    return _mm_packs_epi32(_mm_srai_epi32(first, 16), _mm_srai_epi32(second, 16));
+}
+#endif
 
 /* global functions */
 void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int abi_size)
@@ -479,7 +550,27 @@ void alist_envmix_lin(
     }
 
     count >>= 1;
-    for(k = 0; k < count; ++k) {
+    k = 0;
+#ifdef __SSE2__
+    const uint16_t dmem[] = { dmemi, dmem_dl, dmem_dr, dmem_wl, dmem_wr };
+
+    if (are_separate(dmem, 5, count * 2)) {
+        const __m128i dry_x8 = _mm_set1_epi16(dry);
+        const __m128i wet_x8 = _mm_set1_epi16(wet);
+
+        for (; k + 8 <= count; k += 8) {
+            const __m128i l_vol = ramp_step_x8(&ramps[0]);
+            const __m128i r_vol = ramp_step_x8(&ramps[1]);
+            const __m128i src = _mm_loadu_si128((const __m128i*)(in + k));
+
+            sample_mix_x8(dl + k, src, scale_gain_x8(l_vol, dry_x8));
+            sample_mix_x8(dr + k, src, scale_gain_x8(r_vol, dry_x8));
+            sample_mix_x8(wl + k, src, scale_gain_x8(l_vol, wet_x8));
+            sample_mix_x8(wr + k, src, scale_gain_x8(r_vol, wet_x8));
+        }
+    }
+#endif
+    for(; k < count; ++k) {
         int16_t  gains[4];
         int16_t* buffers[4];
         int16_t l_vol = ramp_step(&ramps[0]);
@@ -509,6 +600,19 @@ void alist_envmix_lin(
     memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
 }
 
+#ifdef __SSE2__
+/* (x * y) >> 16, x signed, y unsigned */
+static __m128i mulhi_su_x8(__m128i x, __m128i y)
+{
+    return _mm_sub_epi16(_mm_mulhi_epu16(x, y), _mm_and_si128(_mm_srai_epi16(x, 15), y));
+}
+
+static void sample_add_x8(int16_t* dst, __m128i src)
+{
+    _mm_storeu_si128((__m128i*)dst, _mm_adds_epi16(_mm_loadu_si128((const __m128i*)dst), src));
+}
+#endif
+
 void alist_envmix_nead(
         struct hle_t* hle,
         bool swap_wet_LR,
@@ -534,6 +638,35 @@ void alist_envmix_nead(
     if (swap_wet_LR)
         swap(&wl, &wr);
 
+#ifdef __SSE2__
+    const uint16_t dmem[] = { dmemi, dmem_dl, dmem_dr, dmem_wl, dmem_wr };
+
+    if (are_separate(dmem, 5, count * 2)) {
+        for (; count != 0; count -= 8) {
+            const __m128i src = _mm_loadu_si128((const __m128i*)in);
+            const __m128i wet = _mm_set1_epi16(env_values[2]);
+            const __m128i l  = _mm_xor_si128(mulhi_su_x8(src, _mm_set1_epi16(env_values[0])), _mm_set1_epi16(xors[0]));
+            const __m128i r  = _mm_xor_si128(mulhi_su_x8(src, _mm_set1_epi16(env_values[1])), _mm_set1_epi16(xors[1]));
+            const __m128i l2 = _mm_xor_si128(mulhi_su_x8(l, wet), _mm_set1_epi16(xors[2]));
+            const __m128i r2 = _mm_xor_si128(mulhi_su_x8(r, wet), _mm_set1_epi16(xors[3]));
+
+            sample_add_x8(dl, l);
+            sample_add_x8(dr, r);
+            sample_add_x8(wl, l2);
+            sample_add_x8(wr, r2);
+
+            env_values[0] += env_steps[0];
+            env_values[1] += env_steps[1];
+            env_values[2] += env_steps[2];
+
+            dl += 8;
+            dr += 8;
+            wl += 8;
+            wr += 8;
+            in += 8;
+        }
+    }
+#endif
     while (count != 0) {
         size_t i;
         for(i = 0; i < 8; ++i) {
@@ -569,6 +702,17 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
 
     count >>= 1;
 
+#ifdef __SSE2__
+    const uint16_t dmem[] = { dmemo, dmemi };
+
+    if (gain != INT16_MIN && are_separate(dmem, 2, count * 2)) {
+        for (; count >= 8; count -= 8) {
+            sample_mix_x8(dst, _mm_loadu_si128((const __m128i*)src), _mm_set1_epi16(gain));
+            dst += 8;
+            src += 8;
+        }
+    }
+#endif
     while(count != 0) {
         sample_mix(dst, *src, gain);
 
@@ -638,6 +782,71 @@ static void alist_resample_save(struct hle_t* hle, uint32_t address, uint16_t po
     *dram_u16(hle, address + 8) = pitch_accu;
 }
 
+#ifdef __SSE2__
+/* two samples, each as two halves of its sum. pos: Q16.16 */
+static __m128i resample_x2(const int16_t* in, uint32_t* pos, uint32_t pitch)
+{
+    const uint32_t a = *pos, b = a + pitch;
+    __m128i samples = _mm_loadl_epi64((const __m128i*)(in + (a >> 16)));
+    __m128i lut = _mm_loadl_epi64((const __m128i*)(RESAMPLE_LUT + ((a & 0xfc00) >> 8)));
+
+    samples = _mm_unpacklo_epi64(samples, _mm_loadl_epi64((const __m128i*)(in + (b >> 16))));
+    lut = _mm_unpacklo_epi64(lut, _mm_loadl_epi64((const __m128i*)(RESAMPLE_LUT + ((b & 0xfc00) >> 8))));
+    *pos = b + pitch;
+    return _mm_madd_epi16(samples, lut);
+}
+
+static __m128i resample_x4(const int16_t* in, uint32_t* pos, uint32_t pitch)
+{
+    const __m128 a = _mm_castsi128_ps(resample_x2(in, pos, pitch));
+    const __m128 b = _mm_castsi128_ps(resample_x2(in, pos, pitch));
+    const __m128i even = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
+    const __m128i odd = _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+
+    return _mm_srai_epi32(_mm_add_epi32(even, odd), 15);
+}
+
+/* swaps the samples of each pair */
+static __m128i swap_x8(__m128i x)
+{
+    return _mm_or_si128(_mm_slli_epi32(x, 16), _mm_srli_epi32(x, 16));
+}
+
+/* Resamples count samples, a multiple of 8. false: not possible 8 at a time */
+static bool resample_x8(struct hle_t* hle, uint16_t opos, uint16_t* ipos,
+        uint16_t count, uint32_t pitch, uint32_t* pitch_accu)
+{
+    const unsigned begin = *ipos & ~1;
+    const unsigned last = *ipos + (unsigned)((*pitch_accu + (uint64_t)pitch * count) >> 16);
+    const unsigned end = begin + align(last + 4 - begin, 8);
+    uint32_t pos = ((*ipos & 1) << 16) + *pitch_accu;
+    int16_t in[0x800];
+    int16_t* const samples = (int16_t*)hle->alist_buffer;
+    unsigned k;
+
+    if (end > 0x800 || opos + count > 0x800 || (opos & 1) != 0)
+        return false;
+    /* no result may be written over a sample that is still to be read: behind
+     * the samples at the beginning and at the end, it is all the way */
+    if ((*ipos < opos || last < opos + count) && begin < opos + count && opos < end)
+        return false;
+
+    for (k = begin; k < end; k += 8)
+        _mm_storeu_si128((__m128i*)(in + k - begin), swap_x8(_mm_loadu_si128((const __m128i*)(samples + k))));
+
+    for (k = 0; k < count; k += 8) {
+        const __m128i first = resample_x4(in, &pos, pitch);
+        const __m128i second = resample_x4(in, &pos, pitch);
+
+        _mm_storeu_si128((__m128i*)(samples + opos + k), swap_x8(_mm_packs_epi32(first, second)));
+    }
+
+    *ipos = begin + (pos >> 16);
+    *pitch_accu = pos & 0xffff;
+    return true;
+}
+#endif
+
 void alist_resample(
         struct hle_t* hle,
         bool init,
@@ -663,6 +872,12 @@ void alist_resample(
     else
         alist_resample_load(hle, address, ipos, &pitch_accu);
 
+#ifdef __SSE2__
+    if (resample_x8(hle, opos, &ipos, count & ~7, pitch, &pitch_accu)) {
+        opos += count & ~7;
+        count &= 7;
+    }
+#endif
     while (count != 0) {
         const int16_t* lut = RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8);
 
@@ -713,12 +928,26 @@ static unsigned int adpcm_predict_frame_4bits(struct hle_t* hle,
     unsigned int i;
     unsigned int rshift = (scale < 12) ? 12 - scale : 0;
 
+#ifdef __SSE2__
+    uint64_t bytes = 0;
+    __m128i high, low;
+
+    for(i = 0; i < 8; ++i)
+        bytes |= (uint64_t)*alist_u8(hle, dmemi++) << (8 * i);
+
+    high = _mm_unpacklo_epi8(_mm_setzero_si128(), _mm_loadl_epi64((const __m128i*)&bytes));
+    low = _mm_sra_epi16(_mm_slli_epi16(high, 4), _mm_cvtsi32_si128(rshift));
+    high = _mm_sra_epi16(_mm_and_si128(high, _mm_set1_epi16((int16_t)0xf000)), _mm_cvtsi32_si128(rshift));
+    _mm_storeu_si128((__m128i*)dst, _mm_unpacklo_epi16(high, low));
+    _mm_storeu_si128((__m128i*)(dst + 8), _mm_unpackhi_epi16(high, low));
+#else
     for(i = 0; i < 8; ++i) {
         uint8_t byte = *alist_u8(hle, dmemi++);
 
         *(dst++) = adpcm_predict_sample(byte, 0xf0,  8, rshift);
         *(dst++) = adpcm_predict_sample(byte, 0x0f, 12, rshift);
     }
+#endif
 
     return 8;
 }

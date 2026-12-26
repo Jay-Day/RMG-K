@@ -47,7 +47,7 @@
 //
 
 static bool l_Initialized     = false;
-static bool l_Enabled         = false;
+static std::atomic<bool> l_Enabled = false;
 static bool l_RenderingPaused = false;
 
 // With a Vulkan graphics plugin (Parallel) there is no OpenGL context. The plugin
@@ -78,6 +78,9 @@ struct OnScreenDisplayMessageEntry
 };
 
 static std::deque<OnScreenDisplayMessageEntry> l_MessageQueue;
+// RMG-K: the UI thread adds and removes messages (and the chat prompt) while the emulation thread lays the OSD
+// out from them every present; both hold this
+static std::mutex  l_MessageQueueMutex;
 static int         l_MessagePosition = 1;
 static float       l_MessagePaddingX = 20.0f;
 static float       l_MessagePaddingY = 20.0f;
@@ -127,7 +130,7 @@ static const float l_MessageFadeoutDurationSeconds = 0.26f;
 static const float l_MessageSlideInDurationSeconds = 0.31f;
 static bool        l_InputPromptActive = false;
 static std::string l_InputPrompt;
-static bool        l_KailleraPortLabelsEnabled = false;
+static std::atomic<bool> l_KailleraPortLabelsEnabled = false;
 static int         l_KailleraPortLabelPlayerCount = 0;
 static std::array<std::string, 4> l_KailleraPortLabelPlayerNames;
 static bool        l_KailleraPortLabelsNamed = false; // a port of this game has had a name
@@ -136,7 +139,7 @@ static constexpr std::array<float, 4> l_KailleraPortLabelCenterOffset720p = { 19
 // a spectator fast-forwards toward a broadcast's live edge. Empty = hidden.
 static std::string l_CenterMessage;
 // The live replay's viewer count, for its players and viewers; -1 = hidden.
-static bool l_LiveReplayStatusEnabled = false;
+static std::atomic<bool> l_LiveReplayStatusEnabled = false;
 static std::atomic<int> l_ViewerCount = -1;
 // Port labels and the center message change on the UI thread during a match
 // while the emulation thread draws them.
@@ -1285,7 +1288,10 @@ bool OnScreenDisplayInit(bool vulkan)
     l_VulkanReady = false;
     l_VulkanFailed = false;
     l_FontsDirty = true;
-    l_Initialized = true;
+    {
+        std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = true;
+    }
     return true;
 }
 
@@ -1329,11 +1335,16 @@ void OnScreenDisplayShutdown(void)
     }
     l_FallbackFonts.clear();
     l_FallbackFontsAdded = false;
-    l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
 
-    l_MessageQueue.clear();
-    l_InputPromptActive = false;
-    l_InputPrompt.clear();
+    {
+        // No message can come in from another thread after this.
+        std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+        l_Initialized = false;
+        l_FallbackFontsWanted.store(false, std::memory_order_relaxed);
+        l_MessageQueue.clear();
+        l_InputPromptActive = false;
+        l_InputPrompt.clear();
+    }
     l_KailleraChatEnabled = true;
     {
         std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
@@ -1343,16 +1354,21 @@ void OnScreenDisplayShutdown(void)
         l_CenterMessage.clear();
     }
     l_ViewerCount = -1;
-    l_Initialized     = false;
     l_RenderingPaused = false;
+}
+
+void OnScreenDisplayLoadOverlayVisibility(void)
+{
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
+    l_Enabled         = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
+    l_KailleraPortLabelsEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels);
+    l_LiveReplayStatusEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus);
 }
 
 void OnScreenDisplayLoadSettings(void)
 {
-    l_Enabled         = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled);
+    OnScreenDisplayLoadOverlayVisibility();
     l_KailleraChatEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled);
-    l_KailleraPortLabelsEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels);
-    l_LiveReplayStatusEnabled = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus);
     l_MessagePosition = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayLocation);
     l_MessagePaddingX = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingX);
     l_MessagePaddingY = CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayPaddingY);
@@ -1429,6 +1445,7 @@ bool OnScreenDisplaySetDisplaySize(int width, int height)
 
 void OnScreenDisplaySetMessage(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1457,6 +1474,7 @@ void OnScreenDisplaySetMessage(std::string message)
 
 void OnScreenDisplaySetKailleraChatMessage(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1491,6 +1509,7 @@ void OnScreenDisplaySetKailleraChatMessage(std::string message)
 
 void OnScreenDisplaySetKailleraChatEnabled(bool enabled)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     l_KailleraChatEnabled = enabled;
     if (enabled)
     {
@@ -1515,6 +1534,7 @@ void OnScreenDisplaySetKailleraChatEnabled(bool enabled)
 
 void OnScreenDisplaySetKailleraChatMessageImmediate(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1549,6 +1569,7 @@ void OnScreenDisplaySetKailleraChatMessageImmediate(std::string message)
 
 void OnScreenDisplaySetInputPrompt(std::string message)
 {
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
     if (!l_Initialized)
     {
         return;
@@ -1666,6 +1687,7 @@ static bool OnScreenDisplayBuildFrame(void)
     {
         return false;
     }
+    std::lock_guard<std::mutex> queueLock(l_MessageQueueMutex);
 
     const auto currentTime = std::chrono::high_resolution_clock::now();
     OnScreenDisplayPruneCompletedOverflowEvictions(currentTime);

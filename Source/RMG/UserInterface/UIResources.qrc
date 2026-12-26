@@ -55,6 +55,7 @@
   <file alias="icons/black/svg/header-play-circle.svg">Resource/icons/black/svg/header-play-circle.svg</file>
   <file alias="icons/black/svg/header-power.svg">Resource/icons/black/svg/header-power.svg</file>
   <file alias="icons/black/svg/header-reset.svg">Resource/icons/black/svg/header-reset.svg</file>
+  <file alias="icons/black/svg/history-line.svg">Resource/icons/black/svg/history-line.svg</file>
   <file alias="icons/black/svg/error-warning-line.svg">Resource/icons/black/svg/error-warning-line.svg</file>
   <file alias="icons/black/svg/information-line.svg">Resource/icons/black/svg/information-line.svg</file>
   <file alias="icons/black/svg/list-check.svg">Resource/icons/black/svg/list-check.svg</file>
@@ -120,6 +121,7 @@
   <file alias="icons/white/svg/header-play-circle.svg">Resource/icons/white/svg/header-play-circle.svg</file>
   <file alias="icons/white/svg/header-power.svg">Resource/icons/white/svg/header-power.svg</file>
   <file alias="icons/white/svg/header-reset.svg">Resource/icons/white/svg/header-reset.svg</file>
+  <file alias="icons/white/svg/history-line.svg">Resource/icons/white/svg/history-line.svg</file>
   <file alias="icons/white/svg/error-warning-line.svg">Resource/icons/white/svg/error-warning-line.svg</file>
   <file alias="icons/white/svg/information-line.svg">Resource/icons/white/svg/information-line.svg</file>
   <file alias="icons/white/svg/list-check.svg">Resource/icons/white/svg/list-check.svg</file>

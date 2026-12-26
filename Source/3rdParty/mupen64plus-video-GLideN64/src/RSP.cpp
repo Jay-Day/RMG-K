@@ -238,7 +238,7 @@ void RSP_ProcessDList()
 		if (g_camSmoothMode != 0)
 			CamSmooth_BeginDList(s_skipHiddenRendering);
 
-		if (*REG.VI_ORIGIN != VI.lastOrigin) {
+		if (*REG.VI_ORIGIN != VI.lastOrigin || VI_SizeRegsChanged()) {
 			VI_UpdateSize();
 			dwnd().updateScale();
 		}

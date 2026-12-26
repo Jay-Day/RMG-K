@@ -20,13 +20,16 @@
 #include "Plugins.hpp"
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
+#include "NetplayControllers.hpp"
 #include "GameOptions.hpp"
+#include "GameFixes.hpp"
 #include "Error.hpp"
 #include "File.hpp"
 #include "Rom.hpp"
 #include "SpeedLimiter.hpp"
 #include "SpeedFactor.hpp"
 #include "Callback.hpp"
+#include "Compression.hpp"
 #include "rmgk_gekko.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
@@ -288,6 +291,128 @@ static bool parse_lobby_address(const std::string& address, int& frameDelay, int
     return !remotes.empty() || !extraLocals.empty() || seats > 0;
 }
 
+// Size a lobby session by the highest occupied SEAT, not the player count.
+// Seats are N64 controller ports and the lobby lets them be sparse — two
+// players in P1 and P3 is a 3-port session with one empty port, not a 2-port
+// one. Using the count here made the slot-3 player fail its own
+// `slot > players` check. A match that can take late joiners emulates every
+// seat the room has (seats=), so an empty seat is an idle controller someone
+// can take over later.
+static int lobby_total_seats(int player, int seats, const std::vector<LobbyRemotePeer>& remotes,
+    const std::vector<LobbyLocalSeat>& extraLocals)
+{
+    int totalSeats = std::max(player, seats);
+    for (const auto& remote : remotes)
+    {
+        totalSeats = std::max(totalSeats, remote.slot);
+    }
+    for (const auto& seat : extraLocals)
+    {
+        totalSeats = std::max(totalSeats, seat.slot);
+    }
+    return totalSeats;
+}
+
+// The controllers a session emulates in place of the input plugin's
+// (NetplayControllers.hpp), or none for the input plugin's as always:
+//  - local rollback testing: this PC's own paks, controller N on port N,
+//    less those the ROM database rules out
+//  - a lobby match or late join: the ones its manifest staged, as given;
+//    none from a host before them
+//  - a direct (GEKKO) session: two ports without paks
+//  - a live replay: the ones its match's manifest staged
+//  - a replay file: its record, or no paks when the file only says it was
+//    made with them; none for an older file
+// Kaillera server games and offline play keep the input plugin's. Fails
+// only on a replay file whose record can't be read.
+static bool session_controllers_for(const std::string& address, int player, bool localRollbackEnabled,
+    std::optional<CoreNetplayControllers>& controllers)
+{
+    controllers.reset();
+
+    if (localRollbackEnabled)
+    {
+        CoreRomSettings romSettings;
+        const std::string romMd5 = CoreGetCurrentRomSettings(romSettings) ? romSettings.MD5 : std::string();
+        CoreNetplayControllers local;
+        local.Ports = 4;
+        for (int i = 0; i < 4; i++)
+        {
+            local.Paks[static_cast<size_t>(i)] = CoreGetLocalNetplayPak(i, romMd5);
+        }
+        // as a lobby host leaves them out (NetplayControllers.hpp)
+        if (!CoreApplyRomDatabaseToOpenRomControllers(local))
+        {
+            local.Paks.fill(CoreNetplayPak::None);
+        }
+        controllers = local;
+        return true;
+    }
+
+#ifdef NETPLAY
+    if (address.rfind("GEKKO|", 0) == 0)
+    {
+        CoreNetplayControllers direct;
+        direct.Ports = 2;
+        controllers = direct;
+        return true;
+    }
+
+    CoreNetplayControllers staged;
+    if (address.rfind("LOBBY|", 0) == 0)
+    {
+        int frameDelay = 0;
+        int predictionWindow = 0;
+        std::vector<LobbyRemotePeer> remotes;
+        int seats = 0;
+        int joinEpoch = -1;
+        uint64_t matchId = 0;
+        std::vector<LobbyLocalSeat> extraLocals;
+        if (CoreGetNetplayControllers(staged) &&
+            parse_lobby_address(address, frameDelay, predictionWindow, remotes, seats, joinEpoch, extraLocals, matchId))
+        {
+            // every peer sizes the session alike (start_lobby_session)
+            staged.Ports = std::clamp(lobby_total_seats(player, seats, remotes, extraLocals), 1, 4);
+            controllers = staged;
+        }
+        return true;
+    }
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    if (address == "KAILLERA" && CoreIsKailleraPlaybackMode())
+    {
+        const int ports = std::clamp(CoreGetKailleraNumPlayers(), 1, 4);
+        if (n02::playbackIsStream())
+        {
+            if (CoreGetNetplayControllers(staged))
+            {
+                staged.Ports = ports;
+                controllers = staged;
+            }
+            return true;
+        }
+        if (!n02::playbackKnowsControllers())
+        {
+            return true;
+        }
+        CoreNetplayControllers recorded;
+        const std::string record = n02::playbackControllers();
+        if (!record.empty() && !CoreDeserializeNetplayControllers(record, recorded))
+        {
+            return false;
+        }
+        recorded.Ports = ports;
+        controllers = recorded;
+        return true;
+    }
+#endif // RMGK_HAVE_P2P_TRANSPORT
+#endif // NETPLAY
+
+    (void)address;
+    (void)player;
+    return true;
+}
+
 //
 // Local Variables
 //
@@ -365,10 +490,32 @@ static bool pif_channel_has_lengths(const pif_channel& channel, uint8_t tx, uint
            (*channel.rx & 0x3f) == rx;
 }
 #endif
+#if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
+// A replay's port swaps move the paks as in its match: between the same two
+// frames (frameEnd). A no-op when they're there already. atInput only makes up
+// for a swap that no frame's end came to, such as right after a loaded state.
+static void apply_playback_pak_map(bool frameEnd)
+{
+    CoreNetplayControllers controllers;
+    if (!CoreIsKailleraPlaybackMode() || !CoreGetSessionControllers(controllers))
+    {
+        return;
+    }
+    const int map = frameEnd ? n02::playbackPakMapAtFrameEnd() : n02::playbackPakMapAtInput();
+    if (map >= 0)
+    {
+        CoreSetSessionPakMap(map);
+    }
+}
+#endif
+
 // Frame callback function
 static void FrameCallback(unsigned int frameIndex)
 {
     s_CurrentFrame = frameIndex;
+#if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
+    apply_playback_pak_map(true);
+#endif
 #ifdef NETPLAY
     // Reset sync flag at the start of each new frame
     // This ensures we sync exactly once per frame regardless of PIF polling timing
@@ -428,6 +575,10 @@ static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
+// A replay file's join state is queued in the core, which says how the load went
+// later (CoreEmulationStateLoaded). Both are touched only on the emulation thread.
+static bool                s_ReplayJoinStateLoading = false;
+static bool                s_ReplayJoinStateFailed = false;
 
 // Spectate keyframe divergence probe (diagnostic): after loading a keyframe, hash the
 // just-restored state (= the broadcaster's S(frame)) and the state at the start of each
@@ -596,8 +747,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
             // saved state, so frameIndex[0] is exactly that next record. Loading before
             // it arrives would leave nothing to realign the reader to.
 #ifdef RMGK_HAVE_P2P_TRANSPORT
-            if (s_SpectateKeyframeStaged && !s_SpectateKeyframeLoaded && !s_SpectateKeyframeBuf.empty() &&
-                n02::playbackGetTotalFrames() > 0) {
+            // A late joiner's replay file starts from its state the same way (staged
+            // in CoreStartEmulation). Only ever into a playback: never a live game.
+            if (inPlayback && s_SpectateKeyframeStaged && !s_SpectateKeyframeLoaded &&
+                !s_SpectateKeyframeBuf.empty() && n02::playbackGetTotalFrames() > 0) {
                 // The deferred load keeps a raw pointer until gen_interrupt drains it,
                 // outside this lock. Hand it a copy only this thread touches, so a new
                 // keyframe arriving or CoreClearSpectateKeyframe() on the UI thread
@@ -612,7 +765,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
                 // Realign the krec reader to the first record after the snapshot. ROM boot
                 // may poll controllers before the deferred load lands; seeking to zero
                 // ensures none of those speculative reads shift the post-load input tail.
-                const bool seekOk = n02::playbackSeekToFrame(0);
+                // A replay file whose first record is still unplayed stays where it is,
+                // so the chat ahead of that record still shows.
+                const bool seekOk = (!n02::playbackIsStream() && n02::playbackGetCurrentFrame() == 0) ||
+                                    n02::playbackSeekToFrame(0);
                 if (!deferOk || !seekOk)
                 {
                     CoreSetError("Could not align the live replay keyframe with its input tail");
@@ -620,6 +776,7 @@ static void KailleraPifSyncCallback(struct pif* pif)
                     return;
                 }
                 s_SpectateKeyframeLoaded = true;
+                s_ReplayJoinStateLoading = !n02::playbackIsStream();
 
                 if (kSpectateProbeEnabled)
                 {
@@ -755,6 +912,14 @@ static void KailleraPifSyncCallback(struct pif* pif)
         } else {
             int num_received = ret / sizeof(uint32_t);
 
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            // The frame began with the paks where they belong, except right
+            // after a loaded state.
+            if (inPlayback) {
+                apply_playback_pak_map(false);
+            }
+#endif
+
             // Cache synced results for subsequent polls this frame and for writing to PIF
             s_CachedNumReceived = num_received;
             for (int i = 0; i < MAX_PLAYERS; i++) {
@@ -795,6 +960,30 @@ static void KailleraPifSyncCallback(struct pif* pif)
     int numPlayers = CoreGetKailleraNumPlayers();
     if (numPlayers > PIF_CONTROLLER_CHANNELS_COUNT) {
         numPlayers = PIF_CONTROLLER_CHANNELS_COUNT;
+    }
+
+    // A replay of a match with its own controllers (NetplayControllers.hpp):
+    // the core already answered every command as the match did, paks
+    // included. Only the buttons and stick come from here.
+    CoreNetplayControllers sessionControllers;
+    if (CoreGetSessionControllers(sessionControllers)) {
+        for (int i = 0; i < numPlayers && i < sessionControllers.Ports; i++) {
+            if (pif_channel_has_command(pif->channels[i]) &&
+                pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&
+                pif_channel_has_lengths(pif->channels[i], 1, 4) && pif->channels[i].rx_buf != NULL) {
+                // as below: neutral until the replay's first input
+                const bool cached = s_CachedNumReceived > 0 && i < s_CachedNumReceived;
+                const uint32_t value = cached ? s_CachedSyncBuffer[i] : 0;
+                if (cached || inPlayback) {
+                    uint8_t* rx = pif->channels[i].rx_buf;
+                    rx[0] = (value >> 24) & 0xFF;
+                    rx[1] = (value >> 16) & 0xFF;
+                    rx[2] = (value >> 8) & 0xFF;
+                    rx[3] = value & 0xFF;
+                }
+            }
+        }
+        return;
     }
 
     for (int i = 0; i < numPlayers && i < MAX_PLAYERS; i++) {
@@ -931,8 +1120,73 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
 }
 
 //
+// Internal Functions
+//
+
+void CoreEmulationStateLoaded(bool loaded)
+{
+    if (!s_ReplayJoinStateLoading)
+    {
+        return;
+    }
+    s_ReplayJoinStateLoading = false;
+
+    // The replay's inputs follow that state. Without it they would play a
+    // different game, so end it here and let CoreStartEmulation say why.
+    if (!loaded)
+    {
+        s_ReplayJoinStateFailed = true;
+        CoreStopEmulation();
+    }
+}
+
+//
 // Local Functions
 //
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+// A late joiner's replay file starts from the state they joined from. It's
+// staged as a live replay's keyframe is, so the PIF sync loads it at the
+// first controller read and the file's first input plays right after it, as
+// the joiner's did. Any other file clears what a live replay left staged.
+// Returns false when the file's state is damaged; staged says whether one is.
+static bool stage_replay_join_state(bool& staged)
+{
+    staged = false;
+    const std::string payload = n02::playbackJoinState();
+    if (payload.empty())
+    {
+        CoreClearSpectateKeyframe();
+        return true;
+    }
+
+    // From the file, so bounded before anything is allocated for it.
+    uint32_t stateSize = 0;
+    std::vector<unsigned char> state;
+    if (n02::krecJoinStateSize(payload, stateSize))
+    {
+        state.resize(stateSize);
+        if (!CoreZlibInflateExact(payload.data() + 4, payload.size() - 4, state.data(), state.size()))
+        {
+            state.clear();
+        }
+    }
+    if (state.empty())
+    {
+        CoreClearSpectateKeyframe();
+        CoreSetError("This replay's game state is damaged, so it can't be played.");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(s_SpectateKeyframeMutex);
+    s_SpectateKeyframeBuf    = std::move(state);
+    s_SpectateKeyframeFrame  = 0;
+    s_SpectateKeyframeStaged = true;
+    s_SpectateKeyframeLoaded = false;
+    staged = true;
+    return true;
+}
+#endif
 
 static bool get_emulation_state(m64p_emu_state& state)
 {
@@ -1215,6 +1469,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     const bool gameOptionsSession = false;
 #endif
 
+    // set when a late joiner's replay file staged the state it starts from
+    bool joinStateStaged = false;
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // A replay file starts from the save its match did, with its game
     // options. (A live replay's viewer got both from the match's manifest.)
@@ -1227,13 +1483,18 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         const std::string recorded = n02::playbackSaveData();
         const std::string recordedOptions = n02::playbackGameOptions();
         const std::string recordedRomSettings = n02::playbackRomSettings();
+        const std::string recordedFixes = n02::playbackGameFixes();
+        uint32_t replayFixes = 0;
         // The replay names its game options by id: this client's pack makes
         // their patches, for this ROM.
+        // A late joiner's starts from the state they joined from, too.
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
+            (!recordedFixes.empty() && !CoreDeserializeNetplayGameFixes(recordedFixes, replayFixes, true)) ||
             (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions, true)) ||
             (!replayOptions.IsEmpty() && (!CoreGetCurrentRomSettings(replayRom) ||
                                           !CoreResolveNetplayGameOptions(replayRom.MD5, replayOptions, true))) ||
-            (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)))
+            (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)) ||
+            !stage_replay_join_state(joinStateStaged))
         {
             CoreClearCheats();
             CoreDetachPlugins();
@@ -1243,6 +1504,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         CoreSetNetplaySaveData(replaySave);
         CoreSetNetplayGameOptions(replayOptions);
+        // and its game fixes: none in a file from before them, or from a
+        // match that was played without them
+        CoreSetNetplayGameFixes(replayFixes);
         // A file that doesn't say which ROM settings its match ran on is from
         // a Kaillera server game or an older build, where each PC ran on its
         // own, so it replays on this PC's own as it always has.
@@ -1286,18 +1550,43 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         return false;
     }
 
-    // The match's game options patch the ROM now, before the first
-    // instruction runs. The ROM was identified (MD5, settings, save names)
-    // when it opened, so that's all done on the unpatched game, and the next
-    // CoreOpenRom reads the file again, so the patches end with this session.
-    if (!CoreApplyNetplayGameOptions(gameOptionsSession))
+    // The session's own controllers and paks, the same on every PC, or the
+    // input plugin's (always set, so none from an earlier start lingers).
+    // Before the session starts: its rollback states make room for the
+    // memory paks.
+    std::optional<CoreNetplayControllers> sessionControllers;
+    if (!session_controllers_for(address, player, localRollbackEnabled, sessionControllers))
     {
+        CoreApplySessionControllers(std::nullopt);
         CoreClearCheats();
         CoreDetachPlugins();
         CoreApplyPluginSettings();
         CoreCloseRom();
         return false;
     }
+    if (!CoreApplySessionControllers(sessionControllers))
+    {
+        CoreAddCallbackMessage(CoreDebugMessageType::Warning, CoreGetError());
+        CoreApplySessionControllers(std::nullopt);
+    }
+
+    // The match's game options patch the ROM now, before the first
+    // instruction runs. The ROM was identified (MD5, settings, save names)
+    // when it opened, so that's all done on the unpatched game, and the next
+    // CoreOpenRom reads the file again, so the patches end with this session.
+    if (!CoreApplyNetplayGameOptions(gameOptionsSession))
+    {
+        CoreApplySessionControllers(std::nullopt);
+        CoreClearCheats();
+        CoreDetachPlugins();
+        CoreApplyPluginSettings();
+        CoreCloseRom();
+        return false;
+    }
+
+    // Then the game fixes: offline the ones this PC has on, in a lobby match
+    // or its replay the ones that match was played with, else none.
+    CoreApplyGameFixes(!netplay, gameOptionsSession);
 
 #ifdef NETPLAY
 
@@ -1377,25 +1666,7 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
             else
             {
                 CoreSettingsSetValue(SettingsID::Core_CPU_Emulator, 2);
-                // Size the session by the highest occupied SEAT, not the player
-                // count. Seats are N64 controller ports and the lobby lets them
-                // be sparse — two players in P1 and P3 is a 3-port session with
-                // one empty port, not a 2-port one. Using the count here made
-                // the slot-3 player fail its own `slot > players` check.
-                // A match that can take late joiners emulates every seat the
-                // room has (seats=), so an empty seat is an idle controller
-                // someone can take over later.
-                int totalSeats = std::max(player, seats);
-                for (const auto& remote : remotes)
-                {
-                    if (remote.slot > totalSeats)
-                        totalSeats = remote.slot;
-                }
-                for (const auto& seat : extraLocals)
-                {
-                    if (seat.slot > totalSeats)
-                        totalSeats = seat.slot;
-                }
+                const int totalSeats = lobby_total_seats(player, seats, remotes, extraLocals);
                 netplay_ret = rmgk_gekko::start_lobby_session("rmgk-gekko",
                     totalSeats, static_cast<int>(sizeof(uint32_t)),
                     player, static_cast<unsigned short>(port),
@@ -1547,6 +1818,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // lookup left behind.
         CoreSetError("");
         s_EmulationStartError.clear();
+        s_ReplayJoinStateLoading = false;
+        s_ReplayJoinStateFailed = false;
 
         if (rollbackExecute)
         {
@@ -1585,11 +1858,24 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
                          "plugin in Settings.";
             }
         }
+        else if (s_ReplayJoinStateFailed)
+        {
+            // the core was stopped, which it doesn't count as a failure
+            m64p_ret = M64ERR_SYSTEM_FAIL;
+            error = "Couldn't load the game state this replay starts from. "
+                    "Your ROM or RMG-K version is probably different from the players'.";
+        }
     }
 
     // a seek cut short by the end of emulation still restores normal output
     CoreStopPlaybackSeek();
     s_PlaybackSpeedRestore = -1;
+
+    // a late joiner's replay restages its state each time it starts
+    if (joinStateStaged)
+    {
+        CoreClearSpectateKeyframe();
+    }
 
     if (!netplay && rollbackExecute)
     {
@@ -1615,6 +1901,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
     }
 #endif // NETPLAY
+
+    // the run took its controllers (or never started): none for the next
+    CoreApplySessionControllers(std::nullopt);
 
     CoreClearCheats();
     CoreDetachPlugins();
