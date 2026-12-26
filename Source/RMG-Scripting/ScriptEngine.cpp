@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ScriptEngine.hpp"
+#include "ScriptManager.hpp"
 #include "MemoryModule.hpp"
 #include "EventModule.hpp"
 #include "InputModule.hpp"
@@ -17,6 +18,7 @@
 #include <quickjs.h>
 #include <quickjs-libc.h>
 
+#include <filesystem>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -64,7 +66,11 @@ static JSValue JS_ConsoleLog(JSContext* ctx, JSValue, int argc, JSValue* argv)
 // ─── ScriptEngine ────────────────────────────────────────────────────────────
 
 ScriptEngine::ScriptEngine() = default;
-ScriptEngine::~ScriptEngine() { Shutdown(); }
+ScriptEngine::~ScriptEngine()
+{
+    // nothing else holds a reference any more
+    Shutdown();
+}
 
 bool ScriptEngine::Initialize()
 {
@@ -130,12 +136,15 @@ bool ScriptEngine::LoadScript(const std::string& filepath)
 {
     if (!m_ctx) return false;
 
-    std::ifstream file(filepath, std::ios::binary);
+    // the path is UTF-8, which a narrow string isn't taken as on Windows
+    const std::filesystem::path path(std::u8string(filepath.begin(), filepath.end()));
+    std::ifstream file(path, std::ios::binary);
     if (!file) { EmitOutput("Failed to open: " + filepath); return false; }
     std::ostringstream ss; ss << file.rdbuf();
     std::string src = ss.str();
 
-    std::lock_guard<std::mutex> lock(m_jsMutex);
+    JsLock lock(*this);
+    if (!m_ctx) return false;
     // Re-anchor the stack limit to the current (UI) thread before evaluating.
     JS_UpdateStackTop(m_rt);
 
@@ -156,6 +165,7 @@ void ScriptEngine::RegisterJSFrameCallback(JSValue fn)
 
 void ScriptEngine::RegisterJSBreakpointCallback(uint32_t address, JSValue fn)
 {
+    if (m_bpCallbackRefs.empty()) ++s_breakpointEngines;
     m_bpCallbackRefs[address].push_back(fn);
 }
 
@@ -164,11 +174,14 @@ void ScriptEngine::RegisterJSInputCallback(JSValue fn)
     m_inputCallbackRefs.push_back(fn);
 }
 
-void ScriptEngine::FireInputCallback(const std::string& text)
+bool ScriptEngine::FireInputCallback(const std::string& text)
 {
-    std::lock_guard<std::mutex> lock(m_jsMutex);
+    // A limited wait: the script can be about to block in emu.input() on
+    // another thread, which only this (UI) thread can answer.
+    JsLock lock(*this, std::chrono::milliseconds(250));
+    if (!lock) return false;
     // Checked under the lock: Shutdown can run on another thread.
-    if (!m_ctx || m_inputCallbackRefs.empty()) return;
+    if (!m_ctx || m_stopRequested || m_inputCallbackRefs.empty()) return true;
     JS_UpdateStackTop(m_rt);
 
     JSValue arg = JS_NewStringLen(m_ctx, text.c_str(), text.size());
@@ -176,14 +189,18 @@ void ScriptEngine::FireInputCallback(const std::string& text)
         JSValue ret = JS_Call(m_ctx, fn, JS_UNDEFINED, 1, &arg);
         if (JS_IsException(ret)) ReportException("on_input");
         JS_FreeValue(m_ctx, ret);
+        if (m_stopRequested) break;
     }
     JS_FreeValue(m_ctx, arg);
+    return true;
 }
 
 int ScriptEngine::InterruptHandler(JSRuntime*, void* opaque)
 {
     // QuickJS polls this every few thousand operations while JS runs.
     ScriptEngine* engine = static_cast<ScriptEngine*>(opaque);
+    if (engine->m_stopRequested)
+        return 1;
     if (!engine->m_callbackDeadlineSet ||
         std::chrono::steady_clock::now() < engine->m_callbackDeadline)
         return 0;
@@ -219,14 +236,14 @@ void ScriptEngine::FireFrameCallbacks()
 {
     if (m_emuCallbacksDisabled) return;
 
-    std::lock_guard<std::mutex> lock(m_jsMutex);
+    JsLock lock(*this);
     // Checked under the lock: Shutdown can run on another thread.
-    if (!m_ctx || m_frameCallbackRefs.empty()) return;
+    if (!m_ctx || m_stopRequested || m_frameCallbackRefs.empty()) return;
     // Re-anchor stack limit to the calling (emulation) thread's stack.
     JS_UpdateStackTop(m_rt);
 
     for (JSValue fn : m_frameCallbackRefs) {
-        if (!CallWithTimeLimit(fn, 0, nullptr, "on_frame")) break;
+        if (!CallWithTimeLimit(fn, 0, nullptr, "on_frame") || m_stopRequested) break;
     }
 }
 
@@ -234,26 +251,39 @@ void ScriptEngine::FireBreakpointCallback(uint32_t pc)
 {
     if (m_emuCallbacksDisabled) return;
 
-    std::lock_guard<std::mutex> lock(m_jsMutex);
+    JsLock lock(*this);
     // Checked under the lock: Shutdown can run on another thread.
-    if (!m_ctx) return;
+    if (!m_ctx || m_stopRequested) return;
     auto it = m_bpCallbackRefs.find(pc);
     if (it == m_bpCallbackRefs.end()) return;
     JS_UpdateStackTop(m_rt);
 
     JSValue pcVal = JS_NewUint32(m_ctx, pc);
     for (JSValue fn : it->second) {
-        if (!CallWithTimeLimit(fn, 1, &pcVal, "on_breakpoint")) break;
+        if (!CallWithTimeLimit(fn, 1, &pcVal, "on_breakpoint") || m_stopRequested) break;
     }
     JS_FreeValue(m_ctx, pcVal);
 }
 
 void ScriptEngine::Shutdown()
 {
-    if (!m_running) return;
     m_running = false;
+    m_stopRequested = true;
+    FreeRuntimeIfStopped();
+}
 
-    std::lock_guard<std::mutex> lock(m_jsMutex);
+void ScriptEngine::FreeRuntimeIfStopped()
+{
+    // The holder of the lock does this again when it releases it.
+    if (!m_stopRequested || m_jsOwner == std::this_thread::get_id() || !m_jsMutex.try_lock())
+        return;
+    FreeRuntime();
+    m_jsMutex.unlock();
+}
+
+void ScriptEngine::FreeRuntime()
+{
+    if (!m_ctx) return;
     FreeCallbackRefs();
     JS_FreeContext(m_ctx); m_ctx = nullptr;
     js_std_free_handlers(m_rt);
@@ -274,9 +304,12 @@ void ScriptEngine::SetInputPromptCallback(ScriptInputPromptCallbackFunc cb)
 
 std::string ScriptEngine::DoInputPrompt(const std::string& message)
 {
+    if (m_stopRequested) return kScriptInputCancelled;
     ScriptInputPromptCallbackFunc cb;
     { std::lock_guard<std::mutex> lock(m_inputPromptMutex); cb = m_inputPromptCallback; }
-    return cb ? cb(message) : "";
+    std::string result = cb ? cb(message) : "";
+    // stopped while it waited: an answer that still arrives must not resume it
+    return m_stopRequested ? std::string(kScriptInputCancelled) : result;
 }
 
 void ScriptEngine::EmitOutput(const std::string& line)
@@ -290,6 +323,10 @@ void ScriptEngine::EmitOutput(const std::string& line)
 bool ScriptEngine::ReportException(const std::string& ctx_name)
 {
     JSValue exc = JS_GetException(m_ctx);
+    if (m_stopRequested) { // the interruption that stopping it caused
+        JS_FreeValue(m_ctx, exc);
+        return false;
+    }
 
     // Convert to string — use JS_TAG checks to avoid triggering more JS calls
     // while exception handling might itself be in a bad state.
@@ -321,6 +358,7 @@ void ScriptEngine::FreeCallbackRefs()
     m_frameCallbackRefs.clear();
     for (auto& [addr, refs] : m_bpCallbackRefs)
         for (JSValue v : refs) JS_FreeValue(m_ctx, v);
+    if (!m_bpCallbackRefs.empty()) --s_breakpointEngines;
     m_bpCallbackRefs.clear();
     for (JSValue v : m_inputCallbackRefs) JS_FreeValue(m_ctx, v);
     m_inputCallbackRefs.clear();

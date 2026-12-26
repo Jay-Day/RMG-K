@@ -254,6 +254,9 @@ jobs:
           zip -r ../../release/RMG-K-Test-Windows64.zip .
           cd ../..
 
+          # artifact upload/download drops the executable bit
+          chmod +x release/RMG-K-Test-Linux64.AppImage
+
           ls -la release/
       - name: Replace test-latest prerelease
         env:
@@ -301,6 +304,9 @@ jobs:
 
           # Copy Windows installer
           find artifacts -name "RMG-K-Setup*.exe" -exec cp {} release/ \;
+
+          # artifact upload/download drops the executable bit
+          chmod +x release/*.AppImage
 
           ls -la release/
       - name: Create GitHub Release
