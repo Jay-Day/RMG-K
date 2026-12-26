@@ -327,7 +327,7 @@ See `Data/Scripts/` for ready-to-load example scripts:
 - All JS runs on the emulation thread during frame callbacks — keep callbacks fast.
 - Each `on_frame` or breakpoint callback gets 10 ms. One that runs longer is interrupted, and that script's `on_frame` and breakpoint callbacks stop until you stop and load the script again. Time spent inside native calls (`os.sleep`, blocking `fetch`) isn't interrupted, but it counts: the script is stopped as soon as the call returns.
 - `emu.on_input` callbacks fire when the user presses Enter in the input bar; they are safe to call any time (emulation running or stopped).
-- `emu.input(msg)` prints the message then waits for the next input bar submission. Subsequent submissions are delivered to `on_input` handlers as usual once the wait completes.
+- `emu.input(msg)` prints the message then waits for the next input bar submission. Subsequent submissions are delivered to `on_input` handlers as usual once the wait completes. It throws during netplay, and a script still waiting when a match starts gets no `on_frame` or `on_pc` calls until it's answered.
 - Input from the bar goes only to the script of the tab in front: to its pending `emu.input()` if it has one, else to its `on_input` handlers.
 - `fetch` makes real network requests; use sparingly inside `on_frame`.
 - Player name availability by mode:

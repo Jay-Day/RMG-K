@@ -14,6 +14,7 @@
 #include "InputModule.hpp"
 #include "NetworkModule.hpp"
 #include "NetplayModule.hpp"
+#include "../RMG-Core/Emulation.hpp"
 
 #include <quickjs.h>
 #include <quickjs-libc.h>
@@ -232,9 +233,14 @@ bool ScriptEngine::CallWithTimeLimit(JSValue fn, int argc, JSValue* argv, const 
     return true;
 }
 
+bool ScriptEngine::PromptBlocksNetplay() const
+{
+    return m_prompting && CoreIsSynchronizedNetplayActive();
+}
+
 void ScriptEngine::FireFrameCallbacks()
 {
-    if (m_emuCallbacksDisabled) return;
+    if (m_emuCallbacksDisabled || PromptBlocksNetplay()) return;
 
     JsLock lock(*this);
     // Checked under the lock: Shutdown can run on another thread.
@@ -249,7 +255,7 @@ void ScriptEngine::FireFrameCallbacks()
 
 void ScriptEngine::FireBreakpointCallback(uint32_t pc)
 {
-    if (m_emuCallbacksDisabled) return;
+    if (m_emuCallbacksDisabled || PromptBlocksNetplay()) return;
 
     JsLock lock(*this);
     // Checked under the lock: Shutdown can run on another thread.
@@ -307,7 +313,15 @@ std::string ScriptEngine::DoInputPrompt(const std::string& message)
     if (m_stopRequested) return kScriptInputCancelled;
     ScriptInputPromptCallbackFunc cb;
     { std::lock_guard<std::mutex> lock(m_inputPromptMutex); cb = m_inputPromptCallback; }
+    // Set before looking at netplay again: a match that starts in between is
+    // either seen here, or sees the prompt and doesn't wait for this script.
+    m_prompting = true;
+    if (CoreIsSynchronizedNetplayActive()) {
+        m_prompting = false;
+        return kScriptInputCancelled;
+    }
     std::string result = cb ? cb(message) : "";
+    m_prompting = false;
     // stopped while it waited: an answer that still arrives must not resume it
     return m_stopRequested ? std::string(kScriptInputCancelled) : result;
 }

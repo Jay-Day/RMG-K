@@ -92,6 +92,8 @@ private:
     std::timed_mutex m_jsMutex;
     std::atomic<std::thread::id> m_jsOwner{};
     std::atomic<bool> m_stopRequested{false};
+    // Set while the script waits in emu.input(), holding m_jsMutex.
+    std::atomic<bool> m_prompting{false};
 
     // Holds m_jsMutex; releasing it frees a runtime that was stopped meanwhile.
     class JsLock {
@@ -121,6 +123,10 @@ private:
 
     void FreeRuntimeIfStopped();
     void FreeRuntime(); // needs m_jsMutex
+
+    // Whether the emulation thread must skip this script's callbacks: waiting
+    // for a prompt to be answered would stall every player of a match.
+    bool PromptBlocksNetplay() const;
 
     ScriptOutputCallbackFunc        m_outputCallback;
     std::mutex                      m_outputMutex;
