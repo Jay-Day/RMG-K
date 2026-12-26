@@ -3113,6 +3113,14 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ルームに参加できませんでした</translation>
         </message>
         <message>
+            <source>The lobby didn&apos;t answer when you left your room. Try again.</source>
+            <translation>ルームの退出にロビーが応答しませんでした。もう一度お試しください。</translation>
+        </message>
+        <message>
+            <source>Your game took too long to close. Try joining again once it has.</source>
+            <translation>ゲームの終了に時間がかかりすぎています。終了してからもう一度参加してください。</translation>
+        </message>
+        <message>
             <source>Leave your current room before joining another.</source>
             <translation>別のルームへ参加する前に、現在のルームを退出してください。</translation>
         </message>
@@ -5015,10 +5023,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コントローラー%1（オフ）</translation>
         </message>
         <message>
-            <source>No free controllers</source>
-            <translation>空きコントローラーなし</translation>
-        </message>
-        <message>
             <source>Controller %1 (unplugged)</source>
             <translation>コントローラー%1（未接続）</translation>
         </message>
@@ -5037,6 +5041,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Controller %1 reads %2, which isn&apos;t plugged in. Plug it in, or pick another in Input settings.</source>
             <translation>コントローラー%1は%2を使いますが、接続されていません。接続するか、入力設定で別のものを選んでください。</translation>
+        </message>
+        <message>
+            <source>Controller %1 reads %2, but no controller answers there. Plug one in, or pick another port in Input settings.</source>
+            <translation>コントローラー%1は%2を使いますが、そこにコントローラーの応答がありません。接続するか、入力設定で別のポートを選んでください。</translation>
         </message>
         <message>
             <source>Controller %1 reads %2, but no GameCube adapter was found. Plug one in (Wii U/Switch mode), or pick another in Input settings.</source>
@@ -5119,12 +5127,16 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>追加した人は自分のコントローラーで、あなたと一緒にすべてのルームに参加します。</translation>
         </message>
         <message>
-            <source>%1 can't play yet: controller %2 is off. Turn it on in Input settings.</source>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, which isn&apos;t plugged in.</source>
+            <translation>%1はまだプレイできません。コントローラー%2が使う%3が接続されていません。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 is off. Turn it on in Input settings.</source>
             <translation>%1はまだプレイできません。コントローラー%2がオフです。入力設定でオンにしてください。</translation>
         </message>
         <message>
-            <source>%1 can&apos;t play yet: controller %2 reads %3, which isn&apos;t plugged in.</source>
-            <translation>%1はまだプレイできません。コントローラー%2が使う%3が接続されていません。</translation>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, but no controller answers there.</source>
+            <translation>%1はまだプレイできません。コントローラー%2は%3を使いますが、そこにコントローラーの応答がありません。</translation>
         </message>
         <message>
             <source>%1 can&apos;t play yet: controller %2 reads %3, but no GameCube adapter was found.</source>

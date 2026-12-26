@@ -942,12 +942,11 @@ private:
     void onLocalPlayerFailed(const QString& name, const QString& reason);
     void onQuickMatchRefused(const QString& reason);
     void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
-    // Lists what can be played on now, on current or else the best one free.
-    void refreshRosterController(int current = -1);
     int nextFreeController() const;
+    // The editor's list again, on that controller, or the next free one (-1).
+    void refreshRosterController(int current);
     QSet<int> localControllersInUse(quint64 exceptUserId) const;
     // Under the editor's controller: what it reads, or why it can't play.
-    // With none to pick, why the next free one can't.
     void showRosterControllerNote();
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
@@ -956,7 +955,6 @@ private:
     QWidget*     m_rosterEditor   = nullptr;
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
-    QPushButton* m_rosterConfirm = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
     QLabel*      m_rosterControllerNote = nullptr;
     QLabel*      m_rosterError    = nullptr;
@@ -1406,7 +1404,11 @@ private:
         QString password;
     };
     RoomSwitch m_roomSwitch;
+    // Gives up a switch whose ROOM_LEAVE gets no answer, or whose game doesn't
+    // close: every other join waits for it.
+    QTimer* m_roomSwitchTimeout = nullptr;
     void finishRoomSwitch();
+    void onRoomSwitchTimeout();
     void tryJoinRoom(quint64 roomId, const std::optional<QString>& password);
 
     // A join waiting on its ping check: the room takes players within a ping,

@@ -996,7 +996,6 @@ static int pb_pollGetKeys(int control, int count, unsigned int *keys, int64_t pr
         pb_recordSample(control + j, valid, keys[j], end - start, end);
         if (timed) pb_recordExchange(control + j, valid, start, end, channel->adapter->handle);
     }
-    /* one exchange, however many channels it read */
     if (requested_us) pb_noteGameRead(requested_us, end);
     const int valid = res == 0 && bio[0].rx_len == 4;
     if (probe_armed_us) {

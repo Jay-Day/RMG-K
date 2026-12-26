@@ -212,8 +212,9 @@ bool CorePluginsGfxRdramWritesTracked(void);
 float CorePluginsGetGfxPictureAspect(void);
 
 bool CoreRaphnetAutoUsesCache(void);
-// The raphnet adapter ports with a controller answering, bit zero the first
-// port. Which player reads which is in the Player1..4AdapterPort settings.
+// The raphnet adapter ports a controller answers on, as the plugin numbers
+// them: bit zero is the first adapter's first port. Players pick their port in
+// Input settings (RaphnetRaw_Player1AdapterPort to Player4).
 unsigned CoreRaphnetRespondingPorts(void);
 bool CoreHasRaphnetLatencyWarning(void);
 using RaphnetHintCallback = void (*)(std::uint64_t, unsigned int, unsigned int);
