@@ -326,6 +326,8 @@ private slots:
     void setSeatLinkStatus(quint64 userId, const QString& text, LobbyTheme::Role role);
     void onPingMeasured(quint64 userId, int rttMs);
     void onPingMeasurementExpired(quint64 userId);
+    // Everyone's predicted ping may have changed (LobbyClient::pingPredictionsChanged).
+    void onPingPredictionsChanged();
     // A join's ping check (see onRoomJoinRequested) is over.
     void onPingCheckFinished(quint64 roomId, int pingMs, bool measured);
 
@@ -1434,6 +1436,7 @@ private:
     int      challengePingMs(const LobbyClient::Challenge& challenge, bool outgoing, bool* estimate) const;
     // Repaints what shows this user's ping outside the room's seats.
     void     refreshPingViews(quint64 userId);
+    void     refreshSpectatorRow(quint64 userId);
 
     QString m_currentRoomGame;
     QString m_currentRoomName; // as the host named it, for the app header

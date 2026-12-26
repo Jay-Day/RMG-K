@@ -75,6 +75,8 @@ public:
     quint64 localFor(quint64 remoteId) const;
     ChatView* existingView(quint64 remoteId) const;
     QList<ChatView*> views() const;
+    // Everyone this PC has a conversation with.
+    QList<quint64> remoteIds() const;
 
     // How the remote player reads in the headers of their conversations.
     void setRemoteStatus(quint64 remoteId, const QString& state, const QString& statusText,

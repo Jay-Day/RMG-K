@@ -539,6 +539,17 @@ QList<ChatView*> PrivateChats::views() const
     return out;
 }
 
+QList<quint64> PrivateChats::remoteIds() const
+{
+    QList<quint64> out;
+    for (const Entry& entry : m_entries)
+    {
+        if (!entry.conversation.gone && !out.contains(entry.conversation.remoteId))
+            out << entry.conversation.remoteId;
+    }
+    return out;
+}
+
 void PrivateChats::setRemoteStatus(quint64 remoteId, const QString& state, const QString& statusText,
                                    const QString& country, bool canChallenge)
 {
