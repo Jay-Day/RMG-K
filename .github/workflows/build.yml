@@ -130,8 +130,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, architecture: x86_64}
-          - {os: ubuntu-24.04-arm, architecture: aarch64}
+          - {os: ubuntu-24.04, architecture: x86_64, label: x86_64}
+          # netplay between aarch64 and x86_64 may desync, so its file name says so
+          - {os: ubuntu-24.04-arm, architecture: aarch64, label: aarch64-experimental}
     runs-on: ${{ matrix.os }}
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
@@ -162,11 +163,11 @@ jobs:
           # otherwise the action also uploads RMG-K.flatpak, one per architecture
           upload-artifact: false
       - name: Rename bundle
-        run: mv RMG-K.flatpak "RMG-K-Linux-${{ matrix.architecture }}-${{ env.GIT_REVISION }}.flatpak"
+        run: mv RMG-K.flatpak "RMG-K-Linux-${{ matrix.label }}-${{ env.GIT_REVISION }}.flatpak"
       - name: Upload RMG (Flatpak)
         uses: actions/upload-artifact@v6
         with:
-          name: RMG-K-Flatpak-Linux-${{ matrix.architecture }}-${{ env.GIT_REVISION }}
+          name: RMG-K-Flatpak-Linux-${{ matrix.label }}-${{ env.GIT_REVISION }}
           path: "*.flatpak"
 
   build-windows:
@@ -297,10 +298,10 @@ jobs:
           mkdir -p release
 
           cp artifacts/RMG-K-Portable-Linux64-*/*.AppImage release/RMG-K-Test-Linux64.AppImage
-          for arch in x86_64 aarch64; do
-            for bundle in artifacts/RMG-K-Flatpak-Linux-$arch-*/*.flatpak; do
+          for label in x86_64 aarch64-experimental; do
+            for bundle in artifacts/RMG-K-Flatpak-Linux-$label-*/*.flatpak; do
               if [ -f "$bundle" ]; then
-                cp "$bundle" "release/RMG-K-Test-Linux-$arch.flatpak"
+                cp "$bundle" "release/RMG-K-Test-Linux-$label.flatpak"
               fi
             done
           done
