@@ -59,9 +59,11 @@ bool isSmashRom()
     if (!CoreGetCurrentRomHeader(rom)) return false;
     if (rom.GameID == "NALJ")
         return rom.CRC1 == 0x67D20729 && rom.CRC2 == 0xF696774C;
+    // Remix is "SMASH REMIX". Its Extra builds are "REMIX EXTRA" (0.5.0, 0.6.0)
+    // or "SMASH REMIX EXTRA" (newer source builds).
     if (rom.GameID != "NALE") return false;
-    rom.Name.erase(rom.Name.find_last_not_of(' ') + 1);
-    return rom.Name == "SMASH REMIX" || (rom.CRC1 == 0x916B8B5B && rom.CRC2 == 0x780B85A4);
+    return rom.Name.rfind("SMASH REMIX", 0) == 0 || rom.Name.rfind("REMIX EXTRA", 0) == 0 ||
+           (rom.CRC1 == 0x916B8B5B && rom.CRC2 == 0x780B85A4);
 }
 
 int stickValue(std::uint32_t pad, int shift)
