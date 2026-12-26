@@ -206,6 +206,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
         ROM_PARAMS.cheats = entry->cheats;
+        ROM_PARAMS.rsptaskduration = entry->rsptaskduration;
     }
     else
     {
@@ -222,6 +223,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
         ROM_SETTINGS.sidmaduration = DEFAULT_SI_DMA_DURATION;
         ROM_SETTINGS.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
         ROM_PARAMS.cheats = NULL;
+        ROM_PARAMS.rsptaskduration = 0;
 
         /* check if ROM has the Advanced Homebrew ROM Header (see https://n64brew.dev/wiki/ROM_Header) */
         if (ROM_HEADER.Cartridge_ID == 0x4445)
@@ -407,6 +409,7 @@ m64p_error open_disk(void)
         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
         ROM_PARAMS.cheats = entry->cheats;
+        ROM_PARAMS.rsptaskduration = entry->rsptaskduration;
     }
     else
     {
@@ -424,6 +427,7 @@ m64p_error open_disk(void)
         ROM_SETTINGS.sidmaduration = DEFAULT_SI_DMA_DURATION;
         ROM_SETTINGS.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
         ROM_PARAMS.cheats = NULL;
+        ROM_PARAMS.rsptaskduration = 0;
     }
 
     /* set system type */
@@ -627,6 +631,12 @@ static size_t romdatabase_resolve_round(void)
             entry->entry.set_flags |= ROMDATABASE_ENTRY_AIDMAMODIFIER;
         }
 
+        if (!isset_bitmask(entry->entry.set_flags, ROMDATABASE_ENTRY_RSPTASKDURATION) &&
+            isset_bitmask(ref->set_flags, ROMDATABASE_ENTRY_RSPTASKDURATION)) {
+            entry->entry.rsptaskduration = ref->rsptaskduration;
+            entry->entry.set_flags |= ROMDATABASE_ENTRY_RSPTASKDURATION;
+        }
+
         free(entry->entry.refmd5);
         entry->entry.refmd5 = NULL;
     }
@@ -730,6 +740,7 @@ void romdatabase_open(void)
             search->entry.biopak = 0;
             search->entry.sidmaduration = DEFAULT_SI_DMA_DURATION;
             search->entry.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
+            search->entry.rsptaskduration = 0;
             search->entry.set_flags = ROMDATABASE_ENTRY_NONE;
 
             search->next_entry = NULL;
@@ -947,6 +958,15 @@ void romdatabase_open(void)
                     search->entry.set_flags |= ROMDATABASE_ENTRY_AIDMAMODIFIER;
                 } else {
                     DebugMessage(M64MSG_WARNING, "ROM Database: Invalid AiDmaModifier on line %i", lineno);
+                }
+            }
+            else if(!strcmp(l.name, "RspTaskDuration"))
+            {
+                if (string_to_int(l.value, &value) && value >= 0 && value <= 100000) {
+                    search->entry.rsptaskduration = value;
+                    search->entry.set_flags |= ROMDATABASE_ENTRY_RSPTASKDURATION;
+                } else {
+                    DebugMessage(M64MSG_WARNING, "ROM Database: Invalid RspTaskDuration on line %i", lineno);
                 }
             }
             else
