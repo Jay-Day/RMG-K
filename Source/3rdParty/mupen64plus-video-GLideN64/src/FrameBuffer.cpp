@@ -1761,9 +1761,19 @@ void FrameBuffer_ActivateBufferTextureBG(u32 t, u32 _frameBufferAddress)
 	gDP.changed |= CHANGED_FB_TEXTURE;
 }
 
+// RMG-K: on while a session has to stay in sync with other machines. A copy
+// that isn't synchronous hands the game the picture of the copy before, which
+// can be from a frame a rollback has discarded since.
+static bool s_syncCopies = false;
+
+void FrameBuffer_SetSyncCopies(bool _on)
+{
+	s_syncCopies = _on;
+}
+
 void FrameBuffer_CopyToRDRAM(u32 _address, bool _sync)
 {
-	ColorBufferToRDRAM::get().copyToRDRAM(_address, _sync);
+	ColorBufferToRDRAM::get().copyToRDRAM(_address, _sync || s_syncCopies);
 }
 
 void FrameBuffer_CopyChunkToRDRAM(u32 _address)

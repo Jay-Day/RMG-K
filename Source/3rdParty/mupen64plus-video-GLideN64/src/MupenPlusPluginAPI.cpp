@@ -3,6 +3,7 @@
 #include "mupenplus/GLideN64_mupenplus.h"
 #include "N64.h"
 #include "RSP.h"
+#include "FrameBuffer.h"
 #include "CameraSmooth.h"
 
 extern "C" {
@@ -83,6 +84,14 @@ EXPORT void CALL RmgkSetSkipHiddenRendering(int skip)
 EXPORT void CALL RmgkSetCameraSmooth(int mode)
 {
 	CamSmooth_SetFromCore(mode);
+}
+
+// RMG-K: on while a session has to stay in sync with other machines (netplay
+// and replays). Frame buffer copies to RDRAM are synchronous then, whatever
+// the copy setting (see FrameBuffer_CopyToRDRAM).
+EXPORT void CALL RmgkSetNetplayTiming(int enabled)
+{
+	FrameBuffer_SetSyncCopies(enabled != 0);
 }
 
 } // extern "C"

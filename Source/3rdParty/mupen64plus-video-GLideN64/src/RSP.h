@@ -21,6 +21,9 @@ extern RSPInfo RSP;
 
 extern u32 DepthClearColor;
 extern u32 rectDepthBufferCopyFrame;
+// RMG-K: GraphicsDrawer.cpp
+bool texrectsWriteRDRAM();
+bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32 _scissorYl);
 
 #define RSP_SegmentToPhysical( segaddr ) ((gSP.segment[(segaddr >> 24) & 0x0F] + (segaddr & RDRAMSize)) & RDRAMSize)
 
