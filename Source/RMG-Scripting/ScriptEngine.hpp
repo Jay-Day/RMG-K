@@ -33,6 +33,9 @@ public:
     ScriptEngine();
     ~ScriptEngine();
 
+    // Whether any engine has a breakpoint hook registered.
+    static bool AnyBreakpoints() { return s_breakpointEngines > 0; }
+
     bool Initialize();
     bool LoadScript(const std::string& filepath);
 
@@ -75,6 +78,8 @@ public:
     }
 
 private:
+    static inline std::atomic<int> s_breakpointEngines{0};
+
     JSRuntime* m_rt  = nullptr;
     JSContext* m_ctx = nullptr;
     std::atomic<bool> m_running{false};

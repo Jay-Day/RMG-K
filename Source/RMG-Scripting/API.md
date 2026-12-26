@@ -78,6 +78,7 @@ emu.on_input(callback);
 // user to submit text via the input bar. Returns the submitted string, or ""
 // if the bar was submitted empty. Safe to call from any context (frame
 // callbacks, on_input handlers, or top-level script code).
+// Throws during netplay, where waiting would stall the match: use emu.on_input.
 emu.input(message); // → string
 ```
 

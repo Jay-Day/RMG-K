@@ -180,7 +180,8 @@ void ScriptManager::OnFrameUpdate(uint32_t pc) {
 }
 
 void ScriptManager::OnPCUpdate(uint32_t pc) {
-    if (!m_hasEngines) return;
+    // called for every instruction, so bail out early when nothing hooks one
+    if (!m_hasEngines || !ScriptEngine::AnyBreakpoints()) return;
     const auto engines = Snapshot();
     for (const auto& engine : *engines)
         engine->FireBreakpointCallback(pc);
@@ -192,6 +193,9 @@ void ScriptManager::OnEmulationStop() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             for (const auto& [id, inst] : m_engines)
+                running.push_back(id);
+            // StopAll stops these too, so their runs have to hear about it
+            for (const auto& [id, engine] : m_loading)
                 running.push_back(id);
         }
         for (uint64_t id : running)

@@ -217,6 +217,10 @@ static JSValue Emu_Input(JSContext* ctx, JSValue, int argc, JSValue* argv)
         }
     }
 
+    // waiting for an answer pauses the game, for every player in a match
+    if (CoreIsSynchronizedNetplayActive())
+        return JS_ThrowTypeError(ctx, "emu.input is disabled during netplay, use emu.on_input");
+
     ScriptEngine* engine = GetEngineFromContext(ctx);
     if (!engine)
         return JS_ThrowInternalError(ctx, "script engine unavailable");

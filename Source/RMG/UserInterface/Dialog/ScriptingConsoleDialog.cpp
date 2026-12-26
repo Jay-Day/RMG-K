@@ -466,7 +466,7 @@ static void syncBundledScripts(QWidget* parent, const QString& userDir)
         return;
 
     QMessageBox box(QMessageBox::Question, "Scripts updated",
-                    "Some bundled scripts have changed in this version, but you have edited your copies.\n\n"
+                    "Some bundled scripts have changed in this version, and your copies differ from them.\n\n"
                     "What should happen to them?",
                     QMessageBox::NoButton, parent);
     box.setDetailedText(conflicts.join("\n"));
@@ -708,15 +708,22 @@ void ScriptingConsoleDialog::markEnded(uint64_t id, Instance::End end)
     const QString what = end == Instance::Stopped ? "Script stopped"
                        : end == Instance::Failed  ? "Script failed"
                                                   : "Script finished";
-    QTextCharFormat muted;
-    muted.setForeground(this->palette().color(QPalette::Disabled, QPalette::Text));
-    muted.setFontItalic(true);
-    QTextCursor cursor(it->edit->document());
-    cursor.movePosition(QTextCursor::End);
-    if (!it->edit->document()->isEmpty())
-        cursor.insertBlock();
-    cursor.insertText(QString("%1 (%2)").arg(what, QTime::currentTime().toString("HH:mm:ss")), muted);
-    it->edit->verticalScrollBar()->setValue(it->edit->verticalScrollBar()->maximum());
+    // queued, so it comes after the output the script has already sent
+    const QString line = QString("%1 (%2)").arg(what, QTime::currentTime().toString("HH:mm:ss"));
+    QMetaObject::invokeMethod(this, [this, id, line]() {
+        auto it = this->m_instances.find(id);
+        if (it == this->m_instances.end())
+            return;
+        QTextCharFormat muted;
+        muted.setForeground(this->palette().color(QPalette::Disabled, QPalette::Text));
+        muted.setFontItalic(true);
+        QTextCursor cursor(it->edit->document());
+        cursor.movePosition(QTextCursor::End);
+        if (!it->edit->document()->isEmpty())
+            cursor.insertBlock();
+        cursor.insertText(line, muted);
+        it->edit->verticalScrollBar()->setValue(it->edit->verticalScrollBar()->maximum());
+    }, Qt::QueuedConnection);
 
     this->updateInstance(id);
 }

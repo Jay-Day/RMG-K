@@ -165,6 +165,7 @@ void ScriptEngine::RegisterJSFrameCallback(JSValue fn)
 
 void ScriptEngine::RegisterJSBreakpointCallback(uint32_t address, JSValue fn)
 {
+    if (m_bpCallbackRefs.empty()) ++s_breakpointEngines;
     m_bpCallbackRefs[address].push_back(fn);
 }
 
@@ -306,7 +307,9 @@ std::string ScriptEngine::DoInputPrompt(const std::string& message)
     if (m_stopRequested) return kScriptInputCancelled;
     ScriptInputPromptCallbackFunc cb;
     { std::lock_guard<std::mutex> lock(m_inputPromptMutex); cb = m_inputPromptCallback; }
-    return cb ? cb(message) : "";
+    std::string result = cb ? cb(message) : "";
+    // stopped while it waited: an answer that still arrives must not resume it
+    return m_stopRequested ? std::string(kScriptInputCancelled) : result;
 }
 
 void ScriptEngine::EmitOutput(const std::string& line)
@@ -355,6 +358,7 @@ void ScriptEngine::FreeCallbackRefs()
     m_frameCallbackRefs.clear();
     for (auto& [addr, refs] : m_bpCallbackRefs)
         for (JSValue v : refs) JS_FreeValue(m_ctx, v);
+    if (!m_bpCallbackRefs.empty()) --s_breakpointEngines;
     m_bpCallbackRefs.clear();
     for (JSValue v : m_inputCallbackRefs) JS_FreeValue(m_ctx, v);
     m_inputCallbackRefs.clear();
