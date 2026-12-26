@@ -989,7 +989,6 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         dev->ai.fifo[0].address = dev->ai.regs[AI_DRAM_ADDR_REG];
         dev->ai.fifo[1].address = dev->ai.regs[AI_DRAM_ADDR_REG];
     }
-    dev->ai.samples_format_changed = 1;
 
     dev->dp.dpc_regs[DPC_START_REG]    = GETDATA(curr, uint32_t);
     dev->dp.dpc_regs[DPC_END_REG]      = GETDATA(curr, uint32_t);
@@ -1970,7 +1969,6 @@ static int savestates_load_pj64(struct device* dev,
     dev->ai.regs[AI_STATUS_REG]    = GETDATA(curr, uint32_t);
     dev->ai.regs[AI_DACRATE_REG]   = GETDATA(curr, uint32_t);
     dev->ai.regs[AI_BITRATE_REG]   = GETDATA(curr, uint32_t);
-    dev->ai.samples_format_changed = 1;
 
     /* extra ai state */
     dev->ai.last_read = 0;

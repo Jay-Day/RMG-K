@@ -93,6 +93,7 @@ CombinerInfo & CombinerInfo::get()
 void CombinerInfo::init()
 {
 	gfxContext.resetCombinerProgramBuilder();
+	gfxContext.startGeneralCombinerPrograms();
 	m_pCurrent = nullptr;
 
 	m_shadersLoaded = 0;

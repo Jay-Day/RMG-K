@@ -18,6 +18,7 @@
 #include "glsl_Utils.h"
 #include "glsl_ShaderStorage.h"
 #include "glsl_CombinerProgramImpl.h"
+#include "glsl_GeneralCombinerProgram.h"
 #include "glsl_CombinerProgramUniformFactoryAccurate.h"
 #include "glsl_CombinerProgramUniformFactoryFast.h"
 
@@ -26,7 +27,7 @@ using namespace glsl;
 #define SHADER_STORAGE_FOLDER_NAME "shaders"
 
 static
-std::string getStorageFileName(const opengl::GLInfo & _glinfo, const char * _fileExtension)
+std::string getStorageFileName(const opengl::GLInfo & _glinfo, const char * _fileExtension, bool _general = false)
 {
 	class SetLocale
 	{
@@ -67,10 +68,73 @@ std::string getStorageFileName(const opengl::GLInfo & _glinfo, const char * _fil
 		strOpenGLType = "OpenGL";
 	}
 
-	path << "/GLideN64." << std::hex << static_cast<u32>(std::hash<std::string>()(RSP.romname))
-		<< "." << strOpenGLType << "." << _fileExtension;
+	path << "/GLideN64.";
+	if (_general)
+		path << "general";
+	else
+		path << std::hex << static_cast<u32>(std::hash<std::string>()(RSP.romname));
+	path << "." << strOpenGLType << "." << _fileExtension;
 
 	return path.str();
+}
+
+static
+bool _isReadOnly()
+{
+	// RMG-K: a live replay viewer window reads the shader cache but leaves
+	// writing it to the main window, so several windows closing together
+	// never write the same files at once.
+	const char * readOnly = getenv("RMGK_READ_ONLY_USER_FILES");
+	if (readOnly != nullptr && readOnly[0] != '\0' && readOnly[0] != '0')
+		return true;
+	return false;
+}
+
+void ShaderStorage::_writeHeader(std::ostream & _os) const
+{
+	_os.write((char*)&m_formatVersion, sizeof(m_formatVersion));
+
+	const u32 configOptionsBitSet = graphics::CombinerProgram::getShaderCombinerOptionsBits();
+	_os.write((char*)&configOptionsBitSet, sizeof(configOptionsBitSet));
+
+	const char * strRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+	u32 len = static_cast<u32>(strlen(strRenderer));
+	_os.write((char*)&len, sizeof(len));
+	_os.write(strRenderer, len);
+
+	const char * strGLVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
+	len = static_cast<u32>(strlen(strGLVersion));
+	_os.write((char*)&len, sizeof(len));
+	_os.write(strGLVersion, len);
+}
+
+bool ShaderStorage::_readHeader(std::istream & _is) const
+{
+	u32 version;
+	_is.read((char*)&version, sizeof(version));
+	if (version != m_formatVersion)
+		return false;
+
+	u32 optionsSet;
+	_is.read((char*)&optionsSet, sizeof(optionsSet));
+	if (optionsSet != graphics::CombinerProgram::getShaderCombinerOptionsBits())
+		return false;
+
+	const char * strRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+	u32 len;
+	_is.read((char*)&len, sizeof(len));
+	std::vector<char> strBuf(len);
+	_is.read(strBuf.data(), len);
+	if (strncmp(strRenderer, strBuf.data(), len) != 0)
+		return false;
+
+	const char * strGLVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
+	_is.read((char*)&len, sizeof(len));
+	strBuf.resize(len);
+	_is.read(strBuf.data(), len);
+	if (strncmp(strGLVersion, strBuf.data(), len) != 0)
+		return false;
+	return true;
 }
 
 /*
@@ -124,11 +188,7 @@ shaders in binary form
 */
 bool ShaderStorage::saveShadersStorage(const graphics::Combiners & _combiners) const
 {
-	// RMG-K: a live replay viewer window reads the shader cache but leaves
-	// writing it to the main window, so several windows closing together
-	// never write the same files at once.
-	const char * readOnly = getenv("RMGK_READ_ONLY_USER_FILES");
-	if (readOnly != nullptr && readOnly[0] != '\0' && readOnly[0] != '0')
+	if (_isReadOnly())
 		return true;
 
 	if (!_saveCombinerKeys(_combiners))
@@ -154,20 +214,7 @@ bool ShaderStorage::saveShadersStorage(const graphics::Combiners & _combiners) c
 
 	displayLoadProgress(L"SAVE COMBINER SHADERS %.1f%%", 0.0f);
 
-	shadersOut.write((char*)&m_formatVersion, sizeof(m_formatVersion));
-
-	const u32 configOptionsBitSet = graphics::CombinerProgram::getShaderCombinerOptionsBits();
-	shadersOut.write((char*)&configOptionsBitSet, sizeof(configOptionsBitSet));
-
-	const char * strRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
-	u32 len = static_cast<u32>(strlen(strRenderer));
-	shadersOut.write((char*)&len, sizeof(len));
-	shadersOut.write(strRenderer, len);
-
-	const char * strGLVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
-	len = static_cast<u32>(strlen(strGLVersion));
-	shadersOut.write((char*)&len, sizeof(len));
-	shadersOut.write(strGLVersion, len);
+	_writeHeader(shadersOut);
 
 	const size_t szCombiners = _combiners.size();
 
@@ -182,6 +229,9 @@ bool ShaderStorage::saveShadersStorage(const graphics::Combiners & _combiners) c
 
 	for (auto cur = _combiners.begin(); cur != _combiners.end(); ++cur)
 	{
+		// Not waited for here, the program is built again when the game needs it.
+		if (static_cast<const CombinerProgramImpl*>(cur->second)->isPending())
+			continue;
 		std::vector<char> data;
 		if (cur->second->getBinaryForm(data))
 		{
@@ -272,6 +322,16 @@ bool ShaderStorage::_loadFromCombinerKeys(graphics::Combiners & _combiners)
 	const f32 step = 100.0f / szCombiners;
 	f32 progress = 0.0f;
 	f32 percents = percent;
+	u32 loaded = 0;
+	auto showProgress = [&]() {
+		++loaded;
+		progress += step;
+		if (progress > percents) {
+			displayLoadProgress(L"LOAD COMBINER SHADERS %.1f%%", f32(loaded) * 100.f / f32(szCombiners));
+			percents += percent;
+		}
+	};
+	std::vector<CombinerProgramImpl*> programs;
 	u64 mux;
 	for (u32 i = 0; i < szCombiners; ++i) {
 		fin >> std::hex >> mux;
@@ -279,15 +339,22 @@ bool ShaderStorage::_loadFromCombinerKeys(graphics::Combiners & _combiners)
 		if (!useGlobalHWLSuport)
 			GBI.setHWLSupported(key.isHWLSupported());
 		graphics::CombinerProgram * pCombiner = Combiner_Compile(key);
-		pCombiner->update(true);
 		_combiners[pCombiner->getKey()] = pCombiner;
-		progress += step;
-		if (progress > percents) {
-			displayLoadProgress(L"LOAD COMBINER SHADERS %.1f%%", f32(i + 1) * 100.f / f32(szCombiners));
-			percents += percent;
-		}
+		programs.push_back(static_cast<CombinerProgramImpl*>(pCombiner));
+		programs.back()->start();
+		if (!programs.back()->isPending())
+			showProgress();
 	}
 	fin.close();
+
+	// All programs are started, now wait for those the driver still builds.
+	for (CombinerProgramImpl * pCombiner : programs) {
+		if (pCombiner->isPending()) {
+			pCombiner->finish();
+			showProgress();
+		}
+		pCombiner->update(true);
+	}
 
 	if (opengl::Utils::isGLError())
 		return false;
@@ -307,7 +374,6 @@ bool ShaderStorage::loadShadersStorage(graphics::Combiners & _combiners)
 		return _loadFromCombinerKeys(_combiners);
 
 	std::string shadersFileName = getStorageFileName(m_glinfo, "shaders");
-	const u32 configOptionsBitSet = graphics::CombinerProgram::getShaderCombinerOptionsBits();
 
 #if defined(OS_WINDOWS) && !defined(MINGW)
 	std::ifstream fin(shadersFileName, std::ofstream::binary);
@@ -319,29 +385,7 @@ bool ShaderStorage::loadShadersStorage(graphics::Combiners & _combiners)
 		return _loadFromCombinerKeys(_combiners);
 
 	try {
-		u32 version;
-		fin.read((char*)&version, sizeof(version));
-		if (version != m_formatVersion)
-			return _loadFromCombinerKeys(_combiners);
-
-		u32 optionsSet;
-		fin.read((char*)&optionsSet, sizeof(optionsSet));
-		if (optionsSet != configOptionsBitSet)
-			return _loadFromCombinerKeys(_combiners);
-
-		const char * strRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
-		u32 len;
-		fin.read((char*)&len, sizeof(len));
-		std::vector<char> strBuf(len);
-		fin.read(strBuf.data(), len);
-		if (strncmp(strRenderer, strBuf.data(), len) != 0)
-			return _loadFromCombinerKeys(_combiners);
-
-		const char * strGLVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
-		fin.read((char*)&len, sizeof(len));
-		strBuf.resize(len);
-		fin.read(strBuf.data(), len);
-		if (strncmp(strGLVersion, strBuf.data(), len) != 0)
+		if (!_readHeader(fin))
 			return _loadFromCombinerKeys(_combiners);
 
 		displayLoadProgress(L"LOAD COMBINER SHADERS %.1f%%", 0.0f);
@@ -354,6 +398,7 @@ bool ShaderStorage::loadShadersStorage(graphics::Combiners & _combiners)
 			uniformFactory = std::make_unique<CombinerProgramUniformFactoryAccurate>(m_glinfo);
 		}
 
+		u32 len;
 		fin.read((char*)&len, sizeof(len));
 		const f32 percent = len / 100.0f;
 		const f32 step = 100.0f / len;
@@ -388,6 +433,75 @@ bool ShaderStorage::loadShadersStorage(graphics::Combiners & _combiners)
 	fin.close();
 	displayLoadProgress(L"");
 	return !opengl::Utils::isGLError();
+}
+
+
+void ShaderStorage::saveGeneralPrograms(CombinerProgramBuilder::GeneralPrograms & _programs) const
+{
+	if (_isReadOnly() || !graphics::Context::ShaderProgramBinary)
+		return;
+
+	bool isNew = false;
+	for (auto & program : _programs)
+		isNew |= !program.second->isFromStorage();
+	if (!isNew)
+		return;
+
+	std::ofstream shadersOut(getStorageFileName(m_glinfo, "shaders", true).c_str(), std::ofstream::binary | std::ofstream::trunc);
+	if (!shadersOut)
+		return;
+
+	_writeHeader(shadersOut);
+	for (auto & program : _programs) {
+		if (!program.second->isValid())
+			continue;
+		const GLuint object = program.second->getProgram();
+		GLint length = 0;
+		glGetProgramiv(object, GL_PROGRAM_BINARY_LENGTH, &length);
+		if (length < 1)
+			continue;
+		std::vector<char> binary(length);
+		GLenum format = 0;
+		glGetProgramBinary(object, length, &length, &format, binary.data());
+		if (opengl::Utils::isGLError())
+			continue;
+		const u32 kind = program.first;
+		shadersOut.write((const char*)&kind, sizeof(kind));
+		shadersOut.write((const char*)&format, sizeof(format));
+		shadersOut.write((const char*)&length, sizeof(length));
+		shadersOut.write(binary.data(), length);
+	}
+}
+
+void ShaderStorage::loadGeneralPrograms(CombinerProgramBuilder::GeneralPrograms & _programs) const
+{
+	if (!_programs.empty() || !graphics::Context::ShaderProgramBinary)
+		return;
+
+	std::ifstream fin(getStorageFileName(m_glinfo, "shaders", true).c_str(), std::ifstream::binary);
+	if (!fin || !_readHeader(fin))
+		return;
+
+	const GLint maxLength = 1 << 26;
+	u32 kind;
+	GLenum format;
+	GLint length;
+	while (fin.read((char*)&kind, sizeof(kind)) &&
+		fin.read((char*)&format, sizeof(format)) &&
+		fin.read((char*)&length, sizeof(length)) &&
+		length > 0 && length < maxLength) {
+		std::vector<char> binary(length);
+		if (!fin.read(binary.data(), length))
+			break;
+		GLuint object = glCreateProgram();
+		glsl::Utils::locateAttributes(object, CombinerProgramBuilder::isGeneralProgramForRect(kind), true);
+		glProgramBinary(object, format, binary.data(), length);
+		auto program = std::make_shared<GeneralCombinerProgram>(object, true);
+		if (program->isValid())
+			_programs[kind] = program;
+	}
+	// A refused binary is no error, the program is built again.
+	opengl::Utils::isGLError();
 }
 
 

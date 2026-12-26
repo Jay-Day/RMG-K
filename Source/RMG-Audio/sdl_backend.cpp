@@ -196,6 +196,21 @@ void sdl_set_frequency(struct sdl_backend* sdl_backend, unsigned int frequency)
         return;
 
     sdl_backend->frequency = frequency;
+
+    /* change the rate of the open stream: opening the device again takes long.
+     * What is queued still plays at its old rate */
+    SDL_AudioSpec spec;
+    if (sdl_backend->stream != nullptr && SDL_GetAudioStreamFormat(sdl_backend->stream, &spec, nullptr))
+    {
+        if (spec.freq == static_cast<int>(frequency))
+            return;
+
+        spec.freq = frequency;
+        if (SDL_SetAudioStreamFormat(sdl_backend->stream, &spec, nullptr))
+            return;
+    }
+
+    DebugMessage(M64MSG_WARNING, "Couldn't change the audio stream's rate: %s", SDL_GetError());
     sdl_init_audio_device(sdl_backend);
 }
 

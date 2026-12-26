@@ -1,4 +1,7 @@
 #pragma once
+#include <chrono>
+#include <list>
+#include <map>
 #include <memory>
 #include <Combiner.h>
 #include <Graphics/OpenGLContext/opengl_GLInfo.h>
@@ -15,6 +18,8 @@ namespace opengl {
 
 namespace glsl {
 	class CombinerInputs;
+	class CombinerProgramImpl;
+	class GeneralCombinerProgram;
 }
 
 namespace glsl {
@@ -56,6 +61,18 @@ public:
 
 	graphics::CombinerProgram * buildCombinerProgram(Combiner & _color, Combiner & _alpha, const CombinerKey & _key);
 
+	// General programs draw while the programs for new combiner settings are built by the driver's threads.
+	using GeneralPrograms = std::map<u32, std::shared_ptr<GeneralCombinerProgram>>;
+	bool usesGeneralPrograms() const { return m_useGeneralPrograms; }
+	void startGeneralPrograms();
+	GeneralPrograms & getGeneralPrograms() { return m_generalPrograms; }
+	static bool isGeneralProgramForRect(u32 _kind);
+
+	// Programs a general program draws for. They are built one after the other, one step per frame.
+	void addPending(CombinerProgramImpl * _program) { m_pending.push_back(_program); }
+	void removePending(CombinerProgramImpl * _program) { m_pending.remove(_program); }
+	void updatePending();
+
 	virtual const ShaderPart * getVertexShaderHeader() const = 0;
 
 	virtual const ShaderPart * getFragmentShaderHeader() const = 0;
@@ -73,6 +90,13 @@ protected:
 
 private:
 	CombinerInputs compileCombiner(const CombinerKey & _key, Combiner & _color, Combiner & _alpha, std::string & _strShader);
+	void _writeCombinerResult(std::stringstream & _ssShader) const;
+	std::string _getGeneralCombiner() const;
+	void _writeGeneralFunctions(std::stringstream & _ssShader) const;
+	void _writeGeneralReadTextures(std::stringstream & _ssShader, bool _useLod) const;
+	std::string _getFragmentShader(const CombinerInputs & _inputs, const std::string & _strCombiner, bool _isRect, bool _isGeneral) const;
+	GLuint _startProgram(const std::string & _strFragmentShader, bool _isRect, bool _useTextures) const;
+	std::shared_ptr<GeneralCombinerProgram> _getGeneralProgram(const CombinerKey & _key, const CombinerInputs & _inputs) const;
 
 	virtual void _writeSignExtendAlphaC(std::stringstream& ssShader) const = 0;
 	virtual void _writeSignExtendAlphaABD(std::stringstream& ssShader) const = 0;
@@ -131,6 +155,10 @@ private:
 	std::unique_ptr<CombinerProgramUniformFactory> m_uniformFactory;
 	opengl::CachedUseProgram * m_useProgram;
 	bool m_useCoverage = false;
+	bool m_useGeneralPrograms = false;
+	GeneralPrograms m_generalPrograms;
+	std::list<CombinerProgramImpl *> m_pending;
+	std::chrono::steady_clock::time_point m_startTime;
 };
 
 }

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <filesystem>
 #include <string>
 
 // Forward declaration - internal struct defined in kailleraclient.h
@@ -217,6 +218,16 @@ bool activateMode(int mode);
 
 // Set the records directory path used for .krec writes
 void setRecordsDirectory(const std::string& recordsDirectory);
+
+// How the local replay file is written. append and close only queue the work;
+// flush returns once everything queued is in the files. Set once, before any
+// capture; without it no replay is saved.
+struct RecordingFileWriter {
+    void (*append)(const std::filesystem::path& path, std::string bytes) = nullptr;
+    void (*close)(const std::filesystem::path& path) = nullptr;
+    void (*flush)() = nullptr;
+};
+void setRecordingFileWriter(const RecordingFileWriter& writer);
 
 // Check if a game is currently in the "running" state (KSSDFA state 2)
 bool isGameRunning();

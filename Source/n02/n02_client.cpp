@@ -108,7 +108,14 @@ char * gamelist = 0;
 // Recording system (std::fstream replacement for Win32 file I/O)
 ///////////////////////////////////////////////////////////////////////////////
 
-static std::ofstream recording_file;
+// The local replay file, empty when there is none. Its bytes go through the
+// writer (setRecordingFileWriter), so the thread that runs the game never waits
+// for the disk. The mutex covers the path, so nothing is queued after the close.
+static std::filesystem::path recording_file_path;
+static std::mutex recording_file_mutex;
+static std::atomic<bool> recording_file_open{false};
+static n02::RecordingFileWriter recording_file_writer;
+
 static std::filesystem::path recording_directory_path = std::filesystem::path("records");
 
 // Optional sink that receives replay bytes independently of local file saving
@@ -265,7 +272,6 @@ static std::atomic<bool> recording_join_waiting{false};
 // The open file is a late joiner's. One that never got an input past the
 // state plays nothing, so it's removed when it closes.
 static bool recording_file_from_join_state = false;
-static std::filesystem::path recording_file_path;
 // A late joiner's capture goes to their file only. A live stream starts at
 // the match's start and viewers catch up from keyframes; one that began
 // mid-game would have nothing to start from.
@@ -275,11 +281,15 @@ static std::string playback_join_state;
 
 // Local saving and live streaming are independent destinations for the same
 // replay bytes. A stream-only session never opens a file or creates a directory.
+static void writeFileBytes(std::string bytes) {
+    std::lock_guard<std::mutex> lk(recording_file_mutex);
+    if (!recording_file_path.empty())
+        recording_file_writer.append(recording_file_path, std::move(bytes));
+}
+
 static void writeRecordingBytes(const void* data, int size) {
-    if (recording_file.is_open()) {
-        recording_file.write(static_cast<const char*>(data), size);
-        recording_file.flush();
-    }
+    if (recording_file_open.load(std::memory_order_acquire))
+        writeFileBytes(std::string(static_cast<const char*>(data), static_cast<size_t>(size)));
     if (recording_stream_sink && !recording_skip_stream)
         recording_stream_sink(data, size);
 }
@@ -342,12 +352,19 @@ static void close_recording() {
     }
     if (wasActive && RecordingBuffer.len() > 0)
         RecordingBuffer.write();
-    if (recording_file.is_open()) {
-        recording_file.close();
+    if (recording_file_open.exchange(false, std::memory_order_acq_rel)) {
+        std::filesystem::path closedPath;
+        {
+            std::lock_guard<std::mutex> lk(recording_file_mutex);
+            recording_file_writer.close(recording_file_path);
+            closedPath.swap(recording_file_path);
+        }
+        // The file is complete before anything lists, plays or deletes it.
+        recording_file_writer.flush();
         if (recording_file_from_join_state &&
             recording_frame_count.load(std::memory_order_relaxed) == 0) {
             std::error_code removeError;
-            std::filesystem::remove(recording_file_path, removeError);
+            std::filesystem::remove(closedPath, removeError);
         }
 
         auto& callbacks = n02::getUICallbacks();
@@ -428,26 +445,24 @@ static void drain_recording_chat() {
             return;
         pending.swap(recording_chat_queue);
     }
-    if (!recording_file.is_open())
+    if (!recording_file_open.load(std::memory_order_acquire))
         return;
     for (auto& c : pending) {
         RecordingBuffer.put_char(8);
         RecordingBuffer.put_bytes(const_cast<char*>(c.first.c_str()),  (int)c.first.size()  + 1);
         RecordingBuffer.put_bytes(const_cast<char*>(c.second.c_str()), (int)c.second.size() + 1);
-        recording_file.write(RecordingBuffer.buffer, RecordingBuffer.len());
-        recording_file.flush();
+        writeFileBytes(std::string(RecordingBuffer.buffer, static_cast<size_t>(RecordingBuffer.len())));
         RecordingBuffer.reset();
     }
 }
 
 // A lobby match's record (u32 length + bytes) for the local file only.
 static void writeFileRecord(unsigned char type, const std::string& bytes) {
-    const char typeByte = static_cast<char>(type);
     const uint32_t length = static_cast<uint32_t>(bytes.size());
-    recording_file.write(&typeByte, 1);
-    recording_file.write(reinterpret_cast<const char*>(&length), 4);
-    recording_file.write(bytes.data(), static_cast<std::streamsize>(length));
-    recording_file.flush();
+    std::string record(1, static_cast<char>(type));
+    record.append(reinterpret_cast<const char*>(&length), 4);
+    record += bytes;
+    writeFileBytes(std::move(record));
 }
 
 // Begin a replay capture and write its KRC1 header to the selected destinations.
@@ -563,18 +578,22 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         filename += ".krec";
 
         std::filesystem::path recordingPath = recording_directory_path / pathFromUtf8String(filename);
-        recording_file.open(recordingPath, std::ios::binary | std::ios::trunc);
-
-        if (!recording_file.is_open()) {
+        // Created here, so a folder that can't be written is reported now.
+        if (recording_file_writer.append &&
+            std::ofstream(recordingPath, std::ios::binary | std::ios::trunc).is_open()) {
+            std::lock_guard<std::mutex> lk(recording_file_mutex);
+            recording_file_path = recordingPath;
+            recording_file_open.store(true, std::memory_order_release);
+            recording_file_from_join_state = joinState != nullptr;
+        }
+        else {
             std::string pathString = recordingPath.string();
             kprintf("recording %s failed", pathString.c_str());
-        } else {
-            recording_file_path = recordingPath;
-            recording_file_from_join_state = joinState != nullptr;
         }
     }
 
-    const bool captureEnabled = recording_file.is_open() || (recording_stream_sink && !recording_skip_stream);
+    const bool captureEnabled = recording_file_open.load(std::memory_order_acquire) ||
+        (recording_stream_sink && !recording_skip_stream);
     if (captureEnabled) {
         // Build the 400-byte KRC1 header in one zero-filled buffer. Bounded
         // strncpy avoids reading past appName/game (which may be shorter than
@@ -605,7 +624,7 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         // recordingSetSaveData, recordingSetGameOptions,
         // recordingSetRomSettings and recordingSetGameFixes). Then, for a late
         // joiner, the state they joined from (KREC_JOIN_STATE_RECORD).
-        if (lobbyCapture && recording_file.is_open()) {
+        if (lobbyCapture && recording_file_open.load(std::memory_order_acquire)) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
             if (!recording_game_options.empty())
@@ -655,7 +674,7 @@ static int gameCallbackWrapper(char *game, int player, int numplayers_arg) {
 }
 
 static void chatReceivedCallbackWrapper(char *nick, char *text) {
-    if (recording_file.is_open() && !recording_lobby_owned.load(std::memory_order_acquire)) {
+    if (recording_file_open.load(std::memory_order_acquire) && !recording_lobby_owned.load(std::memory_order_acquire)) {
         RecordingBuffer.put_char(8);
         {
             size_t nickLen = strlen(nick) + 1;
@@ -671,7 +690,7 @@ static void chatReceivedCallbackWrapper(char *nick, char *text) {
 }
 
 static void clientDroppedCallbackWrapper(char *nick, int playernb) {
-    if (recording_file.is_open() && !recording_lobby_owned.load(std::memory_order_acquire)) {
+    if (recording_file_open.load(std::memory_order_acquire) && !recording_lobby_owned.load(std::memory_order_acquire)) {
         RecordingBuffer.put_char(20);
         {
             size_t nickLen = strlen(nick) + 1;
@@ -1458,7 +1477,7 @@ int modifyPlayValues(void *values, int size, int capacity) {
         if (siz > 0)
             memcpy(values, scratch.data(), siz);
 
-        if (recording_file.is_open()) {
+        if (recording_file_open.load(std::memory_order_acquire)) {
             RecordingBuffer.put_char(0x12);
             RecordingBuffer.put_short(siz);
             RecordingBuffer.put_bytes((char*)values, siz);
@@ -1688,6 +1707,10 @@ int getActiveMode() {
 
 bool activateMode(int mode) {
     return activate_mode(mode);
+}
+
+void setRecordingFileWriter(const RecordingFileWriter& writer) {
+    recording_file_writer = writer;
 }
 
 void setRecordsDirectory(const std::string& recordsDirectory) {

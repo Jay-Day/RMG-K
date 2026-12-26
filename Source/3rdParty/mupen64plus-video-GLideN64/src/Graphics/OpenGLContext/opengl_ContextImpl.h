@@ -120,6 +120,10 @@ namespace opengl {
 
 		bool loadShadersStorage(graphics::Combiners & _combiners) override;
 
+		void startGeneralCombinerPrograms() override;
+
+		void updatePendingCombinerPrograms() override;
+
 		graphics::ShaderProgram * createDepthFogShader() override;
 
 		graphics::TexrectDrawerShaderProgram * createTexrectDrawerDrawShader() override;
