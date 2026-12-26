@@ -1171,6 +1171,13 @@ CORE_EXPORT bool CoreCheckNetplayCheats(const std::vector<CoreCheat>& cheats)
         return false;
     }
 
+    // each one takes longer to add than the one before
+    if (cheats.size() > 10000)
+    {
+        CoreSetError("This match has too many cheats: the limit is 10,000.");
+        return false;
+    }
+
     return true;
 }
 
