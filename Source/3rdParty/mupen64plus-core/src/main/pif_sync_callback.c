@@ -20,10 +20,13 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include "pif_sync_callback.h"
+#include "plugin/plugin.h"
+
 #include <stddef.h>
 
 static pif_sync_callback_t g_pif_sync_callback = NULL;
 static int g_pif_sync_replay_players = 0;
+static int g_pif_sync_first_absent_port = 0;
 
 EXPORT void CALL set_pif_sync_callback(pif_sync_callback_t callback)
 {
@@ -33,6 +36,11 @@ EXPORT void CALL set_pif_sync_callback(pif_sync_callback_t callback)
 EXPORT void CALL set_pif_sync_replay_players(int players)
 {
     g_pif_sync_replay_players = players > 0 ? players : 0;
+}
+
+EXPORT void CALL set_pif_sync_first_absent_port(int port)
+{
+    g_pif_sync_first_absent_port = port > 0 ? port : 0;
 }
 
 void call_pif_sync_callback(struct pif* pif)
@@ -45,4 +53,10 @@ void call_pif_sync_callback(struct pif* pif)
 int pif_sync_drives_channel(size_t channel)
 {
     return g_pif_sync_callback != NULL && channel < (size_t)g_pif_sync_replay_players;
+}
+
+int pif_sync_port_is_absent(size_t channel)
+{
+    return g_pif_sync_callback != NULL && g_pif_sync_first_absent_port > 0
+        && channel >= (size_t)g_pif_sync_first_absent_port && channel < NUM_CONTROLLER;
 }

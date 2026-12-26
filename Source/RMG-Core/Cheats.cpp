@@ -1193,6 +1193,11 @@ CORE_EXPORT bool CoreSetNetplayCheats(const std::vector<CoreCheat>& cheats)
     return true;
 }
 
+CORE_EXPORT std::vector<CoreCheat> CoreGetNetplayCheats(void)
+{
+    return l_NetplayCheats;
+}
+
 CORE_EXPORT bool CoreGetEnabledNetplayCheats(std::filesystem::path file, std::vector<CoreCheat>& enabledCheats)
 {
     std::vector<CoreCheat> cheats;
@@ -1334,15 +1339,57 @@ CORE_EXPORT bool CoreDeserializeNetplayCheats(const std::string& data, std::vect
     return true;
 }
 
+CORE_EXPORT bool CoreDeserializeReplayCheats(const std::string& data, std::vector<CoreCheat>& cheats)
+{
+    // the most a match can send
+    constexpr size_t maxSize = 2 * 1024 * 1024;
+
+    if (data.size() > maxSize || !CoreDeserializeNetplayCheats(data, cheats))
+    {
+        cheats.clear();
+        CoreSetError("The replay's cheats are damaged");
+        return false;
+    }
+
+    return true;
+}
+
+CORE_EXPORT bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes)
+{
+    int32_t combinedValue;
+
+    codes.clear();
+    for (const CoreCheatCode& code : cheat.CheatCodes)
+    {
+        CoreCheatCode resolved;
+        resolved.Address = code.Address;
+        resolved.Value   = code.Value;
+
+        if (code.UseOptions)
+        {
+            // make sure an option has been set and that
+            // combining the cheat code & option succeeds
+            if (cheat.CheatOptions.size() != 1 ||
+                !combine_cheat_code_and_option(code, cheat.CheatOptions[0], combinedValue))
+            {
+                return false;
+            }
+            resolved.Value = combinedValue;
+        }
+
+        codes.push_back(resolved);
+    }
+
+    return true;
+}
+
 CORE_EXPORT bool CoreApplyNetplayCheats(void)
 {
     std::string error;
     m64p_error ret;
     std::vector<m64p_cheat_code> m64p_cheatCodes;
-    std::vector<CoreCheat> cheats;
+    std::vector<CoreCheatCode> codes;
     CoreCheatOption cheatOption;
-    bool skipCheat = false;
-    int32_t combinedValue;
 
     if (!m64p::Core.IsHooked())
     {
@@ -1351,41 +1398,15 @@ CORE_EXPORT bool CoreApplyNetplayCheats(void)
 
     for (const CoreCheat& cheat : l_NetplayCheats)
     {
-        m64p_cheatCodes.clear();
-        skipCheat = false;
-
-        for (const CoreCheatCode& code : cheat.CheatCodes)
-        {
-            if (code.UseOptions)
-            {
-                // make sure an option has been set and is valid
-                if (cheat.CheatOptions.size() != 1)
-                {
-                    skipCheat = true;
-                    break;
-                }
-
-                // make sure retrieving it succeeds
-                cheatOption = cheat.CheatOptions[0];
-
-                // make sure combining the cheat code & option succeeds
-                if (!combine_cheat_code_and_option(code, cheatOption, combinedValue))
-                {
-                    skipCheat = true;
-                    break;
-                }
-
-                m64p_cheatCodes.push_back({code.Address, combinedValue});
-            }
-            else
-            {
-                m64p_cheatCodes.push_back({code.Address, code.Value});
-            }
-        }
-
-        if (skipCheat)
+        if (!CoreGetNetplayCheatCodes(cheat, codes))
         {
             continue;
+        }
+
+        m64p_cheatCodes.clear();
+        for (const CoreCheatCode& code : codes)
+        {
+            m64p_cheatCodes.push_back({code.Address, code.Value});
         }
 
         ret = m64p::Core.AddCheat(cheat.Name.c_str(), m64p_cheatCodes.data(), m64p_cheatCodes.size());
@@ -1400,7 +1421,7 @@ CORE_EXPORT bool CoreApplyNetplayCheats(void)
         }
 
         // add cheat to loaded cheats
-        l_LoadedCheats.push_back({cheat, cheatOption});
+        l_LoadedCheats.push_back({cheat, cheat.CheatOptions.empty() ? cheatOption : cheat.CheatOptions[0]});
     }
 
     return true;

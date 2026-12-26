@@ -219,6 +219,7 @@ bool g_GekkoLatchedRunningAhead = false;
 // corrected input before it gets committed to the .krec file.
 std::map<int, std::vector<unsigned char>> g_GekkoFrameInputBuffer;
 int g_GekkoMaxObservedFrame = -1;
+int g_GekkoLastRecordedFrame = -1; // last frame of this session written to the replay
 // The frames an earlier session of this match ended with that didn't read the
 // controllers, for a port swap's record in the replay.
 int g_GekkoFramesSinceInput = 0;
@@ -3214,6 +3215,15 @@ bool latch_gekko_input(const GekkoGameEvent* event)
         }
     }
 
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // This run may not read the controllers, although the one with the
+    // predicted inputs did. Only the last run says whether a frame has a record.
+    if (event->data.adv.rolling_back)
+    {
+        g_GekkoFrameInputBuffer.erase(event->data.adv.frame);
+    }
+#endif
+
     // Remember which frame/flags this latched input belongs to so that
     // synchronize_input — invoked from the rollback PIF callback only when
     // the game actually issues a JCMD_CONTROLLER_READ that frame — can push
@@ -3473,6 +3483,7 @@ void apply_gekko_frame_pacing()
 void commit_oldest_recorded_frame()
 {
     auto it = g_GekkoFrameInputBuffer.begin();
+    g_GekkoLastRecordedFrame = it->first;
     n02::recordingWriteInputs(it->second.data(), static_cast<int>(it->second.size()));
     // Spectate input probe: log the confirmed krec input per frame (the exact
     // bytes a spectator must replay) so it can be diffed against the
@@ -3974,10 +3985,13 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
         commit_oldest_recorded_frame();
     }
 #endif
-    g_GekkoFramesSinceInput = g_GekkoMaxObservedFrame >= 0
-        ? std::max(cutFrame - 1 - g_GekkoMaxObservedFrame, 0)
+    // Counted from the last input in the replay. A later frame may have read
+    // the controllers at first, but not when it ran again.
+    g_GekkoFramesSinceInput = g_GekkoLastRecordedFrame >= 0
+        ? std::max(cutFrame - 1 - g_GekkoLastRecordedFrame, 0)
         : g_GekkoFramesSinceInput + cutFrame;
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
     // The new session's frame numbers start over too.
     CoreNetplaySaveTrackReset();
     if (g_GekkoKeyframePending)
@@ -5245,6 +5259,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
@@ -5693,6 +5708,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
@@ -5846,6 +5862,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #endif
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();

@@ -49,6 +49,11 @@ unsigned int* get_event(const struct interrupt_queue* q, int type);
 int get_next_event_type(const struct interrupt_queue* q);
 unsigned int add_random_interrupt_time(struct r4300_core* r4300);
 void interrupt_set_rollback_input_active(int active);
+
+/* Gives PI and SI interrupts the timing they have in a rollback match, for
+ * playing back a recording of one. Stays until it's set again. */
+EXPORT void CALL set_rollback_match_timing(int enabled);
+
 void remove_interrupt_event(struct cp0* cp0);
 
 int save_eventqueue_infos(const struct cp0* cp0, char *buf);

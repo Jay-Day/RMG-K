@@ -107,6 +107,10 @@ void CoreClearNetplayRomSettings(void);
 // on the ROM database's.
 bool CoreGetNetplayRomSettings(CoreNetplayRomSettings& settings);
 
+// What a lobby match on this ROM file runs on: the staged host settings, or
+// the ROM database's without any. Fails when the ROM can't be read.
+bool CoreGetMatchRomSettings(std::filesystem::path file, CoreNetplayRomSettings& settings);
+
 // The ROM settings section of the pre-match manifest and of a .krec's ROM
 // settings record ("RMGKROM1"). Deserializing refuses values out of range.
 std::string CoreSerializeNetplayRomSettings(const CoreNetplayRomSettings& settings);
