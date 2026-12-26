@@ -1492,6 +1492,7 @@ private:
         bool stateSent = false;                   // host
         bool cutReported = false;                 // player
         QByteArray manifest;                      // joiner: held until the open game closes
+        bool staged = false;                      // joiner: the match's settings are applied
         bool launched = false;                    // joiner
         bool readySent = false;                   // joiner
         qint64 readyMs = 0;                       // joiner, host: when it was ready
@@ -1622,6 +1623,8 @@ private:
     bool connectedToLateJoiner() const;
     void finishLateJoin(bool resumed);
     void abortLateJoin(const QString& reason, bool tellOthers);
+    void clearMatchSettings();
+    bool m_clearSettingsOnClose = false; // after a failed late join whose game was starting
     void refreshAdmitButtons();
     bool          m_roomSeatsSeen = false;
 

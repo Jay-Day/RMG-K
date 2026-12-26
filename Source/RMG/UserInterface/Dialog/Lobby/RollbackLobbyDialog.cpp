@@ -119,6 +119,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -8709,7 +8710,13 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     stopBroadcast();
 
     const bool ownedMatchTransport = m_client && m_client->matchTransportActive();
-    if (!m_emulationActive && !m_awaitingEmulationStart && !ownedMatchTransport) return;
+    if (!m_emulationActive && !m_awaitingEmulationStart && !ownedMatchTransport)
+    {
+        if (std::exchange(m_clearSettingsOnClose, false))
+            clearMatchSettings();
+        return;
+    }
+    m_clearSettingsOnClose = false;
     const quint64 matchId = m_currentMatchId;
     m_emulationActive = false;
     m_awaitingEmulationStart = false;
@@ -8717,15 +8724,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_matchWatchTimer->stop();
     stopIdleReports();
     endLiveRollbackSettings();
-    finishMatchSave();
-    // No game after this match boots with its controllers.
-    CoreClearNetplayControllers();
-    // Nothing after this match may boot with its game options by accident,
-    // or on its host's ROM settings, or with its game fixes.
-    CoreClearNetplayGameOptions();
-    CoreClearNetplayRomSettings();
-    CoreClearNetplayGameFixes();
-    CoreSetNetplayCheats({});
+    clearMatchSettings();
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -12287,6 +12286,7 @@ void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, con
 
 void RollbackLobbyDialog::launchAsLateJoiner()
 {
+    m_lateJoin.staged = true;
     if (!m_client->applySpectateManifest(m_lateJoin.manifest))
     {
         abortLateJoin(QStringLiteral("manifest_failed"), true);
@@ -12685,6 +12685,18 @@ void RollbackLobbyDialog::finishLateJoin(bool resumed)
     refreshAdmitButtons();
 }
 
+// Nothing after a match may boot with its save, controllers, game options,
+// game fixes or cheats, or on its host's ROM settings.
+void RollbackLobbyDialog::clearMatchSettings()
+{
+    finishMatchSave();
+    CoreClearNetplayControllers();
+    CoreClearNetplayGameOptions();
+    CoreClearNetplayRomSettings();
+    CoreClearNetplayGameFixes();
+    CoreSetNetplayCheats({});
+}
+
 void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
 {
     const LateJoin lj = m_lateJoin;
@@ -12764,6 +12776,12 @@ void RollbackLobbyDialog::abortLateJoin(const QString& reason, bool tellOthers)
             m_currentMatchId = 0;
             m_awaitingEmulationStart = false;
         }
+        // The game may still be reading them: a launched one clears them as it
+        // closes (notifyEmulationFinished).
+        if (lj.launched)
+            m_clearSettingsOnClose = true;
+        else if (lj.staged)
+            clearMatchSettings();
         appendChatSystemLine(CHANNEL_ROOM, tr("Couldn't join the game: %1.").arg(why));
     }
     else
