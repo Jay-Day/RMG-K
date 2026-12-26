@@ -1929,6 +1929,14 @@ static uintptr_t tlb_page_memory_map(uint32_t lut, u_int page)
   return ((uintptr_t)g_dev.rdram.dram+(uintptr_t)((lut&0xFFFFF000)-0x80000000)-(page<<12))>>2;
 }
 
+// The physical page (0x80000 and up) behind a page of mapped code, or 0 for
+// code which GoldenEye runs from its ROM (see tlb_speed_hacks).
+static u_int tlb_page_physical_page(u_int page)
+{
+  uintptr_t offset=((uintptr_t)page<<12)+(g_dev.r4300.new_dynarec_hot_state.memory_map[page]<<2)-(uintptr_t)g_dev.rdram.dram;
+  return offset<0x20000000?0x80000+(u_int)(offset>>12):0;
+}
+
 static void TLBWI_new(int pcaddr, int count)
 {
   unsigned int i;
@@ -2445,9 +2453,11 @@ static void trap_writes(u_int start,u_int length)
     if((signed int)start>=(signed int)0xC0000000) {
       assert(using_tlb);
       assert(g_dev.r4300.new_dynarec_hot_state.memory_map[i]!=(uintptr_t)-1);
-      j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
-      g_dev.r4300.cached_interp.invalid_code[j]=0;
-      g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
+      j=tlb_page_physical_page(i);
+      if(j) {
+        g_dev.r4300.cached_interp.invalid_code[j]=0;
+        g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
+      }
       //DebugMessage(M64MSG_VERBOSE, "write protect physical page: %x (virtual %x)",j<<12,start);
     }
   }
@@ -3345,8 +3355,8 @@ void clean_blocks(u_int page)
             for(i=start;i<=end;i++) {
               inv|=g_dev.r4300.cached_interp.invalid_code[i];
               assert((g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)==(map_value<<2)); //mapping was already checked in check_source
-              j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
-              inv|=g_dev.r4300.cached_interp.invalid_code[j];
+              j=tlb_page_physical_page(i);
+              if(j) inv|=g_dev.r4300.cached_interp.invalid_code[j];
             }
           }
           else if((signed int)head->vaddr>=(signed int)0x80800000) {

@@ -2632,6 +2632,16 @@ static void emit_cmpmem_imm_byte(intptr_t addr, int imm)
   output_byte(imm);
 }
 
+static void emit_cmpmem_imm32(intptr_t addr, int imm)
+{
+  assert((intptr_t)addr-(intptr_t)out>=-2147483648LL&&(intptr_t)addr-(intptr_t)out<2147483647LL);
+  assem_debug("cmpl $%d,%llx",imm,addr);
+  output_byte(0x81);
+  output_modrm(0,5,7);
+  output_w32(addr-(intptr_t)out-8); // Note: rip-relative in 64-bit mode
+  output_w32(imm);
+}
+
 // special case for checking invalid_code
 #if 0
 static void emit_cmpmem_indexedsr12_imm(int addr,int r,int imm)
@@ -4323,7 +4333,7 @@ static void do_miniht_insert(int return_address,int rt,int temp) {
   // Only while writes to the block are trapped. A block which has written to
   // its own page runs on without the trap, so a change of it by the called
   // function would be missed on the return.
-  intptr_t not_trapped[MAXBLOCK/1024+1];
+  intptr_t not_trapped[3*(MAXBLOCK/1024+1)];
   int n=0;
   u_int page;
   emit_movimm(return_address,rt); // PC into link register
@@ -4331,6 +4341,19 @@ static void do_miniht_insert(int return_address,int rt,int temp) {
     emit_cmpmem_imm_byte((intptr_t)&g_dev.r4300.cached_interp.invalid_code[page],0);
     not_trapped[n++]=(intptr_t)out;
     emit_jne(0);
+    u_int physical=(signed int)start>=(signed int)0xC0000000?tlb_page_physical_page(page):0;
+    if(physical) {
+      // Mapped code can be changed through its physical address as well, and
+      // that page has a trap of its own. The block can outlive the mapping it
+      // was compiled with, so check that this is still the page.
+      uintptr_t *map=&g_dev.r4300.new_dynarec_hot_state.memory_map[page];
+      emit_cmpmem_imm32((intptr_t)map,(int)*map); // without WRITE_PROTECT
+      not_trapped[n++]=(intptr_t)out;
+      emit_jne(0);
+      emit_cmpmem_imm_byte((intptr_t)&g_dev.r4300.cached_interp.invalid_code[physical],0);
+      not_trapped[n++]=(intptr_t)out;
+      emit_jne(0);
+    }
   }
   emit_writeword(rt,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.mini_ht[(return_address&0x1FF)>>4][0]);
   add_to_linker((intptr_t)out,return_address,1);
