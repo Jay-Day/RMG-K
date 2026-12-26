@@ -135,7 +135,7 @@ const NAME_ALIASES = {
 function toCodename(name) {
   return name
     .toLowerCase()
-    .replace(/~/g, " omega ")
+    .replace(/[~\x7f]/g, " omega ") // Remix builds its "~" as byte 0x7F
     .replace(/&/g, " and ")
     .replace(/['.]/g, "")
     .replace(/[^a-z0-9]+/g, "_")
