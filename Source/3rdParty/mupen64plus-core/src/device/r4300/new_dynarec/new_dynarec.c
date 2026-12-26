@@ -1715,6 +1715,29 @@ static int get_final_value(int hr, int i, int *value)
   }
 }
 
+static int cannot_fault(int i)
+{
+  switch(itype[i]) {
+    case NOP: case MOV: case ALU: case MULTDIV: case SHIFT: case SHIFTIMM: case IMM16:
+      return 1;
+  }
+  return 0;
+}
+
+// Can a branch to instruction t leave host register hr dirty, without storing
+// it? Not if t only marks the register as dirty itself (it was loaded for a loop
+// that starts at t): an exception in t writes back the registers that were dirty
+// before t, so the value from the last pass through the loop would be lost.
+static int dirty_at_target(int t,int hr)
+{
+  if(!((regs[t].dirty>>hr)&1)) return 0;
+  // No exception before the register is written back or dirty
+  if(cannot_fault(t)) return 1;
+  // A jump's delay slot can run first, with the jump's registers
+  if((itype[t]==RJUMP||itype[t]==UJUMP||itype[t]==CJUMP||itype[t]==SJUMP)&&t+1<slen&&cannot_fault(t+1)) return 1;
+  return (regs[t].wasdirty>>hr)&1;
+}
+
 static int match_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty,int addr)
 {
   if((u_int)addr>=start && (u_int)addr<start+slen*4-4)
@@ -1750,7 +1773,7 @@ static int match_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty,int 
         else // Same register but is it 32-bit or dirty?
         if(i_regmap[hr]>=0)
         {
-          if(!((regs[t].dirty>>hr)&1))
+          if(!dirty_at_target(t,hr))
           {
             if((i_dirty>>hr)&1)
             {
@@ -4188,7 +4211,7 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
   for(hr=0;hr<HOST_REGS;hr++) {
     if(hr!=EXCLUDE_REG) {
       if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
-        if(i_regmap[hr]==regs[t].regmap_entry[hr] && ((regs[t].dirty>>hr)&1) && !(((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+        if(i_regmap[hr]==regs[t].regmap_entry[hr] && dirty_at_target(t,hr) && !(((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
           if((i_dirty>>hr)&1) {
             if(i_regmap[hr]<64) {
               emit_storereg(i_regmap[hr],hr);
@@ -4298,7 +4321,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
     for(hr=0;hr<HOST_REGS;hr++) {
       if(hr!=EXCLUDE_REG) {
         if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
-          if(i_regmap[hr]!=regs[t].regmap_entry[hr] || !((regs[t].dirty>>hr)&1) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+          if(i_regmap[hr]!=regs[t].regmap_entry[hr] || !dirty_at_target(t,hr) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
             if((i_dirty>>hr)&1) {
               if(i_regmap[hr]<64) {
                 if(!((unneeded_reg[t]>>i_regmap[hr])&1)) {
@@ -4350,7 +4373,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
     for(hr=0;hr<HOST_REGS;hr++) {
       if(hr!=EXCLUDE_REG&&regs[t].regmap_entry[hr]>=0&&regs[t].regmap_entry[hr]<TEMPREG) {
         #ifdef DESTRUCTIVE_WRITEBACK
-        if(i_regmap[hr]!=regs[t].regmap_entry[hr] || ( !((regs[t].dirty>>hr)&1) && ((i_dirty>>hr)&1) && (((i_is32&~unneeded_reg_upper[t])>>i_regmap[hr])&1) ) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+        if(i_regmap[hr]!=regs[t].regmap_entry[hr] || ( !dirty_at_target(t,hr) && ((i_dirty>>hr)&1) && (((i_is32&~unneeded_reg_upper[t])>>i_regmap[hr])&1) ) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
         #else
         if(i_regmap[hr]!=regs[t].regmap_entry[hr] ) {
         #endif
