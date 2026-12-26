@@ -1330,6 +1330,21 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
 // Return true if actuial rendering is not necessary
 static bool(*texturedRectSpecial)(const GraphicsDrawer::TexturedRectParams & _params) = nullptr;
 
+// RMG-K: texturedRectBGCopy and texturedRectPaletteMod write game memory, also with frame buffer emulation off.
+// Lists that may get there must not be skipped (RSP.cpp).
+bool texrectsWriteRDRAM()
+{
+	return texturedRectSpecial == texturedRectBGCopy || texturedRectSpecial == texturedRectPaletteMod;
+}
+
+// whether they may with this colour image and this scissor (lower right corner, 10.2)
+bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32 _scissorYl)
+{
+	if (texturedRectSpecial == texturedRectBGCopy)
+		return _size <= G_IM_SIZ_8b;
+	return (_address == 0x400 && _width == 64) || (_scissorXl == (16 << 2) && _scissorYl == (1 << 2));
+}
+
 void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 {
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode

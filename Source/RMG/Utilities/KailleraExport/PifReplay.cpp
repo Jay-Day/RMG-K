@@ -211,7 +211,9 @@ void PifReplayCallback(struct pif* pifState)
         {
             if (pifState->channels[i].rx_buf != nullptr)
             {
-                const uint16_t type = 0x0500;
+                // As CoreStartEmulation's playback answers it: a lobby match has
+                // the two bytes the other way around.
+                const uint16_t type = s_KrecData->lobbyMatch ? 0x0005 : 0x0500;
                 pifState->channels[i].rx_buf[0] = static_cast<uint8_t>(type >> 0);
                 pifState->channels[i].rx_buf[1] = static_cast<uint8_t>(type >> 8);
                 pifState->channels[i].rx_buf[2] = 0;

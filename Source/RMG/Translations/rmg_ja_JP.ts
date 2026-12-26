@@ -8850,6 +8850,74 @@ Undo it in Ignored players… in your account menu.</source>
             <comment>room summary: this player saves a replay file</comment>
             <translation>リプレイを保存</translation>
         </message>
+        <message>
+            <source>I&apos;m still here</source>
+            <translation>まだいます</translation>
+        </message>
+        <message>
+            <source>Dismiss</source>
+            <translation>閉じる</translation>
+        </message>
+        <message>
+            <source>Match time limit</source>
+            <translation>対戦の時間制限</translation>
+        </message>
+        <message>
+            <source>This match has reached the lobby&apos;s time limit. It closes in %1.</source>
+            <translation>この対戦はロビーの制限時間に達しました。%1後に終了します。</translation>
+        </message>
+        <message>
+            <source>This match has reached the lobby&apos;s time limit.
+It closes in %1.</source>
+            <translation>この対戦はロビーの制限時間に達しました。
+%1後に終了します。</translation>
+        </message>
+        <message>
+            <source>No input for a while</source>
+            <translation>しばらく入力がありません</translation>
+        </message>
+        <message>
+            <source>Press any button in the game to keep playing, or the match closes in %1.</source>
+            <translation>対戦を続けるにはゲーム内でいずれかのボタンを押してください。押さないと%1後に対戦が終了します。</translation>
+        </message>
+        <message>
+            <source>Nobody has pressed anything in the game for a while. The match closes in %1 unless someone does.</source>
+            <translation>しばらくゲーム内で誰も入力していません。誰かが入力しないと%1後に対戦が終了します。</translation>
+        </message>
+        <message>
+            <source>No input for a while.
+Press any button to keep playing, or the match closes in %1.</source>
+            <translation>しばらく入力がありません。
+続けるにはいずれかのボタンを押してください。押さないと%1後に対戦が終了します。</translation>
+        </message>
+        <message>
+            <source>Still here?</source>
+            <translation>まだいますか？</translation>
+        </message>
+        <message>
+            <source>Nothing has happened in this room for a while. It closes in %1 unless someone does something in it.</source>
+            <translation>このルームではしばらく何も起きていません。誰かが何か操作しないと%1後にルームが閉じられます。</translation>
+        </message>
+        <message>
+            <source>Match closed</source>
+            <translation>対戦が終了しました</translation>
+        </message>
+        <message>
+            <source>The room was closed after sitting idle.</source>
+            <translation>しばらく使われていなかったため、ルームが閉じられました。</translation>
+        </message>
+        <message>
+            <source>The match was closed because nobody pressed anything for a while.</source>
+            <translation>しばらく誰も入力しなかったため、対戦が終了しました。</translation>
+        </message>
+        <message>
+            <source>The match was closed because it reached the lobby&apos;s time limit.</source>
+            <translation>ロビーの制限時間に達したため、対戦が終了しました。</translation>
+        </message>
+        <message>
+            <source>The lobby closed the match because it sat idle or reached the time limit.</source>
+            <translation>しばらく入力がなかったか、制限時間に達したため、ロビーが対戦を終了しました。</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>

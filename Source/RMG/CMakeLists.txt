@@ -158,6 +158,7 @@ if (NETPLAY)
         UserInterface/Dialog/Lobby/CreateRoomDialog.cpp
         UserInterface/Dialog/Lobby/RollbackLobbyDialog.cpp
         UserInterface/Dialog/Lobby/RollbackLobbySocial.cpp
+        UserInterface/Dialog/Lobby/RollbackLobbyIdle.cpp
         UserInterface/Dialog/Lobby/LagStats.cpp
         UserInterface/Dialog/Lobby/LagStatsDialog.cpp
         UserInterface/Dialog/Lobby/NetplaySaveDialogs.cpp
@@ -290,7 +291,7 @@ if (NETPLAY)
     target_link_libraries(RMG Qt6::WebSockets Qt6::Network Qt6::Concurrent)
     if (WIN32)
         # ws2_32: LobbyClient calls WSAIoctl directly on the anchor socket.
-        target_link_libraries(RMG SDL3::SDL3 OpenGL::GL ws2_32)
+        target_link_libraries(RMG OpenGL::GL ws2_32)
         target_include_directories(RMG PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/../n02
         )

@@ -1896,7 +1896,12 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
     if (!m_chatTabs || !m_client)
         return;
 
-    if (m_currentRoomId == 0)
+    // Out of the room, a player's tab goes, lines and all. So it does where the
+    // lobby neither lets players read spectator chat nor names who's watching
+    // (also when its operator turns the chat off mid-match): the tab would be
+    // just a count.
+    const bool tabUseful = m_client->spectatorChatSupported() || m_client->viewerListSupported();
+    if (m_currentRoomId == 0 || !tabUseful)
     {
         if (m_playerChatMatchId != 0)
         {
@@ -1908,29 +1913,35 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
         }
         // A stream watched from the lobby: its count changes with the list.
         refreshSpectatorStrip();
+        if (m_currentRoomId != 0)
+            refreshRoomTitleTip();
         return;
     }
     const auto room = m_client->rooms().constFind(m_currentRoomId);
     if (room == m_client->rooms().constEnd())
         return; // this room's first listing hasn't arrived yet
 
-    const bool live = m_client->spectatorChatSupported() && m_currentMatchId != 0 &&
-                      room->broadcasting && room->matchId == m_currentMatchId;
+    // A broadcast match gets the tab: who's watching, and, where the lobby
+    // lets players read it, its spectators' chat (live while it runs).
+    const bool broadcast = m_currentMatchId != 0 && room->broadcasting && room->matchId == m_currentMatchId;
+    const bool live = broadcast && m_client->spectatorChatSupported();
     const bool wasLive = m_playerChatLive;
-    if (live && m_playerChatMatchId != m_currentMatchId)
+    if (broadcast && m_playerChatMatchId != m_currentMatchId)
     {
         if (m_playerChatMatchId != 0)
             m_spectateChatLines.remove(m_playerChatMatchId);
         m_playerChatMatchId = m_currentMatchId;
-        // Live from here, so the tab shows this match's chat (chatStream).
-        m_playerChatLive = true;
+        // Live from here where the lobby allows it, so the tab shows this
+        // match's chat (chatStream); either way it's the stream the tab shows.
+        m_playerChatLive = live;
         m_spectateChatLines.remove(m_playerChatMatchId);
         m_pendingMentions[kChatTabSpectators].clear();
         setChatTabAvailable(kChatTabSpectators, true);
         refreshSpectateChatView(true);
-        appendSpectateSystemLine(m_playerChatMatchId,
-                                 tr("Spectators' comments show up here, and they can see your replies."),
-                                 QStringLiteral("eye-line"));
+        if (live)
+            appendSpectateSystemLine(m_playerChatMatchId,
+                                     tr("Spectators' comments show up here, and they can see your replies."),
+                                     QStringLiteral("eye-line"));
         setChatUnread(kChatTabSpectators, 0);
     }
     else if (!live && wasLive)
@@ -1951,6 +1962,51 @@ void RollbackLobbyDialog::refreshPlayerSpectatorChat()
         refreshSpectatorTab();
         refreshChatInput();
     }
+}
+
+void RollbackLobbyDialog::onSpectatorChatSharingChanged()
+{
+    // A player's own match keeps its tab where the lobby names who's watching
+    // (refreshPlayerSpectatorChat). Its chat closes or opens afresh: the lines
+    // so far, a half-typed reply and the unread count go either way.
+    const quint64 tracked = m_playerChatMatchId;
+    if (m_playerChatMatchId != 0)
+    {
+        const bool shown = m_chatStreamShown == m_playerChatMatchId;
+        m_spectateChatLines.remove(m_playerChatMatchId);
+        m_pendingMentions[kChatTabSpectators].clear();
+        m_playerChatLive = false;
+        if (shown)
+        {
+            m_chatDrafts.remove(kChatTabSpectators);
+            if (m_topDraftTab == kChatTabSpectators)
+                m_chatTopInput->clear();
+            if (m_chatPanels.contains(kChatTabSpectators))
+                m_chatPanels.value(kChatTabSpectators).input->clear();
+            refreshSpectateChatView(true);
+        }
+        setChatUnread(kChatTabSpectators, 0);
+    }
+    refreshPlayerSpectatorChat();
+    // A tab that just appeared for the match says so itself.
+    if (m_playerChatLive && tracked != 0 && m_playerChatMatchId == tracked)
+    {
+        appendSpectateSystemLine(m_playerChatMatchId,
+                                 tr("Spectators' comments show up here, and they can see your replies."),
+                                 QStringLiteral("eye-line"));
+        setChatUnread(kChatTabSpectators, 0);
+    }
+    // Those watching: whether the players read along (the tab's tooltip, the
+    // message box).
+    refreshSpectatorStrip();
+    refreshSpectatorTab();
+    refreshChatInput();
+}
+
+bool RollbackLobbyDialog::ownSpectatorChatOff() const
+{
+    return m_client && !m_client->spectatorChatSupported() && m_playerChatMatchId != 0 &&
+           m_chatStreamShown == m_playerChatMatchId;
 }
 
 void RollbackLobbyDialog::refreshSpectatorTab()
@@ -2013,22 +2069,28 @@ void RollbackLobbyDialog::refreshSpectatorStrip()
     m_spectatorStrip->setVisible(own || watching);
     m_spectatorCount->setText(tr("%1 watching").arg(std::max(viewers, 0)));
     m_spectatorListToggle->setVisible(viewers >= 0);
+    // Where the lobby keeps its spectators' chat from the players, a player's
+    // tab is only who's watching: no chat, and no switches for it. Show chat
+    // keeps the player's own choice for when it's back.
+    const bool chatOff = own && !m_client->spectatorChatSupported();
+    const bool chatShown = !chatOff && !m_spectatorChatHidden;
     // Comments over the game are a player's; with the chat hidden there are none.
-    m_spectatorOverlayToggle->setVisible(own);
+    m_spectatorOverlayToggle->setVisible(own && !chatOff);
     m_spectatorOverlayToggle->setEnabled(!m_spectatorChatHidden);
+    m_spectatorChatToggle->setVisible(!chatOff);
     {
         const QSignalBlocker blocker(m_spectatorChatToggle);
         m_spectatorChatToggle->setChecked(!m_spectatorChatHidden);
     }
-    m_chatViewSpectate->setVisible(!m_spectatorChatHidden);
-    m_spectatorChatHiddenNote->setVisible(m_spectatorChatHidden);
+    m_chatViewSpectate->setVisible(chatShown);
+    m_spectatorChatHiddenNote->setVisible(!chatOff && m_spectatorChatHidden);
 
-    // Who's watching, where the server names them: with the chat hidden, the
+    // Who's watching, where the server names them: with no chat shown, the
     // tab's main content; over the chat, a few rows the count opens and closes.
     const bool named = m_client->viewerListSupported() && (own || watching) && viewers >= 0;
-    const bool fill = named && m_spectatorChatHidden;
+    const bool fill = named && !chatShown;
     const bool listed = fill || (named && m_spectatorListOpen && viewers > 0);
-    const bool collapsible = named && !m_spectatorChatHidden && viewers > 0;
+    const bool collapsible = named && chatShown && viewers > 0;
     m_spectatorListChevron->setVisible(collapsible);
     m_spectatorListChevron->setIconName(m_spectatorListOpen ? QStringLiteral("arrow-up-s-line")
                                                             : QStringLiteral("arrow-down-s-line"));
@@ -2068,16 +2130,19 @@ void RollbackLobbyDialog::refreshSpectatorStrip()
         const QMargins margins = m_spectatorStrip->layout()->contentsMargins();
         const int spacing = m_spectatorStrip->layout()->spacing();
         const int count = m_spectatorListToggle->sizeHint().width();
-        const bool overlay = m_spectatorOverlayToggle->isVisibleTo(m_spectatorStrip);
-        int wanted = margins.left() + margins.right() + count + spacing + m_spectatorChatToggle->sizeHint().width();
-        if (overlay)
-            wanted += spacing + m_spectatorOverlayToggle->sizeHint().width();
+        int wanted = margins.left() + margins.right() + count;
+        int widest = 0;
+        for (QWidget* toggle : { static_cast<QWidget*>(m_spectatorChatToggle), static_cast<QWidget*>(m_spectatorOverlayToggle) })
+        {
+            if (!toggle->isVisibleTo(m_spectatorStrip))
+                continue;
+            wanted += spacing + toggle->sizeHint().width();
+            widest = std::max(widest, toggle->sizeHint().width());
+        }
         const auto direction = m_spectatorStrip->width() >= wanted ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
         if (m_spectatorToggles->direction() != direction)
             m_spectatorToggles->setDirection(direction);
-        const int stacked = margins.left() + margins.right() + count + spacing +
-                            std::max(m_spectatorChatToggle->sizeHint().width(),
-                                     overlay ? m_spectatorOverlayToggle->sizeHint().width() : 0);
+        const int stacked = margins.left() + margins.right() + count + (widest > 0 ? spacing + widest : 0);
         countShort = m_spectatorStrip->width() < stacked;
         if (countShort)
             m_spectatorCount->setText(QString::number(std::max(viewers, 0)));

@@ -30,11 +30,12 @@
 #define GAMEID_LEN 5
 #define REGION_LEN 18
 
-// bump on a ROM database change that renames games or changes their settings
+// The cache keeps each ROM's default settings: raise the number when
+// mupen64plus.ini changes them.
 #ifdef _WIN32
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_11"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheWindows_12"
 #else // Linux
-#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_11"
+#define CACHE_FILE_MAGIC "RMGCoreHeaderAndSettingsCacheLinux_12"
 #endif // _WIN32
 #define CACHE_FILE_ITEMS_MAX 250000
 
@@ -414,7 +415,7 @@ CORE_EXPORT bool CoreGetCachedRomHeaderAndSettings(std::filesystem::path file, C
                 *defaultSettings = romDefaultSettings;
             }
 
-            add_cache_entry(file, romType, romHeader, romSettings, romDefaultSettings);
+            add_cache_entry(file, romType, romHeader, romDefaultSettings, romSettings);
             return true;
         }
         else

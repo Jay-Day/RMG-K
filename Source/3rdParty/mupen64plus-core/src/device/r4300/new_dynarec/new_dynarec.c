@@ -297,6 +297,7 @@ static struct ll_entry *jump_in[4096];
 static struct ll_entry *jump_dirty[4096];
 static struct ll_entry *jump_out[4096];
 static unsigned char restore_candidate[512];
+static unsigned char shared_page[4096]; // Has part of a block which is entered on another page
 static struct new_dynarec_rollback_stats rollback_stats;
 
 /*
@@ -1928,6 +1929,14 @@ static uintptr_t tlb_page_memory_map(uint32_t lut, u_int page)
   return ((uintptr_t)g_dev.rdram.dram+(uintptr_t)((lut&0xFFFFF000)-0x80000000)-(page<<12))>>2;
 }
 
+// The physical page (0x80000 and up) behind a page of mapped code, or 0 for
+// code which GoldenEye runs from its ROM (see tlb_speed_hacks).
+static u_int tlb_page_physical_page(u_int page)
+{
+  uintptr_t offset=((uintptr_t)page<<12)+(g_dev.r4300.new_dynarec_hot_state.memory_map[page]<<2)-(uintptr_t)g_dev.rdram.dram;
+  return offset<0x20000000?0x80000+(u_int)(offset>>12):0;
+}
+
 static void TLBWI_new(int pcaddr, int count)
 {
   unsigned int i;
@@ -2389,7 +2398,8 @@ static void tlb_speed_hacks()
 }
 
 /**** Linker ****/
-u_int verify_dirty(struct ll_entry * head)
+// Check a block's source against its copy, returns 0 if nothing changed
+static u_int check_source(struct ll_entry * head)
 {
   u_int result;
   void *source = NULL;
@@ -2430,6 +2440,37 @@ u_int verify_dirty(struct ll_entry * head)
   return result;
 }
 
+// Trap writes to all pages of a block. The first write to a page turns the
+// trap off, so this is done again whenever the block is entered after a check
+// of its source. Without it, a function which the block calls could change the
+// block unnoticed, and return into the old code.
+static void trap_writes(u_int start,u_int length)
+{
+  u_int i,j;
+  for(i=start>>12;i<=(start+length-1)>>12;i++) {
+    g_dev.r4300.cached_interp.invalid_code[i]=0;
+    g_dev.r4300.new_dynarec_hot_state.memory_map[i]|=WRITE_PROTECT;
+    if((signed int)start>=(signed int)0xC0000000) {
+      assert(using_tlb);
+      assert(g_dev.r4300.new_dynarec_hot_state.memory_map[i]!=(uintptr_t)-1);
+      j=tlb_page_physical_page(i);
+      if(j) {
+        g_dev.r4300.cached_interp.invalid_code[j]=0;
+        g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
+      }
+      //DebugMessage(M64MSG_VERBOSE, "write protect physical page: %x (virtual %x)",j<<12,start);
+    }
+  }
+}
+
+// This is called when entering a block which may have changed (see do_dirty_stub)
+u_int verify_dirty(struct ll_entry * head)
+{
+  u_int result=check_source(head);
+  if(result==0) trap_writes(head->start,head->length);
+  return result;
+}
+
 // Add virtual address mapping for 32-bit compiled block
 static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,void *addr,void *clean_addr,u_int start,void *copy,u_int length)
 {
@@ -2452,6 +2493,20 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
 static struct ll_entry *ll_add(struct ll_entry **head,int vaddr,void *addr,void *clean_addr,u_int start,void *copy,u_int length)
 {
   return ll_add_32(head,vaddr,0,addr,clean_addr,start,copy,length);
+}
+
+// Add an entry point which can be used without checking the source
+static struct ll_entry *add_jump_in(u_int page,u_int vaddr,u_int reg32,void *addr,u_int start,void *copy,u_int length)
+{
+  // Note the other pages of the block (see invalidate_block)
+  u_int i,other;
+  for(i=start>>12;i<=(start+length-1)>>12;i++) {
+    if(i==vaddr>>12) continue;
+    other=page+i-(vaddr>>12);
+    if(page>=2048) other=2048+(other&2047);
+    shared_page[other]=1;
+  }
+  return ll_add_32(jump_in+page,vaddr,reg32,addr,addr,start,copy,length);
 }
 
 static void ll_remove_matching_addrs(struct ll_entry **head,intptr_t addr,int shift)
@@ -2575,15 +2630,7 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
       // Don't restore blocks which are about to expire from the cache
       if((((uintptr_t)head->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2))>0x60000000+(MAX_OUTPUT_BLOCK_SIZE<<(32-TARGET_SIZE_2))) {
         if(verify_dirty(head)==0) {
-          r4300->cached_interp.invalid_code[vaddr>>12]=0;
-          r4300->new_dynarec_hot_state.memory_map[vaddr>>12]|=WRITE_PROTECT;
-          if(vpage<2048) {
-            if(r4300->cp0.tlb.LUT_r[vaddr>>12]) {
-              r4300->cached_interp.invalid_code[r4300->cp0.tlb.LUT_r[vaddr>>12]>>12]=0;
-              r4300->new_dynarec_hot_state.memory_map[r4300->cp0.tlb.LUT_r[vaddr>>12]>>12]|=WRITE_PROTECT;
-            }
-            restore_candidate[vpage>>3]|=1<<(vpage&7);
-          }
+          if(vpage<2048) restore_candidate[vpage>>3]|=1<<(vpage&7);
           else restore_candidate[page>>3]|=1<<(page&7);
           return head;
         }
@@ -3009,14 +3056,14 @@ static int rollback_copy_matches(const struct ll_entry *entry)
       memo->copy = entry->copy;
       memo->start = entry->start;
       memo->length = entry->length;
-      memo->matches = verify_dirty((struct ll_entry *)entry) == 0;
+      memo->matches = check_source((struct ll_entry *)entry) == 0;
       return memo->matches;
     }
     if (memo->copy == entry->copy && memo->start == entry->start && memo->length == entry->length)
       return memo->matches;
     slot = (slot + 1) & (ROLLBACK_VERIFY_SIZE - 1);
   }
-  return verify_dirty((struct ll_entry *)entry) == 0;
+  return check_source((struct ll_entry *)entry) == 0;
 }
 
 static int rollback_page_matches(u_int page)
@@ -3121,6 +3168,17 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_
 }
 #endif
 
+// Check if a block entered on this page covers the page at the given distance
+static int covers_page(u_int page,int distance)
+{
+  struct ll_entry *head;
+  for(head=jump_in[page];head!=NULL;head=head->next) {
+    int covered=(int)(head->vaddr>>12)+distance;
+    if(covered>=(int)(head->start>>12)&&covered<=(int)((head->start+head->length-1)>>12)) return 1;
+  }
+  return 0;
+}
+
 void invalidate_block(u_int block)
 {
   u_int page;
@@ -3129,53 +3187,18 @@ void invalidate_block(u_int block)
   if(block<0x100000&&page>262143&&g_dev.r4300.cp0.tlb.LUT_r[block]) page=(g_dev.r4300.cp0.tlb.LUT_r[block]^0x80000000)>>12;
   if(page>2048) page=2048+(page&2047);
   inv_debug("INVALIDATE: %x (%d)\n",block<<12,page);
-  u_int first,last;
-  first=last=page;
-  struct ll_entry *head;
-  head=jump_in[page];
-  u_int start,end;
-
-  while(head!=NULL) {
-    if((signed int)head->vaddr>=0x80000000&&(signed int)head->vaddr<0x80800000) {
-      assert(page<2048);
-      start=(head->start^0x80000000)>>12;
-      end=((head->start+head->length-1)^0x80000000)>>12;
-      assert(start<2048&&end<2048);
-    }
-    if((signed int)head->vaddr>=(signed int)0xC0000000) {
-      assert(page<2048);
-      assert(g_dev.r4300.new_dynarec_hot_state.memory_map[head->vaddr>>12]!=(uintptr_t)-1);
-      u_int paddr=head->vaddr+(g_dev.r4300.new_dynarec_hot_state.memory_map[head->vaddr>>12]<<2)-(uintptr_t)g_dev.rdram.dram;
-      start=(paddr-(head->vaddr-head->start))>>12;
-      end=(paddr+((head->start+head->length)-head->vaddr)-1)>>12;
-      assert(start<2048&&end<2048);
-    }
-    else if((signed int)head->vaddr>=(signed int)0x80800000) {
-      assert(page>=2048);
-      start=(head->start^0x80000000)>>12;
-      end=((head->start+head->length-1)^0x80000000)>>12;
-      assert(start>=2048&&end>=2048);
-      start=2048+(start&2047);
-      end=2048+(end&2047);
-    }
-
-    if((start<=page)&&(end>=page)) {
-      if(start<first) first=start;
-      if(end>last) last=end;
-    }
-    head=head->next;
-  }
-
   invalidate_page(page);
-  assert(first+5>page); // NB: this assumes MAXBLOCK<=4096 (4 pages)
-  assert(last<page+5);
-  // Invalidate the adjacent pages if a block crosses a 4K boundary
-  while(first<page) {
-    invalidate_page(first);
-    first++;
-  }
-  for(first=page+1;first<last;first++) {
-    invalidate_page(first);
+  // Blocks entered on another page can reach into this one. They are at most
+  // 4 pages away, because a block has no more than MAXBLOCK instructions.
+  if(shared_page[page]) {
+    shared_page[page]=0;
+    int distance;
+    for(distance=-4;distance<=4;distance++) {
+      int other=(int)page+distance;
+      if(page>=2048) other=2048+(other&2047);
+      else if(other<0||other>=2048) continue;
+      if(distance&&covers_page(other,-distance)) invalidate_page(other);
+    }
   }
   #if NEW_DYNAREC >= NEW_DYNAREC_ARM
     do_clear_cache();
@@ -3217,6 +3240,7 @@ static void invalidate_all_pages(void)
   u_int page;
   for(page=0;page<4096;page++)
     invalidate_page(page);
+  memset(shared_page,0,sizeof(shared_page));
   for(page=0;page<1048576;page++)
   {
     if(!g_dev.r4300.cached_interp.invalid_code[page]) {
@@ -3310,7 +3334,7 @@ void clean_blocks(u_int page)
     if(!g_dev.r4300.cached_interp.invalid_code[head->vaddr>>12]) {
       // Don't restore blocks which are about to expire from the cache
       if((((uintptr_t)head->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2))>0x60000000+(MAX_OUTPUT_BLOCK_SIZE<<(32-TARGET_SIZE_2))) {
-        if(verify_dirty(head)==0) {
+        if(check_source(head)==0) {
           //DebugMessage(M64MSG_VERBOSE, "Possibly Restore %x (%x)",head->vaddr, (intptr_t)head->addr);
           u_int i,j;
           u_int inv=0;
@@ -3330,9 +3354,9 @@ void clean_blocks(u_int page)
             end=(head->start+head->length-1)>>12;
             for(i=start;i<=end;i++) {
               inv|=g_dev.r4300.cached_interp.invalid_code[i];
-              assert((g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)==(map_value<<2)); //mapping was already checked in verify_dirty
-              j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
-              inv|=g_dev.r4300.cached_interp.invalid_code[j];
+              assert((g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)==(map_value<<2)); //mapping was already checked in check_source
+              j=tlb_page_physical_page(i);
+              if(j) inv|=g_dev.r4300.cached_interp.invalid_code[j];
             }
           }
           else if((signed int)head->vaddr>=(signed int)0x80800000) {
@@ -3346,7 +3370,7 @@ void clean_blocks(u_int page)
               inv_debug("INV: Restored %x (%x/%x)\n",head->vaddr, (intptr_t)head->addr, (intptr_t)head->clean_addr);
               //DebugMessage(M64MSG_VERBOSE, "page=%x, addr=%x",page,head->vaddr);
               //assert(head->vaddr>>12==(page|0x80000));
-              struct ll_entry *clean_head=ll_add_32(jump_in+ppage,head->vaddr,head->reg32,head->clean_addr,head->clean_addr,head->start,head->copy,head->length);
+              struct ll_entry *clean_head=add_jump_in(ppage,head->vaddr,head->reg32,head->clean_addr,head->start,head->copy,head->length);
               struct ll_entry **ht_bin=hash_table[((head->vaddr>>16)^head->vaddr)&0xFFFF];
               if(!head->reg32) {
                 if(ht_bin[0]&&ht_bin[0]->vaddr==head->vaddr) {
@@ -8892,7 +8916,7 @@ static void pagespan_ds(void)
   dirty_entry_count++;
   do_dirty_stub_ds(head);
   head->clean_addr=(void *)out;
-  (void)ll_add(jump_in+page,vaddr,(void *)out,(void *)out,start,copy,slen*4);
+  (void)add_jump_in(page,vaddr,0,(void *)out,start,copy,slen*4);
   assert(regs[0].regmap_entry[HOST_CCREG]==CCREG);
   emit_addimm(HOST_CCREG,CLOCK_DIVIDER,HOST_CCREG);
   if(regs[0].regmap[HOST_CCREG]!=CCREG)
@@ -9073,6 +9097,7 @@ void new_dynarec_init(void)
     hash_table[n][0]=hash_table[n][1]=NULL;
   memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
   memset(restore_candidate,0,sizeof(restore_candidate));
+  memset(shared_page,0,sizeof(shared_page));
   copy_size=0;
   expirep=16384; // Expiry pointer, +2 blocks
   g_dev.r4300.new_dynarec_hot_state.pending_exception=0;
@@ -12129,7 +12154,7 @@ int new_recompile_block(int addr)
           dirty_entry_count++;
           intptr_t entry_point=do_dirty_stub(i,head);
           head->clean_addr=(void*)entry_point;
-          head=ll_add(jump_in+page,vaddr,(void *)entry_point,(void *)entry_point,start,copy,slen*4);
+          head=add_jump_in(page,vaddr,0,(void *)entry_point,start,copy,slen*4);
           // If there was an existing entry in the hash table,
           // replace it with the new address.
           // Don't add new entries.  We'll insert the
@@ -12159,7 +12184,7 @@ int new_recompile_block(int addr)
           dirty_entry_count++;
           intptr_t entry_point=do_dirty_stub(i,head);
           head->clean_addr=(void*)entry_point;
-          (void)ll_add_32(jump_in+page,vaddr,r,(void *)entry_point,(void *)entry_point,start,copy,slen*4);
+          (void)add_jump_in(page,vaddr,r,(void *)entry_point,start,copy,slen*4);
         }
       }
     }
@@ -12187,18 +12212,7 @@ int new_recompile_block(int addr)
     out=(u_char *)base_addr;
 
   // Trap writes to any of the pages we compiled
-  for(i=start>>12;i<=(int)((start+slen*4-4)>>12);i++) {
-    g_dev.r4300.cached_interp.invalid_code[i]=0;
-    g_dev.r4300.new_dynarec_hot_state.memory_map[i]|=WRITE_PROTECT;
-    if((signed int)start>=(signed int)0xC0000000) {
-      assert(using_tlb);
-      assert(g_dev.r4300.new_dynarec_hot_state.memory_map[i]!=-1);
-      j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
-      g_dev.r4300.cached_interp.invalid_code[j]=0;
-      g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
-      //DebugMessage(M64MSG_VERBOSE, "write protect physical page: %x (virtual %x)",j<<12,start);
-    }
-  }
+  trap_writes(start,slen*4);
 
   /* Pass 10 - Free memory by expiring oldest blocks */
 

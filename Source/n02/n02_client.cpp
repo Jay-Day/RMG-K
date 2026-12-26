@@ -243,6 +243,9 @@ static bool playback_knows_rom_settings = false;
 // And the match's game fixes.
 static std::string recording_game_fixes;
 static std::string playback_game_fixes;
+// and its host's cheats
+static std::string recording_cheats;
+static std::string playback_cheats;
 
 // A late joiner's capture while it waits for the state it starts from (see
 // recordingOpen's fromJoinState): set on the UI thread, taken on the
@@ -591,9 +594,11 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         memcpy(header + 268, &numplayers_arg, 4);         // [268,272) num players
         memcpy(header + 272, headerNames, 128);           // [272,400) player names
         // A lobby capture says which ROM settings its match runs on: the
-        // record below, or the ROM database's without one.
+        // record below, or the ROM database's without one. And which cheats:
+        // the record's, or none.
         if (lobbyCapture)
-            header[n02::KREC_HEADER_FLAGS_OFFSET] = static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS);
+            header[n02::KREC_HEADER_FLAGS_OFFSET] =
+                static_cast<char>(n02::KREC_HEADER_FLAG_ROM_SETTINGS | n02::KREC_HEADER_FLAG_CHEATS);
         // and whether it emulates its own controllers (the 0x1A record below)
         if (lobbyCapture && recording_session_controllers)
             header[n02::KREC_HEADER_FLAGS_OFFSET] |= static_cast<char>(n02::KREC_HEADER_FLAG_CONTROLLERS);
@@ -601,10 +606,12 @@ static void openRecordingFile(const char* appName, const char* game, int player,
         writeRecordingBytes(header, static_cast<int>(sizeof(header)));
 
         // The match's starting save, then its game options, then its host's
-        // ROM settings, then its game fixes, file only (see
-        // recordingSetSaveData, recordingSetGameOptions,
-        // recordingSetRomSettings and recordingSetGameFixes). Then, for a late
-        // joiner, the state they joined from (KREC_JOIN_STATE_RECORD).
+        // ROM settings, then its game fixes, then its controllers' paks, then
+        // its host's cheats, file only (see recordingSetSaveData,
+        // recordingSetGameOptions, recordingSetRomSettings,
+        // recordingSetGameFixes, recordingSetControllers and
+        // recordingSetCheats). Then, for a late joiner, the state they joined
+        // from (KREC_JOIN_STATE_RECORD).
         if (lobbyCapture && recording_file.is_open()) {
             if (!recording_save_data.empty())
                 writeFileRecord(n02::KREC_SAVE_DATA_RECORD, recording_save_data);
@@ -614,9 +621,10 @@ static void openRecordingFile(const char* appName, const char* game, int player,
                 writeFileRecord(n02::KREC_ROM_SETTINGS_RECORD, recording_rom_settings);
             if (!recording_game_fixes.empty())
                 writeFileRecord(n02::KREC_GAME_FIXES_RECORD, recording_game_fixes);
-            // Then its controllers' paks (recordingSetControllers).
             if (recording_session_controllers && !recording_controllers.empty())
                 writeFileRecord(n02::KREC_CONTROLLERS_RECORD, recording_controllers);
+            if (!recording_cheats.empty())
+                writeFileRecord(n02::KREC_CHEATS_RECORD, recording_cheats);
             // The state is always the last one.
             if (joinState != nullptr)
                 writeFileRecord(n02::KREC_JOIN_STATE_RECORD, *joinState);
@@ -1130,17 +1138,17 @@ static bool player_play(const char* fn) {
         return false;
     }
     // A lobby match's starting save, then its game options, then its host's
-    // ROM settings, then its game fixes, when it had them, come right after
-    // the header, and then the state a late joiner's replay starts from.
+    // ROM settings, then its game fixes, then its controllers' paks, then its
+    // host's cheats, when it had them, come right after the header, and then
+    // the state a late joiner's replay starts from.
     playback_save_data.clear();
     playback_game_options.clear();
     playback_rom_settings.clear();
     playback_game_fixes.clear();
+    playback_cheats.clear();
     playback_join_state.clear();
     playback_knows_rom_settings = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_ROM_SETTINGS) != 0;
-    // Its controllers' paks, when it had them, come after those and ahead of
-    // the state.
     playback_controllers.clear();
     playback_knows_controllers = pb.headerSize == 400 &&
         (static_cast<unsigned char>(pb.data[n02::KREC_HEADER_FLAGS_OFFSET]) & n02::KREC_HEADER_FLAG_CONTROLLERS) != 0;
@@ -1150,6 +1158,7 @@ static bool player_play(const char* fn) {
         { n02::KREC_ROM_SETTINGS_RECORD, &playback_rom_settings },
         { n02::KREC_GAME_FIXES_RECORD, &playback_game_fixes },
         { n02::KREC_CONTROLLERS_RECORD, &playback_controllers },
+        { n02::KREC_CHEATS_RECORD, &playback_cheats },
         { n02::KREC_JOIN_STATE_RECORD, &playback_join_state },
     };
     for (const auto& [type, contents] : leadRecords) {
@@ -1646,6 +1655,10 @@ void recordingSetGameFixes(const std::string& gameFixes) {
     recording_game_fixes = gameFixes;
 }
 
+void recordingSetCheats(const std::string& cheats) {
+    recording_cheats = cheats;
+}
+
 void setRecordingStreamSink(std::function<void(const void*, int)> sink) {
     recording_stream_sink = std::move(sink);
 }
@@ -1846,6 +1859,11 @@ std::string playbackRomSettings() {
 std::string playbackGameFixes() {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
     return PlayBackBuffer.streaming ? std::string() : playback_game_fixes;
+}
+
+std::string playbackCheats() {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    return PlayBackBuffer.streaming ? std::string() : playback_cheats;
 }
 
 std::string playbackJoinState() {
