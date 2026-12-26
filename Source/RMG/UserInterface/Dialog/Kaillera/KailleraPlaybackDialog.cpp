@@ -365,11 +365,10 @@ static QWidget* makePlaybackDialogHeader(QWidget* lead, const QString& title, co
     auto* titleLabel = new QLabel(title.toUpper(), header);
     titleLabel->setFont(LobbyTheme::pixelFont(15, 0.5));
     words->addWidget(titleLabel);
-    auto* subtitleLabel = new QLabel(subtitle.isEmpty() ? QStringLiteral("—") : subtitle, header);
-    subtitleLabel->setTextFormat(Qt::PlainText);
+    auto* subtitleLabel = new ElidedLabel(LobbyTheme::Role::Muted, header);
+    subtitleLabel->setText(subtitle.isEmpty() ? QStringLiteral("—") : subtitle);
     subtitleLabel->setFont(LobbyTheme::uiFont(11));
-    subtitleLabel->setProperty("role", "muted");
-    subtitleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    subtitleLabel->installEventFilter(new ElidedToolTipFilter(subtitleLabel));
     words->addWidget(subtitleLabel);
     layout->addLayout(words, 1);
     return header;
@@ -1399,8 +1398,18 @@ void KailleraPlaybackDialog::populatePlaybackList()
                     if (type == n02::KREC_CHEATS_RECORD &&
                         CoreDeserializeReplayCheats(std::string(scan, slen), cheats))
                     {
-                        for (const CoreCheat& cheat : cheats)
-                            gameLabels << QString::fromStdString(cheat.Name).split('\\').last();
+                        // a few names, cut short: a host can turn on any number of them
+                        constexpr size_t maxNames = 3;
+                        constexpr int maxNameLength = 40;
+                        for (size_t i = 0; i < std::min(cheats.size(), maxNames); i++)
+                        {
+                            QString name = QString::fromStdString(cheats[i].Name).split('\\').last();
+                            if (name.size() > maxNameLength)
+                                name = name.left(maxNameLength - 1) + QChar(0x2026);
+                            gameLabels << name;
+                        }
+                        if (cheats.size() > maxNames)
+                            gameLabels << tr("+%1 more").arg(cheats.size() - maxNames);
                     }
                     scan += slen;
                 }
