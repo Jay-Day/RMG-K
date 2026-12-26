@@ -131,21 +131,29 @@ const NAME_CODENAMES = {
   "Banjo & Kazooie": "banjo",
   "J DK": "donkey_kong",
   "J Falcon": "captain_falcon",
+  DK: "donkey_kong", // Remix 1.4.1 and older
+  "C. Falcon": "captain_falcon", // Remix 1.4.1 and older
+  "King Dedede": "dedede",
   Purin: "jigglypuff",
   Pummeluff: "jigglypuff",
   Sandbag: null,
 };
 
+// every character TSH lists
+const TSH_CODENAMES = new Set(Object.values(CHARACTER_CODENAMES));
+
+// null for characters TSH doesn't have, so nothing is sent for them
 function nameToCodename(name) {
   if (name in NAME_CODENAMES) return NAME_CODENAMES[name];
   if (name.startsWith("Poly ")) return null;
-  return name
+  const codename = name
     .replace(/^[JE] /, "") // regional variants use the base character
     .toLowerCase()
     .replace(/&/g, "and")
     .replace(/[^a-z0-9 ]/g, "")
     .trim()
     .replace(/ +/g, "_");
+  return TSH_CODENAMES.has(codename) ? codename : null;
 }
 
 // Remix's training menu has two parallel lists: entry_id_to_char_id (bytes)
@@ -154,11 +162,13 @@ function nameToCodename(name) {
 // callback time limit.
 const SCAN_START = 0x80400000;
 const SCAN_END = 0x80800000;
-const SCAN_CHUNK = 0x10000;
+const SCAN_CHUNK = 0x4000; // well under the callback time limit
 const SCAN_RETRY_FRAMES = 300;
+const SCAN_MAX_PASSES = 5; // then assume the ROM has no tables
 
 let scanAddr = SCAN_START;
 let scanWait = 0;
+let scanPasses = 0;
 let scanDone = false; // at least one full pass, or tables found
 let idTableAddr = 0;
 let nameTableAddr = 0;
@@ -219,8 +229,11 @@ function scanForNameTables() {
     idTableAddr = nameTableAddr = 0;
     scanAddr = SCAN_START;
     scanWait = 0;
+    scanPasses = 0;
     scanDone = false;
   }
+
+  if (scanPasses >= SCAN_MAX_PASSES) return;
 
   if (scanWait > 0) {
     scanWait--;
@@ -247,6 +260,7 @@ function scanForNameTables() {
   } else if (scanAddr >= SCAN_END) {
     // not loaded yet, or not a Remix ROM
     scanDone = true;
+    scanPasses++;
     scanAddr = SCAN_START;
     scanWait = SCAN_RETRY_FRAMES;
     idTableAddr = nameTableAddr = 0;
@@ -268,7 +282,7 @@ const STAGE_NAMES = {
   0x09: "dream_land_beta_1",
   0x0a: "dream_land_beta_2",
   0x0b: "how_to_play",
-  0x0c: "mini_yoshis_island",
+  0x0c: "yoshis_island_remix",
   0x0d: "meta_crystal",
   0x0e: "duel_zone",
   // 0x0F Race to the Finish — no TSH codename
@@ -364,18 +378,18 @@ const STAGE_NAMES = {
   0x8d: "castle_siege",
   0x8e: "yoshis_island_ii",
   0x8f: "final_destination_dl",
-  0x90: "final_tentination",
-  0x91: "cool_cool_mountain_sr",
+  0x90: "final_destination_remix",
+  0x91: "cool_cool_mountain_remix",
   0x92: "duel_zone_dl",
   0x93: "cool_cool_mountain_dl",
   0x94: "meta_crystal_dl",
-  0x95: "dream_greens", // Dream Greens (DREAM_LAND_SR)
+  0x95: "dream_land_remix", // Dream Greens (DREAM_LAND_SR)
   0x96: "peachs_castle_beta",
-  0x97: "hyrule_castle_sr",
-  0x98: "sector_z_sr",
+  0x97: "hyrule_castle_remix",
+  0x98: "sector_z_remix",
   0x99: "mute_city",
   // 0x9A Home Run Contest — no TSH codename
-  0x9b: "mushroom_kingdom_sr",
+  0x9b: "mushroom_kingdom_remix",
   0x9c: "green_hill_zone",
   0x9d: "subcon",
   0x9e: "pirate_land",
@@ -395,7 +409,7 @@ const STAGE_NAMES = {
   0xad: "dragon_king_remix",
   // 0xAE–0xAF: BTP/BTT — omitted
   0xb0: "draculas_castle",
-  0xb1: "reverse_castle",
+  0xb1: "draculas_castle_remix",
   // 0xB2: BTP — omitted
   0xb3: "mt_dedede",
   0xb4: "edo_town",
@@ -419,7 +433,7 @@ const STAGE_NAMES = {
   0xc6: "poke_floats",
   0xc7: "big_snowman",
   0xc8: "dream_land_beta_dl",
-  0xc9: "lmao_castle",
+  0xc9: "peachs_castle_remix",
   0xca: "discovery_falls",
   // 0xCB: BTT — omitted
   0xcc: "discovery_falls_remix",
@@ -431,7 +445,7 @@ const STAGE_NAMES = {
   0xd4: "n_sanity_beach",
   0xd5: "snow_go",
   0xd6: "future_frenzy",
-  0xd7: "autumn_how_to_play",
+  0xd7: "how_to_play_remix",
 };
 
 // Player struct node layout (Global.p_struct_head linked list, exists during battle)
