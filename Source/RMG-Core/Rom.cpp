@@ -200,7 +200,7 @@ CORE_EXPORT bool CoreGetRomPath(std::filesystem::path& path)
     return true;
 }
 
-CORE_EXPORT bool CoreCloseRom(void)
+CORE_EXPORT bool CoreCloseRom(bool keepNetplayCheats)
 {
     std::string error;
     std::error_code errorCode;
@@ -219,7 +219,7 @@ CORE_EXPORT bool CoreCloseRom(void)
         return false;
     }
 
-    if (!CoreClearCheats())
+    if (!CoreClearCheats(keepNetplayCheats))
     {
         return false;
     }

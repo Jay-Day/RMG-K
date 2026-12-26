@@ -390,8 +390,9 @@ CORE_EXPORT bool CoreGetCachedRomHeaderAndSettings(std::filesystem::path file, C
                 CoreGetCurrentRomHeader(romHeader) &&
                 CoreGetCurrentRomSettings(romSettings) &&
                 CoreGetCurrentDefaultRomSettings(romDefaultSettings);
-        // always close ROM
-        if (CoreHasRomOpen() && !CoreCloseRom())
+        // always close ROM, a match's cheats
+        // can already be staged
+        if (CoreHasRomOpen() && !CoreCloseRom(true))
         {
             ret = false;
         }

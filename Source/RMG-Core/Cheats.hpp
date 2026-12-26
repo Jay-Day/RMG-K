@@ -143,8 +143,9 @@ bool CoreResetCheatOption(std::filesystem::path file, CoreCheat cheat);
 // attempts to apply the enabled cheats to the currently opened ROM
 bool CoreApplyCheats(void);
 
-// attempts to remove all cheats from the currently opened ROM
-bool CoreClearCheats(void);
+// attempts to remove all cheats from the currently opened ROM,
+// keepNetplayCheats keeps the cheats staged for a netplay match
+bool CoreClearCheats(bool keepNetplayCheats = false);
 
 // returns whether the cheats are few and small enough for netplay
 bool CoreCheckNetplayCheats(const std::vector<CoreCheat>& cheats);
