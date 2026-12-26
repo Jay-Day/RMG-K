@@ -1966,7 +1966,8 @@ void FrameBufferList::renderBuffer(u32 _origin)
 	RdpUpdateResult rdpRes;
 	u32 viXScaleReg = *REG.VI_X_SCALE;
 	u32 viHStartReg = *REG.VI_H_START;
-	if (!m_rdpUpdate.update(rdpRes)) {
+	// a game can set the line width to 0 while it changes the video mode: no picture either
+	if (!m_rdpUpdate.update(rdpRes) || rdpRes.vi_width == 0) {
 		// RMG-K split mode: the VI shows no picture (video off), but a list finished a newer
 		// picture than the origin's (early presentation chose it, _origin): show it with the
 		// last VI geometry that had a picture, as frame buffer emulation off would.
