@@ -13,6 +13,8 @@
 #include <QResizeEvent>
 #include <algorithm>
 #include <QPainter>
+#include <QImage>
+#include <QEvent>
 #include <cmath>
 
 using namespace UserInterface::Widget;
@@ -109,6 +111,15 @@ void ControllerImageWidget::UpdateImage()
     }
 }
 
+void ControllerImageWidget::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange)
+    {
+        this->update();
+    }
+}
+
 
 void ControllerImageWidget::paintEvent(QPaintEvent *event)
 {
@@ -147,15 +158,37 @@ void ControllerImageWidget::paintEvent(QPaintEvent *event)
     renderer.render(&painter);
 
     // render button images on top
-    // when the button is pressed
+    // when the button is pressed, in the
+    // palette's highlight (the theme's accent)
+    bool anyPressed = false;
     for (auto& button : buttons)
     {
-        if (this->buttonState[static_cast<int>(button.button)])
+        anyPressed = anyPressed || this->buttonState[static_cast<int>(button.button)];
+    }
+    if (anyPressed)
+    {
+        const qreal ratio = this->devicePixelRatioF();
+        QImage layer(this->size() * ratio, QImage::Format_ARGB32_Premultiplied);
+        layer.setDevicePixelRatio(ratio);
+        layer.fill(Qt::transparent);
         {
-            renderer.load(button.imageUri);
-            renderer.setAspectRatioMode(Qt::AspectRatioMode::KeepAspectRatio);
-            renderer.render(&painter);
+            // the widget's own rect, as the base image above fills it (a
+            // QImage's device rect is in device pixels)
+            const QRectF bounds(QPointF(0, 0), QSizeF(this->size()));
+            QPainter layerPainter(&layer);
+            for (auto& button : buttons)
+            {
+                if (this->buttonState[static_cast<int>(button.button)])
+                {
+                    renderer.load(button.imageUri);
+                    renderer.setAspectRatioMode(Qt::AspectRatioMode::KeepAspectRatio);
+                    renderer.render(&layerPainter, bounds);
+                }
+            }
+            layerPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            layerPainter.fillRect(bounds, this->palette().color(QPalette::Highlight));
         }
+        painter.drawImage(QPointF(0, 0), layer);
     }
 
     // render analog stick

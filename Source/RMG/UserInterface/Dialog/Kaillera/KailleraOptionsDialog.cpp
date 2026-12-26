@@ -25,37 +25,10 @@ KailleraOptionsDialog::KailleraOptionsDialog(QWidget* parent)
     setWindowIcon(QIcon(":Resource/Kaillera.svg"));
     setWindowTitle("Lobby Options");
     setMinimumWidth(420);
-    setStyleSheet(
-        "QDialog#LobbyOptionsDialog {"
-        "  background-color: palette(base);"
-        "}"
-        "QLineEdit {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 24px;"
-        "  padding: 2px 8px;"
-        "  background-color: palette(base);"
-        "}"
-        "QDialogButtonBox QPushButton {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 7px;"
-        "  min-height: 26px;"
-        "  padding: 4px 12px;"
-        "  background-color: palette(window);"
-        "}"
-        "QDialogButtonBox QPushButton:hover {"
-        "  background-color: palette(light);"
-        "}"
-        "QDialogButtonBox QPushButton:pressed {"
-        "  border-color: palette(shadow);"
-        "  background-color: palette(mid);"
-        "  padding-top: 5px;"
-        "  padding-bottom: 3px;"
-        "}"
-    );
+    // inputs, buttons and the window are the application theme's
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(14, 14, 14, 12);
+    layout->setContentsMargins(16, 16, 16, 12);
     layout->setSpacing(10);
 
     auto* form = new QFormLayout();

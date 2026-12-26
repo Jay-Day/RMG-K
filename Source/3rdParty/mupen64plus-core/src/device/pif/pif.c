@@ -45,6 +45,7 @@
 #include "main/netplay.h"
 #include "main/main.h"
 #include "main/pif_sync_callback.h"
+#include "main/session_controllers.h"
 #include "osal/files.h"
 
 #define __STDC_FORMAT_MACROS
@@ -131,10 +132,18 @@ static int rollback_channel_has_command(const struct pif_channel* channel)
         && channel->rx_buf != NULL;
 }
 
+/* -1 until first checked for the current input callback. The setting is
+ * published before emulation runs, after the session installs its callback,
+ * and channel logging is checked several times for every PIF update. */
+static int l_rollback_verbose_pif_logging = -1;
+
 static int rollback_verbose_pif_input_logging_enabled(void)
 {
-    const char* value = getenv("RMGK_VERBOSE_PIF_INPUT_LOGGING");
-    return value != NULL && value[0] == '1';
+    if (l_rollback_verbose_pif_logging < 0) {
+        const char* value = getenv("RMGK_VERBOSE_PIF_INPUT_LOGGING");
+        l_rollback_verbose_pif_logging = value != NULL && value[0] == '1';
+    }
+    return l_rollback_verbose_pif_logging;
 }
 
 static const char* rollback_log_path_separator(const char* directory)
@@ -201,7 +210,7 @@ static void rollback_log_pif_channel(const char* phase, size_t index, const stru
 {
     FILE* file;
 
-    if (!rollback_verbose_pif_input_logging_enabled() || l_rollback_input_callback == NULL || l_rollback_input_players <= 0 || !rollback_channel_has_command(channel)) {
+    if (l_rollback_input_callback == NULL || l_rollback_input_players <= 0 || !rollback_verbose_pif_input_logging_enabled() || !rollback_channel_has_command(channel)) {
         return;
     }
 
@@ -306,6 +315,7 @@ void pif_set_rollback_input_callback(m64p_rollback_input_callback callback)
 {
     l_rollback_input_callback = callback;
     l_rollback_input_valid = 0;
+    l_rollback_verbose_pif_logging = -1;
     if (callback == NULL) {
         l_rollback_input_players = 0;
     }
@@ -340,8 +350,12 @@ static void rollback_sync_input(struct pif* pif)
     if (l_rollback_stats_enabled)
         l_rollback_stats.sync_count++;
 
-    for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
-        rollback_force_controller_present(&pif->channels[k]);
+    /* The session's own controllers answer every command alike everywhere:
+     * only their buttons and stick come from the session. */
+    if (!session_controllers_active()) {
+        for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
+            rollback_force_controller_present(&pif->channels[k]);
+        }
     }
 
     if (l_rollback_input_valid) {
@@ -453,12 +467,24 @@ void disable_pif_channel(struct pif_channel* channel)
     channel->rx_buf = NULL;
 }
 
-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf)
+size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size)
 {
+    size_t command_size;
+
+    if (size < 2) {
+        disable_pif_channel(channel);
+        return 0;
+    }
+
     uint8_t tx = buf[0] & 0x3f;
     uint8_t rx = buf[1] & 0x3f;
 
-    /* XXX: check out of bounds accesses */
+    command_size = 2 + tx + rx;
+    /* Joybus handlers always read a command byte from tx_buf. */
+    if (tx == 0 || command_size > size) {
+        disable_pif_channel(channel);
+        return 0;
+    }
 
     channel->tx = buf;
     channel->rx = buf + 1;
@@ -467,7 +493,7 @@ size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf)
 
     post_setup_channel(channel);
 
-    return 2 + tx + rx;
+    return command_size;
 }
 
 void init_pif(struct pif* pif,
@@ -556,7 +582,8 @@ void setup_channels_format(struct pif* pif)
             dummy_reset_buffer[k][1] = 0x03;
             dummy_reset_buffer[k][2] = 0xff;
 
-            setup_pif_channel(&pif->channels[k], dummy_reset_buffer[k]);
+            setup_pif_channel(&pif->channels[k], dummy_reset_buffer[k],
+                sizeof(dummy_reset_buffer[k]));
             ++k;
             ++i;
             }
@@ -579,8 +606,14 @@ void setup_channels_format(struct pif* pif)
                 continue;
             }
 
-
-            i += setup_pif_channel(&pif->channels[k++], &pif->ram[i]);
+            size_t command_size = setup_pif_channel(&pif->channels[k++],
+                &pif->ram[i], PIF_RAM_SIZE - i);
+            if (command_size == 0) {
+                DebugMessage(M64MSG_WARNING, "Truncated PIF command ! Stopping PIF channel processing");
+                i = PIF_RAM_SIZE;
+                continue;
+            }
+            i += command_size;
         }
     }
 
@@ -719,9 +752,23 @@ void update_pif_ram(struct pif* pif)
 {
     size_t k;
     int skipped_raw_pif_channel = 0;
+    const int session_controllers = session_controllers_active();
 
     /* perform PIF/Channel communications */
     for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
+        /* A netplay session's controllers (session_controllers.c): the core
+         * answers its ports itself and the rest read as absent, the same on
+         * every machine, live or replayed. The input plugin isn't asked. */
+        if (session_controllers && k < NUM_CONTROLLER) {
+            if (k >= (size_t)session_controllers_ports()) {
+                rollback_force_controller_absent(&pif->channels[k]);
+                continue;
+            }
+            rollback_log_pif_channel("session-before", k, &pif->channels[k]);
+            process_channel(&pif->channels[k]);
+            rollback_log_pif_channel("session-after", k, &pif->channels[k]);
+            continue;
+        }
         if (rollback_should_skip_raw_pif_channel(k)) {
             skipped_raw_pif_channel = 1;
             rollback_log_pif_channel("skip-before", k, &pif->channels[k]);
@@ -750,7 +797,7 @@ void update_pif_ram(struct pif* pif)
     }
 
     /* Zilmar-Spec plugin expect a call with control_id = -1 when RAM processing is done */
-    if (input.readController && !skipped_raw_pif_channel) {
+    if (input.readController && !skipped_raw_pif_channel && !session_controllers) {
         input.readController(-1, NULL);
     }
 

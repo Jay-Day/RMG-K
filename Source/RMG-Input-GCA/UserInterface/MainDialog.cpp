@@ -10,6 +10,7 @@
 #include "MainDialog.hpp"
 
 #include <RMG-Core/Settings.hpp>
+#include <QPushButton>
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -92,6 +93,14 @@ MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
         connect(m_ClearButtons[i], &QPushButton::clicked, this, [this, i]() {
             onClearButtonClicked(i);
         });
+        // the frontend's look (dynamic properties of its style sheet): a
+        // binding is a value in a well, its clear button quiet until hovered;
+        // Enter shouldn't press whichever binding has focus
+        m_MappingButtons[i]->setProperty("kind", "field");
+        m_MappingButtons[i]->setAutoDefault(false);
+        m_MappingButtons[i]->setMinimumWidth(120);
+        m_ClearButtons[i]->setProperty("kind", "ghost");
+        m_ClearButtons[i]->setAutoDefault(false);
         int mapHeight = m_MappingButtons[i]->sizeHint().height();
         m_ClearButtons[i]->setText("");
         m_ClearButtons[i]->setIcon(clearIcon);
@@ -99,6 +108,12 @@ MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
         m_ClearButtons[i]->setFixedSize(QSize(mapHeight, mapHeight));
         m_ClearButtons[i]->setStyleSheet(QStringLiteral("padding: 0px;"));
     }
+
+    // the frontend's margins; the tip is helper text
+    this->layout()->setContentsMargins(16, 16, 16, 12);
+    this->layout()->setSpacing(12);
+    this->axisReadoutTipLabel->setProperty("role", "muted");
+    this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
 
     // Setup poll timer
     m_PollTimer = new QTimer(this);

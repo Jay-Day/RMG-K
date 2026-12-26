@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <climits>
 
 namespace {
 
@@ -173,11 +174,21 @@ void Gekko::GameSession::AddLocalInput(i32 player, void* input)
 
 GekkoGameEvent** Gekko::GameSession::UpdateSession(i32* count)
 {
+    return UpdateSessionWithInputWait(count, nullptr, nullptr);
+}
+
+GekkoGameEvent** Gekko::GameSession::UpdateSessionWithInputWait(i32* count, GekkoInputWait wait, void* context)
+{
     // reset session events
     _msg.session_events.Reset();
 
     // connection Handling
     Poll();
+    // Poll has already sent the newly submitted official inputs. Keep any
+    // connection events from subsequent polls in this same update.
+    while (wait && MissingRemoteInput() && wait(context)) {
+        Poll();
+    }
 
     // clear GameEvents
     _game_events.Clear();
@@ -212,11 +223,18 @@ GekkoGameEvent** Gekko::GameSession::UpdateSession(i32* count)
             // Frame 0 is the rollback baseline. It is executed only after every
             // peer's real frame-0 input is present, then saved for rollbacks
             // beginning at frame 1.
-            if (_sync.GetCurrentFrame() == 0 ||
+            const Frame frame = _sync.GetCurrentFrame();
+            if (frame == 0 ||
                 !_config.limited_saving ||
                 IsPlayingLocally() &&
-                _sync.GetCurrentFrame() % _config.input_prediction_window == 0) {
-                _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame);
+                frame % _config.input_prediction_window == 0) {
+                // No rollback will load this frame's state when every remote
+                // input for the next frame has already arrived (common when
+                // local delay covers the network latency), when there are no
+                // remote players, or when the session never rolls back.
+                const bool state_optional = !_config.limited_saving && frame > 0 &&
+                    (IsLockstepActive() || frame < MinRemoteReceivedFrame());
+                _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame, state_optional);
             }
             _sync.IncrementFrame();
         }
@@ -281,6 +299,30 @@ void Gekko::GameSession::NetworkStats(i32 player, GekkoNetworkStats* stats)
 void Gekko::GameSession::NetworkPoll()
 {
     Poll();
+}
+
+bool Gekko::GameSession::MissingRemoteInput()
+{
+    const Frame frame = _sync.GetCurrentFrame();
+    if (!_started || !_host || frame <= 0 || IsLockstepActive() ||
+        (_advance_limit != GameInput::NULL_FRAME && frame >= _advance_limit) ||
+        _sync.GetMinIncorrectFrame() != GameInput::NULL_FRAME) {
+        return false;
+    }
+    for (const auto& peer : _msg.remotes) {
+        if (peer->GetStatus() == Connected && _sync.GetLastReceivedFrom(peer->handle) < frame)
+            return true;
+    }
+    return false;
+}
+
+Frame Gekko::GameSession::MinRemoteReceivedFrame()
+{
+    Frame min = INT_MAX;
+    for (const auto& peer : _msg.remotes) {
+        min = std::min(min, _sync.GetLastReceivedFrom(peer->handle));
+    }
+    return min;
 }
 
 void Gekko::GameSession::HandleSavingConfirmedFrame()
@@ -439,6 +481,20 @@ bool Gekko::GameSession::PeerStats(i32 handle, GekkoPeerStats* stats)
     return false;
 }
 
+i32 Gekko::GameSession::PendingRollback()
+{
+    // The same frames HandleRollback would re-simulate right now.
+    if (!_started || IsLockstepActive() || IsPlayingLocally()) {
+        return 0;
+    }
+    const Frame min = _sync.GetMinIncorrectFrame();
+    if (min == GameInput::NULL_FRAME || min <= 0) {
+        return 0;
+    }
+    const Frame sync_frame = _config.limited_saving ? _last_saved_frame : min - 1;
+    return std::max<i32>(0, _sync.GetCurrentFrame() - 1 - sync_frame);
+}
+
 void Gekko::GameSession::DisconnectPlayer(i32 handle)
 {
 	// Mirror MessageSystem::HandleTooFarBehindActors for a single actor, but
@@ -499,6 +555,7 @@ void Gekko::GameSession::HandleRollback()
 
 	const Frame sync_frame = _config.limited_saving ? _last_saved_frame : min - 1;
 	const Frame frame_to_save = std::min(current - 1, min);
+    const Frame confirmed = MinRemoteReceivedFrame();
 
 	// load the sync frame
  	_sync.SetCurrentFrame(sync_frame);
@@ -508,7 +565,9 @@ void Gekko::GameSession::HandleRollback()
 	for (Frame frame = sync_frame + 1; frame < current; frame++) {
         _game_events.AddAdvanceEvent(_sync, true);
 		if (!_config.limited_saving || frame == frame_to_save) {
-            _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame);
+            // A new mismatch can only occur after confirmed and loads its predecessor.
+            const bool state_optional = !_config.limited_saving && frame < confirmed;
+            _game_events.AddSaveEvent(_sync, _storage, &_last_saved_frame, state_optional);
 		}
 		_sync.IncrementFrame();
 	}
@@ -578,7 +637,13 @@ void Gekko::GameSession::HandleReceivedInputs()
             const Frame last_recv = _sync.GetLastReceivedFrom(handle) + 1;
             const Frame last_added = _msg.GetLastAddedInputFrom(handle);
 
-            assert(last_added - last_recv <= 128); // more then 128 frames behind sounds incorrect.
+            // A peer can send up to 65535 frames in one packet. Release builds
+            // compile asserts out, so disconnect it instead (as upstream does)
+            // rather than leaving its inputs stuck beyond the window.
+            if (last_added - last_recv > 128) {
+                DisconnectPlayer(handle);
+                continue;
+            }
 
             auto& input_q = _msg.GetNetPlayerQueue(handle);
             const Frame min_frame = last_added - (i32)input_q.size() + 1;

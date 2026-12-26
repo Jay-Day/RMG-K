@@ -23,7 +23,6 @@ enum class SettingsID
     GUI_ResumeEmulationOnFocus,
     GUI_AutomaticFullscreen,
     GUI_ExclusiveFullscreen,
-    GUI_BetaFullscreenBackend,
     GUI_ExclusiveFullscreenMonitor,
     GUI_ExclusiveFullscreenResolution,
     GUI_ExclusiveFullscreenRefreshRate,
@@ -42,6 +41,9 @@ enum class SettingsID
     GUI_OnScreenDisplayChatEnabled,
     GUI_OnScreenDisplayKailleraPortLabels,
     GUI_OnScreenDisplayLiveReplayStatus,
+    GUI_OnScreenDisplayAlignToPicture,
+    GUI_OnScreenDisplayFont,
+    GUI_OnScreenDisplayLabelFont,
     GUI_AutoStartNetplayOnStartup,
     GUI_Toolbar,
     GUI_ToolbarArea,
@@ -60,6 +62,9 @@ enum class SettingsID
     Netplay_ServerJsonUrl,
     Netplay_DispatcherUrl,
     Netplay_SelectedServer,
+    // This PC only, never sent or synced (Settings dialog, Netplay, Enhancements)
+    Netplay_SmashCameraSmoothing,
+    Netplay_UseInputSuggestions,
 
     // Kaillera Netplay Settings
     Kaillera_ActiveMode,
@@ -146,6 +151,7 @@ enum class SettingsID
 
     // (mupen64plus) Core Settings
     Core_OverrideGameSpecificSettings,
+    Core_GameFixes,
     Core_RandomizeInterrupt,
     Core_CPU_Emulator,
     Core_DisableExtraMem,
@@ -244,6 +250,8 @@ enum class SettingsID
     KeyBinding_Settings,
     KeyBinding_IncreaseVolume,
     KeyBinding_DecreaseVolume,
+    KeyBinding_IncreaseVolumeFine,
+    KeyBinding_DecreaseVolumeFine,
     KeyBinding_ToggleMuteVolume,
 
     // RomBrowser Settings
@@ -261,7 +269,9 @@ enum class SettingsID
     RomBrowser_GridViewIconWidth,
     RomBrowser_GridViewIconHeight,
     RomBrowser_GridViewUniformItemSizes,
-    
+    RomBrowser_ColumnDefaultsVersion,
+    RomBrowser_ListRowHeight,
+
     // Settings Settings
     Settings_HasForceUsedSetOnce,
 
@@ -276,6 +286,8 @@ enum class SettingsID
     Audio_Muted,
     Audio_Synchronize,
     Audio_SimpleBackend,
+    Audio_SmashMusicVolume,
+    Audio_SmashReverb,
 
     // HLE RSP Plugin Settings
     RSP_Version,
@@ -576,6 +588,13 @@ enum class SettingsID
 
     // Appended so the IDs above stay the same
     Kaillera_ExportShowChat,
+    GCAInput_TriggerModePromptShown,
+    Input_AxisRange,
+    RaphnetRaw_Player2AdapterPort,
+    RaphnetRaw_Player3AdapterPort,
+    RaphnetRaw_Player4AdapterPort,
+    GUI_InputPlayerTypes,
+    GCAInput_Paks,
 
     Invalid
 };

@@ -463,14 +463,16 @@ int save_eventqueue_infos(const struct cp0* cp0, char *buf)
     return len+4;
 }
 
-void load_eventqueue_infos(struct cp0* cp0, const char *buf)
+void load_eventqueue_infos(struct cp0* cp0, const char *buf, size_t size)
 {
-    int len = 0;
+    size_t len = 0;
     uint32_t* cp0_regs = r4300_cp0_regs(cp0);
 
     clear_queue(&cp0->q);
 
-    while (*((const unsigned int*)&buf[len]) != 0xFFFFFFFF)
+    /* The list ends at a 0xFFFFFFFF type. A savestate from elsewhere may
+     * leave it out, so stop at the end of the buffer too. */
+    while (len + 8 <= size && *((const unsigned int*)&buf[len]) != 0xFFFFFFFF)
     {
         int type = *((const unsigned int*)&buf[len]);
         unsigned int count = *((const unsigned int*)&buf[len+4]);
@@ -478,8 +480,16 @@ void load_eventqueue_infos(struct cp0* cp0, const char *buf)
         len += 8;
     }
 
-    remove_event(&cp0->q, SPECIAL_INT);
-    add_interrupt_event_count(cp0, SPECIAL_INT, ((cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000)));
+    /* Keep SPECIAL_INT where the save put it when its count is already
+     * right. Re-adding it always would move it behind a COMPARE_INT with the
+     * same count, so every load could change which event fires first. */
+    const unsigned int special = (cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000);
+    const unsigned int* saved_special = get_event(&cp0->q, SPECIAL_INT);
+    if (saved_special == NULL || *saved_special != special)
+    {
+        remove_event(&cp0->q, SPECIAL_INT);
+        add_interrupt_event_count(cp0, SPECIAL_INT, special);
+    }
 }
 
 void init_interrupt(struct cp0* cp0)

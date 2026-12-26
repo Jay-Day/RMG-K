@@ -6,6 +6,7 @@
 #include "FrameCapture.hpp"
 #include "KrecParser.hpp"
 #include "PifReplay.hpp"
+#include "n02_client.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -14,16 +15,28 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <RMG-Core/Compression.hpp>
 #include <RMG-Core/Directories.hpp>
+#include <RMG-Core/Error.hpp>
+#include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
+#include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <string>
 
 #ifdef _WIN32
 #include <windows.h>
+#define GET_PROC(handle, name) GetProcAddress((HMODULE)(handle), name)
+#else
+#include <signal.h>
+#include <dlfcn.h>
+#define GET_PROC(handle, name) dlsym(handle, name)
 #endif
 
 namespace KailleraExport
@@ -115,6 +128,7 @@ static std::filesystem::path resolveFfmpegPath(const QCommandLineParser& parser)
         return std::filesystem::path(parser.value(kExportFfmpegOption).toStdString());
     }
 
+#ifdef _WIN32
     const QString applicationDirectory = QCoreApplication::applicationDirPath();
     const QString localFfmpeg = QDir(applicationDirectory).filePath("ffmpeg.exe");
     if (QFileInfo::exists(localFfmpeg))
@@ -128,6 +142,7 @@ static std::filesystem::path resolveFfmpegPath(const QCommandLineParser& parser)
     {
         return std::filesystem::path(savedFfmpeg.toStdString());
     }
+#endif
 
     const QString foundExecutable = QStandardPaths::findExecutable("ffmpeg");
     if (!foundExecutable.isEmpty())
@@ -135,11 +150,13 @@ static std::filesystem::path resolveFfmpegPath(const QCommandLineParser& parser)
         return std::filesystem::path(foundExecutable.toStdString());
     }
 
+#ifdef _WIN32
     const QString foundExecutableExe = QStandardPaths::findExecutable("ffmpeg.exe");
     if (!foundExecutableExe.isEmpty())
     {
         return std::filesystem::path(foundExecutableExe.toStdString());
     }
+#endif
 
     return {};
 }
@@ -194,7 +211,11 @@ static bool parseOptions(const QCommandLineParser& parser,
     {
         if (errorMessage != nullptr)
         {
+#ifdef _WIN32
             *errorMessage = "FFmpeg was not found. Install FFmpeg or place ffmpeg.exe next to RMG-K.exe.";
+#else
+            *errorMessage = "ffmpeg was not found. Install ffmpeg in your distribution packages.";
+#endif
         }
         return false;
     }
@@ -270,16 +291,25 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     prepareConfigDirectory(std::filesystem::path(temporaryConfigDirectory.path().toStdString()));
 
-    const std::filesystem::path corePath = CoreGetCoreDirectory() / "mupen64plus.dll";
-    const std::filesystem::path inputPluginPath = getPluginPath("Input", "RMG-Input.dll");
-    const std::filesystem::path rspPluginPath = getPluginPath("RSP", "mupen64plus-rsp-hle.dll");
-    const std::filesystem::path gfxPluginPath = getPluginPath("GFX", "mupen64plus-video-GLideN64.dll");
-    const std::filesystem::path audioPluginPath = getPluginPath("Audio", "RMG-Audio-Capture.dll");
+#ifdef _WIN32
+    const std::string coreLibFileName = "mupen64plus";
+    const std::string fileExt = ".dll";
+#else
+    const std::string coreLibFileName = "libmupen64plus";
+    const std::string fileExt = ".so";
+#endif
+
+    const std::filesystem::path corePath = CoreGetCoreDirectory() / (coreLibFileName + fileExt);
+    const std::filesystem::path inputPluginPath = getPluginPath("Input", ("RMG-Input" + fileExt).c_str());
+    const std::filesystem::path rspPluginPath = getPluginPath("RSP", ("mupen64plus-rsp-hle" + fileExt).c_str());
+    const std::filesystem::path gfxPluginPath = getPluginPath("GFX", ("mupen64plus-video-GLideN64" + fileExt).c_str());
+    const std::filesystem::path audioPluginPath = getPluginPath("Audio", ("RMG-Audio-Capture" + fileExt).c_str());
+
     const std::filesystem::path dataDirectory = CoreGetSharedDataDirectory();
 
     if (!requireExistingFile(options.krecPath, "recording", errorMessage) ||
         !requireExistingFile(options.romPath, "ROM", errorMessage) ||
-        !requireExistingFile(corePath, "core DLL", errorMessage) ||
+        !requireExistingFile(corePath, "core DLL/lib", errorMessage) ||
         !requireExistingFile(inputPluginPath, "input plugin", errorMessage) ||
         !requireExistingFile(rspPluginPath, "RSP plugin", errorMessage) ||
         !requireExistingFile(gfxPluginPath, "graphics plugin", errorMessage) ||
@@ -319,11 +349,9 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     m64p_dynlib_handle audioHandle = emulator.getAudioPluginHandle();
     if (audioHandle != nullptr)
     {
-#ifdef _WIN32
-        setOutputFn = reinterpret_cast<AudioCaptureSetOutputFn>(GetProcAddress((HMODULE)audioHandle, "audio_capture_set_output"));
-        getFrequencyFn = reinterpret_cast<AudioCaptureGetFrequencyFn>(GetProcAddress((HMODULE)audioHandle, "audio_capture_get_frequency"));
-        getBytesWrittenFn = reinterpret_cast<AudioCaptureGetBytesWrittenFn>(GetProcAddress((HMODULE)audioHandle, "audio_capture_get_bytes_written"));
-#endif
+        setOutputFn = reinterpret_cast<AudioCaptureSetOutputFn>(GET_PROC(audioHandle, "audio_capture_set_output"));
+        getFrequencyFn = reinterpret_cast<AudioCaptureGetFrequencyFn>(GET_PROC(audioHandle, "audio_capture_get_frequency"));
+        getBytesWrittenFn = reinterpret_cast<AudioCaptureGetBytesWrittenFn>(GET_PROC(audioHandle, "audio_capture_get_bytes_written"));
     }
 
     if (!emulator.openRom(options.romPath.string()))
@@ -374,6 +402,148 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         }
     }
 
+    // On the host's per-game ROM settings, when the match ran on those.
+    if (!krecData.romSettings.empty())
+    {
+        CoreNetplayRomSettings romSettings;
+        if (!CoreDeserializeNetplayRomSettings(krecData.romSettings, romSettings) ||
+            !emulator.setRomSettings(romSettings.SaveType, romSettings.DisableExtraMem, romSettings.TransferPak,
+                                     romSettings.CountPerOp, romSettings.SiDMADuration))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's ROM settings";
+            }
+            return false;
+        }
+    }
+
+    // On its own controllers, when the match had them: its ports with their
+    // paks, or without any when the file has no record.
+    if (krecData.sessionControllers)
+    {
+        CoreNetplayControllers controllers;
+        if (!krecData.controllers.empty() &&
+            !CoreDeserializeNetplayControllers(krecData.controllers, controllers))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's controllers are damaged";
+            }
+            return false;
+        }
+        unsigned char paks[4] = {};
+        for (size_t i = 0; i < controllers.Paks.size(); i++)
+        {
+            paks[i] = static_cast<unsigned char>(controllers.Paks[i]);
+        }
+        if (!emulator.setSessionControllers(std::clamp(krecData.header.numPlayers, 1, 4), paks))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's controllers";
+            }
+            return false;
+        }
+    }
+
+    // And with the game options it was played with: by id, made from this
+    // client's pack for this ROM.
+    {
+        CoreNetplayGameOptions gameOptions;
+        std::string romMd5;
+        if ((!krecData.gameOptions.empty() &&
+             !CoreDeserializeNetplayGameOptions(krecData.gameOptions, gameOptions, true)) ||
+            (!gameOptions.IsEmpty() &&
+             (!emulator.romMd5(romMd5) || !CoreResolveNetplayGameOptions(romMd5, gameOptions, true))))
+        {
+            const std::string error = !gameOptions.IsEmpty() && romMd5.empty()
+                ? "Failed to read the ROM's MD5 for the replay's game options" : CoreGetError();
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = error;
+            }
+            return false;
+        }
+        std::vector<CoreGameOptionPatch> patches;
+        for (const CoreNetplayGameOption& option : gameOptions.Options)
+        {
+            patches.insert(patches.end(), option.Patches.begin(), option.Patches.end());
+        }
+        if (!emulator.patchRom(patches))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's game options don't fit this ROM";
+            }
+            return false;
+        }
+        if (!emulator.setExtraRam(gameOptions.ExtraRam))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's extra RAM";
+            }
+            return false;
+        }
+    }
+
+    // Then its game fixes, as CoreApplyGameFixes does: each where this ROM
+    // still has the code it fixes.
+    {
+        uint32_t gameFixes = 0;
+        if (!krecData.gameFixes.empty() && !CoreDeserializeNetplayGameFixes(krecData.gameFixes, gameFixes, true))
+        {
+            const std::string error = CoreGetError();
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = error;
+            }
+            return false;
+        }
+        if (gameFixes != 0)
+        {
+            for (const CoreGameFix& fix : CoreFindGameFixes(options.romPath, gameFixes))
+            {
+                emulator.patchRom(fix.Patches);
+            }
+        }
+    }
+
+    // A late joiner's replay starts from the state they joined from. From
+    // the file, so bounded before anything is allocated for it.
+    std::vector<unsigned char> joinState;
+    if (!krecData.joinState.empty())
+    {
+        uint32_t stateSize = 0;
+        if (n02::krecJoinStateSize(krecData.joinState, stateSize))
+        {
+            joinState.resize(stateSize);
+            if (!CoreZlibInflateExact(krecData.joinState.data() + 4, krecData.joinState.size() - 4,
+                                      joinState.data(), joinState.size()))
+            {
+                joinState.clear();
+            }
+        }
+        if (joinState.empty())
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's game state is damaged";
+            }
+            return false;
+        }
+        std::string().swap(krecData.joinState);
+    }
+
     const std::filesystem::path tempVideoPath = options.outputPath.string() + ".tmp_v.mp4";
     const std::filesystem::path tempAudioPath = options.outputPath.string() + ".tmp_a.raw";
 
@@ -393,12 +563,17 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     encoderConfig.crf = options.crf;
 
     InitializePifReplay(&krecData);
+    if (!joinState.empty())
+    {
+        SetPifReplayJoinState(emulator.coreDoCommand, &joinState);
+    }
     emulator.setPifCallback(PifReplayCallback);
 
     PortLabelConfig portLabelConfig;
     portLabelConfig.enabled = options.labelPorts;
     portLabelConfig.playerCount = krecData.header.numPlayers;
     portLabelConfig.playerNames = krecData.header.playerNames;
+    portLabelConfig.changes = krecData.portChanges;
 
     const bool chatOverlay = options.includeChat && !krecData.chat.empty();
     if (chatOverlay)
@@ -413,7 +588,7 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     const m64p_error executeResult = emulator.execute();
     FlushFrameCapture();
     ShutdownChatOverlay();
-    encoder.close();
+    encoder.closeEncoder();
 
     std::string frameCaptureError;
     if (GetFrameCaptureError(&frameCaptureError))
@@ -441,11 +616,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     shutdownGuard();
 
-    if (executeResult != M64ERR_SUCCESS)
+    if (executeResult != M64ERR_SUCCESS || PifReplayJoinStateFailed())
     {
         if (errorMessage != nullptr)
         {
-            *errorMessage = "Replay export emulation failed";
+            *errorMessage = PifReplayJoinStateFailed() ? "Couldn't load the game state this replay starts from. "
+                                                         "The ROM or RMG-K version is probably different from the players'"
+                                                       : "Replay export emulation failed";
         }
         removeFileIfPresent(tempVideoPath);
         removeFileIfPresent(tempAudioPath);
@@ -530,10 +707,10 @@ bool IsReplayExportRequested(const QCommandLineParser& parser)
 int RunReplayExportFromCommandLine(const QCommandLineParser& parser)
 {
 #ifndef _WIN32
-    (void)parser;
-    printExportError("Replay export is only supported on Windows");
-    return 1;
-#else
+    //Ignore SIGPIPE in export mode to handle errors if the export process fails
+    signal(SIGPIPE, SIG_IGN);
+#endif
+
     ReplayExportOptions options;
     std::string errorMessage;
     if (!parseOptions(parser, options, &errorMessage))
@@ -550,7 +727,6 @@ int RunReplayExportFromCommandLine(const QCommandLineParser& parser)
 
     fprintf(stderr, "Replay export finished: %s\n", options.outputPath.string().c_str());
     return 0;
-#endif
 }
 
 } // namespace KailleraExport

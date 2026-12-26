@@ -11,9 +11,12 @@
 #include "Volume.hpp"
 
 #include "Library.hpp"
+#include "Plugins.hpp"
 #include "Error.hpp"
 
 #include "m64p/Api.hpp"
+
+#include <algorithm>
 
 //
 // Exported Functions
@@ -24,8 +27,14 @@ CORE_EXPORT int CoreGetVolume(void)
     std::string error;
     m64p_error ret;
     int volume = -1;
+    bool muted = false;
 
     if (!m64p::Core.IsHooked())
+    {
+        return volume;
+    }
+
+    if (CorePluginsGetVolume(volume, muted))
     {
         return volume;
     }
@@ -63,44 +72,56 @@ CORE_EXPORT bool CoreSetVolume(int value)
     return ret == M64ERR_SUCCESS;
 }
 
-CORE_EXPORT bool CoreIncreaseVolume(void)
+CORE_EXPORT bool CoreChangeVolume(int step)
 {
-    std::string error;
     int volume = 0;
+
+    if (step > 0 && CoreIsVolumeMuted())
+    {
+        if (!CoreToggleMuteVolume())
+        {
+            return false;
+        }
+
+        // a volume of 0 that only looked like muted
+        if (CoreIsVolumeMuted() && !CoreToggleMuteVolume())
+        {
+            return false;
+        }
+    }
 
     volume = CoreGetVolume();
     if (volume == -1)
     {
         return false;
     }
-    else if (volume > 90)
-    {
-        error = "CoreIncreaseVolume Failed: cannot increase volume!";
-        CoreSetError(error);
-        return false;
-    }
 
-    return CoreSetVolume(volume + 10);
+    const int newVolume = std::clamp(volume + step, 0, 100);
+    return newVolume == volume || CoreSetVolume(newVolume);
 }
 
-CORE_EXPORT bool CoreDecreaseVolume(void)
+CORE_EXPORT bool CoreIsVolumeMuted(void)
 {
-    std::string error;
     int volume = 0;
+    int muted = 0;
+    bool pluginMuted = false;
 
-    volume = CoreGetVolume();
-    if (volume == -1)
+    if (!m64p::Core.IsHooked())
     {
         return false;
     }
-    else if (volume < 10)
+
+    if (CorePluginsGetVolume(volume, pluginMuted))
     {
-        error = "CoreIncreaseVolume Failed: cannot decrease volume!";
-        CoreSetError(error);
+        return pluginMuted;
+    }
+
+    if (m64p::Core.DoCommand(M64CMD_CORE_STATE_QUERY, M64CORE_AUDIO_MUTE, &muted) != M64ERR_SUCCESS)
+    {
         return false;
     }
 
-    return CoreSetVolume(volume - 10);
+    return muted != 0;
 }
 
 CORE_EXPORT bool CoreToggleMuteVolume(void)

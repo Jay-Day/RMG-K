@@ -9,6 +9,7 @@
  */
 #define CORE_INTERNAL
 #include "SpeedFactor.hpp"
+#include "Emulation.hpp"
 #include "Library.hpp"
 #include "Error.hpp"
 
@@ -50,6 +51,14 @@ CORE_EXPORT bool CoreSetSpeedFactor(int factor)
 
     if (!m64p::Core.IsHooked())
     {
+        return false;
+    }
+
+    // every path ends here, controller hotkeys included: during netplay one
+    // player's speed sets everyone's
+    if (CoreIsSynchronizedNetplayActive())
+    {
+        CoreSetError("CoreSetSpeedFactor: the speed can't change during netplay");
         return false;
     }
 

@@ -26,11 +26,15 @@
 #include "Callback.hpp"
 #include "Directories.hpp"
 #include "Error.hpp"
+#include "GameOptions.hpp"
 #include "Library.hpp"
+#include "NetplayControllers.hpp"
 #include "NetplaySave.hpp"
+#include "Plugins.hpp"
 #include "Settings.hpp"
 #ifdef NETPLAY
 #include "LobbyIce.hpp"
+#include "LobbyButtonHints.hpp"
 #endif
 
 #include "PreciseWait.hpp"
@@ -70,7 +74,17 @@
 
 namespace
 {
-constexpr unsigned int kGekkoStateCapacity = 24u * 1024u * 1024u;
+// GekkoNet's state buffers, one per state it keeps (prediction window + 2, and
+// one for run-ahead). A state at most: RDRAM (8 MiB), the rest of the machine
+// (~16 KiB), SRAM (32 KiB), EEPROM (2 KiB) and FlashRAM (128 KiB), about
+// 8.2 MiB; a delta state (see CoreRollbackStartDeltaSaves) is that without
+// RDRAM. Both grow by the extra RAM the match's game options use, if any. A
+// state that doesn't fit fails its save, which ends the session.
+constexpr unsigned int kGekkoFullStateCapacity = 9u * 1024u * 1024u;
+constexpr unsigned int kGekkoDeltaStateCapacity = 256u * 1024u;
+// The largest prediction window a session can have. GekkoNet keeps window + 2
+// states, so a load goes back at most window + 1 frames before its newest save.
+constexpr int kGekkoMaxPredictionWindow = 10;
 constexpr int kGekkoMaxLoggedFrames = 600;
 constexpr int kGekkoWaitSleepUs = 100;
 // Lobby matches leave player drops to the lobby (MATCH_PEER_LEFT). GekkoNet's
@@ -160,6 +174,7 @@ enum class GekkoPacingMode
 struct PendingGekkoSave
 {
     int frame = 0;
+    bool stateOptional = false;
     unsigned int* checksum = nullptr;
     unsigned int* stateLen = nullptr;
     unsigned char* state = nullptr;
@@ -186,6 +201,10 @@ int g_GekkoRemoteHandle = -1;
 bool g_GekkoLobbySession = false;
 std::vector<int> g_GekkoPlayerHandles;
 std::vector<int> g_GekkoLocalHandles;
+// A lobby match with several players on this PC: for each seat, the controller
+// of this PC that plays it, or -1 for a seat that isn't ours. Empty otherwise,
+// when g_GekkoLocalPlayer alone plays on the first controller.
+std::vector<int> g_GekkoSeatControllers;
 std::vector<unsigned char> g_GekkoLatchedInput;
 bool g_GekkoHasLatchedInput = false;
 // Frame number / flags associated with the most recent latch_gekko_input
@@ -200,10 +219,17 @@ bool g_GekkoLatchedRunningAhead = false;
 // corrected input before it gets committed to the .krec file.
 std::map<int, std::vector<unsigned char>> g_GekkoFrameInputBuffer;
 int g_GekkoMaxObservedFrame = -1;
+// The frames an earlier session of this match ended with that didn't read the
+// controllers, for a port swap's record in the replay.
+int g_GekkoFramesSinceInput = 0;
 constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
 std::vector<PendingGekkoSave> g_GekkoPendingSaves;
+// This session's saves: delta states or full ones, and GekkoNet's buffer size
+// for them (configure_gekko_state_storage).
+bool g_GekkoDeltaSaves = false;
+unsigned int g_GekkoStateCapacity = kGekkoFullStateCapacity;
 
 // Slots (1-indexed) queued by request_disconnect_player() on another thread,
 // drained on the emulation thread before each frame's update_session. Guarded
@@ -211,6 +237,17 @@ std::vector<PendingGekkoSave> g_GekkoPendingSaves;
 // GekkoNet session (which is single-threaded on the emulation thread).
 std::mutex g_GekkoDisconnectMutex;
 std::vector<int> g_GekkoPendingDisconnectSlots;
+// Lobby identities queued by request_disconnect_peer(), under the same mutex.
+std::vector<std::uint64_t> g_GekkoPendingDisconnectPeers;
+// For each seat of a lobby session, the lobby identity of the remote PC that
+// plays it (0: ours, empty, or a session without identities). Emulation
+// thread only.
+std::vector<std::uint64_t> g_GekkoSeatPeers;
+// PCs dropped since the last cut was armed. A drop the lobby reports while the
+// players hold at a cut may come after this PC released it with that player
+// still in the new session, so the new session drops them again. Emulation
+// thread only.
+std::vector<std::uint64_t> g_GekkoCutDepartedPeers;
 
 // Late join (see rmgk_gekko::arm_admit_cut). The UI thread arms, releases or
 // cancels a cut under g_GekkoAdmitMutex; the emulation thread acts on it at
@@ -231,6 +268,9 @@ bool g_GekkoAdmitRelease = false;
 bool g_GekkoAdmitCancel = false;
 std::vector<LobbyRemotePeer> g_GekkoAdmitRemotes;
 int g_GekkoAdmitEpoch = 0;
+// A port swap's seats for this PC in the new session (see release_admit_cut).
+bool g_GekkoAdmitHasLayout = false;
+LobbySeatLayout g_GekkoAdmitLayout;
 std::vector<unsigned char> g_GekkoAdmitState;
 std::atomic_int g_GekkoCurrentFrame{-1};
 std::atomic_int g_GekkoSessionEpoch{-1};
@@ -311,7 +351,11 @@ long long g_GekkoLastPendingSaveUs = 0;
 //
 // Enabled by Settings -> Rollback -> Logging -> Pacing Trace. Rows remain in
 // memory during gameplay and are written only when rollback execution ends,
-// avoiding per-frame disk I/O.
+// avoiding per-frame disk I/O. The buffer keeps the newest
+// kRmgkPacingTraceCapacity rows (about 1000 s): a longer session loses its
+// start, not the end where a reported problem usually is. The sequence column
+// counts rows from the session's start, so a file that doesn't start at 0 has
+// lost that many.
 // ---------------------------------------------------------------------------
 constexpr std::size_t kRmgkPacingTraceCapacity = 60000;
 constexpr std::size_t kRmgkPacingTraceInvalidRow =
@@ -362,6 +406,12 @@ struct RmgkPacingTraceRow
     long long presentIntervalBeforeWaitUs = 0;
     long long presentWaitRequestedUs = 0;
     long long presentWaitActualUs = 0;
+    long long remoteDecisionWaitUs = 0;
+    long long afterPresentWaitUs = 0;
+    int visibleInputFrame = -1;
+    int sampledDelayFrames = -1;
+    long long sampleCompleteUs = -1;
+    long long sampleToSwapUs = -1;
     long long presentLateUs = 0;
     long long presentIntervalAfterWaitUs = 0;
 
@@ -414,7 +464,8 @@ struct RmgkPacingTraceRow
     long long debugEndUs = 0;
 };
 
-std::vector<RmgkPacingTraceRow> g_RmgkPacingTraceRows;
+std::vector<RmgkPacingTraceRow> g_RmgkPacingTraceRows; // a ring once full
+std::uint64_t g_RmgkPacingTraceTotalRows = 0;          // rows begun this session
 bool g_RmgkPacingTraceEnabled = false;
 std::size_t g_RmgkPacingTraceActiveRow =
     kRmgkPacingTraceInvalidRow;
@@ -440,20 +491,120 @@ int g_RmgkTraceSampleFrame = 0;
 bool g_RollbackPresentPacerEnabled = true;
 double g_RollbackPresentBaseHz = 60.0;
 bool g_RollbackPresentBaseHzOverridden = false;
+bool g_RollbackPresentBaseHzRead = false;
 bool g_RollbackPresentPacerInitialized = false;
 std::chrono::steady_clock::time_point g_RollbackPresentLastSwapTime;
 std::chrono::steady_clock::time_point g_RollbackPresentTargetTime;
 std::chrono::steady_clock::time_point g_RollbackPresentHookReturnTime;
 bool g_RollbackPresentHookReturnValid = false;
 
+// Wall-clock experiments on the test branch. Gekko's integer input delay
+// and the frame numbers sent to peers are independent of these offsets.
+struct LobbyFrameTiming
+{
+    std::chrono::milliseconds presentLead{};
+    std::chrono::milliseconds remoteDecisionShift{};
+    std::chrono::steady_clock::time_point decisionStart{};
+    // Keep recent expensive frames in the reserve even after an easy frame.
+    std::array<std::chrono::steady_clock::duration, 16> recentWork{};
+    std::size_t nextWork = 0;
+    // The same work by how many frames it re-simulated (the last slot: 7 or
+    // more), for the pad wait's plan (pad_wait_latest).
+    std::array<std::array<std::chrono::steady_clock::duration, 16>, 8> workByDepth{};
+    std::array<std::uint8_t, 8> workByDepthCount{}, workByDepthNext{};
+    int frameDepth = -1; // this frame's re-simulated frames, until its work is recorded
+    // The lead in use: presentLead, or 0 while the driver holds the swap
+    // (SwapBlock). It moves 1 ms a frame, so no picture interval jumps. -1 = not set yet.
+    std::chrono::microseconds leadNow{-1};
+};
+LobbyFrameTiming g_LobbyTiming;
+thread_local std::chrono::steady_clock::time_point g_AfterPresentDeadline{};
+
+// The graphics driver holding each swap until the display is ready, from
+// driver-forced vsync or a frame rate cap: the swap then takes several ms and
+// the wait after it, which the lead leaves before the next frame, comes to
+// nothing. Showing the picture early then buys nothing and only takes the
+// time the pad wait could use, so the lead is 0 while it lasts. Judged per
+// 2 s of presents: two in a row with a median swap of 3 ms or more and a median
+// wait after it of 1 ms or less start it; with the lead at 0 there's no wait
+// after the swap to judge, so it ends after cleanNeeded windows in a row whose
+// 90th percentile swap is under 1 ms (10 s, doubling with each return, up to
+// 160 s, so a driver that blocks only now and then can't make it flap).
+struct SwapBlock
+{
+    static constexpr int Window = 120;
+    std::array<std::int32_t, Window> swapUs{}, afterUs{};
+    int filled = 0;
+    long long lastSwapUs = -1; // this present's swap, until pace_after_present
+    bool blocked = false;
+    int badWindows = 0, cleanWindows = 0, cleanNeeded = 5;
+    int entries = 0;
+    long long blockedFrames = 0;
+    std::chrono::steady_clock::time_point since{};
+};
+SwapBlock g_SwapBlock; // emulation thread
+
+std::chrono::milliseconds test_offset(const char* name, int fallbackMs)
+{
+    const char* value = std::getenv(name);
+    if (value != nullptr)
+    {
+        char* end = nullptr;
+        const long ms = std::strtol(value, &end, 10);
+        if (end != value && *end == '\0' && ms >= 0 && ms <= 8)
+            return std::chrono::milliseconds{ms};
+    }
+    return std::chrono::milliseconds{fallbackMs};
+}
+
+void configure_lobby_timing()
+{
+    g_LobbyTiming.presentLead = test_offset("RMGK_PRESENT_LEAD_MS", 8);
+    g_LobbyTiming.remoteDecisionShift = test_offset("RMGK_REMOTE_DECISION_SHIFT_MS", 2);
+}
+
+std::chrono::steady_clock::duration rollback_period()
+{
+    const double scale = std::clamp(g_GekkoSpeedScale, 0.99, 1.01);
+    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>{1.0 / (g_RollbackPresentBaseHz * scale)});
+}
+
+std::chrono::steady_clock::duration present_lead(std::chrono::steady_clock::duration period)
+{
+    const std::chrono::steady_clock::duration lead = g_LobbyTiming.leadNow.count() >= 0
+        ? std::chrono::steady_clock::duration{g_LobbyTiming.leadNow}
+        : std::chrono::steady_clock::duration{g_LobbyTiming.presentLead};
+    return std::min<std::chrono::steady_clock::duration>(lead, period / 2);
+}
+
+// Once per present: the lead in use moves 1 ms toward presentLead, or toward 0
+// while the driver holds the swap.
+void step_present_lead()
+{
+    using namespace std::chrono;
+    const microseconds target = g_SwapBlock.blocked ? microseconds{0} : duration_cast<microseconds>(g_LobbyTiming.presentLead);
+    microseconds& lead = g_LobbyTiming.leadNow;
+    if (lead.count() < 0)
+        lead = target;
+    else if (lead < target)
+        lead = std::min(target, lead + microseconds{1000});
+    else if (lead > target)
+        lead = std::max(target, lead - microseconds{1000});
+}
+
 void reset_rollback_present_pacer()
 {
+    g_LobbyTiming = {};
+    g_SwapBlock = {};
+    g_AfterPresentDeadline = {};
     // The rollback presentation pacer is a permanent part of the rollback
     // frame path. It remains gated below by the active session/execution checks.
     g_RollbackPresentPacerEnabled = true;
 
     g_RollbackPresentBaseHz = 60.0;
     g_RollbackPresentBaseHzOverridden = false;
+    g_RollbackPresentBaseHzRead = false;
 
     const char* hzEnv =
         std::getenv("RMGK_ROLLBACK_PRESENT_HZ");
@@ -495,6 +646,15 @@ constexpr long long kLagSilenceGraceUs = 100000;
 // Not reading the network this long (a freeze here) leaves packets waiting
 // unread, so silence measured across it isn't the peer's.
 constexpr auto kLagDeafAfter = std::chrono::milliseconds(50);
+// A frame interval this long, not counting the wait for remote input, gets a
+// local_freeze line in the stall log: at most kLocalFreezeMaxLines a match and
+// one per kLocalFreezeLineGap; the rest are counted for the match's summary.
+constexpr long long kLocalFreezeLogUs = 100000;
+constexpr int kLocalFreezeMaxLines = 30;
+constexpr auto kLocalFreezeLineGap = std::chrono::seconds(1);
+
+void write_gekko_stall_log(const std::string& message);
+void pad_wait_frame_gap();
 
 struct LagMeter
 {
@@ -512,6 +672,14 @@ struct LagMeter
     long long pacerSleepUs = 0; // since the last real frame
     bool pacerRan = false;
     long long frameWaitUs = 0;  // waited for input since the last real frame
+    // Also since the last real frame, for local_freeze lines: the visible
+    // frame's emulation up to its present, its swaps, and the time the updates
+    // that rolled back spent loading, re-simulating and saving.
+    long long visibleUs = 0, swapUs = 0, rollbackUs = 0;
+    // local_freeze lines this match, those the rate limit left out, the longest.
+    int freezeLines = 0, freezesSkipped = 0;
+    long long freezeMaxUs = 0;
+    std::chrono::steady_clock::time_point lastFreezeLine{};
     bool stalled = false;
     long long stallUs = 0;
     int stallSlot = 0;
@@ -520,6 +688,63 @@ struct LagMeter
     std::uint64_t slotUserIds[4] = {};
 };
 LagMeter g_LagMeter; // emulation thread
+
+long long wait_for_frame_phase(std::chrono::steady_clock::time_point target)
+{
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    const auto wait = ceil<microseconds>(target - start);
+    if (wait.count() <= 0)
+        return 0;
+    rmgk::timing::PreciseWaitFor(wait, std::min(wait, microseconds{100}));
+    const auto elapsed = duration_cast<microseconds>(steady_clock::now() - start).count();
+    g_LagMeter.pacerSleepUs += elapsed;
+    return elapsed;
+}
+
+struct RemoteInputWindow
+{
+    std::chrono::steady_clock::time_point deadline{};
+    long long waitedUs = 0;
+};
+
+// The latest moment a visible frame's own work can start and still keep its
+// reserve before the present deadline: the worst recent work plus 1 ms, at
+// least 4 ms. False until the pacer has timed enough frames.
+bool frame_work_latest(std::chrono::steady_clock::time_point& latest)
+{
+    using namespace std::chrono;
+    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.recentWork.back().count())
+        return false;
+    const auto period = rollback_period();
+    const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
+    const auto reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
+    latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
+    return true;
+}
+
+// Give Gekko a chance to ingest packets between short high-resolution waits.
+// One absolute deadline covers all peers and polls for this visible frame.
+bool wait_for_remote_input(void* context)
+{
+    using namespace std::chrono;
+    auto& window = *static_cast<RemoteInputWindow*>(context);
+    const auto now = steady_clock::now();
+    if (now >= window.deadline || g_GekkoStopRequested.load(std::memory_order_relaxed))
+        return false;
+    window.waitedUs += wait_for_frame_phase(std::min(window.deadline, now + milliseconds{1}));
+    return true;
+}
+
+// Match the physical read to the visible frame that consumes it, including
+// local delay. Sixteen slots cover the maximum ten frames of local delay.
+struct TimedLocalSample
+{
+    int frame = -1;
+    int delay = -1;
+    long long completeUs = -1;
+};
+std::array<TimedLocalSample, 16> g_TraceLocalSamples{};
 std::mutex g_LagStatsMutex;
 RollbackLagStats g_LagStats; // guarded by g_LagStatsMutex
 
@@ -554,6 +779,9 @@ void lag_meter_gap()
     g_LagMeter.frameWaitUs = 0;
     g_LagMeter.pacerSleepUs = 0;
     g_LagMeter.pacerRan = false;
+    g_LagMeter.visibleUs = g_LagMeter.swapUs = g_LagMeter.rollbackUs = 0;
+    // Not a stutter, but a frame gap all the same: time sync catches up after it.
+    pad_wait_frame_gap();
 }
 
 // The match goes on in a new session (a late join), which syncs first.
@@ -604,6 +832,14 @@ void lag_meter_publish()
     stats.valid = true;
     stats.active = true;
     stats.localSlot = g_GekkoLocalPlayer;
+    stats.localSlots.push_back(g_GekkoLocalPlayer);
+    for (int player = 1; player <= static_cast<int>(g_GekkoLocalHandles.size()); player++)
+    {
+        if (player != g_GekkoLocalPlayer && g_GekkoLocalHandles[static_cast<size_t>(player - 1)] >= 0)
+        {
+            stats.localSlots.push_back(player);
+        }
+    }
     stats.delay = g_GekkoLocalDelay;
     stats.prediction = g_GekkoPredictionWindow;
     stats.frameHz = g_RollbackPresentBaseHz;
@@ -617,6 +853,8 @@ void lag_meter_publish()
         stats.recent.add(meter.seconds[static_cast<size_t>(i)]);
     }
     stats.match = meter.match;
+    stats.swapBlocked = g_SwapBlock.blocked;
+    stats.swapBlockedSeconds = static_cast<int>(g_SwapBlock.blockedFrames / 60);
 
     const int seats = std::min<int>(g_GekkoPlayers, static_cast<int>(g_GekkoPlayerHandles.size()));
     for (int player = 1; player <= seats; player++)
@@ -709,7 +947,19 @@ void lag_meter_waited(long long us)
             silenceUs[player - 1] = static_cast<long long>(peer.silent_ms) * 1000;
         }
     });
-    const int count = static_cast<int>(std::count(std::begin(blocking), std::end(blocking), true));
+    // Seats on one PC send together, so a PC's seats each take its whole share;
+    // only different PCs split the wait.
+    int count = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        if (!blocking[i])
+            continue;
+        bool samePcCounted = false;
+        for (int j = 0; j < i && meter.slotUserIds[i] != 0; j++)
+            samePcCounted = samePcCounted || (blocking[j] && meter.slotUserIds[j] == meter.slotUserIds[i]);
+        if (!samePcCounted)
+            count++;
+    }
     // Packets that came in while this client wasn't reading (it froze) only
     // count from when it read again.
     const long long listeningUs =
@@ -735,6 +985,35 @@ void lag_meter_waited(long long us)
     meter.frameWaitUs += us;
     meter.current.waitUs += us;
     lag_meter_tick(now);
+}
+
+// A frame interval of kLocalFreezeLogUs or more that wasn't spent waiting for
+// remote input: one local_freeze line with the interval split the way the lag
+// meter measures it anyway (rate-limited, see kLocalFreezeMaxLines).
+void lag_meter_freeze(std::chrono::steady_clock::time_point now, long long intervalUs, int loads, int resimFrames)
+{
+    LagMeter& meter = g_LagMeter;
+    const long long localUs = intervalUs - meter.frameWaitUs;
+    if (localUs < kLocalFreezeLogUs)
+        return;
+    meter.freezeMaxUs = std::max(meter.freezeMaxUs, localUs);
+    if (meter.freezeLines >= kLocalFreezeMaxLines ||
+        (meter.freezeLines > 0 && now - meter.lastFreezeLine < kLocalFreezeLineGap))
+    {
+        ++meter.freezesSkipped;
+        return;
+    }
+    ++meter.freezeLines;
+    meter.lastFreezeLine = now;
+    const long long otherUs = std::max(0LL, intervalUs - meter.frameWaitUs - meter.pacerSleepUs - meter.visibleUs -
+        meter.swapUs - meter.rollbackUs);
+    std::ostringstream stream;
+    stream << "local_freeze interval_us=" << intervalUs << " remote_wait_us=" << meter.frameWaitUs
+           << " visible_frame_us=" << meter.visibleUs << " rollback_us=" << meter.rollbackUs
+           << " rollback_loads=" << loads << " rollback_frames=" << resimFrames << " swap_us=" << meter.swapUs
+           << " pacer_sleep_us=" << meter.pacerSleepUs << " other_us=" << otherUs
+           << " skipped_so_far=" << meter.freezesSkipped;
+    write_gekko_stall_log(stream.str());
 }
 
 // A real frame is ready to run. `loads` rollbacks re-simulated `resimFrames`
@@ -766,12 +1045,14 @@ void lag_meter_frame(int loads, int resimFrames)
         if (static_cast<double>(intervalUs) >= periodUs * kLagHitchPeriods)
         {
             meter.current.hitches++;
+            pad_wait_frame_gap();
             if (meter.frameWaitUs * 2 < intervalUs)
             {
                 meter.current.localHitches++;
                 meter.current.freezeUs += std::max(0LL, busyUs - static_cast<long long>(periodUs));
             }
         }
+        lag_meter_freeze(now, intervalUs, loads, resimFrames);
     }
     if (meter.stalled)
     {
@@ -789,7 +1070,22 @@ void lag_meter_frame(int loads, int resimFrames)
     meter.frameWaitUs = 0;
     meter.pacerSleepUs = 0;
     meter.pacerRan = false;
+    meter.visibleUs = meter.swapUs = meter.rollbackUs = 0;
     lag_meter_tick(now);
+}
+
+// The match's local_freeze lines, once, if there were any.
+void log_local_freeze_summary()
+{
+    LagMeter& meter = g_LagMeter;
+    if (meter.freezeLines == 0)
+        return;
+    std::ostringstream stream;
+    stream << "local_freeze_summary logged=" << meter.freezeLines << " skipped=" << meter.freezesSkipped
+           << " longest_us=" << meter.freezeMaxUs;
+    write_gekko_stall_log(stream.str());
+    meter.freezeLines = meter.freezesSkipped = 0;
+    meter.freezeMaxUs = 0;
 }
 
 void record_rollback_present_pacing(
@@ -899,12 +1195,20 @@ void rmgk_pacing_trace_flush()
             << "visible_cached_code_range_invalidate_count,"
             << "visible_pif_sync_count,visible_pif_sync_us,"
             << "visible_pif_input_callback_us,visible_pif_controller_reads,"
-            << "end_total_us,pending_save_us,debug_end_us\n";
+            << "end_total_us,pending_save_us,debug_end_us,"
+            << "remote_decision_wait_us,after_present_wait_us,configured_decision_shift_ms,configured_present_lead_ms,"
+            << "visible_input_frame,sampled_delay_frames,local_sample_to_swap_us\n";
 
         file << std::fixed << std::setprecision(9);
 
-        for (const auto& row : g_RmgkPacingTraceRows)
+        // Oldest first: once the ring has wrapped, that is the slot the next
+        // row would have taken.
+        const std::size_t count = g_RmgkPacingTraceRows.size();
+        const std::size_t oldest = g_RmgkPacingTraceTotalRows > count
+            ? static_cast<std::size_t>(g_RmgkPacingTraceTotalRows % count) : 0;
+        for (std::size_t n = 0; n < count; ++n)
         {
+            const auto& row = g_RmgkPacingTraceRows[(oldest + n) % count];
             file
                 << row.sequence << ','
                 << row.timestampUs << ','
@@ -990,17 +1294,27 @@ void rmgk_pacing_trace_flush()
                 << row.visiblePifControllerReads << ','
                 << row.endTotalUs << ','
                 << row.pendingSaveUs << ','
-                << row.debugEndUs
+                << row.debugEndUs << ','
+                << row.remoteDecisionWaitUs << ','
+                << row.afterPresentWaitUs << ','
+                << g_LobbyTiming.remoteDecisionShift.count() << ','
+                << g_LobbyTiming.presentLead.count() << ','
+                << row.visibleInputFrame << ','
+                << row.sampledDelayFrames << ','
+                << row.sampleToSwapUs
                 << '\n';
         }
     }
 
     g_RmgkPacingTraceRows.clear();
+    g_RmgkPacingTraceTotalRows = 0;
 }
 
 void rmgk_pacing_trace_reset()
 {
+    g_TraceLocalSamples.fill({});
     g_RmgkPacingTraceRows.clear();
+    g_RmgkPacingTraceTotalRows = 0;
     g_RmgkPacingTraceActiveRow =
         kRmgkPacingTraceInvalidRow;
     g_RollbackPresentHookReturnValid = false;
@@ -1042,24 +1356,22 @@ void rmgk_pacing_trace_begin_frame(
     long long resimTotalUs,
     long long resimMaxUs,
     long long waitTotalUs,
-    long long waitMaxUs)
+    long long waitMaxUs,
+    int visibleInputFrame,
+    long long remoteDecisionWaitUs)
 {
     g_RmgkPacingTraceActiveRow =
         kRmgkPacingTraceInvalidRow;
     g_RollbackPresentHookReturnValid = false;
 
-    if (!g_RmgkPacingTraceEnabled ||
-        g_RmgkPacingTraceRows.size() >=
-            kRmgkPacingTraceCapacity)
+    if (!g_RmgkPacingTraceEnabled)
     {
         return;
     }
 
     RmgkPacingTraceRow row;
 
-    row.sequence =
-        static_cast<std::uint64_t>(
-            g_RmgkPacingTraceRows.size());
+    row.sequence = g_RmgkPacingTraceTotalRows;
 
     row.timestampUs = rmgk_pacing_trace_now_us();
     row.coreFrameBegin = CoreGetCurrentFrameCount();
@@ -1091,10 +1403,28 @@ void rmgk_pacing_trace_begin_frame(
     row.resimMaxUs = resimMaxUs;
     row.waitTotalUs = waitTotalUs;
     row.waitMaxUs = waitMaxUs;
+    row.visibleInputFrame = visibleInputFrame;
+    const auto& sample = g_TraceLocalSamples[static_cast<std::size_t>(visibleInputFrame) % g_TraceLocalSamples.size()];
+    if (sample.frame == visibleInputFrame)
+    {
+        row.sampledDelayFrames = sample.delay;
+        row.sampleCompleteUs = sample.completeUs;
+    }
+    row.remoteDecisionWaitUs = remoteDecisionWaitUs;
 
-    g_RmgkPacingTraceRows.push_back(row);
-    g_RmgkPacingTraceActiveRow =
-        g_RmgkPacingTraceRows.size() - 1;
+    // Fill the reserved buffer, then overwrite the oldest row.
+    if (g_RmgkPacingTraceRows.size() < kRmgkPacingTraceCapacity)
+    {
+        g_RmgkPacingTraceRows.push_back(row);
+        g_RmgkPacingTraceActiveRow = g_RmgkPacingTraceRows.size() - 1;
+    }
+    else
+    {
+        g_RmgkPacingTraceActiveRow =
+            static_cast<std::size_t>(g_RmgkPacingTraceTotalRows % kRmgkPacingTraceCapacity);
+        g_RmgkPacingTraceRows[g_RmgkPacingTraceActiveRow] = row;
+    }
+    ++g_RmgkPacingTraceTotalRows;
 }
 
 void rmgk_pacing_trace_end_frame(
@@ -1135,6 +1465,9 @@ void rmgk_pacing_trace_end_frame(
 // record written for F has index recordingFrameCount()-1, so the tail must begin at
 // that index + 1. Keeping this explicit prevents the original one-frame input shift.
 constexpr int kKeyframeNextInputOffset = 1;
+// Room for a full state: about 16.2 MiB with every kind of cartridge save, and
+// the match's extra RAM on top.
+constexpr size_t kKeyframeCapacity = 17u * 1024u * 1024u;
 std::atomic<bool> g_GekkoKeyframeRequested{false};
 bool g_GekkoKeyframePending = false;
 int  g_GekkoKeyframePendingLiveFrame = -1; // the live frame F we snapshotted (confirm when flushed)
@@ -1143,6 +1476,31 @@ std::mutex g_GekkoKeyframeReadyMutex;
 bool g_GekkoKeyframeReady = false;
 int  g_GekkoKeyframeReadyFrame = -1; // krec record consumed immediately after restore
 std::vector<unsigned char> g_GekkoKeyframeReadyBuf;
+
+// --- Save states asked for during a match (rmgk_gekko::request_user_save) ---
+// Taken like a keyframe: a full state of a frame at that frame's save, written
+// into a buffer made by the asking thread, so this thread only copies. It is
+// held until every player's input through that frame has arrived
+// (gekko_confirmed_frame, checked at the end of each frame, after the update's
+// rollbacks have run), and taken again if a rollback to that frame or earlier
+// comes first, so the file is never a guess. Unlike a keyframe it doesn't need
+// the recording. Compressing and writing happen on another thread.
+enum class UserSavePhase
+{
+    Idle,
+    Armed, // has a buffer; takes the next frame saved
+    Held,  // holds that frame's state until it's confirmed
+};
+std::mutex g_UserSaveMutex; // guards the request below, shared with other threads
+std::atomic<bool> g_UserSaveRequested{false};
+std::vector<unsigned char> g_UserSaveIncoming;
+rmgk_gekko::UserSaveTaken g_UserSaveIncomingTaken = nullptr;
+// emulation thread only
+UserSavePhase g_UserSavePhase = UserSavePhase::Idle;
+std::vector<unsigned char> g_UserSaveBuf;
+rmgk_gekko::UserSaveTaken g_UserSaveTaken = nullptr;
+int g_UserSaveFrame = -1;
+int g_UserSaveLen = 0;
 
 // Spectate keyframe divergence probe (diagnostic): once a keyframe is captured, log a
 // content hash of the broadcaster's confirmed state for the keyframe frame and the next
@@ -1156,6 +1514,8 @@ rmgk_gekko::FrameCallback g_GekkoDebugBeginFrame = nullptr;
 rmgk_gekko::FrameCallback g_GekkoDebugEndFrame = nullptr;
 void* g_GekkoDebugUserData = nullptr;
 int g_GekkoDebugFrameOutput = -1;
+int g_GekkoSessionLocalDelay = 0;
+int g_GekkoSessionPredictionWindow = 0;
 #endif
 
 int rmgk_gekko_core_input_callback(void* values, int size, int players)
@@ -1554,6 +1914,7 @@ static GekkoNetAdapter g_GekkoExternalAdapter{
 
 #ifdef NETPLAY
 static std::vector<GekkoNetResult*> g_GekkoIceResults;
+static std::uint64_t g_LobbyMatchId = 0;
 // The channel this session's packets use, and the previous session's: its
 // stragglers are dropped instead of piling up unread.
 static LobbyIceChannel g_GekkoIceChannel = LobbyIceChannel::Gekko;
@@ -1594,6 +1955,7 @@ static GekkoNetResult** ice_adapter_receive(int* length)
     if (length == nullptr)
         return g_GekkoIceResults.data();
 
+    LobbyButtonHints::receive(gekko_current_frame(g_GekkoSession));
     if (g_GekkoIceStaleChannel != g_GekkoIceChannel)
         LobbyIce::take_packets(g_GekkoIceStaleChannel);
     for (LobbyIcePacket& packet : LobbyIce::take_packets(g_GekkoIceChannel))
@@ -1660,9 +2022,14 @@ const char* gekko_game_event_name(GekkoGameEventType type)
     }
 }
 
+// desync_detected lines a session writes in the stall log; the rest are only
+// counted (a desync repeats on every checked frame after it).
+constexpr int kDesyncLogLines = 10;
+int g_GekkoDesyncEvents = 0;
+
 void log_session_events()
 {
-    if (!g_GekkoLogEnabled)
+    if (!g_GekkoLogEnabled && !g_GekkoStallLogEnabled)
     {
         return;
     }
@@ -1673,6 +2040,16 @@ void log_session_events()
     {
         GekkoSessionEvent* event = events[i];
         if (event == nullptr)
+        {
+            continue;
+        }
+        const bool desync = event->type == GekkoDesyncDetected;
+        if (desync)
+        {
+            ++g_GekkoDesyncEvents;
+        }
+        // Only desyncs go to the stall log too, the first kDesyncLogLines of them.
+        if (!g_GekkoLogEnabled && (!desync || g_GekkoDesyncEvents > kDesyncLogLines))
         {
             continue;
         }
@@ -1696,12 +2073,159 @@ void log_session_events()
             stream << " frame=" << event->data.desynced.frame
                    << " remote_handle=" << event->data.desynced.remote_handle
                    << " local_checksum=" << event->data.desynced.local_checksum
-                   << " remote_checksum=" << event->data.desynced.remote_checksum;
+                   << " remote_checksum=" << event->data.desynced.remote_checksum
+                   << " count=" << g_GekkoDesyncEvents;
+            if (g_GekkoDesyncEvents == kDesyncLogLines && !g_GekkoLogEnabled)
+                stream << " further=counted_only";
             break;
         default:
             break;
         }
+        if (desync)
+            write_gekko_stall_log(stream.str());
+        else
+            write_gekko_log(stream.str());
+    }
+}
+
+// How many desyncs the session saw past the ones it wrote out.
+void log_desync_summary()
+{
+    if (g_GekkoDesyncEvents > kDesyncLogLines && !g_GekkoLogEnabled)
+    {
+        std::ostringstream stream;
+        stream << "desync_detected_summary events=" << g_GekkoDesyncEvents << " logged=" << kDesyncLogLines;
+        write_gekko_stall_log(stream.str());
+    }
+    g_GekkoDesyncEvents = 0;
+}
+
+// Before gekko_start: a session saves delta states unless the graphics plugin
+// writes RDRAM where the core can't see it, or this machine can't track RDRAM
+// writes. GekkoNet's buffers are sized for that format. The
+// spectate probe hashes the states themselves, so it needs full ones.
+void configure_gekko_state_storage(GekkoConfig& config)
+{
+    CoreRollbackStopDeltaSaves();
+    std::string fullReason;
+    if (kSpectateProbeEnabled)
+    {
+        fullReason = "the spectate probe needs full states";
+    }
+    else if (!CorePluginsGfxRdramWritesTracked())
+    {
+        CorePlugin gfx;
+        fullReason = "graphics plugin " +
+            (CorePluginsGetCurrent(CorePluginType::Gfx, gfx) ? gfx.File : std::string("(none)")) +
+            " can write RDRAM where write tracking doesn't see it";
+    }
+    else if (!CoreRollbackStartDeltaSaves(kGekkoMaxPredictionWindow + 1))
+    {
+        fullReason = "RDRAM writes can't be tracked on this machine";
+    }
+    g_GekkoDeltaSaves = fullReason.empty();
+    g_GekkoStateCapacity = (g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity) +
+        CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
+    config.state_size = g_GekkoStateCapacity;
+    std::ostringstream stream;
+    stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
+    if (!g_GekkoDeltaSaves)
+    {
+        stream << " reason=\"" << fullReason << "\"";
+        CoreAddCallbackMessage(CoreDebugMessageType::Info, "Rollback saves full states: " + fullReason);
+    }
+    write_gekko_stall_log(stream.str());
+}
+
+// A save state asked for during the match goes to the asker's thread, or
+// (frame -1) its buffer goes back because the match ended first.
+void user_save_finish(int frame)
+{
+    const rmgk_gekko::UserSaveTaken taken = g_UserSaveTaken;
+    const int len = frame >= 0 ? g_UserSaveLen : 0;
+    g_UserSavePhase = UserSavePhase::Idle;
+    g_UserSaveTaken = nullptr;
+    g_UserSaveFrame = -1;
+    g_UserSaveLen = 0;
+    if (taken != nullptr)
+    {
+        taken(g_UserSaveBuf, len, frame);
+    }
+    g_UserSaveBuf.clear();
+}
+
+// At a frame's save: an asked-for save state takes this frame. It costs a
+// copy of the state into memory made beforehand (a couple of milliseconds),
+// like a keyframe; the full save only reads the machine, so it can't disturb
+// the rollback.
+void user_save_capture(int frame)
+{
+    if (g_UserSavePhase == UserSavePhase::Idle)
+    {
+        if (!g_UserSaveRequested.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_UserSaveMutex);
+        g_UserSaveBuf.swap(g_UserSaveIncoming);
+        g_UserSaveTaken = g_UserSaveIncomingTaken;
+        g_UserSaveIncomingTaken = nullptr;
+        g_UserSaveRequested.store(false, std::memory_order_relaxed);
+        g_UserSavePhase = UserSavePhase::Armed;
+    }
+    if (g_UserSavePhase != UserSavePhase::Armed || frame < 0)
+    {
+        return;
+    }
+
+    CoreRollbackState fullState{};
+    const bool captured = !g_UserSaveBuf.empty() &&
+        CoreRollbackSaveFullStateInto(fullState, g_UserSaveBuf.data(),
+            static_cast<int>(std::min<size_t>(g_UserSaveBuf.size(), INT_MAX)), frame) &&
+        fullState.buffer == g_UserSaveBuf.data() && fullState.len > 0 &&
+        static_cast<size_t>(fullState.len) <= g_UserSaveBuf.size();
+    if (!captured)
+    {
+        write_gekko_stall_log("user_save result=fail reason=capture");
+        user_save_finish(-1);
+        return;
+    }
+    g_UserSaveFrame = frame;
+    g_UserSaveLen = fullState.len;
+    g_UserSavePhase = UserSavePhase::Held;
+    if (g_GekkoLogEnabled)
+    {
+        std::ostringstream stream;
+        stream << "user_save snapshot frame=" << frame << " len=" << fullState.len;
         write_gekko_log(stream.str());
+    }
+}
+
+// A rollback to the held frame or earlier redoes it: take it again.
+void user_save_on_load(int loadFrame)
+{
+    if (g_UserSavePhase == UserSavePhase::Held && loadFrame <= g_UserSaveFrame)
+    {
+        g_UserSavePhase = UserSavePhase::Armed;
+        write_gekko_log("user_save discarded reason=rollback");
+    }
+}
+
+// After a frame's update has run its rollbacks: once every player's input
+// through the held frame has arrived, nothing can change it.
+void user_save_check_confirmed()
+{
+    if (g_UserSavePhase == UserSavePhase::Held && g_GekkoSession != nullptr &&
+        gekko_confirmed_frame(g_GekkoSession) >= g_UserSaveFrame)
+    {
+        if (g_GekkoLogEnabled)
+        {
+            std::ostringstream stream;
+            stream << "user_save confirmed frame=" << g_UserSaveFrame
+                   << " confirmed_frame=" << gekko_confirmed_frame(g_GekkoSession);
+            write_gekko_log(stream.str());
+        }
+        user_save_finish(g_UserSaveFrame);
     }
 }
 
@@ -1730,39 +2254,44 @@ bool save_gekko_state(const PendingGekkoSave& save)
         return false;
     }
 
-    if (!CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(kGekkoStateCapacity), save.frame))
+    if (!save.stateOptional || kSpectateProbeEnabled)
     {
-        g_GekkoLastSaveStateUs = timingEnabled
-            ? std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - beginTime).count()
-            : 0;
-        std::ostringstream stream;
-        stream << "save_state result=fail elapsed_us=" << g_GekkoLastSaveStateUs;
-        write_gekko_log(stream.str());
-        return false;
+        const bool saved = g_GekkoDeltaSaves
+            ? CoreRollbackSaveDeltaStateInto(state, save.state, static_cast<int>(g_GekkoStateCapacity), save.frame)
+            : CoreRollbackSaveGameStateInto(state, save.state, static_cast<int>(g_GekkoStateCapacity), save.frame);
+        if (!saved)
+        {
+            g_GekkoLastSaveStateUs = timingEnabled
+                ? std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - beginTime).count()
+                : 0;
+            std::ostringstream stream;
+            stream << "save_state result=fail frame=" << save.frame << " delta=" << (g_GekkoDeltaSaves ? 1 : 0)
+                   << " capacity=" << g_GekkoStateCapacity << " elapsed_us=" << g_GekkoLastSaveStateUs;
+            write_gekko_stall_log(stream.str());
+            return false;
+        }
+
+        if (state.len < 1 || static_cast<unsigned int>(state.len) > g_GekkoStateCapacity)
+        {
+            std::ostringstream stream;
+            stream << "save_state result=fail reason=state_too_large len=" << state.len
+                   << " capacity=" << g_GekkoStateCapacity;
+            write_gekko_stall_log(stream.str());
+            CoreSetError("GekkoNet rollback state exceeded configured state buffer");
+            return false;
+        }
+
+        if (state.buffer != save.state)
+        {
+            write_gekko_log("save_state result=fail reason=state_not_written_in_place");
+            CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
+            return false;
+        }
     }
 
-    if (state.len < 1 || static_cast<unsigned int>(state.len) > kGekkoStateCapacity)
-    {
-        std::ostringstream stream;
-        stream << "save_state result=fail reason=state_too_large len=" << state.len
-               << " capacity=" << kGekkoStateCapacity;
-        write_gekko_log(stream.str());
-        CoreSetError("GekkoNet rollback state exceeded configured state buffer");
-        return false;
-    }
-
-    if (state.buffer != save.state)
-    {
-        write_gekko_log("save_state result=fail reason=state_not_written_in_place");
-        CoreSetError("GekkoNet rollback state was not saved into the provided state buffer");
-        return false;
-    }
-
-    if (save.stateLen != nullptr)
-    {
-        *save.stateLen = static_cast<unsigned int>(state.len);
-    }
+    // Mark omitted snapshots as empty. The core also reports checksum zero when it writes rollback bytes.
+    *save.stateLen = static_cast<unsigned int>(state.len);
     if (save.checksum != nullptr)
     {
         *save.checksum = static_cast<unsigned int>(state.checksum);
@@ -1777,7 +2306,8 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (g_GekkoLogEnabled && (g_GekkoLogFrames < kGekkoMaxLoggedFrames || g_GekkoLastSaveStateUs >= 2000))
     {
         std::ostringstream stream;
-        stream << "save_state result=ok frame=" << save.frame
+        stream << "save_state result=" << (state.len == 0 ? "metadata_only" : "ok")
+               << " frame=" << save.frame
                << " len=" << state.len
                << " checksum=" << static_cast<unsigned int>(state.checksum)
                << " elapsed_us=" << g_GekkoLastSaveStateUs;
@@ -1792,7 +2322,9 @@ bool save_gekko_state(const PendingGekkoSave& save)
     // state is after the event's labelled frame and stays aligned with the next krec input.
     // The full save is read-only on the
     // device and calls no plugins (verified in savestates_save_m64p), so it cannot disturb the
-    // live rollback. Core mallocs the buffer; we copy it out and free it. HOLD the snapshot —
+    // live rollback. The core writes it straight into the pending keyframe buffer, which
+    // keeps its capacity from one keyframe to the next; a state that doesn't fit is saved
+    // the old way, into a buffer the core allocates, and copied. HOLD the snapshot —
     // it's only committed once the recording flushes this frame to the krec without an
     // intervening rollback, so the bytes match the confirmed krec a spectator replays.
     bool captureKeyframe = g_GekkoKeyframeRequested.load(std::memory_order_relaxed) &&
@@ -1803,13 +2335,41 @@ bool save_gekko_state(const PendingGekkoSave& save)
     {
         captureKeyframe = false;
     }
-    if (captureKeyframe && save.frame >= 0 && state.len > 0 && save.state != nullptr)
+    if (captureKeyframe && save.frame >= 0)
     {
-        CoreRollbackState fullState{};
-        if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
-            fullState.buffer != nullptr && fullState.len > 0)
+        std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
+        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
+        if (keyframe.capacity() < keyframeCapacity)
         {
-            g_GekkoKeyframePendingBuf.assign(fullState.buffer, fullState.buffer + fullState.len);
+            // what it holds is an old keyframe's bytes at most: don't copy them over
+            keyframe.clear();
+            keyframe.reserve(keyframeCapacity);
+        }
+        keyframe.resize(keyframe.capacity());
+        CoreRollbackState fullState{};
+        bool captured = CoreRollbackSaveFullStateInto(fullState, keyframe.data(),
+                static_cast<int>(std::min<size_t>(keyframe.size(), INT_MAX)), save.frame) &&
+            fullState.buffer == keyframe.data() && fullState.len > 0 &&
+            static_cast<size_t>(fullState.len) <= keyframe.size();
+        if (captured)
+        {
+            keyframe.resize(static_cast<size_t>(fullState.len));
+        }
+        else
+        {
+            // Its capacity grows to this state's size, for the next keyframe.
+            keyframe.clear();
+            fullState = {};
+            if (CoreRollbackSaveFullStateInto(fullState, nullptr, 0, save.frame) &&
+                fullState.buffer != nullptr && fullState.len > 0)
+            {
+                keyframe.assign(fullState.buffer, fullState.buffer + fullState.len);
+                captured = true;
+            }
+            CoreRollbackFreeGameState(fullState);
+        }
+        if (captured)
+        {
             g_GekkoKeyframePendingLiveFrame = save.frame;
             g_GekkoKeyframePending = true;
             g_GekkoKeyframeRequested.store(false, std::memory_order_relaxed);
@@ -1820,11 +2380,10 @@ bool save_gekko_state(const PendingGekkoSave& save)
             {
                 std::ostringstream stream;
                 stream << "keyframe snapshot frame=" << save.frame
-                       << " full_len=" << fullState.len << " rollback_len=" << state.len;
+                       << " full_len=" << keyframe.size() << " rollback_len=" << state.len;
                 write_gekko_log(stream.str());
             }
         }
-        CoreRollbackFreeGameState(fullState);
     }
 
     // Spectate divergence probe (diagnostic): hash the broadcaster's confirmed state for
@@ -1843,11 +2402,15 @@ bool save_gekko_state(const PendingGekkoSave& save)
         rmgk_gekko::write_spectate_probe(stream.str());
     }
 
+    // A save state the player asked for: the same kind of copy, of this frame.
+    user_save_capture(save.frame);
+
     return true;
 }
 
 bool load_gekko_state(const GekkoGameEvent* event)
 {
+    user_save_on_load(event->data.load.frame);
     const bool timingEnabled =
         g_GekkoLogEnabled || g_RmgkPacingTraceEnabled;
     const auto beginTime = timingEnabled
@@ -1907,7 +2470,7 @@ void apply_live_settings()
     if (window != g_GekkoLivePredictionWindowSeen)
     {
         g_GekkoLivePredictionWindowSeen = window;
-        const int clampedWindow = std::clamp(window, 1, 10);
+        const int clampedWindow = std::clamp(window, 1, kGekkoMaxPredictionWindow);
         if (window >= 0 && clampedWindow != g_GekkoPredictionWindow)
         {
             const bool applied = gekko_set_prediction_window(g_GekkoSession,
@@ -1984,20 +2547,514 @@ void step_local_delay(const std::vector<uint32_t>& sampledInputs)
     g_GekkoDelayStepWaitFrames = 0;
 }
 
+// ---------------------------------------------------------------------------
+// Waiting for the pad's next state.
+//
+// Many pads deliver new states on a schedule of their own: an Xbox pad every
+// 8 ms, a raphnet adapter on a slow USB port every 5-6 ms. Against 16.7 ms
+// frames, the newest state at the controller read is anywhere from fresh to
+// a whole interval old. The input plugin measures its own device's schedule
+// (InputGetPadSchedule); when it says the next state is due within
+// t = min(interval / 2, 4 ms), the read waits for it, so the frame counts
+// input from up to a whole interval later for a wait that averages about a
+// quarter of one. The read itself is unchanged and so are the values; the
+// input goes out on average about 1 ms later. Keyboards, devices faster than
+// 2 ms and schedules that aren't steady make nothing wait.
+//
+// A wait never takes the time this frame's own work needs before its present
+// (pad_wait_latest). That work depends mostly on how many frames a rollback
+// re-simulates, and GekkoNet knows a pending rollback as soon as the inputs
+// that cause it arrive: the network is polled before the wait, and again
+// during it, so a rollback that shows up mid-wait can cut it short.
+// ---------------------------------------------------------------------------
+constexpr int kPadWaitMinIntervalUs = 2000;
+constexpr int kPadWaitMaxUs = 4000;
+// Where rollback_period() clamps time sync's speed-up.
+constexpr double kPadWaitSpeedUpLimit = 1.01;
+// While a match starts, time sync catches the two sides up and often sits at
+// its limit for a few seconds; that isn't this PC falling behind, so the guard
+// counts from this many frames in. After that the wait stays off while time
+// sync is at its limit and kPadWaitSpeedUpOffFor after.
+constexpr long long kPadWaitSpeedUpGraceFrames = 600;
+constexpr auto kPadWaitSpeedUpOffFor = std::chrono::seconds{1};
+// The same goes for the catch-up after any frame gap (Lag Stats' hitch test: a
+// stall on remote input or a local hitch, see pad_wait_frame_gap): the guard
+// doesn't trip for kPadWaitSpeedUpGraceFrames after one. In testers' logs every
+// frame at the limit past a match's start came within 342 frames of a gap. So
+// that gaps that keep coming can't hold the guard off for good, the gap grace
+// forgives at most kPadWaitGapGraceBudget frames at the limit over the last
+// kPadWaitGapGraceBuckets buckets of kPadWaitGapGraceBucketFrames frames
+// (3000-3600 frames): a third of a minute, where the most any tester's PC spent
+// at the limit in a minute was 990 frames.
+constexpr int kPadWaitGapGraceBudget = 1200;
+constexpr long long kPadWaitGapGraceBucketFrames = 600;
+constexpr std::size_t kPadWaitGapGraceBuckets = 6;
+// While waiting, the network is polled this often.
+constexpr auto kPadWaitPollStep = std::chrono::microseconds{250};
+// The safety valve for a PC that is out of time: when kPadWaitLateLimit of the
+// last kPadWaitLateWindow frames that waited presented late, the wait is off for
+// kPadWaitLateOffFor. Skipped waits cost nothing and don't count, and neither
+// do waits whose frame then stood still for remote input: the stall, not the
+// wait, decides whether such a frame is late (most late waits in testers' logs).
+constexpr int kPadWaitLateWindow = 32;
+constexpr int kPadWaitLateLimit = 4;
+constexpr auto kPadWaitLateOffFor = std::chrono::seconds{3};
+// Seen pad ages go into 100 us bins up to 40 ms (the last bin holds the rest), for their p95.
+constexpr int kPadAgeBinUs = 100;
+constexpr int kPadAgeBins = 400;
+
+struct PadWait
+{
+    InputPadScheduleFn schedule = nullptr;
+    InputPadStateAgeFn stateAge = nullptr; // null for input plugins that can't tell
+    bool resolved = false;
+    std::chrono::steady_clock::time_point offUntil{};
+    // The last kPadWaitLateWindow frames that waited, 1 = it presented late.
+    std::uint32_t lateBits = 0;
+    int lateCount = 0;
+    // The speed-up guard's grace after a frame gap: the last frame (counted in
+    // `frames`) it covers, and the frames at the limit it forgave, by bucket.
+    long long gapGraceEnd = 0, gapGraceBucket = 0;
+    std::array<int, kPadWaitGapGraceBuckets> gapGraceForgiven{};
+    bool gapGraceLogged = false; // the current grace has forgiven a frame (and said so)
+    // Session totals, for the summary line.
+    long long frames = 0, offFrames = 0, unknownFrames = 0, fastFrames = 0, unsteadyFrames = 0,
+        notDueFrames = 0, noBudgetFrames = 0, wanted = 0, budgetSkips = 0, waits = 0, waitUs = 0,
+        maxWaitUs = 0, speedUpGraceFrames = 0, rollbackKnown = 0, cutShort = 0, lateAfterWait = 0,
+        frameGaps = 0, speedUpGapGraceFrames = 0, gapGraceBudgetOut = 0, waitsStalled = 0,
+        lateAfterWaitStalled = 0, scheduleKnownFrame = -1;
+    int offForLate = 0, offForSpeedUp = 0;
+    int intervalUs = 0, marginUs = 0;
+    long long lastWaitUs = 0; // this frame's, for the verbose log and the valve
+    bool stalled = false;     // this frame stood still for remote input after its wait (for the valve)
+    // This frame's pad at entry to wait_for_pad_state, until the read (record_pad_age_at_read).
+    struct Entry
+    {
+        bool valid = false;
+        int control = 0;
+        bool steady = false;
+        int intervalUs = 0, dueInUs = 0, marginUs = 0;
+        std::chrono::steady_clock::time_point at{};
+        int seenUs = -1;
+    } entry;
+    // Pad age at the read, session totals (record_pad_age_at_read).
+    long long ageSchedFrames = 0, ageSchedBeforeUs = 0, ageSchedReadUs = 0;
+    long long ageSeenFrames = 0, ageSeenBeforeUs = 0, ageSeenReadUs = 0;
+    std::array<std::uint32_t, kPadAgeBins> ageSeenBeforeBins{}, ageSeenReadBins{};
+    // Of the frames that waited and had a seen age, those whose read got a newer state.
+    long long waitsAgeKnown = 0, waitsNewState = 0;
+};
+PadWait g_PadWait; // emulation thread
+
+void log_pad_wait_summary()
+{
+    const PadWait& wait = g_PadWait;
+    if (wait.frames == 0)
+        return;
+    std::ostringstream stream;
+    stream << "pad_wait frames=" << wait.frames << " waits=" << wait.waits
+           << " wait_avg_us=" << (wait.waits ? wait.waitUs / wait.waits : 0)
+           << " wait_max_us=" << wait.maxWaitUs
+           << " wait_per_frame_us=" << wait.waitUs / wait.frames
+           << " budget_skips=" << wait.budgetSkips << " no_budget_yet=" << wait.noBudgetFrames
+           << " not_due=" << wait.notDueFrames << " unsteady=" << wait.unsteadyFrames
+           << " fast=" << wait.fastFrames << " unknown=" << wait.unknownFrames
+           << " off_frames=" << wait.offFrames
+           << " off_for_speed_up=" << wait.offForSpeedUp
+           << " interval_us=" << wait.intervalUs << " margin_us=" << wait.marginUs;
+    const auto mean = [](long long sum, long long count) { return count ? std::to_string(sum / count) : std::string("-"); };
+    // The upper edge of the bin the 95th percentile falls in.
+    const auto p95 = [](const std::array<std::uint32_t, kPadAgeBins>& bins, long long count) {
+        if (count == 0)
+            return std::string("-");
+        const long long rank = (count * 95 + 99) / 100;
+        long long seen = 0;
+        int bin = 0;
+        while (bin < kPadAgeBins - 1 && (seen += bins[bin]) < rank)
+            ++bin;
+        return std::to_string(static_cast<long long>(bin + 1) * kPadAgeBinUs);
+    };
+    stream << " age_sched_before_us=" << mean(wait.ageSchedBeforeUs, wait.ageSchedFrames)
+           << " age_sched_read_us=" << mean(wait.ageSchedReadUs, wait.ageSchedFrames)
+           << " age_sched_frames=" << wait.ageSchedFrames;
+    if (wait.stateAge == nullptr)
+    {
+        stream << " age_seen_before_us=absent age_seen_before_p95_us=absent age_seen_read_us=absent"
+               << " age_seen_read_p95_us=absent age_seen_frames=absent";
+    }
+    else
+    {
+        stream << " age_seen_before_us=" << mean(wait.ageSeenBeforeUs, wait.ageSeenFrames)
+               << " age_seen_before_p95_us=" << p95(wait.ageSeenBeforeBins, wait.ageSeenFrames)
+               << " age_seen_read_us=" << mean(wait.ageSeenReadUs, wait.ageSeenFrames)
+               << " age_seen_read_p95_us=" << p95(wait.ageSeenReadBins, wait.ageSeenFrames)
+               << " age_seen_frames=" << wait.ageSeenFrames;
+    }
+    if (wait.stateAge == nullptr)
+        stream << " waits_new_state=absent waits_age_known=absent";
+    else
+        stream << " waits_new_state=" << wait.waitsNewState << " waits_age_known=" << wait.waitsAgeKnown;
+    stream << " rollback_known=" << wait.rollbackKnown << " cut_short=" << wait.cutShort
+           << " late_after_wait=" << wait.lateAfterWait << " off_for_late=" << wait.offForLate
+           << " speed_up_ignored_frames=" << wait.speedUpGraceFrames
+           << " swap_blocked_frames=" << g_SwapBlock.blockedFrames << " swap_blocked_entries=" << g_SwapBlock.entries
+           << " frame_gaps=" << wait.frameGaps << " speed_up_gap_grace_frames=" << wait.speedUpGapGraceFrames
+           << " gap_grace_budget_out_frames=" << wait.gapGraceBudgetOut
+           << " waits_stalled=" << wait.waitsStalled << " late_after_wait_stalled=" << wait.lateAfterWaitStalled
+           << " schedule_known_frame=" << wait.scheduleKnownFrame;
+    write_gekko_stall_log(stream.str());
+}
+
+// A frame gap as Lag Stats counts one (kLagHitchPeriods or longer, a stall on
+// remote input or a local hitch), or a late join's hold: this PC fell behind,
+// and time sync's speed-up after it is a catch-up. Called at the end of the
+// begin phase of the frame after the gap, so the grace starts with the next one.
+void pad_wait_frame_gap()
+{
+    PadWait& wait = g_PadWait;
+    ++wait.frameGaps;
+    wait.gapGraceEnd = wait.frames + kPadWaitSpeedUpGraceFrames;
+    wait.gapGraceLogged = false;
+}
+
+// Whether a frame at time sync's speed-up limit falls in the grace after a frame
+// gap with budget left (see kPadWaitGapGraceBudget); if so it is counted against it.
+bool pad_wait_gap_grace(PadWait& wait)
+{
+    if (wait.frames > wait.gapGraceEnd)
+        return false;
+    const long long bucket = wait.frames / kPadWaitGapGraceBucketFrames;
+    const auto buckets = static_cast<long long>(kPadWaitGapGraceBuckets);
+    // Empty the buckets the window has moved on to since the last count.
+    for (long long b = wait.gapGraceBucket + 1; b <= bucket && b <= wait.gapGraceBucket + buckets; ++b)
+        wait.gapGraceForgiven[static_cast<std::size_t>(b % buckets)] = 0;
+    wait.gapGraceBucket = std::max(wait.gapGraceBucket, bucket);
+    int forgiven = 0;
+    for (const int count : wait.gapGraceForgiven)
+        forgiven += count;
+    if (forgiven >= kPadWaitGapGraceBudget)
+    {
+        ++wait.gapGraceBudgetOut;
+        return false;
+    }
+    ++wait.gapGraceForgiven[static_cast<std::size_t>(bucket % buckets)];
+    ++wait.speedUpGapGraceFrames;
+    if (!wait.gapGraceLogged)
+    {
+        // Once per grace, where today's guard would have tripped.
+        wait.gapGraceLogged = true;
+        std::ostringstream stream;
+        stream << "pad_wait speed_up_limit ignored reason=after_frame_gap frames_since_gap="
+               << wait.frames - (wait.gapGraceEnd - kPadWaitSpeedUpGraceFrames)
+               << " forgiven_in_window=" << forgiven + 1;
+        write_gekko_stall_log(stream.str());
+    }
+    return true;
+}
+
+// How old the newest pad state is at the controller read: at entry to
+// wait_for_pad_state (where the read would be without a wait) and right after
+// the read (submit_local_input). Every frame that asked the schedule comes
+// here, whether it waited or not.
+//  - Predicted, any input plugin with a schedule: time since the schedule's last
+//    state arrival (grid point + margin), on frames whose schedule is steady and
+//    at least kPadWaitMinIntervalUs.
+//  - Seen, input plugins with InputGetPadStateAgeUs: time since the plugin saw
+//    the newest state (RMG-Input: saw the state change; the GameCube adapter
+//    and raphnet plugins: got the newest report), on frames where that was
+//    less than 1.5 intervals before entry (a pad held still has no meaningful
+//    age). RMG-Input's sample thread looks about every millisecond and the read
+//    stamps a change it finds itself, but a state that arrived since the last
+//    of those isn't seen yet, so its figures run about half a look (~0.5 ms)
+//    high, at entry and at the read alike.
+//  - waits_new_state: of the frames that waited and had a seen age, those whose
+//    read got a state newer than the newest one at entry.
+void record_pad_age_at_read()
+{
+    using namespace std::chrono;
+    PadWait& wait = g_PadWait;
+    if (!wait.entry.valid)
+        return;
+    wait.entry.valid = false;
+    const PadWait::Entry& e = wait.entry;
+    const long long elapsedUs = std::max<long long>(0, duration_cast<microseconds>(steady_clock::now() - e.at).count());
+    if (e.steady && e.intervalUs >= kPadWaitMinIntervalUs)
+    {
+        // The schedule's next arrival is due + margin from entry (never before
+        // entry); the one before it came a whole interval earlier.
+        const long long untilArrivalUs = std::clamp<long long>(
+            static_cast<long long>(e.dueInUs) + std::max(e.marginUs, 0), 0, e.intervalUs);
+        const long long beforeUs = (e.intervalUs - untilArrivalUs) % e.intervalUs;
+        ++wait.ageSchedFrames;
+        wait.ageSchedBeforeUs += beforeUs;
+        wait.ageSchedReadUs += (beforeUs + elapsedUs) % e.intervalUs;
+    }
+    if (wait.stateAge != nullptr && e.seenUs >= 0 && e.intervalUs > 0 &&
+        e.seenUs < e.intervalUs + e.intervalUs / 2)
+    {
+        const int seenReadUs = wait.stateAge(e.control);
+        if (seenReadUs >= 0)
+        {
+            ++wait.ageSeenFrames;
+            wait.ageSeenBeforeUs += e.seenUs;
+            wait.ageSeenReadUs += seenReadUs;
+            ++wait.ageSeenBeforeBins[std::min(e.seenUs / kPadAgeBinUs, kPadAgeBins - 1)];
+            ++wait.ageSeenReadBins[std::min(seenReadUs / kPadAgeBinUs, kPadAgeBins - 1)];
+            if (wait.lastWaitUs > 0)
+            {
+                // The same state would be elapsed older now; 50 us for rounding.
+                ++wait.waitsAgeKnown;
+                if (seenReadUs + 50 < e.seenUs + elapsedUs)
+                    ++wait.waitsNewState;
+            }
+        }
+    }
+}
+
+// The latest moment a pad wait may end and still leave this frame's own work
+// its room before the present deadline. The room is planned from the most work
+// of the last 16 frames that re-simulated as many frames as this one will
+// (depth: what GekkoNet knows is pending), plus 2 ms, at least 2.5 ms; a
+// deeper rollback's frames stand in while there are fewer than 4 of them.
+// Without those, the plan frame_work_latest uses: the most work of any recent
+// frame plus 1 ms, at least 4 ms. False until the pacer has timed enough frames.
+bool pad_wait_latest(int depth, std::chrono::steady_clock::time_point& latest)
+{
+    using namespace std::chrono;
+    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.recentWork.back().count())
+        return false;
+    steady_clock::duration reserve{};
+    bool planned = false;
+    for (int bucket = std::min(std::max(depth, 0), 7); bucket < 8 && !planned; bucket++)
+    {
+        const int count = g_LobbyTiming.workByDepthCount[static_cast<size_t>(bucket)];
+        if (count < 4)
+            continue;
+        const auto& work = g_LobbyTiming.workByDepth[static_cast<size_t>(bucket)];
+        const auto worst = *std::max_element(work.begin(), work.begin() + count);
+        reserve = std::max<steady_clock::duration>(microseconds{2500}, worst + milliseconds{2});
+        planned = true;
+    }
+    if (!planned)
+    {
+        const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
+        reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
+    }
+    const auto period = rollback_period();
+    latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
+    return true;
+}
+
+// The wait itself, in steps of kPadWaitPollStep with a network poll after each:
+// a rollback that shows up meanwhile brings its work forward, and the wait ends
+// where the plan for that rollback says. Returns the time waited.
+long long pad_wait_until(PadWait& wait, std::chrono::steady_clock::time_point target, int depth)
+{
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    for (auto now = start; now < target; now = steady_clock::now())
+    {
+        wait_for_frame_phase(std::min(target, now + kPadWaitPollStep));
+        gekko_network_poll(g_GekkoSession);
+        const int pending = gekko_pending_rollback(g_GekkoSession);
+        if (pending > depth)
+        {
+            depth = pending;
+            steady_clock::time_point latest;
+            if (pad_wait_latest(depth, latest) && latest < target)
+            {
+                target = latest;
+                ++wait.cutShort;
+            }
+        }
+    }
+    return duration_cast<microseconds>(steady_clock::now() - start).count();
+}
+
+// From the present pacer, for each real frame: whether a frame that waited for
+// its pad state presented late. Too many of those and the wait goes off for a while.
+void pad_wait_presented(bool late)
+{
+    PadWait& wait = g_PadWait;
+    if (wait.lastWaitUs <= 0)
+        return;
+    if (late)
+        ++wait.lateAfterWait;
+    // A frame that stood still for remote input after its wait says nothing
+    // about whether the wait fits: it stays out of the window.
+    if (wait.stalled)
+    {
+        ++wait.waitsStalled;
+        if (late)
+            ++wait.lateAfterWaitStalled;
+        return;
+    }
+    const bool dropped = (wait.lateBits >> (kPadWaitLateWindow - 1)) & 1u;
+    wait.lateBits = (wait.lateBits << 1) | (late ? 1u : 0u);
+    wait.lateCount += (late ? 1 : 0) - (dropped ? 1 : 0);
+    if (wait.lateCount >= kPadWaitLateLimit)
+    {
+        ++wait.offForLate;
+        wait.offUntil = std::chrono::steady_clock::now() + kPadWaitLateOffFor;
+        wait.lateBits = 0;
+        wait.lateCount = 0;
+        write_gekko_stall_log("pad_wait off reason=late_presents for_s=3");
+    }
+}
+
+void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, int marginUs,
+                     std::chrono::steady_clock::time_point now);
+
+// Right before a real frame's controller read, on the emulation thread. Frames
+// re-run by a rollback and the game's own controller polls never come here.
+void wait_for_pad_state()
+{
+    using namespace std::chrono;
+    PadWait& wait = g_PadWait;
+    wait.lastWaitUs = 0;
+    wait.stalled = false;
+    wait.entry.valid = false;
+    if (!wait.resolved)
+    {
+        wait.schedule = CoreGetInputPadSchedule();
+        wait.stateAge = CoreGetInputPadStateAge();
+        wait.resolved = true;
+    }
+    if (wait.schedule == nullptr || g_GekkoDebugInputProvider)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(g_GekkoClientReplayMutex);
+        if (g_GekkoClientReplayMode == ClientInputReplayMode::Playing)
+            return;
+    }
+    // With several players on this PC, only the local player's own controller:
+    // the others are read in the same call and lose nothing by it.
+    const std::size_t seat = static_cast<std::size_t>(g_GekkoLocalPlayer - 1);
+    if (g_GekkoLocalPlayer < 1 || seat >= g_GekkoLocalHandles.size() || g_GekkoLocalHandles[seat] < 0)
+        return;
+    const int control = seat < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[seat] : 0;
+    if (control < 0)
+        return;
+
+    ++wait.frames;
+    int intervalUs = 0, dueInUs = 0, marginUs = 0;
+    // Asked even while off: asking keeps the plugin measuring.
+    const bool steady = wait.schedule(control, &intervalUs, &dueInUs, &marginUs) != 0;
+    if (intervalUs > 0)
+    {
+        wait.intervalUs = intervalUs;
+        wait.marginUs = marginUs;
+        if (wait.scheduleKnownFrame < 0)
+            wait.scheduleKnownFrame = wait.frames;
+    }
+
+    const auto now = steady_clock::now();
+    wait.entry = {true, control, steady, intervalUs, dueInUs, marginUs, now,
+                  wait.stateAge != nullptr ? wait.stateAge(control) : -1};
+    pad_wait_decide(wait, steady, intervalUs, dueInUs, marginUs, now);
+}
+
+// Whether this frame waits for the pad's next state, and the wait. now is
+// when the schedule was asked.
+void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, int marginUs,
+                     std::chrono::steady_clock::time_point now)
+{
+    using namespace std::chrono;
+    // Time sync at its speed-up limit: this PC is behind, and reading later adds
+    // to that. Not while a match starts or a frame gap is caught up on.
+    if (g_GekkoTimesyncTargetScale >= kPadWaitSpeedUpLimit - 1e-9)
+    {
+        if (wait.frames <= kPadWaitSpeedUpGraceFrames)
+        {
+            ++wait.speedUpGraceFrames;
+        }
+        else if (!pad_wait_gap_grace(wait))
+        {
+            if (now >= wait.offUntil)
+            {
+                ++wait.offForSpeedUp;
+                write_gekko_stall_log(wait.frames <= wait.gapGraceEnd
+                    ? "pad_wait off reason=speed_up_limit until=1s_after gap_grace=budget_spent"
+                    : "pad_wait off reason=speed_up_limit until=1s_after");
+            }
+            wait.offUntil = std::max(wait.offUntil, now + kPadWaitSpeedUpOffFor);
+        }
+    }
+    if (now < wait.offUntil)
+    {
+        ++wait.offFrames;
+        return;
+    }
+    if (intervalUs <= 0)
+    {
+        ++wait.unknownFrames;
+        return;
+    }
+    if (intervalUs < kPadWaitMinIntervalUs)
+    {
+        ++wait.fastFrames;
+        return;
+    }
+    if (!steady)
+    {
+        ++wait.unsteadyFrames;
+        return;
+    }
+
+    const int limitUs = std::min(intervalUs / 2, kPadWaitMaxUs);
+    const int waitUs = std::min(dueInUs + std::max(marginUs, 0), limitUs);
+    if (dueInUs > limitUs || waitUs <= 0)
+    {
+        ++wait.notDueFrames;
+        return;
+    }
+    const auto target = now + microseconds{waitUs};
+    // The rollback the next update_session will run, as far as the inputs received so far tell.
+    const int depth = std::max(0, gekko_pending_rollback(g_GekkoSession));
+    steady_clock::time_point latest;
+    if (!pad_wait_latest(depth, latest))
+    {
+        ++wait.noBudgetFrames;
+        return;
+    }
+
+    // Never into the room the frame's own work needs before the present. A
+    // skip costs nothing: the read just happens now.
+    ++wait.wanted;
+    if (depth > 0)
+        ++wait.rollbackKnown;
+    if (target > latest)
+    {
+        ++wait.budgetSkips;
+        return;
+    }
+    const long long waited = pad_wait_until(wait, target, depth);
+    ++wait.waits;
+    wait.waitUs += waited;
+    wait.maxWaitUs = std::max(wait.maxWaitUs, waited);
+    wait.lastWaitUs = waited;
+}
+
 bool submit_local_input()
 {
-    // Several local controllers: the local testing session. A host alone in a
-    // lobby match has one, in whichever seat they sit.
-    const bool localOnlySession = g_GekkoRemoteHandle < 0 &&
+    // Several local controllers without a seat table: the local testing session.
+    // A host alone in a lobby match has one, in whichever seat they sit.
+    const bool localOnlySession = g_GekkoSeatControllers.empty() && g_GekkoRemoteHandle < 0 &&
         std::count_if(g_GekkoLocalHandles.begin(), g_GekkoLocalHandles.end(),
             [](int handle) { return handle >= 0; }) > 1;
-    const int samplePlayers = localOnlySession ? g_GekkoPlayers : 1;
+    int samplePlayers = localOnlySession ? g_GekkoPlayers : 1;
+    for (const int controller : g_GekkoSeatControllers)
+    {
+        samplePlayers = std::max(samplePlayers, controller + 1);
+    }
     std::vector<uint32_t> physicalInputs(static_cast<size_t>(std::max(samplePlayers, 1)), 0);
     if (!CoreRollbackSampleInput(physicalInputs.data(), g_GekkoInputSize, samplePlayers))
     {
         write_gekko_log("add_local_input sample=fail");
         return false;
     }
+    const auto sampleCompleteUs = g_RmgkPacingTraceEnabled ? rmgk_pacing_trace_now_us() : -1;
+    const int sampledDelay = g_GekkoLocalDelay;
     step_local_delay(physicalInputs);
 
     bool submitted = false;
@@ -2011,10 +3068,13 @@ bool submit_local_input()
             continue;
         }
 
-        uint32_t input = localOnlySession ? physicalInputs[playerIndex] : physicalInputs[0];
+        const int controller = !g_GekkoSeatControllers.empty() ? g_GekkoSeatControllers[playerIndex]
+            : localOnlySession ? static_cast<int>(playerIndex) : 0;
+        uint32_t input = physicalInputs[static_cast<size_t>(controller)];
+        const bool replayableSeat = !localOnlySession && player == g_GekkoLocalPlayer;
         {
             std::lock_guard<std::mutex> lock(g_GekkoClientReplayMutex);
-            if (!localOnlySession && g_GekkoLocalPlayer > 1 && g_GekkoClientReplayMode == ClientInputReplayMode::Recording)
+            if (replayableSeat && g_GekkoLocalPlayer > 1 && g_GekkoClientReplayMode == ClientInputReplayMode::Recording)
             {
                 g_GekkoClientReplayInputs.push_back(input);
                 if (g_GekkoClientReplayInputs.size() >= kGekkoClientReplayFrames)
@@ -2024,7 +3084,7 @@ bool submit_local_input()
                     write_gekko_log("client_input_replay mode=playing recorded_frames=600");
                 }
             }
-            else if (!localOnlySession && g_GekkoLocalPlayer > 1 && g_GekkoClientReplayMode == ClientInputReplayMode::Playing &&
+            else if (replayableSeat && g_GekkoLocalPlayer > 1 && g_GekkoClientReplayMode == ClientInputReplayMode::Playing &&
                 !g_GekkoClientReplayInputs.empty())
             {
                 input = g_GekkoClientReplayInputs[g_GekkoClientReplayIndex++];
@@ -2033,8 +3093,26 @@ bool submit_local_input()
                     g_GekkoClientReplayIndex = 0;
                 }
             }
+            if (sampleCompleteUs >= 0 && player == g_GekkoLocalPlayer && !g_GekkoDebugInputProvider &&
+                g_GekkoClientReplayMode != ClientInputReplayMode::Playing && g_GekkoLocalDelay >= sampledDelay)
+            {
+                // A decrease drops this read. Padding inserted by an increase
+                // has no corresponding physical read of its own.
+                const int target = gekko_current_frame(g_GekkoSession) + g_GekkoLocalDelay;
+                auto& sample = g_TraceLocalSamples[static_cast<std::size_t>(target) % g_TraceLocalSamples.size()];
+                if (sample.frame != target)
+                    sample = {target, g_GekkoLocalDelay, sampleCompleteUs};
+            }
+            // The next official sample is assigned current + 1 + local delay.
+            // During a delay transition or input replay its source/target can differ.
+#ifdef NETPLAY
+            if (g_GekkoUsingIceAdapter && player == g_GekkoLocalPlayer) {
+                const bool liveInput = g_GekkoLocalDelay == g_GekkoTargetLocalDelay &&
+                    g_GekkoClientReplayMode != ClientInputReplayMode::Playing && !g_GekkoDebugInputProvider;
+                LobbyButtonHints::arm(gekko_current_frame(g_GekkoSession), g_GekkoLocalDelay, input, liveInput, controller);
+            }
+#endif
         }
-
         gekko_add_local_input(g_GekkoSession, handle, &input);
         submitted = true;
 
@@ -2059,7 +3137,7 @@ bool submit_local_input()
             std::ostringstream stream;
             stream << "add_local_input local_player=" << player
                    << " handle=" << handle
-                   << " physical_p" << (localOnlySession ? player : 1) << "=" << hex_input(input)
+                   << " physical_p" << (controller + 1) << "=" << hex_input(input)
                    << " repeat=" << g_GekkoLocalInputLogRepeats;
             write_gekko_log(stream.str());
         }
@@ -2167,6 +3245,40 @@ bool latch_gekko_input(const GekkoGameEvent* event)
     return true;
 }
 
+bool is_local_seat(int slot);
+
+// Whether every remote player's input through `frame` has arrived. Inputs that
+// have arrived are never predicted, so no rollback can begin at or before it.
+bool remote_inputs_received_through(int frame)
+{
+    if (g_GekkoSession == nullptr)
+    {
+        return false;
+    }
+    for (int player = 1; player <= g_GekkoPlayers; player++)
+    {
+        if (is_local_seat(player) || player > static_cast<int>(g_GekkoPlayerHandles.size()))
+        {
+            continue;
+        }
+        const int handle = g_GekkoPlayerHandles[static_cast<size_t>(player - 1)];
+        if (handle < 0)
+        {
+            continue;
+        }
+        GekkoPeerStats stats = {};
+        if (!gekko_peer_stats(g_GekkoSession, handle, &stats) || stats.last_received_frame < frame)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Runs a visible frame's save on the next frame, after its network poll and
+// controller read but before any event of the next update. Nothing changes the
+// emulator in between, and by then an input that makes the state unneeded may
+// have arrived. Doing it here also keeps the copy off the controller read.
 bool process_pending_saves()
 {
     const bool timingEnabled =
@@ -2175,8 +3287,13 @@ bool process_pending_saves()
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
     const size_t pendingCount = g_GekkoPendingSaves.size();
-    for (const auto& save : g_GekkoPendingSaves)
+    for (auto& save : g_GekkoPendingSaves)
     {
+        // A load of this frame would begin a rollback at the next one.
+        if (!save.stateOptional && remote_inputs_received_through(save.frame + 1))
+        {
+            save.stateOptional = true;
+        }
         if (!save_gekko_state(save))
         {
             g_GekkoPendingSaves.clear();
@@ -2199,6 +3316,28 @@ bool process_pending_saves()
     return true;
 }
 
+// Whether this PC plays a seat (1-indexed).
+bool is_local_seat(int slot)
+{
+    if (slot == g_GekkoLocalPlayer)
+    {
+        return true;
+    }
+    return slot >= 1 && static_cast<size_t>(slot) <= g_GekkoSeatControllers.size() &&
+        g_GekkoSeatControllers[static_cast<size_t>(slot - 1)] >= 0;
+}
+
+// How many actors this PC adds to a session.
+int local_seat_count()
+{
+    if (g_GekkoSeatControllers.empty())
+    {
+        return 1;
+    }
+    return static_cast<int>(std::count_if(g_GekkoSeatControllers.begin(), g_GekkoSeatControllers.end(),
+        [](int controller) { return controller >= 0; }));
+}
+
 // Append per-peer GekkoNet network stats (one labelled segment per remote actor)
 // to a log stream. The session only exposes counters per handle via
 // gekko_network_stats(), and the rest of this file historically logged just
@@ -2215,7 +3354,7 @@ void append_peer_network_stats(std::ostringstream& stream)
     }
     for (int player = 1; player <= g_GekkoPlayers; player++)
     {
-        if (player == g_GekkoLocalPlayer)
+        if (is_local_seat(player))
         {
             continue;
         }
@@ -2372,7 +3511,10 @@ void commit_oldest_recorded_frame()
     {
         {
             std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
-            g_GekkoKeyframeReadyBuf = g_GekkoKeyframePendingBuf;
+            // Hand the bytes over without copying them. The pending side takes the
+            // ready side's buffer for the next capture: the one take_keyframe's caller
+            // gave back, or a keyframe nobody took.
+            g_GekkoKeyframeReadyBuf.swap(g_GekkoKeyframePendingBuf);
             // Publish the krec RECORD INDEX of the NEXT input after this state,
             // not the GekkoNet frame. recordingWriteInputs just wrote F, whose
             // zero-based index is recordingFrameCount()-1; because the deferred
@@ -2397,34 +3539,147 @@ void commit_oldest_recorded_frame()
 }
 #endif
 
+// Drop the remote player in `slot` from the session now.
+void disconnect_seat(int slot, const char* reason)
+{
+    if (slot < 1 || slot > g_GekkoPlayers || is_local_seat(slot) ||
+        static_cast<size_t>(slot) > g_GekkoPlayerHandles.size())
+    {
+        return;
+    }
+    const int handle = g_GekkoPlayerHandles[static_cast<size_t>(slot - 1)];
+    if (handle < 0)
+    {
+        return;
+    }
+    gekko_disconnect_player(g_GekkoSession, handle);
+#ifdef NETPLAY
+    if (g_GekkoUsingIceAdapter)
+        LobbyButtonHints::drop(slot);
+#endif
+    std::ostringstream stream;
+    stream << "force_disconnect slot=" << slot << " handle=" << handle
+           << " reason=" << reason;
+    write_gekko_log(stream.str());
+}
+
+// Drop every seat the remote PC `peerId` plays in the session now.
+void disconnect_peer_seats(std::uint64_t peerId, const char* reason)
+{
+    if (peerId == 0)
+    {
+        return;
+    }
+    for (int slot = 1; slot <= g_GekkoPlayers && static_cast<size_t>(slot) <= g_GekkoSeatPeers.size(); slot++)
+    {
+        if (g_GekkoSeatPeers[static_cast<size_t>(slot - 1)] == peerId)
+        {
+            disconnect_seat(slot, reason);
+        }
+    }
+}
+
 void process_pending_disconnects()
 {
     std::vector<int> slots;
+    std::vector<std::uint64_t> peers;
     {
         std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
-        if (g_GekkoPendingDisconnectSlots.empty())
+        if (g_GekkoPendingDisconnectSlots.empty() && g_GekkoPendingDisconnectPeers.empty())
         {
             return;
         }
         slots.swap(g_GekkoPendingDisconnectSlots);
+        peers.swap(g_GekkoPendingDisconnectPeers);
     }
     for (int slot : slots)
     {
-        if (slot < 1 || slot > g_GekkoPlayers || slot == g_GekkoLocalPlayer)
-        {
-            continue;
-        }
-        const int handle = g_GekkoPlayerHandles[static_cast<size_t>(slot - 1)];
-        if (handle < 0)
-        {
-            continue;
-        }
-        gekko_disconnect_player(g_GekkoSession, handle);
-        std::ostringstream stream;
-        stream << "force_disconnect slot=" << slot << " handle=" << handle
-               << " reason=lobby_peer_left";
-        write_gekko_log(stream.str());
+        disconnect_seat(slot, "lobby_peer_left");
     }
+    for (std::uint64_t peer : peers)
+    {
+        disconnect_peer_seats(peer, "lobby_peer_left");
+        if (std::find(g_GekkoCutDepartedPeers.begin(), g_GekkoCutDepartedPeers.end(), peer) ==
+            g_GekkoCutDepartedPeers.end())
+        {
+            g_GekkoCutDepartedPeers.push_back(peer);
+        }
+    }
+}
+
+// A value for a key=value log line: no spaces, quotes or '='.
+std::string log_token(std::string text)
+{
+    for (char& c : text)
+    {
+        if (c == ' ' || c == '\t' || c == '"' || c == '=')
+            c = '_';
+    }
+    return text.empty() ? std::string("-") : text;
+}
+
+// One line at a match's start: the input plugin, which of the pad wait's and
+// the button hints' exports it has, and each local player's controller as far
+// as RMG-Core can tell from the settings, without asking the plugin anything.
+void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraLocals)
+{
+    if (!g_GekkoLogEnabled && !g_GekkoStallLogEnabled)
+        return;
+    CorePlugin plugin;
+    std::string file = CorePluginsGetCurrent(CorePluginType::Input, plugin) ? plugin.File : std::string();
+    file.erase(0, file.find_last_of("/\\") + 1); // npos + 1 erases nothing
+    // With RMG-Input-Mixed each controller has its own type (0 USB/keyboard,
+    // 1 raphnet, 2 GameCube); with another plugin they all have its one.
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes(file) : std::array<int, 4>{};
+    const bool anyRaphnet = file.find("raphnet") != std::string::npos ||
+        std::find(controllerTypes.begin(), controllerTypes.end(), 1) != controllerTypes.end();
+    const bool rmgInput = !mixed && file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
+    std::ostringstream stream;
+    stream << "local_inputs plugin=" << log_token(file)
+           << " pad_schedule=" << (CoreGetInputPadSchedule() != nullptr)
+           << " pad_state_age=" << (CoreGetInputPadStateAge() != nullptr)
+           << " hint_pad_samples=" << (CoreGetInputArmPadSamples() != nullptr)
+           << " hint_raphnet_buttons=" << (CoreGetRaphnetArmHint() != nullptr)
+           << " hint_raphnet_samples=" << (CoreGetRaphnetArmPadSamples() != nullptr);
+    if (anyRaphnet)
+    {
+        static constexpr const char* modes[] = {"automatic", "cached", "direct"};
+        const int mode = CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode);
+        stream << " raphnet_polling_mode=" << (mode >= 0 && mode <= 2 ? modes[mode] : "unknown")
+               << " raphnet_auto_cached_now=" << CoreRaphnetAutoUsesCache()
+               << " raphnet_latency_warning=" << CoreHasRaphnetLatencyWarning();
+    }
+    std::vector<std::pair<int, int>> seats{{localPlayer, 0}}; // seat, controller
+    for (const LobbyLocalSeat& seat : extraLocals)
+        seats.emplace_back(seat.slot, seat.controller);
+    for (const auto& [seat, controller] : seats)
+    {
+        const std::string key = " seat" + std::to_string(seat) + "_";
+        stream << key << "controller=" << controller;
+        if (mixed)
+        {
+            static constexpr const char* typeNames[] = {"usb", "raphnet", "gamecube"};
+            const int type = controller >= 0 && controller < 4 ? controllerTypes[static_cast<size_t>(controller)] : -1;
+            stream << key << "type=" << (type >= 0 && type <= 2 ? typeNames[type] : "unknown");
+            if (type != 0)
+                continue;
+        }
+        else if (!rmgInput)
+            continue;
+        const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
+        if (!CoreSettingsSectionExists(section))
+        {
+            stream << key << "profile=missing";
+            continue;
+        }
+        static constexpr const char* types[] = {"none", "automatic", "keyboard", "joystick"};
+        const int type = CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section);
+        stream << key << "plugged_in=" << CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section)
+               << key << "device_type=" << (type >= 0 && type <= 3 ? types[type] : "unknown")
+               << key << "device=" << log_token(CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section));
+    }
+    write_gekko_stall_log(stream.str());
 }
 
 #ifdef NETPLAY
@@ -2437,8 +3692,10 @@ void log_late_join(const std::string& message)
 
 // Add one actor per occupied seat, walking seats in order so every peer hands
 // out the same handles. Empty seats get no actor; latch_gekko_input feeds them
-// zeros.
-bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localDelay)
+// zeros. Seats played on the same remote PC share its address, which is how
+// GekkoNet expects them: it packs and unpacks a PC's inputs by the order those
+// actors were added, and that order is the same everywhere.
+bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localDelay, int epoch = 0)
 {
     // GekkoNetAddress.data is a raw pointer, so the endpoint strings must
     // outlive the gekko_add_actor calls.
@@ -2452,7 +3709,7 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
 
     for (int player = 1; player <= g_GekkoPlayers; player++)
     {
-        if (player == g_GekkoLocalPlayer)
+        if (is_local_seat(player))
         {
             const int handle = gekko_add_actor(g_GekkoSession, GekkoLocalPlayer, nullptr);
             if (handle < 0)
@@ -2460,7 +3717,10 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
                 write_gekko_log("gekko_add_actor result=fail type=local");
                 return false;
             }
-            g_GekkoLocalHandle = handle;
+            if (player == g_GekkoLocalPlayer)
+            {
+                g_GekkoLocalHandle = handle;
+            }
             g_GekkoPlayerHandles[static_cast<size_t>(player - 1)] = handle;
             g_GekkoLocalHandles[static_cast<size_t>(player - 1)] = handle;
             gekko_set_local_delay(g_GekkoSession, handle, static_cast<unsigned char>(localDelay));
@@ -2503,6 +3763,10 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
             }
             continue;
         }
+        if (static_cast<size_t>(player) <= g_GekkoSeatPeers.size())
+        {
+            g_GekkoSeatPeers[static_cast<size_t>(player - 1)] = remotes[remoteIndex].userId;
+        }
         std::string& addrString = remoteAddrStrings[static_cast<size_t>(remoteIndex)];
         GekkoNetAddress address = {};
         address.data = addrString.data();
@@ -2533,6 +3797,33 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
         write_gekko_log("add_lobby_actors result=fail reason=no_local_handle");
         return false;
     }
+#ifdef NETPLAY
+    // Every remote seat can be predicted from its PC's button hints.
+    std::vector<LobbyButtonHints::RemoteSeat> hintSeats;
+    if (g_GekkoUsingIceAdapter)
+    {
+        for (int i = 0; i < numRemotes; i++)
+            hintSeats.push_back({remotes[i].slot, remotes[i].userId});
+    }
+    LobbyButtonHints::set_log(write_gekko_stall_log);
+    LobbyButtonHints::reset(g_LobbyMatchId, epoch, g_GekkoLocalPlayer, hintSeats);
+    for (const auto& remote : hintSeats)
+    {
+        const size_t seat = static_cast<size_t>(remote.seat - 1);
+        if (seat < g_GekkoPlayerHandles.size() && g_GekkoPlayerHandles[seat] >= 0)
+            gekko_set_input_predictor(g_GekkoSession, g_GekkoPlayerHandles[seat],
+                LobbyButtonHints::predictor(remote.seat), LobbyButtonHints::observer(remote.seat));
+    }
+    // This PC's own seats get the observer alone, for their stick statistics.
+    for (int player = 1; g_GekkoUsingIceAdapter && player <= g_GekkoPlayers; player++)
+    {
+        const int handle = g_GekkoLocalHandles[static_cast<size_t>(player - 1)];
+        if (handle >= 0)
+            gekko_set_input_predictor(g_GekkoSession, handle, nullptr, LobbyButtonHints::observer(player));
+    }
+#else
+    (void)epoch;
+#endif
     return true;
 }
 
@@ -2551,11 +3842,11 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     }
 
     GekkoConfig config = {};
-    config.num_players = static_cast<unsigned char>(remotes.size() + 1);
+    config.num_players = static_cast<unsigned char>(remotes.size()) + static_cast<unsigned char>(local_seat_count());
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(predictionWindow);
     config.input_size = static_cast<unsigned int>(g_GekkoInputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -2567,15 +3858,21 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     g_GekkoIceChannel = lobby_ice_gekko_channel(epoch);
     g_GekkoCurrentFrame.store(-1);
     g_GekkoSessionEpoch.store(epoch);
+    g_TraceLocalSamples.fill({});
+    g_LobbyTiming.recentWork.fill({});
+    g_LobbyTiming.decisionStart = {};
+    g_LobbyTiming.nextWork = 0;
+    g_LobbyTiming.frameDepth = -1;
     gekko_net_adapter_set(g_GekkoSession, &g_GekkoIceAdapter);
     gekko_set_runahead(g_GekkoSession, 0);
     // Drops stay the lobby's call, as in start_lobby_session.
     gekko_set_disconnect_timeout(g_GekkoSession, kGekkoLobbyPeerTimeoutMs);
 
-    g_GekkoActors = static_cast<int>(remotes.size()) + 1;
+    g_GekkoActors = static_cast<int>(remotes.size()) + local_seat_count();
     g_GekkoLocalHandle = -1;
     g_GekkoRemoteHandle = -1;
     g_GekkoPlayerHandles.assign(static_cast<size_t>(g_GekkoPlayers), -1);
+    g_GekkoSeatPeers.assign(static_cast<size_t>(g_GekkoPlayers), 0);
     g_GekkoLocalHandles.assign(static_cast<size_t>(g_GekkoPlayers), -1);
     g_GekkoLatchedInput.assign(static_cast<size_t>(g_GekkoPlayers * g_GekkoInputSize), 0);
     g_GekkoHasLatchedInput = false;
@@ -2596,14 +3893,79 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
         stream << " remote=slot" << remote.slot << "@ice:" << remote.userId;
     log_late_join(stream.str());
 
-    return add_lobby_actors(remotes.data(), static_cast<int>(remotes.size()), localDelay);
+    return add_lobby_actors(remotes.data(), static_cast<int>(remotes.size()), localDelay, epoch);
 }
 
-// Leave the session held at a late join's cut for one that includes the
-// joiner. The emulator keeps its state: every frame before the cut is final
-// on every peer, so the new session simply continues from it.
-bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
+// Take this PC's seats from a port swap: its player's port and any other
+// players on it, checked against the remote players of the new session. The
+// number of ports stays the match's.
+bool apply_seat_layout(const LobbySeatLayout& layout, const std::vector<LobbyRemotePeer>& remotes)
 {
+    const int players = g_GekkoPlayers;
+    if (layout.localPlayer < 1 || layout.localPlayer > players)
+    {
+        return false;
+    }
+    bool slotSeen[5] = { false, false, false, false, false }; // index 1..4
+    slotSeen[layout.localPlayer] = true;
+    std::vector<int> controllers;
+    if (!layout.extraLocals.empty())
+    {
+        controllers.assign(static_cast<size_t>(players), -1);
+        controllers[static_cast<size_t>(layout.localPlayer - 1)] = 0;
+    }
+    for (const LobbyLocalSeat& seat : layout.extraLocals)
+    {
+        if (seat.slot < 1 || seat.slot > players || slotSeen[seat.slot] ||
+            seat.controller < 0 || seat.controller > 3)
+        {
+            return false;
+        }
+        slotSeen[seat.slot] = true;
+        controllers[static_cast<size_t>(seat.slot - 1)] = seat.controller;
+    }
+    for (const LobbyRemotePeer& remote : remotes)
+    {
+        if (remote.slot < 1 || remote.slot > players || slotSeen[remote.slot])
+        {
+            return false;
+        }
+        slotSeen[remote.slot] = true;
+    }
+    g_GekkoLocalPlayer = layout.localPlayer;
+    g_GekkoSeatControllers = std::move(controllers);
+    return true;
+}
+
+// Leave the session held at a cut for the next one: with a late joiner in it,
+// or with a port swap's new ports (layout). The emulator keeps its state:
+// every frame before the cut is final on every peer, so the new session
+// simply continues from it. cutFrame is the frame it was cut at, not run yet.
+bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout, int cutFrame)
+{
+    if (layout != nullptr)
+    {
+        // A live replay viewer who starts at the cut itself would start from a
+        // state in which the paks haven't moved yet: take that keyframe again
+        // in the new session.
+        bool dropped = g_GekkoKeyframePending;
+        g_GekkoKeyframePending = false;
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        {
+            std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
+            if (g_GekkoKeyframeReady && g_GekkoFrameInputBuffer.empty() &&
+                g_GekkoKeyframeReadyFrame == n02::recordingFrameCount())
+            {
+                g_GekkoKeyframeReady = false;
+                dropped = true;
+            }
+        }
+#endif
+        if (dropped)
+        {
+            g_GekkoKeyframeRequested.store(true, std::memory_order_relaxed);
+        }
+    }
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // The new session numbers its frames from 0 again, so commit everything
     // the replay is still holding back; none of it can roll back any more.
@@ -2612,6 +3974,9 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
         commit_oldest_recorded_frame();
     }
 #endif
+    g_GekkoFramesSinceInput = g_GekkoMaxObservedFrame >= 0
+        ? std::max(cutFrame - 1 - g_GekkoMaxObservedFrame, 0)
+        : g_GekkoFramesSinceInput + cutFrame;
     g_GekkoMaxObservedFrame = -1;
     // The new session's frame numbers start over too.
     CoreNetplaySaveTrackReset();
@@ -2622,7 +3987,18 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
         g_GekkoKeyframePending = false;
         g_GekkoKeyframeRequested.store(true, std::memory_order_relaxed);
     }
+    if (g_UserSavePhase == UserSavePhase::Held)
+    {
+        // Its frame number belongs to the old session; take the save again in
+        // the new one.
+        g_UserSavePhase = UserSavePhase::Armed;
+    }
     g_GekkoSpectateProbeStartFrame = -1;
+    if (g_LobbyMatchId)
+    {
+        for (const std::string& line : LobbyButtonHints::summary())
+            write_gekko_stall_log(line);
+    }
 
     gekko_destroy(&g_GekkoSession);
     g_GekkoSession = nullptr;
@@ -2634,11 +4010,57 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch)
     CoreRollbackSetTimesyncScale(1.0);
     g_RollbackPresentPacerInitialized = false;
 
+    if (layout != nullptr)
+    {
+        std::ostringstream stream;
+        stream << "port swap local_player=" << g_GekkoLocalPlayer << "->" << layout->localPlayer;
+        for (const LobbyLocalSeat& seat : layout->extraLocals)
+            stream << " local=slot" << seat.slot << "@controller" << seat.controller;
+        log_late_join(stream.str());
+        if (!apply_seat_layout(*layout, remotes))
+        {
+            log_late_join("port swap result=fail reason=bad_layout");
+            CoreSetError("Couldn't move the players to their new ports.");
+            return false;
+        }
+
+        // Their paks go with them, on every PC at this same frame, and in the
+        // replay ahead of the new session's first input.
+        const int pakMap = CoreGetSessionPakMap();
+        const int nextPakMap = CoreSwapPakMapPorts(pakMap, layout->swapA, layout->swapB);
+        if (nextPakMap != pakMap)
+        {
+            if (!CoreSetSessionPakMap(nextPakMap))
+            {
+                log_late_join("port swap result=fail reason=paks");
+                CoreSetError("Couldn't move the players' controller paks to their new ports.");
+                return false;
+            }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            n02::recordingWritePakMap(nextPakMap, g_GekkoFramesSinceInput);
+#endif
+            std::ostringstream pakStream;
+            pakStream << "port swap pak_map=0x" << std::hex << pakMap << "->0x" << nextPakMap << std::dec
+                      << " frames_since_input=" << g_GekkoFramesSinceInput;
+            log_late_join(pakStream.str());
+        }
+    }
+
     if (!create_ice_session(remotes, g_GekkoTargetLocalDelay, g_GekkoPredictionWindow, epoch))
     {
-        CoreSetError("Couldn't start the rollback session that adds the new player.");
+        CoreSetError(layout != nullptr
+            ? "Couldn't start the rollback session with the new ports."
+            : "Couldn't start the rollback session that adds the new player.");
         return false;
     }
+
+    // A player the lobby dropped while everyone held at the cut may still
+    // have been in the session this PC released into.
+    for (std::uint64_t peer : g_GekkoCutDepartedPeers)
+    {
+        disconnect_peer_seats(peer, "left_during_cut");
+    }
+    g_GekkoCutDepartedPeers.clear();
     return true;
 }
 
@@ -2660,6 +4082,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
         {
             PendingGekkoSave save;
             save.frame = event->data.save.frame;
+            save.stateOptional = event->data.save.state_optional;
             save.checksum = event->data.save.checksum;
             save.stateLen = event->data.save.state_len;
             save.state = event->data.save.state;
@@ -2715,6 +4138,7 @@ int run_admit_cut()
         {
             g_GekkoAdmitCancel = false;
             g_GekkoAdmitRelease = false;
+            g_GekkoAdmitHasLayout = false;
             if (g_GekkoAdmitPhase != AdmitCutPhase::None)
             {
                 gekko_set_advance_limit(g_GekkoSession, -1);
@@ -2742,6 +4166,8 @@ int run_admit_cut()
             }
             gekko_set_advance_limit(g_GekkoSession, frame);
             g_GekkoAdmitPhase = AdmitCutPhase::Armed;
+            // Only drops from here on can miss the new session's roster.
+            g_GekkoCutDepartedPeers.clear();
             stream << "cut armed frame=" << frame << " current=" << current;
             log_late_join(stream.str());
         }
@@ -2753,7 +4179,14 @@ int run_admit_cut()
 
     // At the cut: no new frame runs until the cut is released or cancelled.
     // Keep the session polling so late inputs still arrive and roll back
-    // earlier frames, and every peer still gets what it needs from us.
+    // earlier frames, and every peer still gets what it needs from us. The
+    // last frame's save goes first: the held updates load and replay frames,
+    // and the release replaces the session.
+    if (!process_pending_saves())
+    {
+        log_late_join("cut result=fail reason=save");
+        return 0;
+    }
     const auto holdBegin = std::chrono::steady_clock::now();
     {
         std::ostringstream stream;
@@ -2762,6 +4195,8 @@ int run_admit_cut()
     }
     std::vector<LobbyRemotePeer> remotes;
     int epoch = 0;
+    bool hasLayout = false;
+    LobbySeatLayout layout;
     for (;;)
     {
         if (g_GekkoStopRequested.load(std::memory_order_relaxed))
@@ -2819,6 +4254,7 @@ int run_admit_cut()
             {
                 g_GekkoAdmitCancel = false;
                 g_GekkoAdmitRelease = false;
+                g_GekkoAdmitHasLayout = false;
                 g_GekkoAdmitPhase = AdmitCutPhase::None;
                 g_GekkoAdmitState.clear();
                 gekko_set_advance_limit(g_GekkoSession, -1);
@@ -2834,6 +4270,9 @@ int run_admit_cut()
                 g_GekkoAdmitState.clear();
                 remotes = g_GekkoAdmitRemotes;
                 epoch = g_GekkoAdmitEpoch;
+                hasLayout = g_GekkoAdmitHasLayout;
+                layout = g_GekkoAdmitLayout;
+                g_GekkoAdmitHasLayout = false;
                 break;
             }
         }
@@ -2850,7 +4289,7 @@ int run_admit_cut()
                       std::chrono::steady_clock::now() - holdBegin).count();
         log_late_join(stream.str());
     }
-    return start_next_session(remotes, epoch) ? 1 : 0;
+    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr, frame) ? 1 : 0;
 }
 
 // A late joiner's start, checked at the start of every frame while it lasts.
@@ -2909,6 +4348,11 @@ int run_join_hold()
         stream << "joiner loaded state len=" << state.size();
         log_late_join(stream.str());
     }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // The joiner's replay starts here, from this state: the session that
+    // starts next records its inputs, the first after this state first.
+    n02::recordingJoinStateLoaded();
+#endif
 
     g_GekkoJoinHoldPhase = JoinHoldPhase::None;
     if (!create_ice_session(g_GekkoJoinRemotes, g_GekkoJoinDelay, g_GekkoJoinPredictionWindow, g_GekkoJoinEpoch))
@@ -2920,6 +4364,63 @@ int run_join_hold()
     return 2;
 }
 #endif // NETPLAY
+
+// The controllers (0-3) whose rumble is on for a rumble pak of the session's
+// (NetplayControllers.hpp).
+int g_GekkoRumbleControllers = 0;
+
+// A rumble pak on a port this PC plays turns that player's controller's
+// motor on and off with the game: the session's pak only keeps the game's
+// latch, so a rollback re-running frames never touches a motor. As
+// submit_local_input picks the controller of each port.
+void update_session_rumble()
+{
+    const int ports = CoreGetSessionRumbleMask();
+    if (ports == 0 && g_GekkoRumbleControllers == 0)
+    {
+        return;
+    }
+
+    const bool localOnlySession = g_GekkoSeatControllers.empty() && g_GekkoRemoteHandle < 0 &&
+        std::count_if(g_GekkoLocalHandles.begin(), g_GekkoLocalHandles.end(),
+            [](int handle) { return handle >= 0; }) > 1;
+    int controllers = 0;
+    for (size_t port = 0; port < g_GekkoLocalHandles.size() && port < 4; port++)
+    {
+        if (g_GekkoLocalHandles[port] < 0 || ((ports >> port) & 1) == 0)
+        {
+            continue;
+        }
+        const int controller = !g_GekkoSeatControllers.empty() ?
+            (port < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[port] : -1) :
+            localOnlySession ? static_cast<int>(port) : 0;
+        if (controller >= 0 && controller < 4)
+        {
+            controllers |= 1 << controller;
+        }
+    }
+
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if (((controllers ^ g_GekkoRumbleControllers) >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, ((controllers >> controller) & 1) != 0);
+        }
+    }
+    g_GekkoRumbleControllers = controllers;
+}
+
+void stop_session_rumble()
+{
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if ((g_GekkoRumbleControllers >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, false);
+        }
+    }
+    g_GekkoRumbleControllers = 0;
+}
 
 int rollback_execute_begin_frame(void* userData)
 {
@@ -2970,6 +4471,12 @@ int rollback_execute_begin_frame(void* userData)
     }
     if (g_GekkoDebugBeginFrame != nullptr)
     {
+        // The hook may change the emulator, so save the last frame first.
+        if (!process_pending_saves())
+        {
+            write_gekko_log("begin_frame result=fail reason=save");
+            return 0;
+        }
         const auto debugBeginTime = timingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
@@ -2987,13 +4494,20 @@ int rollback_execute_begin_frame(void* userData)
     }
 
     g_GekkoHasLatchedInput = false;
-    g_GekkoPendingSaves.clear();
 
     const auto networkPollTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
     gekko_network_poll(g_GekkoSession);
     lag_meter_listen(std::chrono::steady_clock::now());
+    // A new prediction window can reorganize the state storage the pending
+    // save writes to.
+    if (g_GekkoLivePredictionWindow.load(std::memory_order_relaxed) != g_GekkoLivePredictionWindowSeen &&
+        !process_pending_saves())
+    {
+        write_gekko_log("begin_frame result=fail reason=save");
+        return 0;
+    }
     // Live delay / prediction changes land on the frame boundary, before this
     // frame's local input is added.
     apply_live_settings();
@@ -3024,6 +4538,7 @@ int rollback_execute_begin_frame(void* userData)
                 std::chrono::steady_clock::now() - pacingTime).count();
     }
 
+    wait_for_pad_state();
     const auto submitInputTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
@@ -3031,11 +4546,38 @@ int rollback_execute_begin_frame(void* userData)
     {
         return 0;
     }
+    record_pad_age_at_read();
     if (timingEnabled)
     {
-        summarySubmitInputUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - submitInputTime).count();
+        const auto elapsed = std::chrono::steady_clock::now() - submitInputTime;
+        summarySubmitInputUs = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+    }
+
+    // The previous frame's save, before this update's events can load or
+    // replay frames.
+    if (!g_GekkoPendingSaves.empty())
+    {
+        if (!process_pending_saves())
+        {
+            write_gekko_log("begin_frame result=fail reason=save");
+            return 0;
+        }
+        summarySaveUs += g_GekkoLastPendingSaveUs;
+    }
+
+    RemoteInputWindow window;
+    bool offerWindow = false;
+    {
+        const auto now = std::chrono::steady_clock::now();
+        // Every frame's own work is timed: the reserve below and the pad wait
+        // (wait_for_pad_state) both keep room for it.
+        g_LobbyTiming.decisionStart = now;
+        std::chrono::steady_clock::time_point latest;
+        if (g_GekkoRemoteHandle >= 0 && g_LobbyTiming.remoteDecisionShift.count() && frame_work_latest(latest))
+        {
+            window.deadline = std::min(latest, now + g_LobbyTiming.remoteDecisionShift);
+            offerWindow = now < window.deadline;
+        }
     }
 
     for (;;)
@@ -3054,10 +4596,23 @@ int rollback_execute_begin_frame(void* userData)
         process_pending_disconnects();
 
         int count = 0;
-        const auto updateSessionTime = timingEnabled
+        const bool measureWork = g_LobbyTiming.decisionStart != std::chrono::steady_clock::time_point{};
+        const auto updateSessionTime = (timingEnabled || measureWork)
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
-        GekkoGameEvent** events = gekko_update_session(g_GekkoSession, &count);
+        GekkoGameEvent** events;
+        if (offerWindow)
+        {
+            events = gekko_update_session_with_input_wait(g_GekkoSession, &count, wait_for_remote_input, &window);
+            // A fully stalled poll is accounted for as a whole below.
+            if (count != 0)
+                g_LobbyTiming.decisionStart += std::chrono::microseconds{window.waitedUs};
+            offerWindow = false; // Prediction-limit retries get no extra wait.
+        }
+        else
+        {
+            events = gekko_update_session(g_GekkoSession, &count);
+        }
         if (timingEnabled)
         {
             summaryUpdateSessionUs +=
@@ -3168,8 +4723,11 @@ int rollback_execute_begin_frame(void* userData)
         }
 
         bool deferSavesUntilFrameEnd = false;
-        bool hasRealAdvance = false;
+        int visibleInputFrame = -1;
         summaryEventCount += count;
+        // An update that rolls back is timed whatever the logging, for local_freeze lines.
+        const int loadsBefore = summaryLoadCount;
+        const auto eventsTime = count > 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         for (int i = 0; i < count; i++)
         {
             GekkoGameEvent* event = events[i];
@@ -3185,6 +4743,7 @@ int rollback_execute_begin_frame(void* userData)
                 summarySaveCount++;
                 PendingGekkoSave save;
                 save.frame = event->data.save.frame;
+                save.stateOptional = event->data.save.state_optional;
                 save.checksum = event->data.save.checksum;
                 save.stateLen = event->data.save.state_len;
                 save.state = event->data.save.state;
@@ -3254,7 +4813,23 @@ int rollback_execute_begin_frame(void* userData)
                     const auto runFrameBeginTime = timingEnabled
                         ? std::chrono::steady_clock::now()
                         : std::chrono::steady_clock::time_point{};
-                    if (!CoreRollbackRunFrame(CoreFrameOutput_None))
+                    // A re-simulated frame is never shown: the frame that ends
+                    // this update draws the picture, so its display lists
+                    // need no drawing. RMGK_ROLLBACK_RENDER=1 keeps drawing
+                    // them, to compare.
+                    static const bool keepRendering = []()
+                    {
+                        const char* value = std::getenv("RMGK_ROLLBACK_RENDER");
+                        return value != nullptr && value[0] == '1';
+                    }();
+                    const bool skipRendering =
+                        !keepRendering && CorePluginsSetGfxSkipHiddenRendering(true);
+                    const bool ranFrame = CoreRollbackRunFrame(CoreFrameOutput_None);
+                    if (skipRendering)
+                    {
+                        CorePluginsSetGfxSkipHiddenRendering(false);
+                    }
+                    if (!ranFrame)
                     {
                         write_gekko_log("advance_frame result=fail reason=run_frame");
                         return 0;
@@ -3365,7 +4940,7 @@ int rollback_execute_begin_frame(void* userData)
                 else
                 {
                     write_gekko_log("advance_frame result=real_frame_ready");
-                    hasRealAdvance = true;
+                    visibleInputFrame = event->data.adv.frame;
                     deferSavesUntilFrameEnd = true;
                 }
                 break;
@@ -3374,8 +4949,13 @@ int rollback_execute_begin_frame(void* userData)
                 break;
             }
         }
+        if (summaryLoadCount > loadsBefore)
+        {
+            g_LagMeter.rollbackUs += std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - eventsTime).count();
+        }
 
-        if (hasRealAdvance)
+        if (visibleInputFrame >= 0)
         {
             if (g_GekkoDebugFrameOutput >= 0)
             {
@@ -3404,6 +4984,7 @@ int rollback_execute_begin_frame(void* userData)
                            << " debug_begin_us=" << summaryDebugBeginUs
                            << " network_poll_us=" << summaryNetworkPollUs
                            << " pacing_us=" << summaryPacingUs
+                           << " pad_wait_us=" << g_PadWait.lastWaitUs
                            << " submit_input_us=" << summarySubmitInputUs
                            << " update_session_us=" << summaryUpdateSessionUs
                            << " latch_input_us=" << summaryLatchInputUs
@@ -3450,9 +5031,14 @@ int rollback_execute_begin_frame(void* userData)
                 summaryResimUs,
                 summaryMaxResimUs,
                 summaryWaitUs,
-                summaryMaxWaitUs);
+                summaryMaxWaitUs,
+                visibleInputFrame,
+                window.waitedUs);
 
+            // The pad wait ran before this update; a stall after it is no fault of the wait.
+            g_PadWait.stalled = summaryWaitLoops > 0;
             lag_meter_frame(summaryLoadCount, summaryRollbackAdvanceCount);
+            g_LobbyTiming.frameDepth = summaryRollbackAdvanceCount;
             write_gekko_log("begin_frame result=real_frame");
             return 1;
         }
@@ -3464,9 +5050,15 @@ int rollback_execute_begin_frame(void* userData)
             std::chrono::microseconds{kGekkoWaitSleepUs},
             std::chrono::microseconds{kGekkoWaitSleepUs});
 
+        const auto retryEnd = std::chrono::steady_clock::now();
+        if (measureWork)
+        {
+            // An empty poll and its retry wait are network stall time. If we
+            // restored or replayed frames, keep that work and exclude only the wait.
+            g_LobbyTiming.decisionStart += retryEnd - (count == 0 ? updateSessionTime : traceWaitBegin);
+        }
         const long long traceWaitUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - traceWaitBegin).count();
+            std::chrono::duration_cast<std::chrono::microseconds>(retryEnd - traceWaitBegin).count();
         lag_meter_waited(traceWaitUs);
 
         summaryWaitUs += traceWaitUs;
@@ -3478,6 +5070,8 @@ int rollback_execute_begin_frame(void* userData)
 int rollback_execute_end_frame(void* userData)
 {
     (void)userData;
+    // Fallback for video backends that present without a VidExt GL swap.
+    rmgk_gekko::pace_after_present();
     const bool timingEnabled =
         g_GekkoLogEnabled || g_RmgkPacingTraceEnabled;
     const auto beginTime = timingEnabled
@@ -3487,15 +5081,17 @@ int rollback_execute_end_frame(void* userData)
     const auto pendingSaveBeginTime = timingEnabled
         ? std::chrono::steady_clock::now()
         : std::chrono::steady_clock::time_point{};
-    if (!process_pending_saves())
+    // The save itself waits for the next frame (see process_pending_saves),
+    // but the confirmation below needs this frame's save data tracked now.
+    for (const PendingGekkoSave& save : g_GekkoPendingSaves)
     {
-        write_gekko_log("end_frame result=fail reason=save");
-        return 0;
+        CoreNetplaySaveTrackStateSaved(save.frame);
     }
     if (g_GekkoSession != nullptr)
     {
         CoreNetplaySaveTrackEndFrame(gekko_confirmed_frame(g_GekkoSession));
     }
+    user_save_check_confirmed();
     const auto pendingSaveUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - pendingSaveBeginTime).count()
@@ -3503,6 +5099,12 @@ int rollback_execute_end_frame(void* userData)
     long long debugEndUs = 0;
     if (g_GekkoDebugEndFrame != nullptr)
     {
+        // The hook may change the emulator, so save this frame first.
+        if (!process_pending_saves())
+        {
+            write_gekko_log("end_frame result=fail reason=save");
+            return 0;
+        }
         const auto debugEndBeginTime = timingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
@@ -3519,6 +5121,7 @@ int rollback_execute_end_frame(void* userData)
         }
     }
     g_GekkoHasLatchedInput = false;
+    update_session_rumble();
 
     const auto traceEndTotalUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3585,15 +5188,18 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     }
 
     const int clampedLocalDelay = std::clamp(localDelay, 0, 10);
-    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, 10);
+    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, kGekkoMaxPredictionWindow);
     lag_meter_reset(nullptr, 0);
+
+    g_GekkoSessionLocalDelay = clampedLocalDelay;
+    g_GekkoSessionPredictionWindow = clampedPredictionWindow;
 
     GekkoConfig config = {};
     config.num_players = static_cast<unsigned char>(players);
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(clampedPredictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -3639,6 +5245,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     if (g_GekkoLogEnabled)
@@ -3657,7 +5264,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
                << " clamped_prediction_window=" << clampedPredictionWindow
                << " cpu_mode=dynarec"
                << " dynarec_rollback=pumped"
-               << " state_capacity=" << kGekkoStateCapacity;
+               << " state_capacity=" << g_GekkoStateCapacity;
         write_gekko_log(stream.str());
     }
 
@@ -3737,9 +5344,12 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
 CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int players, int inputSize,
     int localPlayer, unsigned short localPort,
     const LobbyRemotePeer* remotes, int numRemotes,
-    int localDelay, int predictionWindow, int joinEpoch)
+    int localDelay, int predictionWindow, int joinEpoch,
+    const std::vector<LobbyLocalSeat>& extraLocals, uint64_t matchId)
 {
 #ifndef RMGK_HAVE_GEKKONET
+    (void)extraLocals;
+    (void)matchId;
     (void)joinEpoch;
     (void)gameName;
     (void)players;
@@ -3761,6 +5371,11 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     const ExtSocket lentSocket = g_GekkoExternalSocket.load();
     close_session();
     g_GekkoExternalSocket.store(lentSocket);
+#ifdef NETPLAY
+    g_LobbyMatchId = matchId;
+#else
+    (void)matchId;
+#endif
 
     g_GekkoLocalPlayer = localPlayer;
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
@@ -3770,24 +5385,43 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     // be sparse (P1 + P3 with P2 empty), so numRemotes can be short of
     // players - 1. It can never exceed it: seats are unique and one is ours.
     // It can be 0: a host playing alone until someone is added.
+    const int numLocals = static_cast<int>(extraLocals.size()) + 1;
     if (gameName == nullptr || players < 2 || players > 4 || inputSize != static_cast<int>(sizeof(uint32_t)) ||
         localPlayer < 1 || localPlayer > players || (remotes == nullptr && numRemotes > 0) ||
-        numRemotes < 0 || numRemotes > players - 1 || (joinEpoch >= 0 && numRemotes < 1))
+        numRemotes < 0 || numRemotes + numLocals > players || (joinEpoch >= 0 && numRemotes < 1))
     {
         write_gekko_log("start_lobby_session result=fail reason=invalid_params");
         return false;
     }
+    configure_lobby_timing();
 
     // Validate per-remote ICE identities (or legacy endpoints) and slot
     // uniqueness before we touch GekkoNet.
     bool slotSeen[5] = { false, false, false, false, false }; // index 1..4
     slotSeen[localPlayer] = true;
+    if (!extraLocals.empty())
+    {
+        g_GekkoSeatControllers.assign(static_cast<size_t>(players), -1);
+        g_GekkoSeatControllers[static_cast<size_t>(localPlayer - 1)] = 0;
+    }
+    for (const LobbyLocalSeat& seat : extraLocals)
+    {
+        if (seat.slot < 1 || seat.slot > players || slotSeen[seat.slot] ||
+            seat.controller < 0 || seat.controller > 3)
+        {
+            g_GekkoSeatControllers.clear();
+            write_gekko_log("start_lobby_session result=fail reason=bad_local_seat");
+            return false;
+        }
+        slotSeen[seat.slot] = true;
+        g_GekkoSeatControllers[static_cast<size_t>(seat.slot - 1)] = seat.controller;
+    }
     bool sawIce = false;
     bool sawLegacyEndpoint = false;
     for (int i = 0; i < numRemotes; i++)
     {
         const LobbyRemotePeer& peer = remotes[i];
-        if (peer.slot < 1 || peer.slot > players || peer.slot == localPlayer ||
+        if (peer.slot < 1 || peer.slot > players ||
             slotSeen[peer.slot] ||
             (peer.userId == 0 && (peer.ip.empty() || peer.port == 0)))
         {
@@ -3803,6 +5437,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
         write_gekko_log("start_lobby_session result=fail reason=mixed_lobby_transports");
         return false;
     }
+    log_local_inputs(localPlayer, extraLocals);
     // Alone there's nobody to reach yet, and anyone added later comes through ICE.
     bool useIce = sawIce || numRemotes == 0;
 #ifdef NETPLAY
@@ -3824,7 +5459,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
 #endif
 
     const int clampedLocalDelay = std::clamp(localDelay, 0, 10);
-    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, 10);
+    const int clampedPredictionWindow = std::clamp(predictionWindow, 1, kGekkoMaxPredictionWindow);
     lag_meter_reset(remotes, numRemotes);
 
 #ifdef NETPLAY
@@ -3848,7 +5483,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
         reset_live_settings(clampedLocalDelay, clampedPredictionWindow);
         std::ostringstream stream;
         stream << "joiner start seats=" << players << " local_player=" << localPlayer
-               << " epoch=" << joinEpoch << " remotes=" << numRemotes;
+               << " locals=" << numLocals << " epoch=" << joinEpoch << " remotes=" << numRemotes;
         log_late_join(stream.str());
         if (!install_core_input_callback())
         {
@@ -3875,11 +5510,11 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     // room (P1+P2+P4 with P3 empty) sits on a black screen. Seats stay sparse
     // at the PORT layer: g_GekkoPlayers keeps the seat count and
     // latch_gekko_input maps seat -> dense handle, zeroing the holes.
-    config.num_players = static_cast<unsigned char>(numRemotes + 1);
+    config.num_players = static_cast<unsigned char>(numRemotes + numLocals);
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(clampedPredictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -3936,11 +5571,12 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     gekko_set_disconnect_timeout(g_GekkoSession, kGekkoLobbyPeerTimeoutMs);
 
     g_GekkoPlayers = players;
-    g_GekkoActors = numRemotes + 1;
+    g_GekkoActors = numRemotes + numLocals;
     g_GekkoInputSize = inputSize;
     g_GekkoLocalHandle = -1;
     g_GekkoRemoteHandle = -1;
     g_GekkoPlayerHandles.assign(static_cast<size_t>(players), -1);
+    g_GekkoSeatPeers.assign(static_cast<size_t>(players), 0);
     g_GekkoLocalHandles.assign(static_cast<size_t>(players), -1);
     g_GekkoLatchedInput.assign(static_cast<size_t>(players * inputSize), 0);
     g_GekkoHasLatchedInput = false;
@@ -3950,6 +5586,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     {
         std::ostringstream stream;
         stream << "start_lobby_session game=" << gameName
+               << " locals=" << numLocals
                << " seats=" << players
                << " actors=" << g_GekkoActors
                << " input_size=" << inputSize
@@ -3961,6 +5598,8 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
                << " clamped_prediction_window=" << clampedPredictionWindow
                << " transport=" << (useIce ? "libjuice_ice" :
                     (g_GekkoUsingExternalSocket ? "shared_anchor_socket" : "gekko_default_udp"))
+               << " present_lead_ms=" << g_LobbyTiming.presentLead.count()
+               << " remote_decision_shift_ms=" << g_LobbyTiming.remoteDecisionShift.count()
                << " num_remotes=" << numRemotes
                << " peer_timeout_ms=" << kGekkoLobbyPeerTimeoutMs;
         for (int i = 0; i < numRemotes; i++)
@@ -4014,6 +5653,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
         write_gekko_log("start_local_session result=fail reason=invalid_params");
         return false;
     }
+    configure_lobby_timing();
 
     if (!gekko_create(&g_GekkoSession, GekkoGameSession))
     {
@@ -4024,12 +5664,15 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     const int clampedLocalDelay = std::clamp(localDelay, 0, 10);
     const int predictionWindow = 7;
 
+    g_GekkoSessionLocalDelay = clampedLocalDelay;
+    g_GekkoSessionPredictionWindow = predictionWindow;
+
     GekkoConfig config = {};
     config.num_players = static_cast<unsigned char>(players);
     config.max_spectators = 0;
     config.input_prediction_window = static_cast<unsigned char>(predictionWindow);
     config.input_size = static_cast<unsigned int>(inputSize);
-    config.state_size = kGekkoStateCapacity;
+    configure_gekko_state_storage(config);
     config.limited_saving = false;
     config.desync_detection = true;
     config.check_distance = 10;
@@ -4050,6 +5693,7 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     for (int player = 1; player <= players; player++)
@@ -4114,8 +5758,16 @@ CORE_EXPORT void rmgk_gekko::close_session()
 {
 #ifdef RMGK_HAVE_GEKKONET
     rmgk_pacing_trace_flush();
+    log_pad_wait_summary();
+    log_local_freeze_summary();
+    log_desync_summary();
+    stop_session_rumble();
+    g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();
+    CoreRollbackStopDeltaSaves();
+    g_GekkoDeltaSaves = false;
+    g_GekkoStateCapacity = kGekkoFullStateCapacity;
     if (g_GekkoSession != nullptr)
     {
         gekko_destroy(&g_GekkoSession);
@@ -4131,6 +5783,13 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoExternalSocket.store(kExtSocketNone);
     g_GekkoExtResults.clear();
 #ifdef NETPLAY
+    if (g_LobbyMatchId)
+    {
+        for (const std::string& line : LobbyButtonHints::summary())
+            write_gekko_stall_log(line);
+    }
+    LobbyButtonHints::reset(0, 0, 0, {});
+    g_LobbyMatchId = 0;
     g_GekkoIceResults.clear();
     LobbyIce::take_packets(g_GekkoIceChannel);
     LobbyIce::take_packets(g_GekkoIceStaleChannel);
@@ -4146,6 +5805,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
         g_GekkoAdmitRelease = false;
         g_GekkoAdmitCancel = false;
         g_GekkoAdmitRemotes.clear();
+        g_GekkoAdmitHasLayout = false;
+        g_GekkoAdmitLayout = {};
         g_GekkoAdmitState.clear();
         g_GekkoJoinStateReady = false;
         g_GekkoJoinState.clear();
@@ -4164,9 +5825,13 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoRemoteHandle = -1;
     g_GekkoPlayerHandles.clear();
     g_GekkoLocalHandles.clear();
+    g_GekkoSeatControllers.clear();
+    g_GekkoSeatPeers.clear();
+    g_GekkoCutDepartedPeers.clear();
     {
         std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
         g_GekkoPendingDisconnectSlots.clear();
+        g_GekkoPendingDisconnectPeers.clear();
     }
     g_GekkoLatchedInput.clear();
     g_GekkoHasLatchedInput = false;
@@ -4181,6 +5846,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #endif
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
     // Reset spectate keyframe capture state for the next session.
@@ -4220,6 +5886,25 @@ CORE_EXPORT void rmgk_gekko::close_session()
         g_LagStats.stalledMs = 0;
         g_LagStats.stalledOnSlot = 0;
     }
+    // A save state the match ended before: give its buffer back. Last, under
+    // the request lock, so one asked for from now on finds no match running
+    // (request_user_save) instead of waiting for a frame that never comes.
+    if (g_UserSavePhase != UserSavePhase::Idle)
+    {
+        user_save_finish(-1);
+    }
+    {
+        std::unique_lock<std::mutex> lock(g_UserSaveMutex);
+        if (g_UserSaveRequested.load(std::memory_order_relaxed))
+        {
+            g_UserSaveBuf.swap(g_UserSaveIncoming);
+            g_UserSaveTaken = g_UserSaveIncomingTaken;
+            g_UserSaveIncomingTaken = nullptr;
+            g_UserSaveRequested.store(false, std::memory_order_relaxed);
+            lock.unlock();
+            user_save_finish(-1);
+        }
+    }
 #endif
 }
 
@@ -4251,6 +5936,24 @@ CORE_EXPORT void rmgk_gekko::request_disconnect_player(int slot)
     g_GekkoPendingDisconnectSlots.push_back(slot);
 #else
     (void)slot;
+#endif
+}
+
+CORE_EXPORT void rmgk_gekko::request_disconnect_peer(std::uint64_t peerId)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    if (peerId == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_GekkoDisconnectMutex);
+    if (std::find(g_GekkoPendingDisconnectPeers.begin(), g_GekkoPendingDisconnectPeers.end(), peerId) ==
+        g_GekkoPendingDisconnectPeers.end())
+    {
+        g_GekkoPendingDisconnectPeers.push_back(peerId);
+    }
+#else
+    (void)peerId;
 #endif
 }
 
@@ -4319,6 +6022,7 @@ CORE_EXPORT void rmgk_gekko::arm_admit_cut(int frame, bool captureState)
     g_GekkoAdmitFrame = frame;
     g_GekkoAdmitCaptureState = captureState;
     g_GekkoAdmitRelease = false;
+    g_GekkoAdmitHasLayout = false;
     g_GekkoAdmitCancel = false;
     g_GekkoAdmitState.clear();
 #else
@@ -4365,16 +6069,20 @@ CORE_EXPORT bool rmgk_gekko::take_admit_state(std::vector<unsigned char>& out)
 #endif
 }
 
-CORE_EXPORT void rmgk_gekko::release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch)
+CORE_EXPORT void rmgk_gekko::release_admit_cut(const std::vector<LobbyRemotePeer>& remotes, int epoch,
+    const LobbySeatLayout* layout)
 {
 #ifdef RMGK_HAVE_GEKKONET
     std::lock_guard<std::mutex> lock(g_GekkoAdmitMutex);
     g_GekkoAdmitRemotes = remotes;
     g_GekkoAdmitEpoch = epoch;
+    g_GekkoAdmitHasLayout = layout != nullptr;
+    g_GekkoAdmitLayout = layout != nullptr ? *layout : LobbySeatLayout{};
     g_GekkoAdmitRelease = true;
 #else
     (void)remotes;
     (void)epoch;
+    (void)layout;
 #endif
 }
 
@@ -4422,10 +6130,12 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
     g_LagMeter.pacerRan = true;
 
     /*
-     * The core publishes the exact nominal VI rate before the first bypassed
-     * visible-frame limiter call. An explicit environment override wins.
+     * The core publishes the exact nominal VI rate once, right after the
+     * first paced frame, so the first frame can still see an earlier
+     * session's rate; the rate a later frame reads is kept. An explicit
+     * environment override wins.
      */
-    if (!g_RollbackPresentBaseHzOverridden)
+    if (!g_RollbackPresentBaseHzOverridden && !g_RollbackPresentBaseHzRead)
     {
         const char* effectiveHzEnv =
             std::getenv(
@@ -4443,6 +6153,7 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
                 value <= 240.0)
             {
                 g_RollbackPresentBaseHz = value;
+                g_RollbackPresentBaseHzRead = g_RollbackPresentPacerInitialized;
             }
         }
     }
@@ -4455,12 +6166,42 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
         (g_RollbackPresentBaseHz * scale);
 
     auto now = std::chrono::steady_clock::now();
+    if (g_LagMeter.haveLastFrame)
+    {
+        // The visible frame's emulation, from its begin phase's end to here.
+        g_LagMeter.visibleUs = std::chrono::duration_cast<std::chrono::microseconds>(now - g_LagMeter.lastFrame).count();
+    }
 
+    if (g_LobbyTiming.decisionStart != std::chrono::steady_clock::time_point{})
+    {
+        const auto work = now - g_LobbyTiming.decisionStart;
+        g_LobbyTiming.recentWork[g_LobbyTiming.nextWork] = work;
+        g_LobbyTiming.nextWork = (g_LobbyTiming.nextWork + 1) % g_LobbyTiming.recentWork.size();
+        g_LobbyTiming.decisionStart = {};
+        if (g_LobbyTiming.frameDepth >= 0)
+        {
+            const std::size_t bucket = static_cast<std::size_t>(std::min(g_LobbyTiming.frameDepth, 7));
+            std::uint8_t& next = g_LobbyTiming.workByDepthNext[bucket];
+            g_LobbyTiming.workByDepth[bucket][next] = work;
+            next = static_cast<std::uint8_t>((next + 1) % g_LobbyTiming.workByDepth[bucket].size());
+            std::uint8_t& count = g_LobbyTiming.workByDepthCount[bucket];
+            count = static_cast<std::uint8_t>(std::min<int>(count + 1, static_cast<int>(g_LobbyTiming.workByDepth[bucket].size())));
+            g_LobbyTiming.frameDepth = -1;
+        }
+    }
+
+    step_present_lead();
+    const auto period = rollback_period();
+    const auto lead = present_lead(period);
     if (!g_RollbackPresentPacerInitialized)
     {
         g_RollbackPresentPacerInitialized = true;
         g_RollbackPresentLastSwapTime = now;
-        g_RollbackPresentTargetTime = now;
+        // Anchor the first swap where it actually occurs. Its unshifted
+        // frame boundary is one lead later, as it is on succeeding frames.
+        g_RollbackPresentTargetTime = now + lead;
+        if (lead.count() != 0)
+            g_AfterPresentDeadline = g_RollbackPresentTargetTime;
 
         record_rollback_present_pacing(
             1,
@@ -4476,15 +6217,8 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
         return;
     }
 
-    const auto period =
-        std::chrono::duration_cast<
-            std::chrono::steady_clock::duration>(
-                std::chrono::duration<
-                    double,
-                    std::micro>(periodUs));
-
-    const auto deadline =
-        g_RollbackPresentTargetTime + period;
+    const auto frameDeadline = g_RollbackPresentTargetTime + period;
+    const auto deadline = frameDeadline - lead;
 
     const long long intervalBeforeWaitUs =
         std::chrono::duration_cast<
@@ -4552,6 +6286,8 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
                 now -
                 g_RollbackPresentLastSwapTime).count();
 
+    pad_wait_presented(deadlineMiss != 0);
+
     /*
      * Advance from the scheduled deadline rather than the actual late wake.
      * Normal wait overshoot is therefore removed from the next wait instead
@@ -4560,16 +6296,21 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
      * A stall which leaves us at least one complete period behind is rebased
      * to the current time. This prevents a long pause from causing a burst of
      * immediate catch-up swaps while still preserving phase across ordinary
-     * sub-frame scheduler jitter.
+     * sub-frame scheduler jitter. Behind means behind the frame boundary, not
+     * the lead-shifted picture deadline: counting from the deadline would
+     * restart frames that run only 25.3 ms with an 8 ms lead (33.3 ms without),
+     * and restarting a lead after now would throw another lead of game time away.
      */
-    if (now >= deadline + period)
+    if (now >= frameDeadline + period)
     {
         g_RollbackPresentTargetTime = now;
     }
     else
     {
-        g_RollbackPresentTargetTime = deadline;
+        g_RollbackPresentTargetTime = frameDeadline;
     }
+    if (lead.count() != 0)
+        g_AfterPresentDeadline = g_RollbackPresentTargetTime;
 
     g_RollbackPresentLastSwapTime = now;
 
@@ -4589,12 +6330,97 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
 #endif
 }
 
+#ifdef RMGK_HAVE_GEKKONET
+// One present's swap and the wait after it, into SwapBlock's current window.
+static void swap_block_present(long long afterUs)
+{
+    using namespace std::chrono;
+    SwapBlock& block = g_SwapBlock;
+    const long long swapUs = block.lastSwapUs;
+    block.lastSwapUs = -1;
+    if (swapUs < 0 || !g_RollbackPresentPacerInitialized || g_GekkoSession == nullptr ||
+        !g_GekkoExecuting.load(std::memory_order_relaxed))
+        return;
+    if (block.blocked)
+        ++block.blockedFrames;
+    block.swapUs[static_cast<std::size_t>(block.filled)] = static_cast<std::int32_t>(std::clamp<long long>(swapUs, 0, 1'000'000));
+    block.afterUs[static_cast<std::size_t>(block.filled)] = static_cast<std::int32_t>(std::clamp<long long>(afterUs, 0, 1'000'000));
+    if (++block.filled < SwapBlock::Window)
+        return;
+    block.filled = 0;
+
+    auto swaps = block.swapUs;
+    auto afters = block.afterUs;
+    const auto middle = static_cast<std::ptrdiff_t>(SwapBlock::Window / 2);
+    const auto ninetieth = static_cast<std::ptrdiff_t>(SwapBlock::Window * 9 / 10);
+    std::nth_element(swaps.begin(), swaps.begin() + middle, swaps.end());
+    const int swapMedianUs = swaps[static_cast<std::size_t>(middle)];
+    std::nth_element(swaps.begin(), swaps.begin() + ninetieth, swaps.end());
+    const int swapP90Us = swaps[static_cast<std::size_t>(ninetieth)];
+    std::nth_element(afters.begin(), afters.begin() + middle, afters.end());
+    const int afterMedianUs = afters[static_cast<std::size_t>(middle)];
+
+    if (!block.blocked)
+    {
+        block.badWindows = swapMedianUs >= 3000 && afterMedianUs <= 1000 ? block.badWindows + 1 : 0;
+        if (block.badWindows >= 2)
+        {
+            block.blocked = true;
+            block.cleanWindows = 0;
+            if (++block.entries > 1)
+                block.cleanNeeded = std::min(block.cleanNeeded * 2, 80);
+            block.since = steady_clock::now();
+            std::ostringstream stream;
+            stream << "swap_blocked start swap_median_us=" << swapMedianUs << " after_present_median_us=" << afterMedianUs
+                   << " lead_ms=0 warning=the graphics driver holds each swap until the display is ready"
+                   << " (vsync or a frame rate cap forced in the driver settings?): pictures can't be shown early,"
+                   << " so the present lead is off while it lasts";
+            write_gekko_stall_log(stream.str());
+        }
+    }
+    else
+    {
+        block.cleanWindows = swapP90Us < 1000 ? block.cleanWindows + 1 : 0;
+        if (block.cleanWindows >= block.cleanNeeded)
+        {
+            block.blocked = false;
+            block.badWindows = 0;
+            std::ostringstream stream;
+            stream << "swap_blocked end after_s=" << duration_cast<seconds>(steady_clock::now() - block.since).count()
+                   << " swap_p90_us=" << swapP90Us << " lead_ms=" << g_LobbyTiming.presentLead.count();
+            write_gekko_stall_log(stream.str());
+        }
+    }
+}
+#endif
+
+CORE_EXPORT void rmgk_gekko::pace_after_present()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    long long waited = 0;
+    if (g_AfterPresentDeadline != std::chrono::steady_clock::time_point{})
+    {
+        // The image has been submitted. Spend the rest of this frame's budget
+        // here so the next official controller read stays on its original cadence.
+        waited = wait_for_frame_phase(g_AfterPresentDeadline);
+        g_AfterPresentDeadline = {};
+        if (g_RmgkPacingTraceEnabled && g_RmgkPacingTraceActiveRow < g_RmgkPacingTraceRows.size())
+            g_RmgkPacingTraceRows[g_RmgkPacingTraceActiveRow].afterPresentWaitUs = waited;
+    }
+    swap_block_present(waited);
+#endif
+}
+
 CORE_EXPORT void rmgk_gekko::trace_swap_duration(
     long long swapUs,
     long long makeCurrentUs,
     int path)
 {
 #ifdef RMGK_HAVE_GEKKONET
+    // Always: SwapBlock judges the swaps even with the pacing trace off, and
+    // the lag meter splits a local freeze with them.
+    g_SwapBlock.lastSwapUs = swapUs;
+    g_LagMeter.swapUs += swapUs;
     if (!g_RmgkPacingTraceEnabled ||
         g_RmgkPacingTraceActiveRow ==
             kRmgkPacingTraceInvalidRow ||
@@ -4612,6 +6438,8 @@ CORE_EXPORT void rmgk_gekko::trace_swap_duration(
     row.swapUs = swapUs;
     row.makeCurrentUs = makeCurrentUs;
     row.swapPath = path;
+    if (row.sampleCompleteUs >= 0)
+        row.sampleToSwapUs = rmgk_pacing_trace_now_us() - row.sampleCompleteUs - makeCurrentUs;
 
     if (g_RollbackPresentHookReturnValid)
     {
@@ -4820,6 +6648,38 @@ CORE_EXPORT bool rmgk_gekko::take_keyframe(std::vector<unsigned char>& out, int&
     return true;
 }
 
+CORE_EXPORT bool rmgk_gekko::request_user_save(std::vector<unsigned char>& buffer, UserSaveTaken taken)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    // Under the lock close_session flushes requests with, after its reset: a
+    // request either finds no match or is flushed back by it.
+    std::lock_guard<std::mutex> lock(g_UserSaveMutex);
+    if (taken == nullptr || buffer.empty() || !is_netplay_session_active() ||
+        g_UserSaveRequested.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    g_UserSaveIncoming.swap(buffer);
+    g_UserSaveIncomingTaken = taken;
+    g_UserSaveRequested.store(true, std::memory_order_release);
+    return true;
+#else
+    (void)buffer;
+    (void)taken;
+    return false;
+#endif
+}
+
+CORE_EXPORT void rmgk_gekko::return_keyframe_buffer(std::vector<unsigned char>& buffer)
+{
+    std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
+    // Kept as room for the next keyframe, never in place of one that waits.
+    if (!g_GekkoKeyframeReady && buffer.capacity() > g_GekkoKeyframeReadyBuf.capacity())
+    {
+        g_GekkoKeyframeReadyBuf.swap(buffer);
+    }
+}
+
 CORE_EXPORT uint64_t rmgk_gekko::hash_bytes(const unsigned char* data, size_t len)
 {
     uint64_t h = 1469598103934665603ull; // FNV-1a 64-bit offset basis
@@ -4991,6 +6851,87 @@ CORE_EXPORT bool rmgk_gekko::toggle_client_input_replay()
     write_gekko_log("client_input_replay mode=off");
     return true;
 #else
+    return false;
+#endif
+}
+
+CORE_EXPORT int rmgk_gekko::get_local_player()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_GekkoLocalPlayer;
+#else
+    return 0;
+#endif
+}
+
+CORE_EXPORT int rmgk_gekko::get_num_players()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_GekkoPlayers;
+#else
+    return 0;
+#endif
+}
+
+CORE_EXPORT int rmgk_gekko::get_local_delay()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_GekkoSessionLocalDelay;
+#else
+    return 0;
+#endif
+}
+
+CORE_EXPORT int rmgk_gekko::get_prediction_window()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_GekkoSessionPredictionWindow;
+#else
+    return 0;
+#endif
+}
+
+CORE_EXPORT bool rmgk_gekko::is_rolling_back()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    return g_GekkoLatchedRunningAhead;
+#else
+    return false;
+#endif
+}
+
+CORE_EXPORT float rmgk_gekko::get_frames_ahead()
+{
+#ifdef RMGK_HAVE_GEKKONET
+    if (g_GekkoSession == nullptr)
+        return 0.0f;
+    return static_cast<float>(gekko_frames_ahead(g_GekkoSession));
+#else
+    return 0.0f;
+#endif
+}
+
+CORE_EXPORT int rmgk_gekko::get_transport_ping()
+{
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    return p2p_get_last_ping();
+#else
+    return 0;
+#endif
+}
+
+CORE_EXPORT bool rmgk_gekko::get_network_stats(float& avgPing, float& jitter)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    if (g_GekkoSession == nullptr || g_GekkoRemoteHandle < 0)
+        return false;
+    GekkoNetworkStats stats = {};
+    gekko_network_stats(g_GekkoSession, g_GekkoRemoteHandle, &stats);
+    avgPing = stats.avg_ping;
+    jitter  = stats.jitter;
+    return true;
+#else
+    (void)avgPing; (void)jitter;
     return false;
 #endif
 }

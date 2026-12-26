@@ -23,6 +23,9 @@
 #define M64P_MAIN_SCREENSHOT_H
 
 void ScreenshotRomOpen(void);
-void TakeScreenshot(int iFrameNumber);
+/* Reads the picture on the calling (emulation) thread and writes the PNG on the
+ * work queue. Returns 0 without reading anything while the last screenshot is
+ * still being written: the caller keeps the request and tries again later. */
+int TakeScreenshot(int iFrameNumber);
 
 #endif

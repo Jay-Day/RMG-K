@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "SDLThread.hpp"
+#include "DeviceIdentity.hpp"
 #include "main.hpp"
 
 #include <RMG-Core/m64p/api/m64p_types.h>
@@ -69,6 +70,7 @@ void SDLThread::run(void)
                 QString path;
                 QString serial;
                 QString errorMessage;
+                bool hasInputs = true;
 
                 SDL_Gamepad* controller;
                 SDL_Joystick* joystick;
@@ -103,6 +105,7 @@ void SDLThread::run(void)
                         name = SDL_GetGamepadName(controller);
                         path = SDL_GetGamepadPath(controller);
                         serial = SDL_GetGamepadSerial(controller);
+                        hasInputs = InputDeviceHasInputs(SDL_GetGamepadJoystick(controller));
                         SDL_CloseGamepad(controller);
                     }
                     else
@@ -118,10 +121,13 @@ void SDLThread::run(void)
                         name = SDL_GetJoystickName(joystick);
                         path = SDL_GetJoystickPath(joystick);
                         serial = SDL_GetJoystickSerial(joystick);
+                        hasInputs = InputDeviceHasInputs(joystick);
                         SDL_CloseJoystick(joystick);
                     }
 
-                    if (name != nullptr)
+                    // Leave out what open_controllers() leaves out, so tab N's
+                    // Automatic preview is the device port N gets.
+                    if (name != nullptr && hasInputs)
                     {
                         emit this->OnInputDeviceFound(name, path, serial, joystickId);
                     }

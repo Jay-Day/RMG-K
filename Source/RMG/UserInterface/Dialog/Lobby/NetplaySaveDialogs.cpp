@@ -2,25 +2,23 @@
 
 #include "NetplaySaveDialogs.hpp"
 
+#include "LobbyTheme.hpp"
+#include "LobbyWidgets.hpp"
+
 #include <RMG-Core/Error.hpp>
 
-#include <QApplication>
-#include <QCheckBox>
 #include <QDateTime>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
 #include <QMessageBox>
-#include <QPalette>
-#include <QPushButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -32,19 +30,67 @@ namespace
 constexpr int kMaxListedSaves = 200;
 constexpr const char* kKindNames[CoreSaveDataKindCount] = { "EEPROM", "SRAM", "FlashRAM" };
 
-bool isDark()
-{
-    return QApplication::palette().window().color().value() < 128;
-}
-
 QString okHex()
 {
-    return isDark() ? QStringLiteral("#66BB6A") : QStringLiteral("#2E7D32");
+    return LobbyTheme::tokens().ok.name();
 }
 
 QString warnHex()
 {
-    return isDark() ? QStringLiteral("#FFCA28") : QStringLiteral("#B5790A");
+    return LobbyTheme::tokens().warn.name();
+}
+
+QLabel* fieldLabel(const QString& text, QWidget* parent)
+{
+    auto* label = new QLabel(text.toUpper(), parent);
+    QFont font = LobbyTheme::uiFont(10, QFont::DemiBold);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, 0.9);
+    label->setFont(font);
+    label->setProperty("role", "muted");
+    return label;
+}
+
+QFrame* rule(QWidget* parent)
+{
+    auto* line = new QFrame(parent);
+    line->setObjectName("FieldRule");
+    return line;
+}
+
+// The dialog's band: the game's tile, a pixel-font title and the game's name.
+QWidget* makeHeader(CartridgeTile* tile, const QString& title, const QString& gameName, QWidget* parent)
+{
+    auto* header = new LobbyBand(parent);
+    auto* lay = new QHBoxLayout(header);
+    lay->setContentsMargins(18, 12, 18, 12);
+    lay->setSpacing(12);
+    tile->setParent(header);
+    lay->addWidget(tile);
+    auto* words = new QVBoxLayout;
+    words->setSpacing(1);
+    auto* titleLabel = new QLabel(title.toUpper(), header);
+    titleLabel->setFont(LobbyTheme::pixelFont(15, 0.5));
+    words->addWidget(titleLabel);
+    auto* gameLabel = new QLabel(gameName.isEmpty() ? QStringLiteral("—") : gameName, header);
+    gameLabel->setFont(LobbyTheme::uiFont(11));
+    gameLabel->setProperty("role", "muted");
+    words->addWidget(gameLabel);
+    lay->addLayout(words, 1);
+    return header;
+}
+
+QHBoxLayout* makeFooter(LobbyButton* cancel, LobbyButton* confirm)
+{
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(18, 11, 18, 15);
+    footer->setSpacing(10);
+    footer->addStretch(1);
+    cancel->setButtonSize(LobbyButton::Size::Large);
+    confirm->setButtonSize(LobbyButton::Size::Large);
+    confirm->setDefault(true);
+    footer->addWidget(cancel);
+    footer->addWidget(confirm);
+    return footer;
 }
 
 QString sizeText(size_t bytes)
@@ -67,6 +113,19 @@ QString safeFileName(QString name)
             c = QLatin1Char('_');
     }
     return name.trimmed();
+}
+
+// The same file, however each path spells it: the save folder can be relative
+// to the app's folder, and a file browsed for is absolute.
+bool sameFile(const QString& a, const QString& b)
+{
+    if (a.isEmpty() || b.isEmpty())
+        return false;
+    const QString canonicalA = QFileInfo(a).canonicalFilePath();
+    const QString canonicalB = QFileInfo(b).canonicalFilePath();
+    if (!canonicalA.isEmpty() && !canonicalB.isEmpty())
+        return canonicalA == canonicalB;
+    return QFileInfo(a).absoluteFilePath().compare(QFileInfo(b).absoluteFilePath(), Qt::CaseInsensitive) == 0;
 }
 
 QString defaultSaveFolder(const QString& gameName)
@@ -121,53 +180,78 @@ StartingSaveDialog::StartingSaveDialog(const QString& romFile, const QString& ro
     : QDialog(parent), m_romMd5(romMd5), m_gameName(gameName)
 {
     setWindowTitle(tr("Starting Save Data"));
+    setWindowIcon(QIcon(":Resource/RMG.png"));
     setMinimumWidth(520);
 
-    auto* layout = new QVBoxLayout(this);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    m_tile = new CartridgeTile(CartridgeTile::Size::Small, this);
+    m_tile->setGame(gameName);
+    root->addWidget(makeHeader(m_tile, tr("Starting Save Data"), gameName, this));
+    root->addWidget(rule(this));
+
+    auto* layout = new QVBoxLayout;
+    layout->setContentsMargins(18, 14, 18, 14);
+    layout->setSpacing(10);
     auto* intro = new QLabel(tr("Everyone in the match starts from this save. During the match the game saves "
                                 "to memory only, so nobody's own save files are read or changed."), this);
+    intro->setFont(LobbyTheme::uiFont(11));
+    intro->setProperty("role", "muted");
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
+    auto* listHead = new QHBoxLayout;
+    listHead->setSpacing(8);
+    listHead->addWidget(fieldLabel(tr("Saves"), this), 1, Qt::AlignBottom);
+    auto* browseButton = new LobbyButton(tr("Browse for a Save File..."), LobbyButton::Kind::Secondary, this);
+    browseButton->setObjectName("StartingSaveBrowse");
+    browseButton->setButtonSize(LobbyButton::Size::Small);
+    browseButton->setIconName(QStringLiteral("search-line"));
+    listHead->addWidget(browseButton);
+    layout->addLayout(listHead);
+
     m_list = new QListWidget(this);
     m_list->setObjectName("StartingSaveList");
+    m_list->setFont(LobbyTheme::uiFont(12));
     m_list->setMinimumHeight(220);
     m_list->setUniformItemSizes(false);
     m_list->setTextElideMode(Qt::ElideRight);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     layout->addWidget(m_list, 1);
 
-    auto* browseRow = new QHBoxLayout;
-    auto* browseButton = new QPushButton(tr("Browse for a Save File..."), this);
-    browseButton->setObjectName("StartingSaveBrowse");
-    browseRow->addWidget(browseButton);
-    browseRow->addStretch(1);
-    layout->addLayout(browseRow);
-
     m_details = new QLabel(this);
     m_details->setObjectName("StartingSaveDetails");
+    m_details->setFont(LobbyTheme::uiFont(12));
     m_details->setTextFormat(Qt::RichText);
     m_details->setWordWrap(true);
-    m_details->setMinimumHeight(48);
+    m_details->setMinimumHeight(3 * QFontMetrics(m_details->font()).lineSpacing());
     layout->addWidget(m_details);
 
-    m_continueCheck = new QCheckBox(tr("Continue from where each match left off"), this);
-    m_continueCheck->setObjectName("StartingSaveContinue");
-    m_continueCheck->setToolTip(tr("When a match changes the save, the next match starts from the changed save.\n"
-                                   "Turn this off to start every match from the save picked here."));
-    m_continueCheck->setChecked(!current || current->ContinueAfterMatch);
-    layout->addWidget(m_continueCheck);
+    // Playing on a kept netplay save: the game's saves go back into the file,
+    // and each match starts from it as the last one left it. Off, the file
+    // stays as it is.
+    m_keepFileCheck = new ToggleSwitch(tr("Keep this save file updated as the game saves"), this);
+    m_keepFileCheck->setObjectName("StartingSaveKeepFile");
+    m_keepFileWanted = !current || current->File.isEmpty() || current->KeepFileUpdated;
+    layout->addWidget(m_keepFileCheck);
+    root->addLayout(layout, 1);
+    root->addWidget(rule(this));
 
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    m_useButton = buttons->addButton(tr("Use This Save"), QDialogButtonBox::AcceptRole);
+    auto* cancelButton = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Ghost, this);
+    m_useButton = new LobbyButton(tr("Use This Save"), LobbyButton::Kind::Primary, this);
     m_useButton->setObjectName("StartingSaveUse");
-    m_useButton->setDefault(true);
-    layout->addWidget(buttons);
+    m_useButton->setIconName(QStringLiteral("check-line"));
+    root->addLayout(makeFooter(cancelButton, m_useButton));
 
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_useButton, &QPushButton::clicked, this, &QDialog::accept);
+    connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
     connect(browseButton, &QPushButton::clicked, this, &StartingSaveDialog::browse);
     connect(m_list, &QListWidget::currentRowChanged, this, &StartingSaveDialog::showDetails);
+    connect(m_keepFileCheck, &QCheckBox::clicked, this, [this](bool checked) {
+        m_keepFileWanted = checked;
+        showDetails();
+    });
     connect(m_list, &QListWidget::itemDoubleClicked, this, [this]() {
         if (m_useButton->isEnabled())
             accept();
@@ -198,16 +282,20 @@ StartingSaveDialog::StartingSaveDialog(const QString& romFile, const QString& ro
             entry.Title = tr("Your save for this game");
             entry.Detail = tr("%1 · changed %2").arg(netplaySaveSummary(entry.Data), dateText(changed));
             entry.Native = false;
+            entry.Offline = true;
             addEntry(std::move(entry), false);
         }
     }
 
+    // The room's last match, as it ended: picked, every match carries on from
+    // the one before it.
     if (lastMatch)
     {
         Entry entry;
         entry.Title = tr("Where the last match left off");
-        entry.Detail = tr("%1 · from this room").arg(netplaySaveSummary(*lastMatch));
+        entry.Detail = tr("%1 · from this room's last match").arg(netplaySaveSummary(*lastMatch));
         entry.Data = *lastMatch;
+        entry.LastMatch = true;
         addEntry(std::move(entry), false);
     }
 
@@ -242,20 +330,43 @@ StartingSaveDialog::StartingSaveDialog(const QString& romFile, const QString& ro
     for (Entry& entry : kept)
         addEntry(std::move(entry), false);
 
-    // Reselect what the room uses now: the same bytes, or the same file.
-    // Otherwise offer the first real save, if there is one.
+    // Reselect what the room uses now, marked as such: the same entry, or for
+    // a file, the same file (it may hold newer progress by now). A file
+    // that's not listed (browsed for) is added again. Otherwise offer the
+    // first real save, if there is one.
     int select = m_entries.size() > 1 ? 1 : 0;
+    int inUse = -1;
     if (current)
     {
-        for (int i = 0; i < int(m_entries.size()); i++)
+        for (int i = 0; i < int(m_entries.size()) && inUse < 0; i++)
         {
-            if (m_entries[i].Data == current->Data &&
-                (current->File.isEmpty() || m_entries[i].File == current->File))
-            {
-                select = i;
-                break;
-            }
+            const Entry& entry = m_entries[size_t(i)];
+            const bool same = current->Source == QLatin1String("blank")   ? entry.Blank
+                            : current->Source == QLatin1String("offline") ? entry.Offline
+                            : current->Source == QLatin1String("last")    ? entry.LastMatch
+                            : sameFile(entry.File, current->File);
+            if (same)
+                inUse = i;
         }
+        if (inUse < 0 && current->Source == QLatin1String("file") && !current->File.isEmpty())
+        {
+            Entry entry;
+            entry.File = current->File;
+            entry.Data = current->Data;
+            entry.Title = current->Label;
+            entry.Native = QFileInfo(current->File).suffix().toLower() != QStringLiteral("rmgsave");
+            entry.Detail = entry.Native ? tr("emulator save file · %1").arg(netplaySaveSummary(entry.Data))
+                                        : tr("netplay save · %1").arg(netplaySaveSummary(entry.Data));
+            addEntry(std::move(entry), false);
+            inUse = int(m_entries.size()) - 1;
+        }
+    }
+    if (inUse >= 0)
+    {
+        select = inUse;
+        QListWidgetItem* item = m_list->item(inUse);
+        const Entry& entry = m_entries[size_t(inUse)];
+        item->setText(QStringLiteral("%1\n%2 · %3").arg(entry.Title, entry.Detail, tr("in use now")));
     }
     m_list->setCurrentRow(select);
 }
@@ -298,9 +409,22 @@ void StartingSaveDialog::browse(void)
     addEntry(std::move(entry), true);
 }
 
+bool StartingSaveDialog::canKeepFile(int row) const
+{
+    if (row < 0 || row >= int(m_entries.size()))
+        return false;
+    const Entry& entry = m_entries[size_t(row)];
+    return !entry.File.isEmpty() && !entry.Native && !entry.OtherRom && !entry.Blank;
+}
+
 void StartingSaveDialog::showDetails(void)
 {
     const int row = m_list->currentRow();
+    // Only a netplay save file is written back to: the host's offline save
+    // and emulator save files are never changed.
+    const bool keepable = canKeepFile(row);
+    m_keepFileCheck->setVisible(keepable);
+    m_keepFileCheck->setChecked(keepable && m_keepFileWanted);
     if (row < 0 || row >= int(m_entries.size()))
     {
         m_details->clear();
@@ -311,9 +435,7 @@ void StartingSaveDialog::showDetails(void)
     const Entry& entry = m_entries[size_t(row)];
     if (entry.Blank)
     {
-        m_details->setText(tr("%1 starts as on a new cartridge, with nothing saved. "
-                              "Use Save As during the match to keep what the game saves.")
-                               .arg(m_gameName.toHtmlEscaped()));
+        m_details->setText(tr("Use Save As during a match to keep what the game saves."));
         m_useButton->setEnabled(true);
         return;
     }
@@ -342,13 +464,29 @@ void StartingSaveDialog::showDetails(void)
             .arg(warnHex(), tr("An emulator save file doesn't say which game it's from. Make sure it's for %1.")
                 .arg(m_gameName.toHtmlEscaped()));
     }
-    else
+    else if (!entry.LastMatch)
     {
         lines << QStringLiteral("<span style='color:%1;'>&#10003; %2</span>")
             .arg(okHex(), tr("Made for %1.").arg(m_gameName.toHtmlEscaped()));
     }
+
+    // What the matches start from with it, said once here rather than in a
+    // switch of its own.
+    if (entry.LastMatch)
+        lines << tr("Every match starts where the one before it left off, so the progress carries on "
+                    "from match to match.");
+    else if (!entry.Offline && !entry.OtherRom && m_keepFileCheck->isChecked())
+        lines << tr("Every match starts from this file, and the game's saves are written back to it, "
+                    "so the progress carries on from match to match.");
+    else if (!entry.Offline && !entry.OtherRom)
+        lines << tr("Every match starts from this save as it is now. The file isn't changed.");
     m_details->setText(lines.join(QStringLiteral("<br>")));
     m_useButton->setEnabled(!entry.OtherRom);
+}
+
+void StartingSaveDialog::setCoverPath(const QString& coverPath)
+{
+    m_tile->setGame(m_gameName, coverPath);
 }
 
 NetplaySaveChoice StartingSaveDialog::choice(void) const
@@ -361,8 +499,48 @@ NetplaySaveChoice StartingSaveDialog::choice(void) const
         choice.Data = entry.Data;
         choice.Label = entry.Title;
         choice.File = entry.File;
+        choice.FromLastMatch = entry.LastMatch;
+        choice.Source = entry.Blank ? QStringLiteral("blank")
+                      : entry.Offline ? QStringLiteral("offline")
+                      : entry.LastMatch ? QStringLiteral("last")
+                                        : QStringLiteral("file");
     }
-    choice.ContinueAfterMatch = m_continueCheck->isChecked();
+    choice.KeepFileUpdated = canKeepFile(row) && m_keepFileCheck->isChecked();
+    return choice;
+}
+
+std::optional<NetplaySaveChoice> StartingSaveDialog::pickAgain(const QString& source, const QString& file,
+                                                               bool keepFileUpdated,
+                                                               const QString& romFile, const QString& romMd5)
+{
+    NetplaySaveChoice choice;
+    choice.Source = source;
+    if (source == QLatin1String("blank"))
+    {
+        choice.Label = tr("Blank save");
+        return choice;
+    }
+    if (source == QLatin1String("offline"))
+    {
+        std::vector<std::filesystem::path> files;
+        if (romFile.isEmpty() || !CoreReadOfflineSaveData(romFile.toStdU32String(), choice.Data, files))
+            return std::nullopt;
+        choice.Label = tr("Your save for this game");
+        return choice;
+    }
+    if (source != QLatin1String("file") || file.isEmpty() || !QFileInfo(file).isFile())
+        return std::nullopt;
+
+    // The same checks as picking it in the dialog.
+    CoreNetplaySaveInfo info;
+    if (!CoreReadNetplaySaveFile(file.toStdU32String(), choice.Data, info))
+        return std::nullopt;
+    const bool native = QFileInfo(file).suffix().toLower() != QStringLiteral("rmgsave");
+    if (!native && QString::fromStdString(info.RomMD5).compare(romMd5, Qt::CaseInsensitive) != 0)
+        return std::nullopt;
+    choice.Label = QString::fromStdString(info.Name);
+    choice.File = file;
+    choice.KeepFileUpdated = keepFileUpdated && !native;
     return choice;
 }
 
@@ -372,40 +550,70 @@ NetplaySaveChoice StartingSaveDialog::choice(void) const
 
 SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QString& currentFile,
                                              bool keepUpdated, QWidget* parent)
-    : QDialog(parent)
+    : QDialog(parent), m_gameName(gameName)
 {
     setWindowTitle(tr("Save Game Save"));
+    setWindowIcon(QIcon(":Resource/RMG.png"));
     setMinimumWidth(480);
 
-    auto* layout = new QVBoxLayout(this);
-    auto* intro = new QLabel(tr("Saves the game's save data as everyone has it now. Only your copy is written."), this);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    m_tile = new CartridgeTile(CartridgeTile::Size::Small, this);
+    m_tile->setGame(gameName);
+    root->addWidget(makeHeader(m_tile, tr("Save Game Save"), gameName, this));
+    root->addWidget(rule(this));
+
+    auto* layout = new QVBoxLayout;
+    layout->setContentsMargins(18, 14, 18, 14);
+    layout->setSpacing(13);
+    auto* intro = new QLabel(tr("Only your copy is written."), this);
+    intro->setFont(LobbyTheme::uiFont(11));
+    intro->setProperty("role", "muted");
     intro->setWordWrap(true);
     layout->addWidget(intro);
+    m_intro = intro;
 
-    auto* nameLabel = new QLabel(tr("Name:"), this);
+    auto* nameBox = new QVBoxLayout;
+    nameBox->setSpacing(6);
+    nameBox->addWidget(fieldLabel(tr("Name"), this));
     m_name = new QLineEdit(this);
     m_name->setObjectName("SaveNetplayName");
-    auto* folderLabel = new QLabel(tr("Folder:"), this);
+    m_name->setMinimumHeight(38);
+    nameBox->addWidget(m_name);
+    layout->addLayout(nameBox);
+
+    auto* folderBox = new QVBoxLayout;
+    folderBox->setSpacing(6);
+    folderBox->addWidget(fieldLabel(tr("Folder"), this));
+    auto* folderRow = new QHBoxLayout;
+    folderRow->setSpacing(8);
     m_folder = new QLineEdit(this);
     m_folder->setObjectName("SaveNetplayFolder");
-    auto* browseButton = new QPushButton(tr("Browse..."), this);
+    m_folder->setMinimumHeight(38);
+    folderRow->addWidget(m_folder, 1);
+    auto* browseButton = new LobbyButton(tr("Browse..."), LobbyButton::Kind::Secondary, this);
+    browseButton->setButtonSize(LobbyButton::Size::Medium);
+    folderRow->addWidget(browseButton);
+    folderBox->addLayout(folderRow);
+    layout->addLayout(folderBox);
 
-    auto* grid = new QGridLayout;
-    grid->addWidget(nameLabel, 0, 0);
-    grid->addWidget(m_name, 0, 1, 1, 2);
-    grid->addWidget(folderLabel, 1, 0);
-    grid->addWidget(m_folder, 1, 1);
-    grid->addWidget(browseButton, 1, 2);
-    layout->addLayout(grid);
-
-    m_keepCheck = new QCheckBox(tr("Keep this file updated while you play"), this);
+    m_keepCheck = new ToggleSwitch(tr("Keep this file updated while you play"), this);
     m_keepCheck->setObjectName("SaveNetplayKeep");
+    m_keepCheck->setSubText(tr("Rewritten each time the game saves"));
     m_keepCheck->setChecked(keepUpdated);
-    m_keepCheck->setToolTip(tr("Rewrites the file each time the game saves, once every player's game agrees on it."));
     layout->addWidget(m_keepCheck);
+    root->addLayout(layout);
+    // a taller window keeps the form together, its buttons at the bottom
+    root->addStretch(1);
+    root->addWidget(rule(this));
 
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
-    layout->addWidget(buttons);
+    auto* cancelButton = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Ghost, this);
+    auto* saveButton = new LobbyButton(tr("Save"), LobbyButton::Kind::Primary, this);
+    saveButton->setObjectName("SaveNetplaySave");
+    saveButton->setIconName(QStringLiteral("check-line"));
+    m_saveButton = saveButton;
+    root->addLayout(makeFooter(cancelButton, saveButton));
 
     if (!currentFile.isEmpty())
     {
@@ -421,13 +629,27 @@ SaveNetplaySaveDialog::SaveNetplaySaveDialog(const QString& gameName, const QStr
     }
     m_name->selectAll();
 
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(saveButton, &QPushButton::clicked, this, &SaveNetplaySaveDialog::accept);
+    connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
     connect(browseButton, &QPushButton::clicked, this, [this]() {
         const QString folder = QFileDialog::getExistingDirectory(this, tr("Choose a Folder"), m_folder->text());
         if (!folder.isEmpty())
             m_folder->setText(QDir::toNativeSeparators(folder));
     });
+}
+
+void SaveNetplaySaveDialog::setCoverPath(const QString& coverPath)
+{
+    m_tile->setGame(m_gameName, coverPath);
+}
+
+void SaveNetplaySaveDialog::setBeforeMatch(void)
+{
+    m_intro->setText(tr("The match's save goes into this file when the match starts, and the file is rewritten "
+                        "each time the game saves. Only your copy is written."));
+    m_keepCheck->setChecked(true);
+    m_keepCheck->setVisible(false);
+    m_saveButton->setText(tr("Keep Updated"));
 }
 
 QString SaveNetplaySaveDialog::filePath(void) const

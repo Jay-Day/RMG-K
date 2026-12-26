@@ -17,6 +17,11 @@ endif(PORTABLE_INSTALL)
 
 if (RMGK_TEST_BUILD)
     add_definitions(-DRMGK_TEST_BUILD)
+    option(RMGK_USE_PRODUCTION_LOBBY "Use the production lobby in this development build" OFF)
+    if (NOT RMGK_USE_PRODUCTION_LOBBY)
+        set_property(SOURCE UserInterface/Dialog/Lobby/LobbyConnectDialog.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS RMGK_USE_TEST_LOBBY)
+    endif()
 endif(RMGK_TEST_BUILD)
 
 if (UPDATER)
@@ -55,17 +60,23 @@ pkg_check_modules(LIBUSB1 REQUIRED libusb-1.0)
 set(RMG_SOURCES
     UserInterface/MainWindow.cpp
     UserInterface/MainWindow.ui
+    UserInterface/MainWindowChrome.cpp
+    UserInterface/AppTheme.cpp
+    UserInterface/Dialog/Lobby/LobbyTheme.cpp
+    UserInterface/Dialog/Lobby/LobbyWidgets.cpp
     UserInterface/Widget/RomBrowser/RomBrowserWidget.cpp
+    UserInterface/Widget/RomBrowser/RomBrowserItems.cpp
+    UserInterface/Widget/RomBrowser/RomLibrary.cpp
     UserInterface/Widget/RomBrowser/RomBrowserListViewWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserGridViewWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserLoadingWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserEmptyWidget.cpp
     UserInterface/Widget/RomBrowser/RomBrowserEmptyWidget.ui
-    UserInterface/Widget/RomBrowser/RomBrowserSearchWidget.cpp
     UserInterface/Widget/Render/DummyWidget.cpp
     UserInterface/Widget/Render/OGLWidget.cpp
     UserInterface/Widget/Render/VKWidget.cpp
     UserInterface/Widget/KeybindButton.cpp
+    UserInterface/Widget/EditableComboBox.cpp
     UserInterface/Dialog/SettingsDialog.cpp
     UserInterface/Dialog/SettingsDialog.ui
     UserInterface/Dialog/Cheats/CheatsCommon.cpp
@@ -82,16 +93,20 @@ set(RMG_SOURCES
     UserInterface/Dialog/AboutDialog.ui
     UserInterface/Dialog/LogDialog.cpp
     UserInterface/Dialog/LogDialog.ui
+    UserInterface/Dialog/ScriptingConsoleDialog.cpp
     UserInterface/NoFocusDelegate.cpp
     UserInterface/EventFilter.cpp
+    UserInterface/WheelGuard.cpp
     UserInterface/UIResources.rc
     UserInterface/UIResources.qrc
     UserInterface/Flags.qrc
+    UserInterface/LobbyResources.qrc
     Thread/RomSearcherThread.cpp
     Thread/EmulationThread.cpp
     Utilities/QtKeyToSdl3Key.cpp
     Utilities/QtMessageBox.cpp
     Utilities/Translation.cpp
+    Utilities/GpuSelect.cpp
     OnScreenDisplay.cpp
     Callbacks.cpp
     VidExt.cpp
@@ -119,6 +134,10 @@ if (NETPLAY)
     list(APPEND RMG_SOURCES
         UserInterface/KailleraSessionManager.cpp
         UserInterface/KailleraUIBridge.cpp
+        UserInterface/MainWindowStreamViewer.cpp
+        UserInterface/StreamViewer/StreamViewerProtocol.cpp
+        UserInterface/StreamViewer/StreamViewerHost.cpp
+        UserInterface/StreamViewer/StreamViewerClient.cpp
         UserInterface/Dialog/Kaillera/KailleraNetplayDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraPlaybackDialog.cpp
         UserInterface/Dialog/Kaillera/PlaybackTimeline.cpp
@@ -127,12 +146,23 @@ if (NETPLAY)
         UserInterface/Dialog/Kaillera/KailleraP2PDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraWaitingGamesDialog.cpp
         UserInterface/Dialog/Lobby/LobbyClient.cpp
+        UserInterface/Dialog/Lobby/LobbyBrowsePanels.cpp
+        UserInterface/Dialog/Lobby/LobbyPanelLayout.cpp
+        UserInterface/Dialog/Lobby/LobbyRoomWindow.cpp
+        UserInterface/Dialog/Lobby/LobbyWatchTracker.cpp
+        UserInterface/Dialog/Lobby/LobbySocialWidgets.cpp
+        UserInterface/Dialog/Lobby/LobbyChallengeTray.cpp
+        UserInterface/Dialog/Lobby/LobbyPrivateChats.cpp
+        UserInterface/Dialog/Lobby/LobbySocialDialogs.cpp
         UserInterface/Dialog/Lobby/LobbyConnectDialog.cpp
         UserInterface/Dialog/Lobby/CreateRoomDialog.cpp
         UserInterface/Dialog/Lobby/RollbackLobbyDialog.cpp
+        UserInterface/Dialog/Lobby/RollbackLobbySocial.cpp
         UserInterface/Dialog/Lobby/LagStats.cpp
         UserInterface/Dialog/Lobby/LagStatsDialog.cpp
         UserInterface/Dialog/Lobby/NetplaySaveDialogs.cpp
+        UserInterface/Dialog/Lobby/GameSettingsDialog.cpp
+        UserInterface/Dialog/Lobby/StageListDialog.cpp
         UserInterface/Dialog/Netplay/NetplayCommon.cpp
         UserInterface/Dialog/Netplay/CreateNetplaySessionDialog.cpp
         UserInterface/Dialog/Netplay/CreateNetplaySessionDialog.ui
@@ -149,19 +179,15 @@ if (NETPLAY)
         UserInterface/Widget/Netplay/CreateNetplaySessionWidget.cpp
         UserInterface/Widget/Netplay/CreateNetplaySessionEmptyWidget.cpp
         UserInterface/Widget/Netplay/CreateNetplaySessionEmptyWidget.ui
+        Utilities/KailleraExport/ChatOverlay.cpp
         Utilities/KailleraExport/KrecParser.cpp
+        Utilities/KailleraExport/KrecMp4Export.cpp
+        Utilities/KailleraExport/EmulatorProxy.cpp
+        Utilities/KailleraExport/PifReplay.cpp
+        Utilities/KailleraExport/FrameCapture.cpp
+        Utilities/KailleraExport/FfmpegEncoder.cpp
+        Utilities/KailleraExport/VidExtProxy.cpp
     )
-    if (WIN32)
-        list(APPEND RMG_SOURCES
-            Utilities/KailleraExport/KrecMp4Export.cpp
-            Utilities/KailleraExport/ChatOverlay.cpp
-            Utilities/KailleraExport/EmulatorProxy.cpp
-            Utilities/KailleraExport/PifReplay.cpp
-            Utilities/KailleraExport/FrameCapture.cpp
-            Utilities/KailleraExport/FfmpegEncoder.cpp
-            Utilities/KailleraExport/VidExtProxy.cpp
-        )
-    endif(WIN32)
 endif(NETPLAY)
 
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES GENERATED TRUE)
@@ -244,11 +270,12 @@ install(FILES ${RMG_TRANSLATION_QM_FILES}
 )
 
 if (WIN32)
-    target_link_libraries(RMG opengl32 gdi32 user32)
+    target_link_libraries(RMG opengl32 gdi32 user32 dwrite)
 endif(WIN32)
 
 if (NOT WIN32)
-    target_link_libraries(RMG Qt6::DBus)
+    find_package(Fontconfig REQUIRED)
+    target_link_libraries(RMG Qt6::DBus Fontconfig::Fontconfig)
 endif(NOT WIN32)
 
 if (UPDATER)
@@ -269,3 +296,11 @@ if (NETPLAY)
         )
     endif(WIN32)
 endif(NETPLAY)
+
+if (SCRIPTING)
+    target_link_libraries(RMG RMG-Scripting quickjs RMG-Core)
+    target_include_directories(RMG PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../RMG-Scripting
+    )
+    add_definitions(-DSCRIPTING_ENABLED)
+endif(SCRIPTING)

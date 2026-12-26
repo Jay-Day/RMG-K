@@ -15,6 +15,7 @@
 #include "Version.hpp"
 #include "String.hpp"
 #include "Error.hpp"
+#include "Core.hpp"
 
 #include "m64p/Api.hpp"
 #include "m64p/api/m64p_types.h"
@@ -107,9 +108,6 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_ExclusiveFullscreen:
         setting = {SETTING_SECTION_GUI, "ExclusiveFullscreen", false};
         break;
-    case SettingsID::GUI_BetaFullscreenBackend:
-        setting = {SETTING_SECTION_GUI, "BetaFullscreenBackend", false};
-        break;
     case SettingsID::GUI_ExclusiveFullscreenMonitor:
         setting = {SETTING_SECTION_GUI, "ExclusiveFullscreenMonitor", std::string("")};
         break;
@@ -170,6 +168,19 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_OnScreenDisplayLiveReplayStatus:
         setting = {SETTING_SECTION_GUI, "OnScreenDisplayLiveReplayStatus", false};
         break;
+    case SettingsID::GUI_OnScreenDisplayAlignToPicture:
+        // off: aligned, the default bottom-left chat would sit on the game's
+        // own HUD (Smash's damage readouts) rather than in the black bar
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayAlignToPicture", false};
+        break;
+    case SettingsID::GUI_OnScreenDisplayFont:
+        // the font for the overlay's messages and chat; empty is the bundled font.ttf
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayFont", std::string("")};
+        break;
+    case SettingsID::GUI_OnScreenDisplayLabelFont:
+        // the font for the overlay's labels; empty is the UI's heading font
+        setting = {SETTING_SECTION_GUI, "OnScreenDisplayLabelFont", std::string("")};
+        break;
     case SettingsID::GUI_AutoStartNetplayOnStartup:
         setting = {SETTING_SECTION_GUI, "AutoStartNetplayOnStartup", false};
         break;
@@ -183,7 +194,9 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {SETTING_SECTION_GUI, "StatusBar", true};
         break;
     case SettingsID::GUI_Theme:
-        setting = {SETTING_SECTION_GUI, "Theme", std::string("Modern")};
+        // the appearance: System, Dark or Light (older names are migrated
+        // by the application's theme code, which can read the lobby's choice)
+        setting = {SETTING_SECTION_GUI, "Theme", std::string("System")};
         break;
     case SettingsID::GUI_IconTheme:
         setting = {SETTING_SECTION_GUI, "IconTheme", std::string("Automatic")};
@@ -218,6 +231,16 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::Netplay_SelectedServer:
         setting = {SETTING_SECTION_NETPLAY, "SelectedServer", std::string("")};
+        break;
+    case SettingsID::Netplay_SmashCameraSmoothing:
+        // This PC's drawing only: never sent to other players, never part of
+        // a match, its replay or its states (CoreApplyCameraSmoothSetting).
+        setting = {SETTING_SECTION_NETPLAY, "SmashCameraSmoothing", true};
+        break;
+    case SettingsID::Netplay_UseInputSuggestions:
+        // Received button hints (LobbyButtonHints) feed this PC's predictions;
+        // its own hints are always sent. Read when a match starts.
+        setting = {SETTING_SECTION_NETPLAY, "UseInputSuggestions", true};
         break;
 
     case SettingsID::Kaillera_ActiveMode:
@@ -432,6 +455,11 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::Core_OverrideGameSpecificSettings:
         setting = {SETTING_SECTION_CORE, "OverrideGameSpecificSettings", false};
+        break;
+    case SettingsID::Core_GameFixes:
+        // Game fixes (GameFixes.hpp) offline and in the lobby matches this PC
+        // hosts. Matches and replays play with their own match's, whatever this is.
+        setting = {SETTING_SECTION_CORE, "GameFixes", true};
         break;
 
     case SettingsID::Core_RandomizeInterrupt:
@@ -746,6 +774,12 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::KeyBinding_DecreaseVolume:
         setting = {SETTING_SECTION_KEYBIND, "DecreaseVolume", std::string("PgDown")};
         break;
+    case SettingsID::KeyBinding_IncreaseVolumeFine:
+        setting = {SETTING_SECTION_KEYBIND, "IncreaseVolumeFine", std::string("Ctrl+PgUp")};
+        break;
+    case SettingsID::KeyBinding_DecreaseVolumeFine:
+        setting = {SETTING_SECTION_KEYBIND, "DecreaseVolumeFine", std::string("Ctrl+PgDown")};
+        break;
     case SettingsID::KeyBinding_ToggleMuteVolume:
         setting = {SETTING_SECTION_KEYBIND, "ToggleMuteVolume", std::string("Pause")};
         break;
@@ -765,20 +799,23 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::RomBrowser_MaxItems:
         setting = {SETTING_SECTION_ROMBROWSER, "MaxItems", 2048};
         break;
+    // favorite, the original nine (name first), last played; shown: the
+    // star, the name, the region and last played
     case SettingsID::RomBrowser_ColumnVisibility:
-        setting = {SETTING_SECTION_ROMBROWSER, "ColumnVisibility", std::string("1;1;1;0;0;0;0;0;0;")};
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnVisibility", std::string("1;1;0;0;0;0;0;0;0;1;1;")};
         break;
     case SettingsID::RomBrowser_ColumnOrder:
-        setting = {SETTING_SECTION_ROMBROWSER, "ColumnOrder", std::string("0;1;2;3;4;5;6;7;8;")};
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnOrder", std::string("0;1;2;3;4;5;6;7;8;9;10;")};
         break;
     case SettingsID::RomBrowser_ColumnSizes:
-        setting = {SETTING_SECTION_ROMBROWSER, "ColumnSizes", std::string("-1;-1;-1;-1;-1;-1;-1;-1;-1;")};
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnSizes", std::string("30;-1;-1;-1;-1;-1;-1;-1;-1;-1;-1;")};
         break;
     case SettingsID::RomBrowser_ViewMode:
         setting = {SETTING_SECTION_ROMBROWSER, "ViewMode", 0};
         break;
     case SettingsID::RomBrowser_ListViewSortSection:
-        setting = {SETTING_SECTION_ROMBROWSER, "ListViewSortSection", 0};
+        // the name column
+        setting = {SETTING_SECTION_ROMBROWSER, "ListViewSortSection", 1};
         break;
     case SettingsID::RomBrowser_ListViewSortOrder:
         setting = {SETTING_SECTION_ROMBROWSER, "ListViewSortOrder", 0};
@@ -791,6 +828,16 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::RomBrowser_GridViewUniformItemSizes:
         setting = {SETTING_SECTION_ROMBROWSER, "GridViewUniformItemSizes", true};
+        break;
+    // which change of the default columns a list has been moved to (see
+    // RomBrowserWidget::applyColumnDefaults)
+    case SettingsID::RomBrowser_ColumnDefaultsVersion:
+        setting = {SETTING_SECTION_ROMBROWSER, "ColumnDefaultsVersion", 0};
+        break;
+    // the list's row height in pixels (Ctrl+scroll over the list, or the
+    // header's menu; see RomListDelegate)
+    case SettingsID::RomBrowser_ListRowHeight:
+        setting = {SETTING_SECTION_ROMBROWSER, "ListRowHeight", 44};
         break;
 
     case SettingsID::Settings_HasForceUsedSetOnce:
@@ -826,6 +873,15 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::Audio_SimpleBackend:
         setting = {SETTING_SECTION_AUDIO, "SimpleBackend", false};
+        break;
+    case SettingsID::Audio_SmashMusicVolume:
+        // What this PC plays only: never sent to other players, never part of
+        // a match or its states (CoreApplySmashVolumeSettings).
+        setting = {SETTING_SECTION_AUDIO, "SmashMusicVolume", 100};
+        break;
+    case SettingsID::Audio_SmashReverb:
+        // CoreSmashReverb, also for this PC only
+        setting = {SETTING_SECTION_AUDIO, "SmashReverb", 0};
         break;
 
     case SettingsID::RSP_Version:
@@ -883,10 +939,13 @@ static l_Setting get_setting(SettingsID settingId)
         setting = {"", "DeviceGUID"};
         break;
     case SettingsID::Input_Deadzone:
-        setting = {"", "Deadzone"};
+        setting = {"", "Deadzone", 5};
         break;
     case SettingsID::Input_Range:
         setting = {"", "Range"};
+        break;
+    case SettingsID::Input_AxisRange:
+        setting = {"", "AxisRange"};
         break;
     case SettingsID::Input_RealN64Range:
         setting = {"", "RealN64Range"};
@@ -1618,6 +1677,9 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GCAInput_RightTriggerAnalog:
         setting = {SETTING_SECTION_GCA, "RightTriggerAnalog", true};
         break;
+    case SettingsID::GCAInput_TriggerModePromptShown:
+        setting = {SETTING_SECTION_GCA, "TriggerModePromptShown", false};
+        break;
     case SettingsID::GCAInput_SwapZL:
         setting = {SETTING_SECTION_GCA, "GCAInput_SwapZL", true};
         break;
@@ -1686,6 +1748,28 @@ static l_Setting get_setting(SettingsID settingId)
 
     case SettingsID::RaphnetRaw_Player1AdapterPort:
         setting = {SETTING_SECTION_RAPHNET_INPUT, "Player1AdapterPort", 1};
+        break;
+    // 0: the port the players before this one left it
+    case SettingsID::RaphnetRaw_Player2AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player2AdapterPort", 0};
+        break;
+    case SettingsID::RaphnetRaw_Player3AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player3AdapterPort", 0};
+        break;
+    case SettingsID::RaphnetRaw_Player4AdapterPort:
+        setting = {SETTING_SECTION_RAPHNET_INPUT, "Player4AdapterPort", 0};
+        break;
+    // Read only while the input plugin is RMG-Input-Mixed: empty when every
+    // player uses the input plugin's own type.
+    case SettingsID::GUI_InputPlayerTypes:
+        setting = {SETTING_SECTION_GUI, "InputPlayerTypes", "",
+            "Controller type of each player while they differ (0 USB/keyboard, 1 raphnet, 2 GameCube)"};
+        break;
+    // A GameCube controller has no pak: the game sees this one, offline and
+    // online, and a Rumble Pak's motor is the controller's own.
+    case SettingsID::GCAInput_Paks:
+        setting = {SETTING_SECTION_GCA, "Paks", "",
+            "Pak each player's GameCube controller stands in for (0 none, 2 Rumble Pak)"};
         break;
 
     }
@@ -2057,6 +2141,33 @@ static bool settings_version_at_or_before(const std::string& version, int major,
     return parsedPatch <= patch;
 }
 
+// whether a hotkey that's new in these settings would
+// take the keys the user has given another one
+static bool new_hotkey_is_taken(SettingsID settingId, const l_Setting& setting)
+{
+    if ((settingId != SettingsID::KeyBinding_IncreaseVolumeFine &&
+         settingId != SettingsID::KeyBinding_DecreaseVolumeFine) ||
+        !config_section_exists(setting.Section) ||
+        config_key_exists(setting.Section, setting.Key))
+    {
+        return false;
+    }
+
+    for (int i = static_cast<int>(SettingsID::KeyBinding_StartROM);
+         i <= static_cast<int>(SettingsID::KeyBinding_ToggleMuteVolume); i++)
+    {
+        const l_Setting other = get_setting(static_cast<SettingsID>(i));
+        if (other.Key != setting.Key &&
+            config_key_exists(other.Section, other.Key) &&
+            CoreSettingsGetStringValue(static_cast<SettingsID>(i)) == std::get<std::string>(setting.DefaultValue))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 //
 // Exported Functions
 //
@@ -2069,6 +2180,13 @@ CORE_EXPORT bool CoreSettingsSave(void)
     if (!m64p::Config.IsHooked())
     {
         return false;
+    }
+
+    // A viewer window keeps its changes in memory; the file is the main
+    // window's. (The core would skip the write too.)
+    if (CoreUserFilesReadOnly())
+    {
+        return true;
     }
 
     ret = m64p::Config.SaveFile();
@@ -2235,6 +2353,10 @@ CORE_EXPORT bool CoreSettingsSetupDefaults(void)
             case 4:
             {
                 std::string value = std::get<std::string>(setting.DefaultValue);
+                if (new_hotkey_is_taken((SettingsID)i, setting))
+                {
+                    value.clear();
+                }
                 if (setting.ForceUseSetAlways ||
                     (setting.ForceUseSetOnce && !hasForceUsedSetOnce))
                 {

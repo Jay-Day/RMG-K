@@ -11,6 +11,8 @@ struct InputDeviceIdentity
     std::string path;
     std::string serial;
     std::string guid;
+    // False only when the joystick opened with no inputs (InputDeviceHasInputs).
+    bool hasInputs = true;
 };
 
 inline std::string InputDeviceGuid(SDL_JoystickID id)
@@ -18,6 +20,17 @@ inline std::string InputDeviceGuid(SDL_JoystickID id)
     char value[33]{};
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), value, sizeof(value));
     return std::string(value) == "00000000000000000000000000000000" ? "" : value;
+}
+
+// Whether an open joystick has an axis, button or hat, the inputs a profile
+// can map. A raphnet adapter's config interface has none, yet DirectInput
+// lists it beside the pad under the same name and GUID, and the bundled
+// mapping makes both gamepads. SDL knows the counts only once a joystick is
+// open. A joystick SDL can't count (nullptr, or -1) is kept.
+inline bool InputDeviceHasInputs(SDL_Joystick* joystick)
+{
+    return joystick == nullptr || SDL_GetNumJoystickAxes(joystick) != 0 ||
+        SDL_GetNumJoystickButtons(joystick) != 0 || SDL_GetNumJoystickHats(joystick) != 0;
 }
 
 // SDL's mapping name may be generic ("XInput Controller"). Keep it for old
@@ -32,6 +45,7 @@ inline InputDeviceIdentity ReadInputDeviceIdentity(SDL_JoystickID id)
     if (auto* joystick = SDL_OpenJoystick(id))
     {
         result.serial = text(SDL_GetJoystickSerial(joystick));
+        result.hasInputs = InputDeviceHasInputs(joystick);
         SDL_CloseJoystick(joystick);
     }
     return result;

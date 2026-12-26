@@ -10,6 +10,7 @@
 #ifndef COMMON_HPP
 #define COMMON_HPP
 
+#include <algorithm>
 #include <string>
 
 #include <SDL3/SDL.h>

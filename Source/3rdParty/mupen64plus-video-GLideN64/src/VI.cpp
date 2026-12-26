@@ -1,5 +1,6 @@
 #include "GLideN64.h"
 #include <math.h>
+#include <cstring>
 #include "Types.h"
 #include "VI.h"
 #include "N64.h"
@@ -15,6 +16,7 @@
 #include "DebugDump.h"
 #include "osal_keys.h"
 #include "DisplayWindow.h"
+#include "FrameBufferTransitions.h"
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include <Graphics/Context.h>
@@ -31,8 +33,26 @@ u16 VI_GetMaxBufferHeight(u16 _width)
 	return VI.PAL ? 290 : 240;
 }
 
+// Only the bits VI_UpdateSize uses.
+static void _sizeRegs(u32 * _regs)
+{
+	_regs[0] = *REG.VI_WIDTH;
+	_regs[1] = *REG.VI_X_SCALE & 0xfff;
+	_regs[2] = *REG.VI_Y_SCALE & 0xfff;
+	_regs[3] = *REG.VI_V_START & 0x03ff03ff;
+	_regs[4] = (*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) | (*REG.VI_V_SYNC & 0x3ff) << 8;
+}
+
+bool VI_SizeRegsChanged()
+{
+	u32 regs[5];
+	_sizeRegs(regs);
+	return memcmp(regs, VI.sizeRegs, sizeof(regs)) != 0;
+}
+
 void VI_UpdateSize()
 {
+	_sizeRegs(VI.sizeRegs);
 	const f32 xScale = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 0, 12 ), 10 );
 //	f32 xOffset = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 16, 12 ), 10 );
 
@@ -267,11 +287,17 @@ void VI_UpdateScreen()
 		bVIUpdated = true;
 		wnd.updateScale();
 		perf.increaseFramesCount();
+	} else if (VI_SizeRegsChanged()) {
+		VI_UpdateSize();
+		bVIUpdated = true;
+		wnd.updateScale();
 	}
 
 	if (config.frameBufferEmulation.enable) {
 
 		FrameBuffer * pBuffer = frameBufferList().findBuffer(*REG.VI_ORIGIN & 0xffffff);
+		if (FBTransitions_KeepPicture(pBuffer != nullptr))
+			return;
 		if (pBuffer == nullptr) {
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 		} else if (!FBInfo::fbInfo.isSupported() &&

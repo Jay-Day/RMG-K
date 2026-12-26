@@ -13,6 +13,7 @@
 #include "RomSettings.hpp"
 #include "RomHeader.hpp"
 #include "Settings.hpp"
+#include "Emulation.hpp"
 #include "Library.hpp"
 #include "Cheats.hpp"
 #include "Error.hpp"
@@ -590,6 +591,17 @@ bool combine_cheat_code_and_option(const CoreCheatCode& code, const CoreCheatOpt
     }
 
     codeValueString   = std::format("{:04X}", code.Value);
+
+    // cheats can come from the netplay host, so validate the option fields
+    // before they reach std::format / std::string::replace (which throw on a
+    // negative width or an out-of-range index)
+    if (option.Size <= 0 || option.Size > 8 ||
+        code.OptionIndex < 0 ||
+        (size_t)code.OptionIndex + (size_t)code.OptionSize > codeValueString.size())
+    {
+        return false;
+    }
+
     optionValueString = std::format("{:0{}X}", option.Value, option.Size);
 
     // insert option
@@ -1358,6 +1370,14 @@ CORE_EXPORT bool CorePressGamesharkButton(bool enabled)
 
     if (!m64p::Core.IsHooked())
     {
+        return false;
+    }
+
+    // every path ends here, controller hotkeys included: the button runs
+    // cheats on one player's machine only. Letting go is always allowed.
+    if (enabled && CoreIsSynchronizedNetplayActive())
+    {
+        CoreSetError("CorePressGamesharkButton Failed: cannot press the GameShark button during netplay!");
         return false;
     }
 

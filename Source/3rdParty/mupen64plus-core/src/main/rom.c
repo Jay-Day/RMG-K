@@ -44,6 +44,7 @@
 #include "osal/preproc.h"
 #include "osd/osd.h"
 #include "rom.h"
+#include "session_controllers.h"
 #include "util.h"
 
 #define CHUNKSIZE 1024*128 /* Read files 128KB at a time. */
@@ -63,6 +64,8 @@ static _romdatabase g_romdatabase;
 
 /* Global loaded rom size. */
 int g_rom_size = 0;
+/* Bytes of RAM past 8 MB the open ROM runs with. */
+uint32_t g_rom_extra_ram = 0;
 
 m64p_rom_header   ROM_HEADER;
 rom_params        ROM_PARAMS;
@@ -158,6 +161,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
     /* Clear Byte-swapped flag, since ROM is now deleted. */
     g_RomWordsLittleEndian = 0;
+    g_rom_extra_ram = 0;
     /* allocate new buffer for ROM and copy into this buffer */
     g_rom_size = size;
     swap_copy_rom((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), romimage, size, &imagetype);
@@ -257,8 +261,72 @@ m64p_error close_rom(void)
 {
     /* Clear Byte-swapped flag, since ROM is now deleted. */
     g_RomWordsLittleEndian = 0;
+    g_rom_extra_ram = 0;
     DebugMessage(M64MSG_STATUS, "Rom closed.");
 
+    return M64ERR_SUCCESS;
+}
+
+/* The byte at .z64 offset i of the ROM image, in whichever word order
+ * main_run left it. */
+static uint8_t* rom_byte(uint8_t* rom, uint32_t i)
+{
+    return &rom[g_RomWordsLittleEndian ? (i ^ S8) : i];
+}
+
+m64p_error patch_rom(const m64p_rom_patch* patches, int count)
+{
+    uint8_t* rom = (uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM);
+    int i;
+    uint32_t k;
+
+    if (patches == NULL || count < 1)
+        return M64ERR_INPUT_ASSERT;
+
+    /* Check every patch first: a game half patched is worse than none. */
+    for (i = 0; i < count; ++i)
+    {
+        const m64p_rom_patch* patch = &patches[i];
+        if (patch->data == NULL || patch->size == 0 ||
+            patch->offset >= (uint32_t)g_rom_size || patch->size > (uint32_t)g_rom_size - patch->offset)
+        {
+            DebugMessage(M64MSG_ERROR, "patch_rom(): patch at 0x%08" PRIX32 " (%" PRIu32 " bytes) is outside the %d-byte ROM",
+                         (uint32_t)patch->offset, (uint32_t)patch->size, g_rom_size);
+            return M64ERR_INPUT_INVALID;
+        }
+        if (patch->expect == NULL)
+            continue;
+        for (k = 0; k < patch->size; ++k)
+        {
+            if (*rom_byte(rom, patch->offset + k) != patch->expect[k])
+            {
+                DebugMessage(M64MSG_ERROR, "patch_rom(): ROM byte at 0x%08" PRIX32 " isn't what the patch expects",
+                             (uint32_t)(patch->offset + k));
+                return M64ERR_INCOMPATIBLE;
+            }
+        }
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        for (k = 0; k < patches[i].size; ++k)
+            *rom_byte(rom, patches[i].offset + k) = patches[i].data[k];
+    }
+    DebugMessage(M64MSG_INFO, "Patched the ROM in %d place(s).", count);
+    return M64ERR_SUCCESS;
+}
+
+m64p_error set_rom_extra_ram(int size)
+{
+    if (size < 0 || size > RDRAM_EXTRA_MAX_SIZE || (size & 0xfff) != 0)
+    {
+        DebugMessage(M64MSG_ERROR, "set_rom_extra_ram(): can't add %d bytes of RAM", size);
+        return M64ERR_INPUT_INVALID;
+    }
+
+    g_rom_extra_ram = (uint32_t)size;
+    if (size != 0)
+        DebugMessage(M64MSG_INFO, "Running the ROM with %d KB of extra RAM.", size / 1024);
     return M64ERR_SUCCESS;
 }
 
@@ -938,4 +1006,30 @@ romdatabase_entry* ini_search_by_crc(unsigned int crc1, unsigned int crc2)
     return found_entry;
 }
 
+/* RMG-K: session_controllers.h */
+EXPORT int CALL get_rom_database_paks(const char* md5, unsigned int crc1, unsigned int crc2)
+{
+    md5_byte_t digest[16];
+    romdatabase_entry* entry = NULL;
+    int i;
+
+    if (md5 != NULL && strlen(md5) == 32)
+    {
+        for (i = 0; i < 16; ++i)
+        {
+            unsigned int byte = 0;
+            if (!isxdigit((unsigned char)md5[i * 2]) || !isxdigit((unsigned char)md5[i * 2 + 1]) ||
+                sscanf(md5 + i * 2, "%2x", &byte) != 1)
+                break;
+            digest[i] = (md5_byte_t)byte;
+        }
+        if (i == 16)
+            entry = ini_search_by_md5(digest);
+    }
+    if (entry == NULL)
+        entry = ini_search_by_crc(crc1, crc2);
+    if (entry == NULL)
+        return 3;
+    return (entry->mempak ? 1 : 0) | (entry->rumble ? 2 : 0);
+}
 

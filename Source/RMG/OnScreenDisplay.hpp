@@ -14,14 +14,22 @@
 #include <string>
 #include <vector>
 
-// attempts to initialize the OSD
-bool OnScreenDisplayInit(void);
+struct RmgkVulkanOverlayHooks;
+
+// attempts to initialize the OSD, for OpenGL in the current context
+// or for a graphics plugin that renders with Vulkan
+bool OnScreenDisplayInit(bool vulkan = false);
+
+// what a Vulkan graphics plugin calls to have the OSD drawn
+// into its frames (see RMG-Core/VulkanOverlay.h)
+const RmgkVulkanOverlayHooks* OnScreenDisplayGetVulkanHooks(void);
 
 // shuts down the OSD when initialized
 void OnScreenDisplayShutdown(void);
 
 // loads settings for the OSD
 void OnScreenDisplayLoadSettings(void);
+void OnScreenDisplayLoadOverlayVisibility(void);
 
 // sets the display size for the OSD
 bool OnScreenDisplaySetDisplaySize(int width, int height);
@@ -58,9 +66,8 @@ void OnScreenDisplayClearKailleraPortLabels(void);
 // spectate "Stream is buffering..." banner). Pass an empty string to hide it.
 void OnScreenDisplaySetCenterMessage(const std::string& message);
 
-// Sets persistent live-replay audience text in the normal OSD message stack.
-// Pass an empty string to hide it.
-void OnScreenDisplaySetLiveReplayStatus(const std::string& message);
+// sets the live replay's viewer count, shown until changed (-1 hides it)
+void OnScreenDisplaySetViewerCount(int count);
 
 // Shows a lag report panel at the top of the screen for `seconds`: a headline,
 // a line of detail, then a table whose first row is the column header.

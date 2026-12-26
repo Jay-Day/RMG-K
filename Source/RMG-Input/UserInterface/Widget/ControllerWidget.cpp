@@ -8,7 +8,9 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ControllerWidget.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
 #include "DeviceIdentity.hpp"
+#include "UsbStickRange.hpp"
 #include "UserInterface/OptionsDialog.hpp"
 
 #include "UserInterface/Layout/AlignCenterLayout.hpp"
@@ -37,6 +39,8 @@ using namespace UserInterface::Widget;
 ControllerWidget::ControllerWidget(QWidget* parent, EventFilter* eventFilter) : QWidget(parent)
 {
     this->setupUi(this);
+    new ClippedFieldToolTip(profileComboBox);
+    new ClippedFieldToolTip(inputDeviceComboBox);
 
     // sadly Qt Designer doesn't support inserting
     // custom layouts, so just replace an existing
@@ -250,6 +254,20 @@ void ControllerWidget::initializeMappingButtons()
         mapping.removeMappingButton->setIconSize(mappingIconSize);
         mapping.removeMappingButton->setFixedSize(mappingButtonSize);
         mapping.removeMappingButton->setStyleSheet(iconButtonStyle);
+
+        // the frontend's look: a binding is a value in a well, its clear
+        // button quiet until hovered (dynamic properties of the app's style
+        // sheet; without one they change nothing)
+        mapping.mappingButton->setProperty("kind", "field");
+        mapping.mappingButton->setMinimumWidth(88);
+        mapping.removeMappingButton->setProperty("kind", "ghost");
+        for (QPushButton* button : { static_cast<QPushButton*>(mapping.mappingButton),
+                                     static_cast<QPushButton*>(mapping.addMappingButton),
+                                     static_cast<QPushButton*>(mapping.removeMappingButton) })
+        {
+            // Enter shouldn't press whichever binding has focus
+            button->setAutoDefault(false);
+        }
     }
 }
 
@@ -268,6 +286,10 @@ void ControllerWidget::initializeProfileButtons()
     this->removeProfileButton->setIconSize(profileIconSize);
     this->removeProfileButton->setFixedSize(profileButtonSize);
     this->removeProfileButton->setStyleSheet(iconButtonStyle);
+    // deleting a profile is destructive: the frontend's danger look
+    this->removeProfileButton->setProperty("kind", "danger");
+    this->addProfileButton->setAutoDefault(false);
+    this->removeProfileButton->setAutoDefault(false);
 }
 
 void ControllerWidget::initializeMiscButtons()
@@ -283,6 +305,11 @@ void ControllerWidget::initializeMiscButtons()
     this->optionsButton->setIconSize(iconSize);
     this->hotkeysButton->setIcon(QIcon::fromTheme("gamepad-line"));
     this->hotkeysButton->setIconSize(iconSize);
+    for (QPushButton* button : { this->inputDeviceRefreshButton, this->autoConfigureButton, this->resetButton,
+                                 this->optionsButton, this->hotkeysButton })
+    {
+        button->setAutoDefault(false);
+    }
 }
 
 bool ControllerWidget::isCurrentDeviceKeyboard()
@@ -477,7 +504,7 @@ bool ControllerWidget::hasAnySettingChanged(QString sectionQString)
     // retrieve data from settings
     bool settingsIsPluggedIn        = CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section);
     int settingsDeadZone            = CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section);
-    int settingsAnalogRange         = CoreSettingsGetIntValue(SettingsID::Input_Range, section);
+    int settingsAnalogRange         = LoadUsbStickRange(section);
     bool settingsRealN64Range       = CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
     int settingsPak                 = CoreSettingsGetIntValue(SettingsID::Input_Pak, section);
     std::string settingsGameboyRom  = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
@@ -564,13 +591,6 @@ void ControllerWidget::addProfile(const QString& profile, const QString& section
     if (index == -1)
     {
         this->profileComboBox->addItem(profile, section);
-
-        // add tooltip to UI
-        index = this->profileComboBox->findData(section);
-        if (index != -1)
-        {
-            this->profileComboBox->setItemData(index, profile, Qt::ToolTipRole);
-        }
     }
 }
 
@@ -598,13 +618,6 @@ void ControllerWidget::AddInputDevice(const InputDevice& device, const InputProf
     }
 
     this->inputDeviceComboBox->addItem(name, QVariant::fromValue<inputDeviceData>({ device, inputProfile }));
-
-    // add tooltip to UI
-    int index = this->inputDeviceComboBox->findText(name);
-    if (index != -1)
-    {
-        this->inputDeviceComboBox->setItemData(index, name, Qt::ToolTipRole);
-    }
 }
 
 void ControllerWidget::RemoveInputDevice(const InputDevice& device)
@@ -678,6 +691,11 @@ void ControllerWidget::CheckInputDeviceSettings(QString sectionQString)
     }
 
     InputDevice device = { deviceType, deviceName, devicePath, deviceSerial };
+    // Controller Config stores port enablement separately from the device.
+    if (!isPluggedIn && CoreSettingsKeyExists(section, "PluggedIn"))
+    {
+        device = { InputDeviceType::None, "None" };
+    }
 
     // do nothing when input device combobox
     // is empty
@@ -776,12 +794,9 @@ void ControllerWidget::on_deadZoneSlider_valueChanged(int value)
 
 void ControllerWidget::on_analogStickRangeSlider_valueChanged(int value)
 {
-    double actualRange = 127.0 * value / 100.0;
-    QString title = tr("Analog Stick Range: ");
-    title += QString::number(actualRange, 'f', 1);
-    title += " (";
-    title += QString::number(value);
-    title += "%)";
+    // its share of the N64's maximum, then the N64 axis value the stick sends
+    // at full tilt (short enough to fit on the group's top line, which it sits on)
+    const QString title = tr("Stick Range: %1% (%2)").arg(GetUsbStickRangePercent(value)).arg(value);
 
     this->analogStickRangeGroupBox->setTitle(title);
     this->controllerImageWidget->SetRange(value);
@@ -793,7 +808,7 @@ void ControllerWidget::on_realN64RangeCheckBox_toggled(bool checked)
     this->analogStickRangeSlider->setEnabled(!checked);
     if (checked)
     {
-        this->analogStickRangeSlider->setValue(66);
+        this->analogStickRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
     }
 }
 
@@ -812,9 +827,6 @@ void ControllerWidget::on_profileComboBox_currentIndexChanged(int value)
 
     // update previous index
     this->previousProfileComboBoxIndex = value;
-
-    // update tooltip
-    this->profileComboBox->setToolTip(this->profileComboBox->itemText(value));
 
     // reload settings from section
     this->LoadSettings(this->getCurrentSettingsSection());
@@ -872,9 +884,6 @@ void ControllerWidget::on_inputDeviceComboBox_currentIndexChanged(int value)
 
     // set plugged in state
     this->setPluggedIn(deviceData.device.type != InputDeviceType::None);
-
-    // update tooltip
-    this->inputDeviceComboBox->setToolTip(this->inputDeviceComboBox->itemText(value));
 
     emit this->CurrentInputDeviceChanged(this, deviceData.device);
 }
@@ -1714,19 +1723,10 @@ void ControllerWidget::updateAxisReadout()
 
     // Apply deadzone and range (same formula as main.cpp)
     double deadzone = static_cast<double>(this->deadZoneSlider->value()) / 100.0;
-    double range = static_cast<double>(this->analogStickRangeSlider->value());
-    double n64Max = 127.0 * (range / 100.0);
+    const int n64Max = this->analogStickRangeSlider->value();
 
-    auto scaleAxis = [](double input, double dz, double max) -> int {
-        double absInput = std::abs(input);
-        if (absInput <= dz) return 0;
-        double scaled = (absInput - dz) / (1.0 - dz) * max;
-        int result = static_cast<int>(std::min(scaled, max));
-        return (input >= 0) ? result : -result;
-    };
-
-    int xVal = scaleAxis(inputX, deadzone, n64Max);
-    int yVal = scaleAxis(inputY, deadzone, n64Max);
+    int xVal = ScaleUsbStickAxis(inputX, deadzone, n64Max);
+    int yVal = ScaleUsbStickAxis(inputY, deadzone, n64Max);
 
     this->axisReadoutXValue->setText(QString::number(xVal));
     this->axisReadoutYValue->setText(QString::number(yVal));
@@ -1925,9 +1925,8 @@ void ControllerWidget::LoadSettings(QString sectionQString, bool loadUserProfile
     bool realN64Range = CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
     this->realN64RangeCheckBox->setChecked(realN64Range);
     this->analogStickRangeSlider->setEnabled(!realN64Range);
-    int rangeValue = CoreSettingsGetIntValue(SettingsID::Input_Range, section);
-    this->analogStickRangeSlider->setValue(rangeValue);
-    this->on_analogStickRangeSlider_valueChanged(rangeValue);
+    this->analogStickRangeSlider->setValue(LoadUsbStickRange(section));
+    this->on_analogStickRangeSlider_valueChanged(this->analogStickRangeSlider->value());
     this->deadZoneSlider->setValue(CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section));
     this->optionsDialogSettings.ControllerPak = CoreSettingsGetIntValue(SettingsID::Input_Pak, section);
     this->optionsDialogSettings.GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
@@ -2003,8 +2002,8 @@ void ControllerWidget::SaveDefaultSettings()
     CoreSettingsSetValue(SettingsID::Input_DevicePath, section, std::string(""));
     CoreSettingsSetValue(SettingsID::Input_DeviceSerial, section, std::string(""));
     CoreSettingsSetValue(SettingsID::Input_DeviceGUID, section, std::string(""));
-    CoreSettingsSetValue(SettingsID::Input_Deadzone, section, 9);
-    CoreSettingsSetValue(SettingsID::Input_Range, section, 66);
+    CoreSettingsSetValue(SettingsID::Input_Deadzone, section, CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
+    CoreSettingsSetValue(SettingsID::Input_AxisRange, section, USB_STICK_REAL_N64_RANGE);
     CoreSettingsSetValue(SettingsID::Input_RealN64Range, section, true);
     CoreSettingsSetValue(SettingsID::Input_Pak, section, 0);
     CoreSettingsSetValue(SettingsID::Input_FilterEventsForButtons, section, true);
@@ -2126,7 +2125,7 @@ void ControllerWidget::SaveSettings(QString section)
     CoreSettingsSetValue(SettingsID::Input_DevicePath, sectionStr, device.path);
     CoreSettingsSetValue(SettingsID::Input_DeviceSerial, sectionStr, device.serial);
     CoreSettingsSetValue(SettingsID::Input_Deadzone, sectionStr, this->deadZoneSlider->value());
-    CoreSettingsSetValue(SettingsID::Input_Range, sectionStr, this->analogStickRangeSlider->value());
+    CoreSettingsSetValue(SettingsID::Input_AxisRange, sectionStr, this->analogStickRangeSlider->value());
     CoreSettingsSetValue(SettingsID::Input_RealN64Range, sectionStr, this->realN64RangeCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Input_Pak, sectionStr, this->optionsDialogSettings.ControllerPak);
     CoreSettingsSetValue(SettingsID::Input_GameboyRom, sectionStr, this->optionsDialogSettings.GameboyRom);

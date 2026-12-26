@@ -1,6 +1,7 @@
 #include <QSettings>
 #include <QColor>
 #include <QFile>
+#include <cstdlib>
 
 #ifdef OS_WINDOWS
 #include <windows.h>
@@ -84,6 +85,7 @@ void _loadSettings(QSettings & settings)
 	config.frameBufferEmulation.fbInfoReadColorChunk = settings.value("fbInfoReadColorChunk", config.frameBufferEmulation.fbInfoReadColorChunk).toInt();
 	config.frameBufferEmulation.fbInfoReadDepthChunk = settings.value("fbInfoReadDepthChunk", config.frameBufferEmulation.fbInfoReadDepthChunk).toInt();
 	config.frameBufferEmulation.copyDepthToMainDepthBuffer = settings.value("copyDepthToMainDepthBuffer", config.frameBufferEmulation.copyDepthToMainDepthBuffer).toInt();
+	config.frameBufferEmulation.enableForTransitions = settings.value("enableForTransitions", config.frameBufferEmulation.enableForTransitions).toInt();
 	config.frameBufferEmulation.enableOverscan = settings.value("enableOverscan", config.frameBufferEmulation.enableOverscan).toInt();
 	config.frameBufferEmulation.overscanPAL.left = settings.value("overscanPalLeft", config.frameBufferEmulation.overscanPAL.left).toInt();
 	config.frameBufferEmulation.overscanPAL.right = settings.value("overscanPalRight", config.frameBufferEmulation.overscanPAL.right).toInt();
@@ -234,6 +236,7 @@ void _writeSettingsToFile(const QString & filename)
 	settings.setValue("fbInfoReadColorChunk", config.frameBufferEmulation.fbInfoReadColorChunk);
 	settings.setValue("fbInfoReadDepthChunk", config.frameBufferEmulation.fbInfoReadDepthChunk);
 	settings.setValue("copyDepthToMainDepthBuffer", config.frameBufferEmulation.copyDepthToMainDepthBuffer);
+	settings.setValue("enableForTransitions", config.frameBufferEmulation.enableForTransitions);
 	settings.setValue("enableOverscan", config.frameBufferEmulation.enableOverscan);
 	settings.setValue("overscanPalLeft", config.frameBufferEmulation.overscanPAL.left);
 	settings.setValue("overscanPalRight", config.frameBufferEmulation.overscanPAL.right);
@@ -302,6 +305,15 @@ void _writeSettingsToFile(const QString & filename)
 	settings.endGroup();
 }
 
+// RMG-K: a live replay viewer window reads the settings file but leaves
+// updating it to the main window, which owns it.
+static
+bool _readOnlyUserFiles()
+{
+	const char * value = getenv("RMGK_READ_ONLY_USER_FILES");
+	return value != nullptr && value[0] != '\0' && value[0] != '0';
+}
+
 static
 void _loadSettingsFromFile(const QString & filename)
 {
@@ -314,6 +326,11 @@ void _loadSettingsFromFile(const QString & filename)
 		config.resetToDefaults();
 		config.generalEmulation.hacks = hacks;
 		config.translationFile = configTranslationFile.toLocal8Bit().constData();
+		if (configVersion < CONFIG_WITH_PROFILES && _readOnlyUserFiles()) {
+			_loadSettings(settings);
+			config.version = CONFIG_VERSION_CURRENT;
+			return;
+		}
 		if (configVersion < CONFIG_WITH_PROFILES) {
 			_loadSettings(settings);
 			config.version = CONFIG_VERSION_CURRENT;
@@ -335,7 +352,7 @@ void _loadSettingsFromFile(const QString & filename)
 		if (config.version != CONFIG_VERSION_CURRENT)
 			rewriteSettings = true;
 	}
-	if (rewriteSettings) {
+	if (rewriteSettings && !_readOnlyUserFiles()) {
 		// Keep settings up-to-date
 		{
 			QSettings settings(filename, QSettings::IniFormat);
@@ -529,6 +546,7 @@ void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSh
 	WriteCustomSetting(frameBufferEmulation, fbInfoReadColorChunk);
 	WriteCustomSetting(frameBufferEmulation, fbInfoReadDepthChunk);
 	WriteCustomSetting(frameBufferEmulation, copyDepthToMainDepthBuffer);
+	WriteCustomSetting(frameBufferEmulation, enableForTransitions);
 	WriteCustomSetting(frameBufferEmulation, enableOverscan);
 	WriteCustomSetting2(frameBufferEmulation, overscanPalLeft, overscanPAL.left);
 	WriteCustomSetting2(frameBufferEmulation, overscanPalRight, overscanPAL.right);

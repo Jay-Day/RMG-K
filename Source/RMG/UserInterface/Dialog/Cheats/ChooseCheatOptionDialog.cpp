@@ -26,7 +26,10 @@ ChooseCheatOptionDialog::ChooseCheatOptionDialog(QWidget *parent, QString file, 
     this->cheat = cheat;
     this->netplay = netplay;
     this->cheatsJson = cheatsJson;
-    
+
+    // the cheat the options are for, its sections as a path
+    this->cheatNameLabel->setText(QString::fromStdString(cheat.Name).split('\\').join(QStringLiteral(" / ")));
+
     CoreCheatOption setCheatOption;
 
     bool checkCheatOption = CheatsCommon::HasCheatOptionSet(this->netplay, this->cheatsJson, this->file, cheat) &&

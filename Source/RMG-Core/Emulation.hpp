@@ -22,6 +22,11 @@ enum class CoreEmulationState
 // starts emulation with given ROM
 bool CoreStartEmulation(std::filesystem::path n64rom, std::filesystem::path n64ddrom, std::string address = "", int port = -1, int player = -1);
 
+// sets why emulation can't run, for the video extension to call while
+// CoreStartEmulation runs; it's reported ahead of CoreGetError(), which
+// the GUI thread overwrites meanwhile (e.g. the render widget's resize timer)
+void CoreSetEmulationStartError(std::string error);
+
 // stops emulation
 bool CoreStopEmulation(void);
 
@@ -69,6 +74,12 @@ bool CoreIsSynchronizedNetplayActive(void);
 // used for synchronization in netplay/Kaillera
 int CoreGetCurrentFrameCount(void);
 
+// returns controller state captured from the last PIF read for port 0-3.
+// rx receives [buttons_hi, buttons_lo, x_axis, y_axis] when valid is true.
+bool CoreGetControllerState(int port, bool& connected, bool& valid, uint8_t (&rx)[4]);
+
+// returns whether on_pc hooks are supported (interpreter modes only, not JIT/dynarec)
+bool CoreAreOnPCHooksSupported(void);
 // Playback seeking. Fast-forwards a krec playback, without the speed limiter and
 // without rendering where possible, until `record` input records were played,
 // then restores normal output on that record. Updates the target of a running seek.
@@ -86,5 +97,10 @@ bool CoreIsPlaybackSeeking(void);
 // Stage BEFORE the spectate emulation starts. Clear when not spectating.
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
+
+#ifdef CORE_INTERNAL
+// the core finished loading a state, or failed to; on the emulation thread
+void CoreEmulationStateLoaded(bool loaded);
+#endif // CORE_INTERNAL
 
 #endif // CORE_EMULATION_HPP

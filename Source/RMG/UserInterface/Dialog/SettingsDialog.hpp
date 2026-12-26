@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <QStandardItemModel>
+#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QCheckBox>
 #include <QStringList>
@@ -23,6 +24,7 @@
 #include <QWidget>
 #include <QColor>
 #include <QMutex>
+#include <QStackedWidget>
 
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/RomHeader.hpp>
@@ -54,7 +56,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     };
 
     bool showGameSettings = false;
-    bool manualInputChoice = false;
 
     QString currentGameFile;
     CoreRomType     currentGameType;
@@ -81,6 +82,42 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     QCheckBox* rollbackRememberInputDelayCheckBox = nullptr;
 
     std::vector<CorePlugin> pluginList;
+
+    QTreeWidget* settingsNavigation = nullptr;
+    QStackedWidget* settingsPages = nullptr;
+    QLineEdit* settingsSearch = nullptr;
+    QPushButton* controllerConfigButton = nullptr;
+    QPushButton* graphicsConfigButton = nullptr;
+    void setupNavigation(QWidget* rollbackPage, QWidget* diagnosticsPage);
+    void setupSettingsFonts(QWidget* sidebar);
+    void setupShortcutsPage();
+    void selectSettingsPage(int id);
+
+    // Display > Theme: the appearance (AppTheme::Appearance) and the accent
+    // (LobbyTheme::accentCode), previewed as they're picked.
+    QWidget* appearanceSection = nullptr;
+    QButtonGroup* appearanceGroup = nullptr;
+    QComboBox* accentCombo = nullptr;   // the presets, then Custom…
+    QPushButton* accentSwatch = nullptr; // Custom's color; picks another
+    // the stored ones, which Cancel goes back to
+    int savedAppearance = 0;
+    int savedAccent = 0;
+    // LobbyTheme::styleKey of the style sheet set, -1 before the first
+    int appliedStyleKey = -1;
+    void setupAppearanceControls(void);
+    void refreshAppearanceIcons(void);
+    void pickCustomAccent(void);
+    void selectAppearance(int appearance, int accentCode);
+    void applySettingsStyle(void);
+
+    // Netplay > Replays: the folder's size and what the limit holds, under
+    // the limit. The folder is measured off the UI thread.
+    QLabel* replayFolderUsage = nullptr;
+    QString replayFolderMeasured;    // the folder measured last
+    int replayFolderMeasurement = 0; // counts measurements: only the latest is shown
+    qint64 replayFolderSize = -1;    // -1 until the first one is in
+    void measureReplayFolder(const QString& folder);
+    void updateReplayFolderUsage(void);
 
     int currentIndex(void);
 
@@ -111,14 +148,17 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void loadDefaultPluginSettings(void);
     void loadDefaultDirectorySettings(void);
     void loadDefault64DDSettings(void);
+    void loadDefaultRecordingSettings(void);
     void loadDefaultHotkeySettings(void);
     void loadDefaultInterfaceGeneralSettings(void);
     void loadDefaultInterfaceEmulationSettings(void);
     void loadDefaultInterfaceRomBrowserSettings(void);
     void loadDefaultInterfaceLogSettings(void);
     void loadDefaultInterfaceOSDSettings(void);
+    void loadDefaultNetplayOverlaySettings(void);
     void loadDefaultInterfaceNetplaySettings(void);
     void loadDefaultRollbackSettings(void);
+    void loadDefaultDiagnosticsSettings(void);
 
     void saveSettings(void);
     void saveCoreSettings(void);
@@ -140,8 +180,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void commonHotkeySettings(SettingsDialogAction);
     void commonPluginSettings(SettingsDialogAction);
 
-    QString getInputPluginDisplayName(const QString& fileName, const QString& originalName);
-
 #ifdef _WIN32
     void populateExclusiveFullscreenModes(void);
 #endif
@@ -149,6 +187,8 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void hideEmulationInfoText(void);
     void updateKailleraRecordingCapControls(void);
     void updateOSDSettingsEnabledState(void);
+    void setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
+                         const QStringList& families);
 
     void chooseDirectory(QLineEdit *, QString caption);
     void chooseFile(QLineEdit *, QString caption, QString filter = "", QStringList md5List = {});
@@ -159,6 +199,12 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
   protected:
     void closeEvent(QCloseEvent* event) Q_DECL_OVERRIDE;
     void timerEvent(QTimerEvent* event) Q_DECL_OVERRIDE;
+    void changeEvent(QEvent* event) Q_DECL_OVERRIDE;
+
+  public:
+    void done(int result) Q_DECL_OVERRIDE;
+
+  protected:
 
   private slots:
     void on_buttonBox_clicked(QAbstractButton *);
@@ -183,13 +229,10 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
   public:
     SettingsDialog(QWidget *parent, QString file = "");
     ~SettingsDialog(void);
-    bool ShouldRememberInputChoice(void) const
-    {
-        return this->result() == QDialog::Accepted && !this->showGameSettings && this->manualInputChoice;
-    }
 
     void ShowGameTab(void);
     void ShowPluginsTab(void);
+    void SetConfigActions(QAction* controllerAction, QAction* graphicsAction);
 };
 } // namespace Dialog
 } // namespace UserInterface

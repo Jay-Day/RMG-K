@@ -45,6 +45,7 @@
 #include "plugin.h"
 
 CONTROL Controls[4];
+unsigned int g_gfx_rdram_size;
 
 /* global function pointers - initialized on core startup */
 gfx_plugin_functions gfx;
@@ -106,7 +107,8 @@ static const input_plugin_functions dummy_input = {
     dummyinput_SetMicState,
     dummyinput_ReadVRUResults,
     dummyinput_ClearVRUWords,
-    dummyinput_SetVRUWordMask
+    dummyinput_SetVRUWordMask,
+    NULL
 };
 
 static const rsp_plugin_functions dummy_rsp = {
@@ -282,7 +284,7 @@ static m64p_error plugin_start_gfx(void)
 
     gfx_info.version = 2; //Version 2 added SP_STATUS_REG and RDRAM_SIZE
     gfx_info.SP_STATUS_REG = &g_dev.sp.regs[SP_STATUS_REG];
-    gfx_info.RDRAM_SIZE = (unsigned int*) &g_dev.rdram.dram_size;
+    gfx_info.RDRAM_SIZE = &g_gfx_rdram_size;
 
     /* call the audio plugin */
     if (!gfx.initiateGFX(gfx_info))
@@ -422,6 +424,7 @@ static m64p_error plugin_connect_input(m64p_dynlib_handle plugin_handle)
             DebugMessage(M64MSG_INFO, "input plugin did not specify a render callback; there will be no on screen display by the input plugin.");
         }
 
+        (void)GET_FUNC(ptr_InputGetKeysBatch, input.getKeysBatch, "InputGetKeysBatch");
         l_InputAttached = 1;
     }
     else
@@ -450,10 +453,19 @@ static m64p_error plugin_start_input(void)
     return M64ERR_SUCCESS;
 }
 
+/* RMG-K: optional RSP plugin exports (rsp-hle) for the HLE state that outlives
+ * one task, kept in rollback saves (savestates.c); NULL when the plugin has none */
+ptr_RmgkHleStateSize rsp_hle_state_size = NULL;
+ptr_RmgkHleStateSave rsp_hle_state_save = NULL;
+ptr_RmgkHleStateLoad rsp_hle_state_load = NULL;
+
 static void plugin_disconnect_rsp(void)
 {
     rsp = dummy_rsp;
     l_RspAttached = 0;
+    rsp_hle_state_size = NULL;
+    rsp_hle_state_save = NULL;
+    rsp_hle_state_load = NULL;
 }
 
 static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
@@ -487,6 +499,14 @@ static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
         }
 
         l_RspAttached = 1;
+        if (!GET_FUNC(ptr_RmgkHleStateSize, rsp_hle_state_size, "RmgkHleStateSize") ||
+            !GET_FUNC(ptr_RmgkHleStateSave, rsp_hle_state_save, "RmgkHleStateSave") ||
+            !GET_FUNC(ptr_RmgkHleStateLoad, rsp_hle_state_load, "RmgkHleStateLoad"))
+        {
+            rsp_hle_state_size = NULL;
+            rsp_hle_state_save = NULL;
+            rsp_hle_state_load = NULL;
+        }
     }
     else
         plugin_disconnect_rsp();

@@ -58,7 +58,7 @@ struct pif_rollback_stats
 };
 
 void disable_pif_channel(struct pif_channel* channel);
-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf);
+size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size);
 
 struct pif
 {

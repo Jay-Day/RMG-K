@@ -43,6 +43,7 @@
 #include "main/cheat.h"
 #include "main/eventloop.h"
 #include "main/main.h"
+#include "main/rollback_delta.h"
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "main/util.h"
@@ -82,13 +83,22 @@ static m64p_error rollback_sample_input(m64p_rollback_input_sample* sample)
         return M64ERR_INVALID_STATE;
 
     values = (uint32_t*)sample->values;
+    /* The once-per-frame SDL_PumpEvents() in main_check_inputs() can run long
+     * before this read (e.g. before the after-present wait), so refresh the
+     * pads here. Returns at once when the joystick subsystem isn't running. */
+#ifdef USE_SDL3
+    SDL_UpdateJoysticks();
+#else
+    SDL_JoystickUpdate();
+#endif
+    BUTTONS keys[4] = {0};
+    if (sample->players > 1 && input.getKeysBatch != NULL)
+        input.getKeysBatch(sample->players, keys);
+    else
+        for (i = 0; i < sample->players; ++i)
+            input.getKeys(i, &keys[i]);
     for (i = 0; i < sample->players; ++i)
-    {
-        BUTTONS keys;
-        memset(&keys, 0, sizeof(keys));
-        input.getKeys(i, &keys);
-        values[i] = rollback_sample_input_value(keys);
-    }
+        values[i] = rollback_sample_input_value(keys[i]);
 
     return M64ERR_SUCCESS;
 }
@@ -157,10 +167,11 @@ EXPORT m64p_error CALL CoreShutdown(void)
 
     interrupt_set_rollback_input_active(0);
 
-    /* close down some core sub-systems */
+    /* close down some core sub-systems; the work queue first, so a state or
+     * screenshot still being written finishes while the config is there */
     romdatabase_close();
-    ConfigShutdown();
     workqueue_shutdown();
+    ConfigShutdown();
     savestates_deinit();
 
     /* if the calling code is using SDL, don't shut it down */
@@ -424,6 +435,12 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                     &((m64p_rollback_state*)ParamPtr)->len,
                     &((m64p_rollback_state*)ParamPtr)->checksum,
                     ((m64p_rollback_state*)ParamPtr)->frame) ? M64ERR_SUCCESS : M64ERR_INTERNAL;
+            if (((m64p_rollback_state*)ParamPtr)->checksum == ROLLBACK_SAVE_DELTA_SENTINEL)
+                return savestates_save_delta_buffer(
+                    &((m64p_rollback_state*)ParamPtr)->buffer,
+                    &((m64p_rollback_state*)ParamPtr)->len,
+                    &((m64p_rollback_state*)ParamPtr)->checksum,
+                    ((m64p_rollback_state*)ParamPtr)->frame) ? M64ERR_SUCCESS : M64ERR_INTERNAL;
             return savestates_save_rollback_buffer(
                 &((m64p_rollback_state*)ParamPtr)->buffer,
                 &((m64p_rollback_state*)ParamPtr)->len,
@@ -458,6 +475,18 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                 return M64ERR_INPUT_ASSERT;
             savestates_free_rollback_buffer(ParamPtr);
             return M64ERR_SUCCESS;
+        case M64CMD_ROLLBACK_DELTA_SAVES:
+            /* ParamInt > 0 starts delta saves over for a session whose loads go back at most
+             * that many frames (M64ERR_UNSUPPORTED when this machine can't make them);
+             * 0 ends them. */
+            if (ParamInt < 0)
+                return M64ERR_INPUT_INVALID;
+            if (ParamInt == 0)
+            {
+                rollback_delta_stop();
+                return M64ERR_SUCCESS;
+            }
+            return rollback_delta_start(ParamInt) ? M64ERR_SUCCESS : M64ERR_UNSUPPORTED;
         case M64CMD_ROLLBACK_SET_INPUT_CALLBACK:
             pif_set_rollback_input_callback((m64p_rollback_input_callback)ParamPtr);
             interrupt_set_rollback_input_active(ParamPtr != NULL);
@@ -485,6 +514,15 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
             if (ParamPtr == NULL)
                 return M64ERR_INPUT_ASSERT;
             return main_get_save_data((m64p_save_data*)ParamPtr);
+        case M64CMD_ROM_PATCH:
+            /* Before execution, so the recompiler never sees the old code. */
+            if (g_EmulatorRunning || !l_ROMOpen)
+                return M64ERR_INVALID_STATE;
+            return patch_rom((const m64p_rom_patch*)ParamPtr, ParamInt);
+        case M64CMD_ROM_EXTRA_RAM:
+            if (g_EmulatorRunning || !l_ROMOpen)
+                return M64ERR_INVALID_STATE;
+            return set_rom_extra_ram(ParamInt);
         case M64CMD_FRAME_OUTPUT_SET:
             main_set_frame_output(
                 (ParamInt & M64FRAME_OUTPUT_VIDEO) != 0,

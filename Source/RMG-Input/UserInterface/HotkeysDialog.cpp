@@ -11,6 +11,8 @@
 
 #include "UserInterface/UICommon.hpp"
 #include "common.hpp"
+#include <QEvent>
+#include <QStyle>
 #include <algorithm>
 
 using namespace UserInterface;
@@ -72,14 +74,36 @@ HotkeysDialog::HotkeysDialog(QWidget* parent, QList<HotkeySettingMapping> hotkey
     for (auto& mapping : this->hotkeySettingMappings)
     {
         mapping.button->Initialize(this);
+        // the frontend's look for a binding: a value in a well (a dynamic
+        // property of the app's style sheet); Enter shouldn't press it
+        mapping.button->setProperty("kind", "field");
+        mapping.button->setAutoDefault(false);
+        mapping.button->setMinimumWidth(150);
+    }
+
+    // the frontend's margins, and every tab's title in view
+    this->layout()->setContentsMargins(16, 16, 16, 12);
+    this->layout()->setSpacing(12);
+    this->keybindingsMenuTabWidget->setUsesScrollButtons(false);
+    for (QLabel* note : { this->label_86, this->label_87, this->label_89, this->label_90, this->label_91 })
+    {
+        note->setProperty("role", "muted");
+    }
+    // the tab widget polished its pages as setupUi built them: restyle the
+    // widgets given a property since
+    QList<QWidget*> restyled = { this->label_86, this->label_87, this->label_89, this->label_90, this->label_91 };
+    for (auto& mapping : this->hotkeySettingMappings)
+    {
+        restyled.append(mapping.button);
+    }
+    for (QWidget* widget : restyled)
+    {
+        widget->style()->unpolish(widget);
+        widget->style()->polish(widget);
     }
 
     // initialize icons
-    this->infoIconLabel->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
-    this->infoIconLabel_2->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
-    this->infoIconLabel_3->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
-    this->infoIconLabel_4->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
-    this->infoIconLabel_5->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
+    this->setInfoIcons();
 
     // load settings from given mappings
     for (auto& buttonMapping : this->hotkeySettingMappings)
@@ -101,6 +125,25 @@ HotkeysDialog::HotkeysDialog(QWidget* parent, QList<HotkeySettingMapping> hotkey
         }
 
         buttonMapping.button->FinishState();
+    }
+}
+
+void HotkeysDialog::setInfoIcons(void)
+{
+    for (QLabel* label : { this->infoIconLabel, this->infoIconLabel_2, this->infoIconLabel_3,
+                           this->infoIconLabel_4, this->infoIconLabel_5 })
+    {
+        label->setPixmap(QIcon::fromTheme("information-line").pixmap(16, 16));
+    }
+}
+
+void HotkeysDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // the theme changed: the icon theme's pixmaps are drawn for the old one
+    if (event->type() == QEvent::PaletteChange)
+    {
+        this->setInfoIcons();
     }
 }
 

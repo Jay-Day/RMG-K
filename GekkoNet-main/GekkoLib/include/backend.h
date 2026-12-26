@@ -170,6 +170,8 @@ namespace Gekko {
 
         void SendDataTo(NetData* pkt, GekkoNetAdapter* host);
 
+        bool BodyMatchesType(const NetPacket& pkt);
+
         void ParsePacket(NetAddress& addr, NetPacket& pkt, u32 packet_size);
 
         void OnSyncRequest(NetAddress& addr, NetPacket& pkt);

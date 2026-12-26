@@ -9,6 +9,7 @@
  */
 #define CORE_INTERNAL
 #include "SpeedLimiter.hpp"
+#include "Emulation.hpp"
 #include "Library.hpp"
 #include "Error.hpp"
 
@@ -50,6 +51,13 @@ CORE_EXPORT bool CoreSetSpeedLimiterState(bool enabled)
 
     if (!m64p::Core.IsHooked())
     {
+        return false;
+    }
+
+    // every path ends here, controller hotkeys included
+    if (CoreIsSynchronizedNetplayActive())
+    {
+        CoreSetError("CoreSetSpeedLimiterState: the speed limiter can't change during netplay");
         return false;
     }
 

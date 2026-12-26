@@ -11,6 +11,7 @@
 #define MAINWINDOW_HPP
 
 #include "Thread/EmulationThread.hpp"
+#include "MainWindowChrome.hpp"
 #include "EventFilter.hpp"
 #include "RaphnetWarningPolicy.hpp"
 #include "ControllerStartupNotice.hpp"
@@ -28,8 +29,12 @@
 #include "Dialog/Netplay/NetplaySessionDialog.hpp"
 #include "Dialog/Lobby/RollbackLobbyDialog.hpp"
 #include "KailleraSessionManager.hpp"
+#include "StreamViewer/StreamViewerProtocol.hpp"
 #endif // NETPLAY
 #include "Dialog/LogDialog.hpp"
+#ifdef SCRIPTING_ENABLED
+#include "Dialog/ScriptingConsoleDialog.hpp"
+#endif
 
 #include <string>
 #ifdef UPDATER
@@ -54,6 +59,10 @@ class QTimer;
 
 namespace UserInterface
 {
+#ifdef NETPLAY
+class StreamViewerClient;
+#endif // NETPLAY
+
 class MainWindow : public QMainWindow, private Ui::MainWindow
 {
     Q_OBJECT
@@ -64,8 +73,16 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     bool Init(QApplication* app, bool showUI, bool launchROM);
     void OpenROM(QString file, QString disk, bool fullscreen, bool quitAfterEmulation, int stateSlot);
+    // Where System > Open ROM...'s file dialog starts: the ROM browser's
+    // directory when it's set and still there, else nothing (the dialog's
+    // own choice, as before).
+    static QString OpenRomStartDirectory(void);
 #ifdef NETPLAY
     QString ResolveKailleraRomByName(QString gameName);
+    // Makes this a live replay viewer window (--stream-viewer): it plays the
+    // one stream the main window sends down the named pipe, with a window
+    // stripped to watching. Call before Init.
+    void SetStreamViewer(const QString& serverName, const QByteArray& token);
 #endif
 
   private:
@@ -91,7 +108,35 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     Widget::VKWidget    *ui_Widget_Vulkan          = nullptr;
     Widget::RomBrowserWidget *ui_Widget_RomBrowser = nullptr;
     EventFilter *ui_EventFilter                    = nullptr;
+    InputMethodFilter *ui_InputMethodFilter        = nullptr;
     QLabel *ui_StatusBar_Label                     = nullptr;
+
+    // The header band in the toolbar, the game count and the plugin links
+    // in the status bar (MainWindowChrome). A viewer window has none.
+    MainHeader *ui_MainHeader                      = nullptr;
+    QLabel *ui_StatusBar_GameCount                 = nullptr;
+    PluginLinks *ui_PluginLinks                    = nullptr;
+    int ui_ChromeStyledDark                        = -1;
+    void configureChrome(void);
+    // The toolbar the header band sits in (the main window's and a viewer's).
+    void configureChromeToolBar(void);
+    void applyChromeStyle(void);
+    void updatePluginLinks(bool inEmulation);
+
+    // Last played: set when a game of this PC's own starts (not a replay,
+    // nor a live replay), recorded once it runs and again when it ends.
+    bool    ui_PlayHistoryPending = false;
+    QString ui_PlayHistoryMd5;
+    // the files it started from, for System > Recent (recorded with it)
+    QString ui_PlayHistoryRomFile;
+    QString ui_PlayHistoryDiskFile;
+
+    // System > Recent, below Open ROM...: built each time it opens, usable
+    // when Open ROM... is
+    QMenu* ui_RecentRomsMenu = nullptr;
+    void configureRecentRomsMenu(void);
+    void fillRecentRomsMenu(void);
+    void openRecentRom(const QString& file, const QString& disk);
 
     QByteArray ui_Geometry;
     bool ui_Geometry_Maximized = false;
@@ -151,6 +196,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // Hotkey exclusive QActions
     QAction* action_Audio_IncreaseVolume   = nullptr;
     QAction* action_Audio_DecreaseVolume   = nullptr;
+    QAction* action_Audio_IncreaseVolumeFine = nullptr;
+    QAction* action_Audio_DecreaseVolumeFine = nullptr;
     QAction* action_Audio_ToggleVolumeMute = nullptr;
 
     bool ui_SilentUpdateCheck = false;
@@ -161,6 +208,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     int ui_FullscreenTimerId = 0;
     int ui_GamesharkButtonTimerId = 0;
     int ui_UpdateSaveStateSlotTimerId = 0;
+    int ui_SaveVolumeTimerId = 0;
     int ui_CheckVideoSizeTimerId = 0;
     int ui_RollbackLivePumpTimerId = 0;
 
@@ -170,6 +218,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     QString ui_WindowTitle;
 
     Dialog::LogDialog logDialog;
+#ifdef SCRIPTING_ENABLED
+    Dialog::ScriptingConsoleDialog* scriptingConsoleDialog = nullptr;
+#endif
 #ifdef NETPLAY
     Dialog::NetplaySessionDialog* netplaySessionDialog = nullptr;
     Dialog::RollbackLobbyDialog* rollbackLobbyDialog = nullptr;
@@ -177,6 +228,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     bool ui_AutoStartNetplayOnStartupPending = false;
     bool ui_NetplayChatInputActive = false;
     QString ui_NetplayChatInput;
+    QString ui_NetplayChatPreedit;
+    QChar ui_NetplayChatHighSurrogate;
     // True while a rollback *lobby* game is running, so the in-game chat
     // overlay routes through the lobby room chat instead of Kaillera.
     bool ui_LobbyNetplaySession = false;
@@ -212,6 +265,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     int     ui_SpectateRateLastBehind = 0;  // "behind" at the last rate sample
     qint64  ui_SpectateRateLastMs     = 0;  // wall-clock of the last rate sample
     QString ui_SpectateSavedTitle;          // window title to restore after catch-up (bar lives in the title while headless)
+    // What the lobby's Watching strip was last told about this stream.
+    int     ui_SpectateReportedState = -1;
     // Lazily creates rollbackLobbyDialog and wires its signals (once).
     void ensureRollbackLobbyDialog();
     // Creates the KailleraSessionManager + callback wiring if absent. Shared by
@@ -220,6 +275,43 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // Lobby spectate lifecycle.
     void stopLobbySpectate();
     void cleanupLobbySpectateSession();
+    // Where a live replay comes from: the lobby window, or (in a viewer
+    // window) the main window's pipe. These tell it what the shared playback
+    // code above did.
+    void reportSpectateState(StreamViewer::State state);
+    void reportSpectateStopped();
+    void reportSpectateError(const QString& title, const QString& text);
+    // The catch-up bar: the main window writes it in its title (the overlay
+    // can't draw while the game runs headless); a viewer window keeps its
+    // title, which the taskbar and capture tools know it by.
+    void showSpectateProgress(const QString& text);
+    void clearSpectateProgress();
+    // The main window's watch's sound, for the lobby's Watching strip.
+    void reportSpectateMuted();
+
+    // ── Live replay viewer window (MainWindowStreamViewer.cpp) ──
+    StreamViewerClient* ui_StreamViewer = nullptr; // set in a viewer window only
+    QString ui_StreamViewerServer;
+    QByteArray ui_StreamViewerToken;
+    QString ui_StreamViewerTitle;
+    // A sound state asked for before the game ran (the main window's start
+    // muted, or the switch); the game takes it once its audio is up.
+    bool    ui_StreamViewerMutePending = false;
+    bool    ui_StreamViewerMuted = false;       // what the Mute button says
+    bool    ui_StreamViewerClosing = false;
+    QLabel* ui_StreamViewerPage = nullptr;   // what shows before the game, and after it
+    QLabel* ui_StreamViewerStatus = nullptr; // the catch-up progress, at the status bar's right
+    QAction* action_StreamViewer_Mute = nullptr;
+    QAction* action_StreamViewer_Close = nullptr;
+    void configureStreamViewerUI(void);
+    void connectStreamViewer(void);
+    void showStreamViewerPage(const QString& text);
+    void updateStreamViewerTitle(void);
+    void applyStreamViewerMute(void);
+    void setStreamViewerMuted(bool muted);
+    void raiseStreamViewer(void);
+    // Ends the window: now, or after showing why for a moment.
+    void closeStreamViewer(const QString& message = QString());
     struct PendingLocalChatEcho
     {
         QString message;
@@ -227,6 +319,10 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     };
     std::deque<PendingLocalChatEcho> ui_PendingLocalChatEchoes;
 #endif // NETPLAY
+
+    // A live replay viewer window (see SetStreamViewer); always false
+    // without netplay.
+    bool isStreamViewer(void) const;
 
     // Opens the Kaillera launcher; initialTab >= 0 jumps to that tab
     // (0=Server delay, 1=Peer to Peer), -1 uses the persisted last tab.
@@ -239,7 +335,6 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void configureUI(QApplication* app, bool showUI);
     void configureTheme(QApplication* app);
-    void reapplyTheme(void);
 
     QString getWindowTitle(void);
 
@@ -247,7 +342,13 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void applyAutomaticInputSelection(void);
     bool applyInputPluginSelection(Dialog::UnifiedInputDialog::InputPluginType plugin, bool rememberPreference = false);
+    // Each player's controller type from Input settings: one type's own plugin
+    // when they're all the same, RMG-Input-Mixed when they differ.
+    bool applyInputPlayerTypes(const std::array<Dialog::UnifiedInputDialog::InputPluginType, 4>& types, bool rememberPreference);
     void rememberInputPluginPreference(void);
+    // The volume hotkeys: what they set is also what the audio settings show.
+    void changeVolume(int step);
+    void saveChangedVolume(void);
 
     void updateUI(bool inEmulation, bool isPaused);
 
@@ -290,6 +391,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
   protected:
     void showEvent(QShowEvent *event) Q_DECL_OVERRIDE;
     void timerEvent(QTimerEvent *event) Q_DECL_OVERRIDE;
+    void changeEvent(QEvent *event) Q_DECL_OVERRIDE;
 
   private slots:
     void on_EventFilter_KeyPressed(QKeyEvent *event);
@@ -298,8 +400,12 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
 #ifdef NETPLAY
     bool handleNetplayChatKeyPress(QKeyEvent *event);
+    void openNetplayChatPrompt(void);
+    void appendNetplayChatText(const QString& text);
     void updateNetplayChatPrompt(void);
     void closeNetplayChatPrompt(void);
+    void on_InputMethodFilter_Query(QInputMethodQueryEvent *event);
+    void on_InputMethodFilter_Event(QInputMethodEvent *event);
     // /lagstat typed in the in-game chat: the lag report on the overlay.
     void showLagReportOverlay(bool wholeMatch);
 #endif // NETPLAY
@@ -340,7 +446,11 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_Settings_Audio(void);
     void on_Action_Settings_Rsp(void);
     void on_Action_Settings_Input(void);
+    // over: the window they open over (null: this one). player: the tab they
+    // open on, 0 for Player 1's.
+    void showInputSettings(QWidget* over, int player);
     void on_Action_Settings_Settings(void);
+    void showSettings(QWidget* over);
     void on_Action_Settings_Plugins(void);
 
     void on_Action_View_Toolbar(bool checked);
@@ -352,6 +462,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_View_RefreshRoms(void);
     void on_Action_View_ClearRomCache(void);
     void on_Action_View_Log(void);
+#ifdef SCRIPTING_ENABLED
+    void on_Action_View_ScriptingConsole(void);
+#endif
     void on_Action_View_Search(void);
 
     void on_Action_Netplay_CreateSession(void);
@@ -375,7 +488,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Lobby_SpectateData(QByteArray bytes, int liveFrame, qint64 offset);
     void on_Lobby_SpectateKeyframe(int frame, QByteArray savestate);
     void on_Lobby_SpectateClosed(QString reason);
-    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount, bool isSpectator);
+    void on_Lobby_LiveReplayViewerCountChanged(int viewerCount);
     void on_RomBrowser_RomListRefreshFinished(bool canceled);
 #endif
 
@@ -387,6 +500,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void on_Action_Audio_IncreaseVolume(void);
     void on_Action_Audio_DecreaseVolume(void);
+    void on_Action_Audio_IncreaseVolumeFine(void);
+    void on_Action_Audio_DecreaseVolumeFine(void);
     void on_Action_Audio_ToggleVolumeMute(void);
 
     void on_Emulation_Started(void);

@@ -49,6 +49,10 @@ public:
     void UpdateImage();
 
     void paintEvent(QPaintEvent *event) override;
+
+protected:
+    // the pressed buttons are drawn in the palette's highlight
+    void changeEvent(QEvent *event) override;
 };
 }
 }

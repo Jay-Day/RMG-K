@@ -85,6 +85,7 @@
 #include "rom.h"
 #include "savestates.h"
 #include "screenshot.h"
+#include "session_controllers.h"
 #include "util.h"
 #include "netplay.h"
 
@@ -198,8 +199,12 @@ struct rmgk_pacing_core_row
     double sleep_after_ms;
 };
 
+/* A ring once full: the newest RMGK_PACING_TRACE_CAPACITY rows are kept, and
+ * the sequence column counts rows from the start, so a long session's file
+ * shows how many rows it lost at its start. */
 static struct rmgk_pacing_core_row* l_RmgkPacingRows = NULL;
 static size_t l_RmgkPacingRowCount = 0;
+static uint64_t l_RmgkPacingRowTotal = 0;
 static uint64_t l_RmgkPacingLastEntryUs = 0;
 static int l_RmgkPacingEnabled = 0;
 
@@ -315,10 +320,16 @@ static void rmgk_pacing_trace_flush(void)
             "delay_calls,zero_delay_calls,actual_delay_us,"
             "max_single_delay_us,sleep_after_ms\n");
 
+        /* Oldest first: once the ring has wrapped, the slot the next row would take. */
+        const size_t oldest =
+            l_RmgkPacingRowTotal > l_RmgkPacingRowCount
+                ? (size_t) (l_RmgkPacingRowTotal % l_RmgkPacingRowCount)
+                : 0;
+
         for (i = 0; i < l_RmgkPacingRowCount; ++i)
         {
             const struct rmgk_pacing_core_row* row =
-                &l_RmgkPacingRows[i];
+                &l_RmgkPacingRows[(oldest + i) % l_RmgkPacingRowCount];
 
             fprintf(
                 file,
@@ -365,6 +376,7 @@ static void rmgk_pacing_trace_flush(void)
     free(l_RmgkPacingRows);
     l_RmgkPacingRows = NULL;
     l_RmgkPacingRowCount = 0;
+    l_RmgkPacingRowTotal = 0;
     l_RmgkPacingLastEntryUs = 0;
     l_RmgkPacingEnabled = 0;
 }
@@ -397,10 +409,11 @@ static void rmgk_pacing_trace_push(
         return;
     }
 
-    if (l_RmgkPacingRowCount >= RMGK_PACING_TRACE_CAPACITY)
-        return;
-
-    l_RmgkPacingRows[l_RmgkPacingRowCount++] = *row;
+    if (l_RmgkPacingRowCount < RMGK_PACING_TRACE_CAPACITY)
+        l_RmgkPacingRows[l_RmgkPacingRowCount++] = *row;
+    else
+        l_RmgkPacingRows[l_RmgkPacingRowTotal % RMGK_PACING_TRACE_CAPACITY] = *row;
+    ++l_RmgkPacingRowTotal;
 }
 static m64p_rollback_execute_callbacks l_RollbackExecuteCallbacks;
 static int   l_RollbackExecuteActive = 0;
@@ -411,6 +424,9 @@ static int   l_RollbackVisibleStepCompleted = 0;
  * for the current visible rollback frame. If it does not, the ordinary core
  * limiter remains active as a safety fallback. */
 static int   l_RollbackPresentPacedThisFrame = 0;
+/* Set once the video plugin's pre-present hook has paced a visible frame in
+ * this session: visible frames without a present are then paced too. */
+static int   l_RollbackPresentHookSeen = 0;
 static int   l_RollbackHiddenStepActive = 0;
 static int   l_RollbackHiddenStepCompleted = 0;
 static int   l_RollbackVerboseStatsEnabled = 0;
@@ -1190,6 +1206,7 @@ void main_set_rollback_execute_callbacks(m64p_rollback_execute_callbacks* callba
         l_RollbackVisibleStepActive = 0;
         l_RollbackVisibleStepCompleted = 0;
         l_RollbackPresentPacedThisFrame = 0;
+        l_RollbackPresentHookSeen = 0;
         l_RollbackHiddenStepActive = 0;
         l_RollbackHiddenStepCompleted = 0;
         l_RollbackVisibleFrameBeginUs = 0;
@@ -1204,6 +1221,7 @@ void main_set_rollback_execute_callbacks(m64p_rollback_execute_callbacks* callba
     }
 
     l_RollbackExecuteCallbacks = *callbacks;
+    l_RollbackPresentHookSeen = 0;
     l_RollbackExecuteActive =
         (l_RollbackExecuteCallbacks.begin_frame != NULL &&
          l_RollbackExecuteCallbacks.end_frame != NULL);
@@ -1881,8 +1899,10 @@ static void video_plugin_render_callback(int bScreenRedrawn)
         if (!bOSD || bScreenRedrawn)
 #endif /* M64P_OSD */
         {
-            TakeScreenshot(l_TakeScreenshot - 1);  // current frame number +1 is in l_TakeScreenshot
-            l_TakeScreenshot = 0; // reset flag
+            // current frame number +1 is in l_TakeScreenshot; while the last
+            // screenshot is still being written, the request waits for it
+            if (TakeScreenshot(l_TakeScreenshot - 1))
+                l_TakeScreenshot = 0; // reset flag
         }
     }
 
@@ -1913,6 +1933,7 @@ static void video_plugin_render_callback(int bScreenRedrawn)
         l_RollbackExecuteCallbacks.pace_before_present != NULL)
     {
         l_RollbackPresentPacedThisFrame = 1;
+        l_RollbackPresentHookSeen = 1;
         l_RollbackExecuteCallbacks.pace_before_present(
             l_RollbackExecuteCallbacks.user_data);
     }
@@ -1981,8 +2002,7 @@ static void apply_speed_limiter(void)
                 ? 0
                 : traceEntryUs - l_RmgkPacingLastEntryUs;
 
-        traceRow.sequence =
-            (uint64_t) l_RmgkPacingRowCount;
+        traceRow.sequence = l_RmgkPacingRowTotal;
         traceRow.core_frame = (uint32_t) l_CurrentFrame;
         traceRow.entry_us = traceEntryUs;
         traceRow.entry_delta_us = traceEntryDeltaUs;
@@ -2028,7 +2048,27 @@ static void apply_speed_limiter(void)
      * Reset the cumulative limiter state on every bypassed visible rollback
      * frame so stale wall-clock debt cannot leak back in when rollback
      * execution ends.
+     *
+     * Games that present only every second VI (GLideN64 bufferSwapMode=1) or
+     * skip presents run visible VIs with no present. Pace those through the
+     * same present pacer, here at the end of the VI, so every visible VI takes
+     * one period; otherwise the just-reset core limiter lets them through
+     * unpaced and such games run up to twice as fast. Frames that presented
+     * were already paced and are unaffected.
      */
+    if (rmgk_rollback_present_pacer_enabled() &&
+        l_RollbackExecuteActive &&
+        l_RollbackVisibleStepActive &&
+        l_FrameOutputPacing &&
+        l_RollbackPresentHookSeen &&
+        !l_RollbackPresentPacedThisFrame &&
+        l_RollbackExecuteCallbacks.pace_before_present != NULL)
+    {
+        l_RollbackPresentPacedThisFrame = 1;
+        l_RollbackExecuteCallbacks.pace_before_present(
+            l_RollbackExecuteCallbacks.user_data);
+    }
+
     if (rmgk_rollback_present_pacer_enabled() &&
         l_RollbackExecuteActive &&
         l_RollbackVisibleStepActive &&
@@ -2952,8 +2992,20 @@ m64p_error main_run(void)
     }
 
     rdram_size = (disable_extra_mem == 0) ? 0x800000 : 0x400000;
+    g_gfx_rdram_size = (unsigned int)rdram_size;
+    if (g_rom_extra_ram != 0)
+    {
+        if (rdram_size != RDRAM_MAX_SIZE || !mem_base_has_extra_rdram(g_mem_base))
+        {
+            DebugMessage(M64MSG_ERROR, "Can't add RAM past 8 MB: the expansion pak is off, or there isn't enough memory");
+            return M64ERR_INCOMPATIBLE;
+        }
+        rdram_size += g_rom_extra_ram;
+    }
 
     cheat_add_hacks(&g_cheat_ctx, ROM_PARAMS.cheats);
+    /* every game starts its boot cheats from VI 0 (the counter is in rollback saves) */
+    g_gs_vi_counter = 0;
 
     /* do byte-swapping if it hasn't been done yet */
 #if !defined(M64P_BIG_ENDIAN)
@@ -3046,7 +3098,12 @@ m64p_error main_run(void)
 
     netplay_read_registration(cin_compats);
 
-    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+    /* A netplay session (or its replay) set its own controllers: the core
+     * emulates them with the session's paks, whatever this machine's input
+     * plugin has. Otherwise the input plugin's controllers as always. */
+    const int session_controllers = session_controllers_attach(&g_dev, joybus_devices, ijoybus_devices);
+
+    for (i = 0; i < GAME_CONTROLLERS_COUNT && !session_controllers; ++i) {
 
         //During netplay, we "trick" the input plugin
         //by replacing the regular control_id with the ID that is controlling the player during netplay
@@ -3277,6 +3334,9 @@ m64p_error main_run(void)
     emulation_diagnostic_open();
     run_device(&g_dev);
     emulation_diagnostic_close();
+    /* The RSP can read past 8 MB without it too: the next game has to find zeros. */
+    if (g_dev.rdram.dram_size > RDRAM_MAX_SIZE)
+        memset((uint8_t*)g_dev.rdram.dram + RDRAM_MAX_SIZE, 0, g_dev.rdram.dram_size - RDRAM_MAX_SIZE);
     rmgk_pacing_trace_flush();
 
     /* now begin to shut down */
@@ -3309,6 +3369,7 @@ m64p_error main_run(void)
 
     /* reset pif */
     close_pif();
+    session_controllers_detach();
 
     if (ConfigGetParamBool(g_CoreConfig, "OnScreenDisplay"))
     {
@@ -3357,6 +3418,7 @@ on_gfx_open_failure:
 
     /* reset pif */
     close_pif();
+    session_controllers_detach();
 
     rmgk_pacing_trace_flush();
     return failure_rval;

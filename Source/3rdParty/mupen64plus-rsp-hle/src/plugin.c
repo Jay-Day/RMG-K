@@ -29,6 +29,7 @@
 #include "hle.h"
 #include "hle_internal.h"
 #include "hle_external.h"
+#include "naudio_mix.h"
 
 #define M64P_PLUGIN_PROTOTYPES 1
 #include "m64p_common.h"
@@ -464,15 +465,77 @@ EXPORT void CALL InitiateRSP(RSP_INFO Rsp_Info, unsigned int* CycleCount)
     g_hle.hle_gfx = ConfigGetParamBool(l_ConfigRspHle, RSP_HLE_CONFIG_HLE_GFX);
     g_hle.hle_aud = ConfigGetParamBool(l_ConfigRspHle, RSP_HLE_CONFIG_HLE_AUD);
 
+    naudio_mix_rom_opened();
+
     /* notify fallback plugin */
     if (l_InitiateRSP) {
         l_InitiateRSP(Rsp_Info, CycleCount);
     }
 }
 
+/* RMG-K: the HLE state one task leaves for a later one, kept in the core's
+ * rollback saves (savestates.c). Saved: the audio list buffer, the three audio
+ * ucodes' state and the mp3 buffer; not the pointers and settings set by
+ * InitiateRSP. Fixed-size integer fields only, so the layout is stable. */
+#define RMGK_HLE_STATE_VERSION 1u
+struct rmgk_hle_state
+{
+    uint32_t version;
+    uint8_t alist_buffer[sizeof(((struct hle_t*)0)->alist_buffer)];
+    struct alist_audio_t alist_audio;
+    struct alist_naudio_t alist_naudio;
+    struct alist_nead_t alist_nead;
+    uint8_t mp3_buffer[sizeof(((struct hle_t*)0)->mp3_buffer)];
+};
+
+static void rmgk_hle_state_clear(void)
+{
+    memset(g_hle.alist_buffer, 0, sizeof(g_hle.alist_buffer));
+    memset(&g_hle.alist_audio, 0, sizeof(g_hle.alist_audio));
+    memset(&g_hle.alist_naudio, 0, sizeof(g_hle.alist_naudio));
+    memset(&g_hle.alist_nead, 0, sizeof(g_hle.alist_nead));
+    memset(g_hle.mp3_buffer, 0, sizeof(g_hle.mp3_buffer));
+}
+
+EXPORT int CALL RmgkHleStateSize(void)
+{
+    return (int)sizeof(struct rmgk_hle_state);
+}
+
+EXPORT int CALL RmgkHleStateSave(void* out, int size)
+{
+    struct rmgk_hle_state* s = (struct rmgk_hle_state*)out;
+    if (s == NULL || size < (int)sizeof(*s))
+        return 0;
+    memset(s, 0, sizeof(*s));   /* struct padding too: equal states give equal bytes */
+    s->version = RMGK_HLE_STATE_VERSION;
+    memcpy(s->alist_buffer, g_hle.alist_buffer, sizeof(s->alist_buffer));
+    s->alist_audio = g_hle.alist_audio;
+    s->alist_naudio = g_hle.alist_naudio;
+    s->alist_nead = g_hle.alist_nead;
+    memcpy(s->mp3_buffer, g_hle.mp3_buffer, sizeof(s->mp3_buffer));
+    return (int)sizeof(*s);
+}
+
+EXPORT int CALL RmgkHleStateLoad(const void* in, int size)
+{
+    const struct rmgk_hle_state* s = (const struct rmgk_hle_state*)in;
+    if (s == NULL || size != (int)sizeof(*s) || s->version != RMGK_HLE_STATE_VERSION)
+        return 0;
+    memcpy(g_hle.alist_buffer, s->alist_buffer, sizeof(s->alist_buffer));
+    g_hle.alist_audio = s->alist_audio;
+    g_hle.alist_naudio = s->alist_naudio;
+    g_hle.alist_nead = s->alist_nead;
+    memcpy(g_hle.mp3_buffer, s->mp3_buffer, sizeof(s->mp3_buffer));
+    return 1;
+}
+
 EXPORT void CALL RomClosed(void)
 {
-    g_hle.cached_ucodes.count = 0;
+    g_hle.warned_ucodes_count = 0;
+    /* the next game starts from the same state on every PC */
+    rmgk_hle_state_clear();
+    naudio_mix_rom_closed();
 
     /* notify fallback plugin */
     if (l_RomClosed) {

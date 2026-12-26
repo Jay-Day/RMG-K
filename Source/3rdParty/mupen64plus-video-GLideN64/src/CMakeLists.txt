@@ -41,6 +41,7 @@ include(GNUInstallDirs)
 
 set(GLideN64_SOURCES
   3DMath.cpp
+  CameraSmooth.cpp
   Combiner.cpp
   CombinerKey.cpp
   CommonPluginAPI.cpp
@@ -54,6 +55,7 @@ set(GLideN64_SOURCES
   DisplayLoadProgress.cpp
   FrameBuffer.cpp
   FrameBufferInfo.cpp
+  FrameBufferTransitions.cpp
   GBI.cpp
   gDP.cpp
   GLideN64.cpp

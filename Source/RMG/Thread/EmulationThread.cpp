@@ -21,6 +21,67 @@
 
 using namespace Thread;
 
+#ifdef _WIN32
+namespace
+{
+// Mirrors of the Windows 10+ power throttling structures, so this builds
+// with older SDK headers. The functions are looked up at run time.
+struct PowerThrottlingState
+{
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+};
+constexpr ULONG kPowerThrottlingVersion = 1;
+constexpr ULONG kThrottleExecutionSpeed = 0x1;
+constexpr ULONG kThrottleIgnoreTimerResolution = 0x4;
+constexpr int kProcessPowerThrottling = 4; // PROCESS_INFORMATION_CLASS
+constexpr int kThreadPowerThrottling = 3;  // THREAD_INFORMATION_CLASS
+
+using SetProcessInformationFn = BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD);
+using SetThreadInformationFn = BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD);
+
+// A netplay match runs at the pace of its slowest player. Keep this thread
+// ahead of ordinary background work, and keep Windows from slowing it down
+// (efficiency cores, lower clocks, coarser timers) when the window loses
+// focus or the PC runs on battery. Passing false restores the defaults.
+void setNetplayScheduling(bool netplay)
+{
+    SetThreadPriority(GetCurrentThread(), netplay ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_NORMAL);
+
+    const HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    if (kernel32 == nullptr)
+    {
+        return;
+    }
+
+    // A control bit with its state bit clear opts out of that throttling;
+    // an empty control mask hands the decision back to Windows.
+    const auto setProcessInformation = reinterpret_cast<SetProcessInformationFn>(
+        reinterpret_cast<void*>(GetProcAddress(kernel32, "SetProcessInformation")));
+    if (setProcessInformation != nullptr)
+    {
+        PowerThrottlingState state = {kPowerThrottlingVersion,
+            netplay ? (kThrottleExecutionSpeed | kThrottleIgnoreTimerResolution) : 0, 0};
+        if (!setProcessInformation(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state)) && netplay)
+        {
+            // Windows versions before 11 don't know the timer resolution bit.
+            state.ControlMask = kThrottleExecutionSpeed;
+            setProcessInformation(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state));
+        }
+    }
+
+    const auto setThreadInformation = reinterpret_cast<SetThreadInformationFn>(
+        reinterpret_cast<void*>(GetProcAddress(kernel32, "SetThreadInformation")));
+    if (setThreadInformation != nullptr)
+    {
+        PowerThrottlingState state = {kPowerThrottlingVersion, netplay ? kThrottleExecutionSpeed : 0, 0};
+        setThreadInformation(GetCurrentThread(), kThreadPowerThrottling, &state, sizeof(state));
+    }
+}
+} // namespace
+#endif
+
 EmulationThread::EmulationThread(QObject *parent) : QThread(parent)
 {
 #ifndef _WIN32
@@ -80,12 +141,25 @@ void EmulationThread::run(void)
 {
     this->nativeThreadId = reinterpret_cast<quintptr>(QThread::currentThreadId());
     this->inhibitScreensaver();
+#ifdef _WIN32
+    const bool netplay = !this->address.isEmpty();
+    if (netplay)
+    {
+        setNetplayScheduling(true);
+    }
+#endif
 
     emit this->on_Emulation_Started();
 
     bool ret = CoreStartEmulation(this->rom.toStdU32String(), this->disk.toStdU32String(), 
                                   this->address.toStdString(), this->port, this->player);
 
+#ifdef _WIN32
+    if (netplay)
+    {
+        setNetplayScheduling(false);
+    }
+#endif
     emit this->on_Emulation_Finished(ret, QString::fromStdString(CoreGetError()));
 
     this->resetState();

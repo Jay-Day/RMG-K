@@ -6,10 +6,19 @@
 #include <memory>
 #include <vector>
 #include <chrono>
+#include <stdexcept>
+#include <type_traits>
 
 #include "zpp/serializer.h"
 
 namespace Gekko {
+    // zpp input archives declare a `loading` member type, output archives `saving`
+    template <typename Archive, typename = void>
+    struct IsLoadingArchive : std::false_type {};
+
+    template <typename Archive>
+    struct IsLoadingArchive<Archive, std::void_t<typename Archive::loading>> : std::true_type {};
+
     struct NetAddress {
         NetAddress();
         NetAddress(void* data, u32 size);
@@ -66,9 +75,29 @@ namespace Gekko {
             inputs.insert(inputs.begin(), other->inputs.begin(), other->inputs.end());
         }
 
+        // Largest inputs vector we will allocate for. A datagram can't carry
+        // more than this, so a bigger length prefix is a lie meant to make us
+        // allocate gigabytes before the payload is shown to exist.
+        static constexpr zpp::serializer::size_type MAX_WIRE_INPUTS = 65536;
+
         template <typename Archive, typename Self>
         static void serialize(Archive& a, Self& s) {
-            a(s.start_frame, s.input_count, s.total_size, s.compressed, s.inputs);
+            a(s.start_frame, s.input_count, s.total_size, s.compressed);
+
+            if constexpr (IsLoadingArchive<Archive>::value) {
+                // same wire format as a(s.inputs): u32 count, then the bytes
+                zpp::serializer::size_type size{};
+                a(size);
+                if (size > MAX_WIRE_INPUTS) {
+                    throw std::length_error("input payload length out of range");
+                }
+                s.inputs.resize(size);
+                if (size != 0) {
+                    a(zpp::serializer::as_bytes(s.inputs.data(), size));
+                }
+            } else {
+                a(s.inputs);
+            }
         }
     };
 

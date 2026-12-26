@@ -55,6 +55,13 @@ extern "C" {
 // The only case the user needs to create memory is when slotting in their own GekkoNetAdapter
 typedef struct GekkoSession GekkoSession;
 
+// May refine a newly generated prediction in place. Called on the session thread.
+// last_real is the latest authoritative frame. The buffer has config.input_size bytes.
+typedef void (*GekkoInputPredictor)(int frame, int last_real, unsigned char* prediction);
+typedef void (*GekkoInputObserver)(int frame, const unsigned char* actual);
+GEKKONET_API void gekko_set_input_predictor(GekkoSession* session, int player,
+    GekkoInputPredictor predictor, GekkoInputObserver observer);
+
 typedef enum GekkoSessionType {
     GekkoGameSession, // session for an active player.
     GekkoStressSession, // session to test your local simulation for state desyncs.
@@ -122,6 +129,9 @@ typedef struct GekkoGameEvent {
         } adv;
         struct GekkoSave {
             int frame;
+            // This frame cannot be loaded by a later rollback. A consumer may omit the
+            // snapshot bytes, set state_len to zero, and still provide its health checksum.
+            bool state_optional;
             unsigned int* checksum;
             unsigned int* state_len;
             unsigned char* state;
@@ -215,6 +225,13 @@ GEKKONET_API void gekko_add_local_input(GekkoSession* session, int player, void*
 
 GEKKONET_API GekkoGameEvent** gekko_update_session(GekkoSession* session, int* count);
 
+// After sending local inputs, a game session may give missing remote inputs
+// more time before prediction. Return true to poll again, false to proceed.
+// The caller owns the absolute deadline for this update.
+typedef bool (*GekkoInputWait)(void* context);
+GEKKONET_API GekkoGameEvent** gekko_update_session_with_input_wait(GekkoSession* session,
+    int* count, GekkoInputWait wait, void* context);
+
 GEKKONET_API GekkoSessionEvent** gekko_session_events(GekkoSession* session, int* count);
 
 GEKKONET_API float gekko_frames_ahead(GekkoSession* session);
@@ -256,6 +273,12 @@ GEKKONET_API int gekko_confirmed_frame(GekkoSession* session);
 // How a game session stands with one remote actor (see GekkoPeerStats).
 // Returns false when `handle` isn't a remote player of a game session.
 GEKKONET_API bool gekko_peer_stats(GekkoSession* session, int handle, GekkoPeerStats* stats);
+
+// How many frames the next update_session would re-simulate for the
+// mispredictions found in the remote inputs received so far (by
+// gekko_network_poll or an earlier update), 0 when none. Inputs that arrive
+// before that update can add to it. 0 for other sessions.
+GEKKONET_API int gekko_pending_rollback(GekkoSession* session);
 
 #ifndef GEKKONET_NO_ASIO
 

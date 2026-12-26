@@ -609,6 +609,7 @@ SOURCE = \
     $(SRCDIR)/main/util.c \
     $(SRCDIR)/main/cheat.c \
     $(SRCDIR)/main/eventloop.c \
+    $(SRCDIR)/main/rollback_delta.c \
     $(SRCDIR)/main/rom.c \
     $(SRCDIR)/main/savestates.c \
     $(SRCDIR)/main/screenshot.c \
@@ -657,6 +658,8 @@ endif
 
 # pif sync callback (always needed, used by Kaillera netplay)
 SOURCE += $(SRCDIR)/main/pif_sync_callback.c
+# a netplay session's controllers and paks (RMG-K)
+SOURCE += $(SRCDIR)/main/session_controllers.c
 
 # netplay
 ifeq ($(NETPLAY), 1)

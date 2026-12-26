@@ -397,7 +397,12 @@ int gcn64lib_blockIO(gcn64_hdl_t hdl, struct blockio_op *iops, int n_iops)
 		printHexBuf(iobuf, sizeof(iobuf));
 #endif
 
-		n = gcn64_exchange(hdl, iobuf, sizeof(iobuf), iobuf, sizeof(iobuf));
+		/* One operation with a one-byte command (status, read, reset): its answer
+		 * is a short controller transaction, worth waiting for before polling. */
+		if (n_iops == 1 && iops[0].tx_len == 1)
+			n = gcn64_exchangeShort(hdl, iobuf, sizeof(iobuf), iobuf, sizeof(iobuf));
+		else
+			n = gcn64_exchange(hdl, iobuf, sizeof(iobuf), iobuf, sizeof(iobuf));
 		if (n < 0) {
 			return n;
 		}
@@ -434,12 +439,13 @@ int gcn64lib_blockIO(gcn64_hdl_t hdl, struct blockio_op *iops, int n_iops)
 			iops[i].rx_len = iobuf[p];
 			p++;
 			if ((iops[i].rx_len & BIO_RXTX_MASK) > expected ||
-                (size_t)p + (iops[i].rx_len & BIO_RXTX_MASK) > sizeof(iobuf)) {
+                (size_t)p + expected > sizeof(iobuf)) {
 				fprintf(stderr, "blockIO: adapter reports too much received data\n");
                 return -1;
 			}
 			memcpy(iops[i].rx_data, iobuf + p, iops[i].rx_len & BIO_RXTX_MASK);
-			p += iops[i].rx_len & BIO_RXTX_MASK;
+			// A timeout or short read still reserves its full reply slot.
+			p += expected;
 		}
 	}
 

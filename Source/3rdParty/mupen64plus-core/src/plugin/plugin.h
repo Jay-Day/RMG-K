@@ -34,6 +34,10 @@ extern m64p_error plugin_check(void);
 enum { NUM_CONTROLLER = 4 };
 extern CONTROL Controls[NUM_CONTROLLER];
 
+/* The RDRAM size graphics plugins see. They mask addresses with it, so it never
+ * counts a game's extra RAM. */
+extern unsigned int g_gfx_rdram_size;
+
 /*** Version requirement information ***/
 #define RSP_API_VERSION   0x20000
 #define GFX_API_VERSION   0x20200
@@ -89,6 +93,7 @@ typedef struct _audio_plugin_functions
 extern audio_plugin_functions audio;
 
 /* input plugin function pointers */
+typedef void (*ptr_InputGetKeysBatch)(int count, BUTTONS *keys);
 typedef struct _input_plugin_functions
 {
 	ptr_PluginGetVersion    getVersion;
@@ -106,6 +111,7 @@ typedef struct _input_plugin_functions
 	ptr_ReadVRUResults      readVRUResults;
 	ptr_ClearVRUWords       clearVRUWords;
 	ptr_SetVRUWordMask      setVRUWordMask;
+    ptr_InputGetKeysBatch   getKeysBatch;
 } input_plugin_functions;
 
 extern input_plugin_functions input;
@@ -120,6 +126,13 @@ typedef struct _rsp_plugin_functions
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;
+/* RMG-K: optional RSP plugin exports (rsp-hle): the HLE state that outlives one task */
+typedef int (*ptr_RmgkHleStateSize)(void);
+typedef int (*ptr_RmgkHleStateSave)(void* out, int size);
+typedef int (*ptr_RmgkHleStateLoad)(const void* in, int size);
+extern ptr_RmgkHleStateSize rsp_hle_state_size;
+extern ptr_RmgkHleStateSave rsp_hle_state_save;
+extern ptr_RmgkHleStateLoad rsp_hle_state_load;
 
 #endif
 

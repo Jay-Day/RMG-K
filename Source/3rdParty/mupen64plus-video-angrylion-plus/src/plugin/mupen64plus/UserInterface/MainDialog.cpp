@@ -12,11 +12,21 @@
 #include "../api/m64p_config.h"
 #include "../gfx_m64p.h"
 
+#include <QPushButton>
+
 using namespace UserInterface;
 
 MainDialog::MainDialog(QWidget* parent) : QDialog(parent)
 {
     this->setupUi(this);
+
+    // the frontend's margins and rhythm; resetting sits beside the primary
+    // OK as a plain button
+    this->verticalLayout_2->setContentsMargins(16, 16, 16, 12);
+    this->verticalLayout_2->setSpacing(12);
+    this->verticalLayout->setContentsMargins(14, 14, 14, 14);
+    this->verticalLayout->setSpacing(10);
+    this->buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
 
     // set screen size combobox
     int width = ConfigGetParamInt(configVideoAngrylionPlus, KEY_SCREEN_WIDTH);

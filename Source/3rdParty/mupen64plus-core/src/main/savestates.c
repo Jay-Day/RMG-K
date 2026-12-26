@@ -63,8 +63,10 @@
 #include "osal/preproc.h"
 #include "osd/osd.h"
 #include "plugin/plugin.h"
+#include "rollback_delta.h"
 #include "rom.h"
 #include "savestates.h"
+#include "session_controllers.h"
 #include "util.h"
 #include "workqueue.h"
 
@@ -86,7 +88,30 @@ static const int rollback_state_flag_has_ai_fifo_addresses = 1 << 2;
 static const int rollback_state_flag_has_eeprom = 1 << 3;
 static const int rollback_state_flag_has_flashram = 1 << 4;
 static const int rollback_state_flag_has_save_generation = 1 << 5;
+/* A delta state (rollback_delta.h): a token in place of RDRAM. */
+static const int rollback_state_flag_rdram_delta = 1 << 6;
+/* RAM past 8 MB (M64CMD_ROM_EXTRA_RAM): u32 length, then bytes, after FlashRAM. */
+static const int rollback_state_flag_has_extra_ram = 1 << 7;
+/* The RSP plugin's HLE state (rsp-hle: audio list buffer and audio ucode
+ * state, see plugin.h): u32 length, then bytes, after the extra RAM. Only a
+ * plugin with the exports writes it; older loaders skip it. */
+static const int rollback_state_flag_has_rsp_hle_state = 1 << 8;
+/* The cheat engine's VI counter (main.c, boot cheats for the first 60 VIs):
+ * u32, after the RSP HLE state. Older loaders skip it. Each cheat's saved
+ * old values (cheat.c) are not saved here: they are only written back when a
+ * cheat is turned off, and a synced match can't change its cheats. */
+static const int rollback_state_flag_has_cheat_vi_counter = 1 << 9;
+/* Bytes of an m64p state before RDRAM: magic, version, MD5 and the device registers. */
+enum { SAVESTATE_RDRAM_OFFSET = 444 };
 enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
+/* A netplay session's memory paks the game has written (session_controllers.c):
+ * u32 port mask, then each port's 32 KB, after the extra RAM and the sections
+ * of bits 8 and 9, which are kept for the RSP HLE state and the cheat VI
+ * counter. Older loaders skip it. */
+static const int rollback_state_flag_has_session_mempaks = 1 << 10;
+/* Which port has which of its paks, once a port swap moved any (8 bytes,
+ * session_pak_ports_save): the last section. */
+static const int rollback_state_flag_has_session_pak_ports = 1 << 11;
 static const size_t rollback_tlb_lut_size = 0x100000 * sizeof(uint32_t) * 2;
 static const unsigned char pj64_magic[4] = { 0xC8, 0xA6, 0xD8, 0x23 };
 
@@ -138,7 +163,31 @@ static int rollback_save_prealloc_capacity = 0;
  * the spectate keyframe save via savestates_save_full_buffer; the host's per-frame rollback
  * saves leave it 0, so their path is byte-for-byte unchanged. */
 static int rollback_save_full = 0;
+/* Set only for GekkoNet's per-frame saves (savestates_save_delta_buffer). */
+static int rollback_save_delta = 0;
 static int rollback_verbose_stats = 0;
+/* RDRAM pages the last rollback buffer load changed, one bit per 4 KiB page. */
+static uint64_t rollback_changed_rdram_pages[RDRAM_MAX_SIZE / 4096 / 64];
+
+/* Copies src over dst page by page, skipping pages that already match and
+ * recording the ones that differ. Comparing first costs about as much as
+ * copying everything, and tells the recompiler which code a load can have
+ * changed. */
+static void rollback_restore_pages(uint8_t *dst, const uint8_t *src, size_t size, uint64_t *changed)
+{
+    size_t page;
+    memset(changed, 0, (size / 4096 + 63) / 64 * sizeof(uint64_t));
+    for (page = 0; page < size / 4096; ++page)
+    {
+        uint8_t *d = dst + page * 4096;
+        const uint8_t *s = src + page * 4096;
+        if (memcmp(d, s, 4096) != 0)
+        {
+            memcpy(d, s, 4096);
+            changed[page / 64] |= UINT64_C(1) << (page % 64);
+        }
+    }
+}
 
 void savestates_set_rollback_verbose_stats(int enabled)
 {
@@ -303,6 +352,23 @@ static void savestates_clear_job(void)
 #define ZERODATA(buff, count) \
     do { memset(buff, 0, count); buff += count; } while(0)
 
+/* Bytes of RAM past 8 MB the running game has (M64CMD_ROM_EXTRA_RAM). Only rollback
+ * states hold them. */
+static size_t extra_ram_size(const struct device* dev)
+{
+    return (dev->rdram.dram_size > RDRAM_MAX_SIZE) ? dev->rdram.dram_size - RDRAM_MAX_SIZE : 0;
+}
+
+/* A load that reads a state file holds savestates_lock while it reads, so a state
+ * being written in the background can't be swapped in under it (see
+ * savestates_save_m64p_work). A rollback buffer load reads only memory the
+ * emulation thread owns: it takes no lock, so it never waits for a state file. */
+static void savestates_load_unlock(int locked)
+{
+    if (locked)
+        SDL_UnlockMutex(savestates_lock);
+}
+
 static int savestates_load_m64p(struct device* dev, char *filepath)
 {
     unsigned char header[44];
@@ -331,13 +397,27 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     int rollback_has_eeprom = 0;
     int rollback_has_flashram = 0;
     int rollback_has_save_generation = 0;
+    int rollback_rdram_delta = 0;
+    int rollback_has_extra_ram = 0;
+    int rollback_has_rsp_hle_state = 0;
+    const unsigned char *rollback_rsp_hle_data = NULL;
+    uint32_t rollback_rsp_hle_size = 0;
+    int rollback_has_cheat_vi_counter = 0;
+    uint32_t rollback_cheat_vi_counter = 0;
     unsigned int rollback_save_generation = 0;
+    int rollback_has_session_mempaks = 0;
+    uint32_t rollback_session_mempak_mask = 0;
+    const unsigned char *rollback_session_mempak_data = NULL;
+    int rollback_has_session_pak_ports = 0;
+    const unsigned char *rollback_session_pak_ports_data = NULL;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
     const unsigned char *rollback_sram_data = NULL;
     const unsigned char *rollback_eeprom_data = NULL;
     size_t rollback_eeprom_size = 0;
     const unsigned char *rollback_flashram_data = NULL;
+    unsigned char *rollback_extra_ram_data = NULL;
+    uint32_t rollback_extra_ram_size = 0;
     unsigned char *rollback_ai_fifo_data = NULL;
     const int32_t use_flashram_before_load = dev->cart.use_flashram;
     int rollback_buffer_load = 0;
@@ -357,7 +437,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
 
     uint32_t* cp0_regs = r4300_cp0_regs(&dev->r4300.cp0);
 
-    SDL_LockMutex(savestates_lock);
+    const int locked = strcmp(filepath, "ROLLBACK") != 0;
+    if (locked)
+        SDL_LockMutex(savestates_lock);
 
     // Check if this is a rollback buffer load.
     if (strcmp(filepath, "ROLLBACK") == 0)
@@ -369,7 +451,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_load_buffer == NULL || rollback_load_buffer_size < (size_t)(rollback_state_header_size + 44))
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state buffer");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -380,7 +462,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             if (header_size < rollback_state_header_size || (size_t)(header_size + 44) > rollback_load_buffer_size)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state header");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
 
@@ -400,13 +482,30 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_has_eeprom = (rollback_header[4] & rollback_state_flag_has_eeprom) != 0;
                 rollback_has_flashram = (rollback_header[4] & rollback_state_flag_has_flashram) != 0;
                 rollback_has_save_generation = (rollback_header[4] & rollback_state_flag_has_save_generation) != 0;
+                rollback_rdram_delta = (rollback_header[4] & rollback_state_flag_rdram_delta) != 0;
+                rollback_has_extra_ram = (rollback_header[4] & rollback_state_flag_has_extra_ram) != 0;
+                rollback_has_rsp_hle_state = (rollback_header[4] & rollback_state_flag_has_rsp_hle_state) != 0;
+                rollback_has_cheat_vi_counter = (rollback_header[4] & rollback_state_flag_has_cheat_vi_counter) != 0;
                 rollback_save_generation = (unsigned int)rollback_header[5];
+                rollback_has_session_mempaks = (rollback_header[4] & rollback_state_flag_has_session_mempaks) != 0;
+                rollback_has_session_pak_ports = (rollback_header[4] & rollback_state_flag_has_session_pak_ports) != 0;
             }
         }
         else
         {
             memory_data = rollback_load_buffer;
             memory_size = rollback_load_buffer_size;
+        }
+
+        /* Check a delta state against the history before anything is loaded. */
+        if (rollback_rdram_delta &&
+            (memory_size < SAVESTATE_RDRAM_OFFSET + ROLLBACK_DELTA_TOKEN_SIZE ||
+             !rollback_delta_can_load(memory_data + SAVESTATE_RDRAM_OFFSET, rollback_header[3])))
+        {
+            DebugMessage(M64MSG_ERROR, "Rollback state of frame %d refers to RDRAM history this machine no longer has", rollback_header[3]);
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state is no longer available");
+            savestates_load_unlock(locked);
+            return 0;
         }
 
         memcpy(header, memory_data, 44);
@@ -422,7 +521,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_save_count <= ROLLBACK_LOAD_FRAMES_AGO)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "No rollback state available 30 frames ago");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -433,7 +532,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_data == NULL || memory_size == 0)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state ring buffer is missing data");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -441,7 +540,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_size < 44)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid rollback state data");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
         memcpy(header, memory_data, 44);
@@ -456,7 +555,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if(f==NULL)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not open state file: %s", filepath);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -465,7 +564,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read header from state file %s", filepath);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
         curr = header;
@@ -476,7 +575,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State file: %s is not a valid Mupen64plus savestate.", filepath);
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     curr += 8;
@@ -490,7 +589,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State version (%08x) isn't compatible. Please update Mupen64Plus.", version);
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
 
@@ -499,7 +598,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State ROM MD5 does not match current ROM.");
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     curr += 32;
@@ -518,7 +617,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (rollback_sram_storage == NULL)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback SRAM storage is unavailable.");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -545,7 +644,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         (rollback_has_flashram && rollback_flashram_storage == NULL))
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback save storage is unavailable.");
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
 
@@ -554,6 +653,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     rollback_payload_size = savestateSize;
     if (rollback_tlb_lut_omitted)
         rollback_payload_size -= rollback_tlb_lut_size;
+    if (rollback_rdram_delta)
+        rollback_payload_size -= RDRAM_MAX_SIZE - ROLLBACK_DELTA_TOKEN_SIZE;
     if (memory_data != NULL)
     {
         size_t required_size = rollback_payload_size;
@@ -571,7 +672,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         if (memory_size - memory_offset < required_size)
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state data is incomplete.");
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
 
@@ -592,7 +693,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Insufficient memory to load state.");
         if (f != NULL)
             gzclose(f);
-        SDL_UnlockMutex(savestates_lock);
+        savestates_load_unlock(locked);
         return 0;
     }
     if (memory_data != NULL)
@@ -632,7 +733,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 eeprom_len > ROLLBACK_EEPROM_MAX_SIZE)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback EEPROM data is incomplete.");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
             memory_offset += sizeof(eeprom_len);
@@ -645,11 +746,52 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             if (memory_size - memory_offset < FLASHRAM_SIZE)
             {
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback FlashRAM data is incomplete.");
-                SDL_UnlockMutex(savestates_lock);
+                savestates_load_unlock(locked);
                 return 0;
             }
             rollback_flashram_data = memory_data + memory_offset;
             memory_offset += FLASHRAM_SIZE;
+        }
+        if (rollback_has_extra_ram)
+        {
+            if (memory_size - memory_offset >= sizeof(rollback_extra_ram_size))
+                memcpy(&rollback_extra_ram_size, memory_data + memory_offset, sizeof(rollback_extra_ram_size));
+            if (rollback_extra_ram_size == 0 ||
+                memory_size - memory_offset < sizeof(rollback_extra_ram_size) + (size_t)rollback_extra_ram_size)
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback extra RAM data is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memory_offset += sizeof(rollback_extra_ram_size);
+            rollback_extra_ram_data = memory_data + memory_offset;
+            memory_offset += rollback_extra_ram_size;
+        }
+        if (rollback_has_rsp_hle_state)
+        {
+            if (memory_size - memory_offset >= sizeof(rollback_rsp_hle_size))
+                memcpy(&rollback_rsp_hle_size, memory_data + memory_offset, sizeof(rollback_rsp_hle_size));
+            if (rollback_rsp_hle_size == 0 ||
+                memory_size - memory_offset < sizeof(rollback_rsp_hle_size) + (size_t)rollback_rsp_hle_size)
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback RSP state is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memory_offset += sizeof(rollback_rsp_hle_size);
+            rollback_rsp_hle_data = memory_data + memory_offset;
+            memory_offset += rollback_rsp_hle_size;
+        }
+        if (rollback_has_cheat_vi_counter)
+        {
+            if (memory_size - memory_offset < sizeof(rollback_cheat_vi_counter))
+            {
+                main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback cheat state is incomplete.");
+                savestates_load_unlock(locked);
+                return 0;
+            }
+            memcpy(&rollback_cheat_vi_counter, memory_data + memory_offset, sizeof(rollback_cheat_vi_counter));
+            memory_offset += sizeof(rollback_cheat_vi_counter);
         }
     }
     else if (version == 0x00010000) /* original savestate version */
@@ -660,7 +802,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.0 data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -673,7 +815,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.1 data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
     }
@@ -687,14 +829,59 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not read Mupen64Plus savestate 1.2+ data from %s", filepath);
             free(savestateData);
             gzclose(f);
-            SDL_UnlockMutex(savestates_lock);
+            savestates_load_unlock(locked);
             return 0;
         }
+    }
+    /* A rollback state's last sections: a netplay session's memory paks, then
+     * the ports its paks are in (read here, after every section read above). */
+    if (memory_data != NULL && rollback_has_session_mempaks)
+    {
+        size_t mempaks = 0;
+        if (memory_size - memory_offset >= sizeof(rollback_session_mempak_mask))
+            memcpy(&rollback_session_mempak_mask, memory_data + memory_offset, sizeof(rollback_session_mempak_mask));
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+            mempaks += (rollback_session_mempak_mask >> i) & 1;
+        if ((rollback_session_mempak_mask >> GAME_CONTROLLERS_COUNT) != 0 ||
+            memory_size - memory_offset < sizeof(rollback_session_mempak_mask) + mempaks * session_mempak_size())
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback memory pak data is incomplete.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        memory_offset += sizeof(rollback_session_mempak_mask);
+        rollback_session_mempak_data = memory_data + memory_offset;
+        memory_offset += mempaks * session_mempak_size();
+    }
+    if (memory_data != NULL && rollback_has_session_pak_ports)
+    {
+        if (memory_size - memory_offset < SESSION_PAK_PORTS_SIZE ||
+            !session_pak_ports_valid(memory_data + memory_offset))
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback controller pak data is damaged.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        rollback_session_pak_ports_data = memory_data + memory_offset;
+        memory_offset += SESSION_PAK_PORTS_SIZE;
     }
 
     if (f != NULL)
         gzclose(f);
-    SDL_UnlockMutex(savestates_lock);
+    savestates_load_unlock(locked);
+
+    /* A state with more or less RAM than this game runs with would load half of one. */
+    if (rollback_extra_ram_size != extra_ram_size(dev))
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State doesn't have the same RAM as the running game.");
+        if (free_savestate_data)
+            free(savestateData);
+        return 0;
+    }
 
     // Parse savestate
     if (memory_data != NULL && rollback_verbose_stats)
@@ -825,7 +1012,49 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         rollback_fixed_end = SDL_GetPerformanceCounter();
         rollback_rdram_start = rollback_fixed_end;
     }
-    COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    if (rollback_rdram_delta)
+    {
+        /* The token names a save in this machine's RDRAM history. */
+        if (rollback_delta_load((unsigned char*)dev->rdram.dram, curr, rollback_changed_rdram_pages) < 0)
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state could not be restored");
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        curr += ROLLBACK_DELTA_TOKEN_SIZE;
+    }
+#if !defined(M64P_BIG_ENDIAN)
+    else if (rollback_buffer_load)
+    {
+        rollback_restore_pages((uint8_t *)dev->rdram.dram, curr, RDRAM_MAX_SIZE, rollback_changed_rdram_pages);
+        curr += RDRAM_MAX_SIZE;
+    }
+#endif
+    else
+    {
+        COPYARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    }
+    if (rollback_extra_ram_size != 0)
+    {
+        COPYARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, rollback_extra_ram_data, uint32_t, rollback_extra_ram_size/4);
+    }
+    /* A state without it (an older build's, or a file) leaves the plugin's
+     * state as it is, as before. One the plugin can't take (another RSP
+     * plugin or build) does too, with a warning. */
+    if (rollback_rsp_hle_data != NULL &&
+        (rsp_hle_state_load == NULL ||
+         !rsp_hle_state_load(rollback_rsp_hle_data, (int)rollback_rsp_hle_size)))
+    {
+        DebugMessage(M64MSG_WARNING, "Rollback state's RSP HLE state (%u bytes) doesn't fit this RSP plugin; kept the plugin's own",
+                     (unsigned int)rollback_rsp_hle_size);
+    }
+    /* Without it (an older build's state, or a file) the counter runs on. */
+    if (rollback_has_cheat_vi_counter)
+        g_gs_vi_counter = rollback_cheat_vi_counter < 60 ? (int)rollback_cheat_vi_counter : 60;
+    /* Only delta loads follow the delta history. */
+    if (!rollback_rdram_delta)
+        rollback_delta_forget();
     if (memory_data != NULL && rollback_verbose_stats)
         rollback_rdram_end = SDL_GetPerformanceCounter();
     COPYARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
@@ -935,7 +1164,28 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     /* RAM was replaced directly, so compiled instructions can still reflect the
      * discarded timeline, including for this machine's own rollback buffers.
      * Invalidation also rebuilds dynarec address mappings from the restored TLB. */
-    savestates_load_set_pc(&dev->r4300, GETDATA(curr, uint32_t), 1);
+    int invalidate_cached_code = 1;
+#if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(M64P_BIG_ENDIAN)
+    /* Compiled code depends on RAM, on the TLB that maps it and on using_tlb
+     * (whether code is compiled with TLB lookups). When the TLB entries are
+     * identical across the load (so the lookup tables were kept) and using_tlb
+     * is unchanged, only the code on the RAM pages the load changed needs
+     * dropping, as in a game that never uses the TLB. */
+    if (rollback_buffer_load && rollback_tlb_lut_skipped && main_rollback_execute_active() &&
+        dev->r4300.emumode == EMUMODE_DYNAREC && version == savestate_latest_version)
+    {
+        uint32_t restored_using_tlb;
+        memcpy(&restored_using_tlb, using_tlb_data, sizeof(restored_using_tlb));
+        if (restored_using_tlb == (uint32_t)using_tlb)
+        {
+            new_dynarec_rollback_invalidate_changed_code(rollback_changed_rdram_pages);
+            if (using_tlb != 0)
+                new_dynarec_rollback_remap_tlb();
+            invalidate_cached_code = 0;
+        }
+    }
+#endif
+    savestates_load_set_pc(&dev->r4300, GETDATA(curr, uint32_t), invalidate_cached_code);
 
     *r4300_cp0_next_interrupt(&dev->r4300.cp0) = GETDATA(curr, uint32_t);
     curr += 4; /* here there used to be next_vi */
@@ -946,7 +1196,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     // assert(savestateData+savestateSize == curr)
 
     to_little_endian_buffer(queue, 4, 256);
-    load_eventqueue_infos(&dev->r4300.cp0, queue);
+    load_eventqueue_infos(&dev->r4300.cp0, queue, sizeof(queue));
 
 #ifdef NEW_DYNAREC
     // Default this to 1, it will be updated by the correct save state version later
@@ -997,8 +1247,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
             uint8_t rpk_state = GETDATA(curr, uint8_t);
 
+            /* a netplay session's rumble paks only keep their latch: the
+             * frontend drives this machine's motors from it (no motor
+             * change on every rollback) */
+            if (session_controllers_active()) {
+                dev->rumblepaks[i].state = rpk_state;
+            }
             /* init rumble pak state if enabled and not controlled by the input plugin */
-            if (ROM_SETTINGS.rumble && !Controls[i].RawData) {
+            else if (ROM_SETTINGS.rumble && !Controls[i].RawData) {
                 set_rumble_reg(&dev->rumblepaks[i], rpk_state);
             }
         }
@@ -1081,8 +1337,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         /* extra pif channels state */
         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
             int offset = GETDATA(curr, int8_t);
-            if (offset >= 0) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
+            if (offset >= 0 && offset < PIF_RAM_SIZE) {
+                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
+                    PIF_RAM_SIZE - offset);
             }
             else {
                 disable_pif_channel(&dev->pif.channels[i]);
@@ -1142,8 +1399,12 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
             uint8_t rpk_state = GETDATA(curr, uint8_t);
 
+            /* a netplay session's rumble paks only keep their latch (see above) */
+            if (session_controllers_active()) {
+                dev->rumblepaks[i].state = rpk_state;
+            }
             /* init rumble pak state if enabled and not controlled by the input plugin */
-            if (ROM_SETTINGS.rumble && !Controls[i].RawData && (Controls[i].Type == CONT_TYPE_STANDARD)) {
+            else if (ROM_SETTINGS.rumble && !Controls[i].RawData && (Controls[i].Type == CONT_TYPE_STANDARD)) {
                 set_rumble_reg(&dev->rumblepaks[i], rpk_state);
             }
         }
@@ -1226,8 +1487,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         /* extra pif channels state */
         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
             int offset = GETDATA(curr, int8_t);
-            if (offset >= 0) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
+            if (offset >= 0 && offset < PIF_RAM_SIZE) {
+                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
+                    PIF_RAM_SIZE - offset);
             }
             else {
                 disable_pif_channel(&dev->pif.channels[i]);
@@ -1369,6 +1631,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
 
         /* extra controllers state */
         for(i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+            /* a netplay session's controllers are all the core's own */
+            if (session_controllers_active()) {
+                dev->controllers[i].flavor->reset(&dev->controllers[i]);
+                dev->rumblepaks[i].state = 0;
+                poweron_transferpak(&dev->transferpaks[i]);
+                continue;
+            }
+
             /* skip controllers handled by the input plugin */
             if (Controls[i].RawData)
                 continue;
@@ -1462,6 +1732,14 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         memcpy(dev->cart.flashram.istorage->data(dev->cart.flashram.storage),
                main_flashram_boot_data(), FLASHRAM_SIZE);
     }
+    /* A netplay session's memory paks as the state has them; one it doesn't
+     * have (a load from before the game first wrote it) as the match began. */
+    if (rollback_buffer_load && session_controllers_active())
+    {
+        session_mempak_restore(rollback_session_mempak_data != NULL ? rollback_session_mempak_mask : 0,
+                               rollback_session_mempak_data);
+        session_pak_ports_restore(rollback_session_pak_ports_data);
+    }
     if (rollback_has_save_generation)
     {
         main_set_save_generation(rollback_save_generation);
@@ -1484,11 +1762,23 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         uint64_t rollback_extra_us = rollback_perf_us(rollback_cpu_end, rollback_extra_end);
         uint64_t rollback_finalize_us = rollback_perf_us(rollback_extra_end, rollback_finalize_end);
         uint64_t rollback_free_us = rollback_perf_us(rollback_finalize_end, rollback_load_end);
+        int rollback_changed_pages = 0;
+        if (rollback_buffer_load)
+        {
+            size_t word;
+            for (word = 0; word < sizeof(rollback_changed_rdram_pages) / sizeof(rollback_changed_rdram_pages[0]); ++word)
+            {
+                uint64_t bits = rollback_changed_rdram_pages[word];
+                for (; bits != 0; bits &= bits - 1)
+                    ++rollback_changed_pages;
+            }
+        }
 
         DebugMessage(M64MSG_INFO,
-            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
-            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_sp_pif_us,
-            rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us, rollback_extra_us, rollback_finalize_us, rollback_free_us);
+            "Rollback load timing: total=%" PRIu64 "us read=%" PRIu64 "us fixed=%" PRIu64 "us rdram=%" PRIu64 "us rdram_changed_pages=%d sp_pif=%" PRIu64 "us tlb=%" PRIu64 "us tlb_skipped=%d tlb_omitted=%d cpu=%" PRIu64 "us dynarec_selective=%d extra=%" PRIu64 "us finalize=%" PRIu64 "us free=%" PRIu64 "us",
+            rollback_total_us, rollback_read_us, rollback_fixed_us, rollback_rdram_us, rollback_changed_pages, rollback_sp_pif_us,
+            rollback_tlb_us, rollback_tlb_lut_skipped, rollback_tlb_lut_omitted, rollback_cpu_us,
+            !invalidate_cached_code, rollback_extra_us, rollback_finalize_us, rollback_free_us);
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT,
             "Rollback load %" PRIu64 " us (RDRAM %" PRIu64 ", TLB %" PRIu64 "%s, extra %" PRIu64 ")",
             rollback_total_us, rollback_rdram_us, rollback_tlb_us, rollback_tlb_lut_skipped ? " skip" : "", rollback_extra_us);
@@ -1589,7 +1879,7 @@ static int savestates_load_pj64(struct device* dev,
     *((unsigned int*)&buffer[12]) = cp0_regs[CP0_COMPARE_REG];
     *((unsigned int*)&buffer[16]) = 0xFFFFFFFF;
 
-    load_eventqueue_infos(&dev->r4300.cp0, buffer);
+    load_eventqueue_infos(&dev->r4300.cp0, buffer, sizeof(buffer));
 
     // FPCR
     *r4300_cp1_fcr0(&dev->r4300.cp1) = GETDATA(curr, uint32_t);
@@ -1806,6 +2096,14 @@ static int savestates_load_pj64(struct device* dev,
 
     /* extra controllers state */
     for(i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
+        /* a netplay session's controllers are all the core's own */
+        if (session_controllers_active()) {
+            dev->controllers[i].flavor->reset(&dev->controllers[i]);
+            dev->rumblepaks[i].state = 0;
+            poweron_transferpak(&dev->transferpaks[i]);
+            continue;
+        }
+
         /* skip controllers handled by the input plugin */
         if (Controls[i].RawData)
             continue;
@@ -1956,6 +2254,14 @@ int savestates_load(void)
         return ret;
     }
 
+    if (extra_ram_size(&g_dev) != 0)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Save states can't be used with this match's game options.");
+        StateChanged(M64CORE_STATE_LOADCOMPLETE, 0);
+        savestates_clear_job();
+        return 0;
+    }
+
     if (fname != NULL && strcmp(fname, "MEMORY") == 0)
     {
         type = savestates_type_m64p;
@@ -2040,41 +2346,51 @@ static void savestates_save_m64p_work(struct work_struct *work)
 {
     gzFile f;
     int gzres;
+    int saved = 0;
+    char *temppath;
     struct savestate_work *save = container_of(work, struct savestate_work, work);
 
-    SDL_LockMutex(savestates_lock);
-
-    // Write the state to a GZIP file
-    f = osal_gzopen(save->filepath, "wb");
+    // Compress into a file beside the state, then swap it in. The lock is held
+    // for the swap only: a load reading the state file waits for that at most,
+    // and a rollback load, which reads no file, never waits (see
+    // savestates_load_unlock). A reader sees the old state or the new one,
+    // never half of one.
+    temppath = formatstr("%s.tmp", save->filepath);
+    f = temppath != NULL ? osal_gzopen(temppath, "wb") : NULL;
 
     if (f==NULL)
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not open state file: %s", save->filepath);
-        free(save->data);
-        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
-        SDL_UnlockMutex(savestates_lock);
-        return;
+        goto done;
     }
 
     gzres = gzwrite(f, save->data, save->size);
-    if ((gzres < 0) || ((size_t)gzres != save->size))
+    if (gzclose(f) != Z_OK || (gzres < 0) || ((size_t)gzres != save->size))
     {
         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not write data to state file: %s", save->filepath);
-        gzclose(f);
-        free(save->data);
-        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
-        SDL_UnlockMutex(savestates_lock);
-        return;
+        unlink(temppath);
+        goto done;
     }
 
-    gzclose(f);
+    SDL_LockMutex(savestates_lock);
+    saved = osal_file_replace(temppath, save->filepath) == 0;
+    SDL_UnlockMutex(savestates_lock);
+
+    if (!saved)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not write data to state file: %s", save->filepath);
+        unlink(temppath);
+        goto done;
+    }
+
     main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Saved state to: %s", namefrompath(save->filepath));
+
+done:
+    free(temppath);
     free(save->data);
     free(save->filepath);
     free(save);
-
-    SDL_UnlockMutex(savestates_lock);
-    StateChanged(M64CORE_STATE_SAVECOMPLETE, 1);
+    StateChanged(M64CORE_STATE_SAVECOMPLETE, saved);
 }
 
 static int savestates_save_m64p(const struct device* dev, char *filepath)
@@ -2083,11 +2399,17 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     int i;
     int memory_save;
     int rollback_buffer_save;
+    int rollback_delta_state = 0;
     const uint8_t *rollback_sram_data = NULL;
     const uint8_t *rollback_eeprom_data = NULL;
     size_t rollback_eeprom_size = 0;
     const uint8_t *rollback_flashram_data = NULL;
+    size_t rollback_extra_ram_size = 0;
+    int rollback_rsp_hle_size = 0;
     uint64_t rollback_save_start = 0;
+    uint32_t rollback_session_mempak_mask = 0;
+    size_t rollback_session_mempaks = 0;
+    int rollback_session_pak_ports = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
     uint64_t rollback_save_rdram_end = 0;
@@ -2153,6 +2475,23 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         rollback_flashram_data = dev->cart.flashram.istorage->data(dev->cart.flashram.storage);
     }
+    /* A netplay session's memory paks, each once the game has written it
+     * (until then it's what every peer started with). */
+    if (rollback_buffer_save)
+    {
+        rollback_session_mempak_mask = session_mempak_written_mask();
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+            rollback_session_mempaks += (rollback_session_mempak_mask >> i) & 1;
+        rollback_session_pak_ports = session_pak_ports_moved();
+    }
+    if (rollback_buffer_save)
+        rollback_extra_ram_size = extra_ram_size(dev);
+    if (rollback_buffer_save && rsp_hle_state_size != NULL && rsp_hle_state_save != NULL)
+    {
+        rollback_rsp_hle_size = rsp_hle_state_size();
+        if (rollback_rsp_hle_size < 0)
+            rollback_rsp_hle_size = 0;
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_start = SDL_GetPerformanceCounter();
 
@@ -2166,6 +2505,9 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     save->size = 16788288 + sizeof(queue) + 4 + 4096;
     if (rollback_buffer_save && !rollback_save_full)
         save->size -= rollback_tlb_lut_size;
+    rollback_delta_state = rollback_buffer_save && !rollback_save_full && rollback_save_delta;
+    if (rollback_delta_state)
+        save->size -= RDRAM_MAX_SIZE - ROLLBACK_DELTA_TOKEN_SIZE;
     if (rollback_sram_data != NULL)
         save->size += SRAM_SIZE;
     if (rollback_eeprom_data != NULL)
@@ -2174,6 +2516,16 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += FLASHRAM_SIZE;
     if (rollback_buffer_save)
         save->size += AI_DMA_FIFO_SIZE * sizeof(uint32_t);
+    if (rollback_session_mempak_mask != 0)
+        save->size += sizeof(uint32_t) + rollback_session_mempaks * session_mempak_size();
+    if (rollback_session_pak_ports)
+        save->size += SESSION_PAK_PORTS_SIZE;
+    if (rollback_extra_ram_size != 0)
+        save->size += sizeof(uint32_t) + rollback_extra_ram_size;
+    if (rollback_rsp_hle_size != 0)
+        save->size += sizeof(uint32_t) + (size_t)rollback_rsp_hle_size;
+    if (rollback_buffer_save)
+        save->size += sizeof(uint32_t);
     allocation_size = save->size;
     if (rollback_buffer_save)
     {
@@ -2184,6 +2536,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             {
                 free(save->filepath);
                 free(save);
+                DebugMessage(M64MSG_ERROR, "Rollback state of %u bytes doesn't fit its %d-byte buffer",
+                             (unsigned int)allocation_size, rollback_save_prealloc_capacity);
                 main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Insufficient rollback state buffer.");
                 StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
                 return 0;
@@ -2376,7 +2730,26 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_save_fixed_end = SDL_GetPerformanceCounter();
         rollback_save_rdram_start = rollback_save_fixed_end;
     }
-    PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    if (rollback_delta_state)
+    {
+        /* The loader finds the token where RDRAM would start. */
+        if (curr - (save->data + rollback_state_header_size) != SAVESTATE_RDRAM_OFFSET ||
+            !rollback_delta_save((const unsigned char*)dev->rdram.dram, rollback_save_buffer_frame, (unsigned char*)curr))
+        {
+            if (rollback_save_prealloc_data == NULL)
+                free(save->data);
+            free(save->filepath);
+            free(save);
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Could not save the rollback state.");
+            StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
+            return 0;
+        }
+        curr += ROLLBACK_DELTA_TOKEN_SIZE;
+    }
+    else
+    {
+        PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_rdram_end = SDL_GetPerformanceCounter();
     PUTARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
@@ -2631,8 +3004,46 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         PUTARRAY(rollback_flashram_data, curr, uint8_t, FLASHRAM_SIZE);
     }
+    if (rollback_extra_ram_size != 0)
+    {
+        PUTDATA(curr, uint32_t, (uint32_t)rollback_extra_ram_size);
+        PUTARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, curr, uint32_t, rollback_extra_ram_size/4);
+    }
+    if (rollback_rsp_hle_size != 0)
+    {
+        PUTDATA(curr, uint32_t, (uint32_t)rollback_rsp_hle_size);
+        if (rsp_hle_state_save(curr, rollback_rsp_hle_size) != rollback_rsp_hle_size)
+            memset(curr, 0, (size_t)rollback_rsp_hle_size);   /* the plugin's load refuses it */
+        curr += rollback_rsp_hle_size;
+    }
+    if (rollback_buffer_save)
+    {
+        const uint32_t cheat_vi_counter = g_gs_vi_counter > 0 ? (uint32_t)g_gs_vi_counter : 0;
+        PUTDATA(curr, uint32_t, cheat_vi_counter);
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_extra_end = SDL_GetPerformanceCounter();
+    /* The last sections: a netplay session's memory paks (after every section
+     * written above; its time counts in the finalize stat). */
+    if (rollback_session_mempak_mask != 0)
+    {
+        PUTDATA(curr, uint32_t, rollback_session_mempak_mask);
+        for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+        {
+            /* (PUTARRAY is several statements) */
+            if ((rollback_session_mempak_mask >> i) & 1)
+            {
+                PUTARRAY(session_mempak_data((size_t)i), curr, uint8_t, session_mempak_size());
+            }
+        }
+    }
+    /* and the ports its paks are in, once any has moved */
+    if (rollback_session_pak_ports)
+    {
+        uint8_t pak_ports[SESSION_PAK_PORTS_SIZE];
+        session_pak_ports_save(pak_ports);
+        PUTARRAY(pak_ports, curr, uint8_t, SESSION_PAK_PORTS_SIZE);
+    }
 
     if (rollback_buffer_save)
     {
@@ -2652,7 +3063,18 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         if (rollback_flashram_data != NULL)
             rollback_header[4] |= rollback_state_flag_has_flashram;
         rollback_header[4] |= rollback_state_flag_has_save_generation;
+        if (rollback_delta_state)
+            rollback_header[4] |= rollback_state_flag_rdram_delta;
+        if (rollback_extra_ram_size != 0)
+            rollback_header[4] |= rollback_state_flag_has_extra_ram;
+        if (rollback_rsp_hle_size != 0)
+            rollback_header[4] |= rollback_state_flag_has_rsp_hle_state;
+        rollback_header[4] |= rollback_state_flag_has_cheat_vi_counter;
         rollback_header[5] = (int)main_get_save_generation();
+        if (rollback_session_mempak_mask != 0)
+            rollback_header[4] |= rollback_state_flag_has_session_mempaks;
+        if (rollback_session_pak_ports)
+            rollback_header[4] |= rollback_state_flag_has_session_pak_ports;
 
         if (rollback_save_buffer_checksum != NULL)
             *rollback_save_buffer_checksum = 0;
@@ -2949,6 +3371,14 @@ int savestates_save(void)
     int ret = 0;
     const struct device* dev = &g_dev;
 
+    if (extra_ram_size(dev) != 0)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Save states can't be used with this match's game options.");
+        StateChanged(M64CORE_STATE_SAVECOMPLETE, 0);
+        savestates_clear_job();
+        return 0;
+    }
+
     /* Can only save PJ64 savestates on VI / COMPARE interrupt.
        Otherwise try again in a little while. */
     if ((type == savestates_type_pj64_zip ||
@@ -2990,6 +3420,9 @@ int savestates_save_rollback(void)
         return 0;
 
     rollback_save_pending = 0;
+    /* The ring's states have no room for extra RAM. */
+    if (extra_ram_size(dev) != 0)
+        return 0;
     return savestates_save_m64p(dev, "MEMORY");
 }
 
@@ -3051,6 +3484,15 @@ int savestates_save_full_buffer(unsigned char **buffer, int *len, int *checksum,
     return result;
 }
 
+int savestates_save_delta_buffer(unsigned char **buffer, int *len, int *checksum, int frame)
+{
+    int result;
+    rollback_save_delta = rollback_delta_active();
+    result = savestates_save_rollback_buffer(buffer, len, checksum, frame);
+    rollback_save_delta = 0;
+    return result;
+}
+
 int savestates_load_rollback_buffer(unsigned char *buffer, int len)
 {
     int result;
@@ -3109,6 +3551,7 @@ void savestates_deinit(void)
     rollback_save_head = 0;
     rollback_save_count = 0;
     rollback_save_pending = 0;
+    rollback_delta_stop();
 
     SDL_DestroyMutex(savestates_lock);
     savestates_clear_job();

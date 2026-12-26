@@ -217,6 +217,11 @@ gcn64_hdl_t gcn64_openDevice(struct gcn64_info *dev)
 	}
 	hdl->hdev = hdev;
 	hdl->report_size = 63;
+	hdl->last_send_us = hdl->last_answer_us = 0;
+	hdl->last_polls = 0;
+	hdl->answer_wait_us = 0;
+	hdl->last_start_us = 0;
+	hdl->short_requests = hdl->short_waited = hdl->short_first_empty = 0;
 	memcpy(&hdl->caps, &dev->caps, sizeof(hdl->caps));
 
 	if (!dev->caps.bio_support) {
@@ -358,21 +363,64 @@ static uint64_t monotonic_ms(void)
 #endif
 }
 
-int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max)
+static int64_t monotonic_us(void)
+{
+#if defined(_WIN32)
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (now.QuadPart / frequency.QuadPart) * 1000000 +
+        (now.QuadPart % frequency.QuadPart) * 1000000 / frequency.QuadPart;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+#endif
+}
+
+/* The adapter runs a request's controller transaction only after SET_REPORT
+ * returns (about 0.15-0.25 ms for a status or read), and a poll before that
+ * comes back empty yet costs a whole control transfer (about 0.3 ms on a fast
+ * port). So short requests wait before the first poll. The wait starts at zero
+ * and learns: +50 us when the first poll still came back empty, -1 us when it
+ * had the answer, which keeps about 1 in 50 first polls empty. It is a spin
+ * (Windows timers can't wait 0.25 ms), skipped when it would take more than a
+ * tenth of the time since the previous request started: back to back on a fast
+ * port it would hold a quarter of a core to save about 0.1 ms. */
+#define ANSWER_WAIT_STEP_US 50
+#define ANSWER_WAIT_MAX_US 400
+#define ANSWER_WAIT_MAX_SHARE 10
+
+static int exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max,
+                    int short_request)
 {
     const uint64_t started = monotonic_ms();
-	int n;
+    const int64_t started_us = monotonic_us();
+    int64_t sent_us;
+	int n, polls = 0, wait_us = 0;
+
+    if (short_request && (!hdl->last_start_us ||
+        (int64_t)hdl->answer_wait_us * ANSWER_WAIT_MAX_SHARE <= started_us - hdl->last_start_us))
+        wait_us = hdl->answer_wait_us;
+    hdl->last_start_us = started_us;
 
 	n = gcn64_send_cmd(hdl, outcmd, outlen);
 	if (n<0) {
 		fprintf(stderr, "Error sending command\n");
 		return -1;
 	}
+    sent_us = monotonic_us();
+    while (wait_us > 0 && monotonic_us() - sent_us < wait_us) {
+#if defined(_WIN32)
+        YieldProcessor();
+#endif
+    }
 
 	/* Answer to the command comes later. For now, this is polled, but in
 	 * the future an interrupt-in transfer could be used. */
 	do {
 		n = gcn64_poll_result(hdl, result, result_max);
+        ++polls;
 		if (n < 0) {
 			fprintf(stderr, "Error\r\n");
 			break;
@@ -383,6 +431,50 @@ int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned 
 
 	} while (n==0);
 
+    if (n > 0) {
+        hdl->last_send_us = sent_us - started_us;
+        hdl->last_answer_us = monotonic_us() - sent_us;
+        hdl->last_polls = polls;
+    }
+    if (n > 0 && short_request) {
+        ++hdl->short_requests;
+        hdl->short_waited += wait_us > 0;
+        hdl->short_first_empty += polls > 1;
+        /* Learn only from requests that waited the whole current wait. */
+        if (wait_us == hdl->answer_wait_us) {
+            if (polls > 1)
+                hdl->answer_wait_us = wait_us + ANSWER_WAIT_STEP_US < ANSWER_WAIT_MAX_US ?
+                    wait_us + ANSWER_WAIT_STEP_US : ANSWER_WAIT_MAX_US;
+            else if (wait_us > 0)
+                --hdl->answer_wait_us;
+        }
+    }
 	return n;
 }
 
+int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max)
+{
+    return exchange(hdl, outcmd, outlen, result, result_max, 0);
+}
+
+int gcn64_exchangeShort(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned char *result, int result_max)
+{
+    return exchange(hdl, outcmd, outlen, result, result_max, 1);
+}
+
+void gcn64_answerWaitStats(gcn64_hdl_t hdl, unsigned int *requests, unsigned int *waited,
+                           unsigned int *first_empty, int *wait_us, int reset)
+{
+    *requests = hdl->short_requests;
+    *waited = hdl->short_waited;
+    *first_empty = hdl->short_first_empty;
+    *wait_us = hdl->answer_wait_us;
+    if (reset) hdl->short_requests = hdl->short_waited = hdl->short_first_empty = 0;
+}
+
+void gcn64_lastExchangeTiming(gcn64_hdl_t hdl, int64_t *send_us, int64_t *answer_us, int *polls)
+{
+    *send_us = hdl ? hdl->last_send_us : 0;
+    *answer_us = hdl ? hdl->last_answer_us : 0;
+    *polls = hdl ? hdl->last_polls : 0;
+}

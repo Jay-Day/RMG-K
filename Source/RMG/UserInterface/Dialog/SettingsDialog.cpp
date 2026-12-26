@@ -12,7 +12,16 @@
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
 #include "SettingsDialog.hpp"
+#include <Qt/ClippedFieldToolTip.hpp>
+#include "Lobby/LobbyTheme.hpp"
+#include "UserInterface/AppTheme.hpp"
 
+#include <QAction>
+#include <QButtonGroup>
+#include <QGridLayout>
+#include <QPainter>
+#include <QPainterPath>
+#include <QApplication>
 #include <QRegularExpressionValidator>
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -21,11 +30,27 @@
 #include <QGroupBox>
 #include <QFileDialog>
 #include <QColorDialog>
+#include <QFontDatabase>
+#include <QCompleter>
+#include <QFontMetrics>
+#include <QMessageBox>
 #include <QDirIterator>
 #include <QLabel>
 #include <QDir>
 #include <QIcon>
 #include <QList>
+#include <QMouseEvent>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
+#include <QStyledItemDelegate>
+#include <QTreeWidgetItemIterator>
+#include <QTabBar>
+#include <QWheelEvent>
+#include <QComboBox>
+#include <QConicalGradient>
+#include <QLocale>
+#include <QThread>
 
 #include <RMG-Core/CachedRomHeaderAndSettings.hpp>
 #include <RMG-Core/Directories.hpp>
@@ -35,6 +60,11 @@
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
 
+#include <cmath>
+#include <cstdlib>
+#include <iterator>
+#include <memory>
+
 #ifdef _WIN32
 #include <windows.h>
 #include <set>
@@ -42,6 +72,130 @@
 
 using namespace UserInterface::Dialog;
 using namespace Utilities;
+
+namespace
+{
+class ClickToAdjustWheelFilter final : public QObject
+{
+public:
+    explicit ClickToAdjustWheelFilter(QWidget* field)
+        : QObject(field), m_field(field)
+    {
+        m_field->setFocusPolicy(Qt::StrongFocus);
+        m_field->installEventFilter(this);
+        if (auto* editor = m_field->findChild<QLineEdit*>(QString(), Qt::FindDirectChildrenOnly))
+        {
+            editor->installEventFilter(this);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress
+            && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+        {
+            m_clicked = true;
+        }
+        // Returning from a dropdown popup is part of the same click interaction.
+        else if (event->type() == QEvent::FocusIn
+                 && static_cast<QFocusEvent*>(event)->reason() != Qt::PopupFocusReason)
+        {
+            m_clicked = false;
+        }
+        else if (event->type() == QEvent::Wheel)
+        {
+            const auto* wheel = static_cast<QWheelEvent*>(event);
+            const auto position = m_field->mapFromGlobal(wheel->globalPosition());
+            if (!m_clicked || !m_field->hasFocus() || !QRectF(m_field->rect()).contains(position))
+            {
+                // Let the page's scroll area handle the wheel.
+                event->ignore();
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QWidget* const m_field;
+    bool m_clicked = false;
+};
+
+// The sidebar's selected page: the style sheet gives it the page's surface in
+// a row with rounded corners; the 2px accent bar down its left edge is painted
+// here, clipped to those corners and antialiased, so it follows them smoothly
+// on every platform (a style sheet border bent around the corners came out
+// as jagged hooks on Linux).
+class NavigationDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::paint(painter, option, index);
+        if ((option.state & QStyle::State_Selected) && index.parent().isValid())
+        {
+            // the row's corners: the sheet's ::item border-radius
+            constexpr qreal radius = 7;
+            constexpr qreal barWidth = 2;
+            const QRectF row(option.rect);
+            QPainterPath shape;
+            shape.addRoundedRect(row, radius, radius);
+            QPainterPath bar;
+            bar.addRoundedRect(row.translated(barWidth, 0), radius, radius);
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->fillPath(shape.subtracted(bar), LobbyTheme::tokens().accent);
+            painter->restore();
+        }
+    }
+};
+
+// Two check boxes side by side, or one under the other where the page is too
+// narrow for both.
+class CheckBoxRow final : public QWidget
+{
+public:
+    CheckBoxRow(QCheckBox* first, QCheckBox* second, QWidget* parent)
+        : QWidget(parent), m_first(first), m_second(second), m_layout(new QHBoxLayout(this))
+    {
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(kGap);
+        m_layout->addWidget(first, 0, Qt::AlignLeft);
+        m_layout->addWidget(second, 1, Qt::AlignLeft);
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        // the page may make it as narrow as the wider of the two
+        QSize size = QWidget::minimumSizeHint();
+        size.setWidth(qMax(m_first->sizeHint().width(), m_second->sizeHint().width()));
+        return size;
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        const bool fits = m_first->sizeHint().width() + kGap + m_second->sizeHint().width() <= width();
+        const auto direction = fits ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        if (m_layout->direction() != direction)
+        {
+            m_layout->setDirection(direction);
+            m_layout->setSpacing(fits ? kGap : 12);
+            m_layout->setStretch(1, fits ? 1 : 0); // across the page, never down it
+        }
+    }
+
+private:
+    static constexpr int kGap = 24;
+    QCheckBox* const m_first;
+    QCheckBox* const m_second;
+    QBoxLayout* const m_layout;
+};
+}
 
 static QString getDisplayDirectoryPath(const QString& directoryPath)
 {
@@ -71,115 +225,106 @@ static void setupDirectoryChangeButtonIcon(QPushButton* button)
     button->setIconSize(QSize(20, 16));
 }
 
-struct ThemeOption
+static QFont settingsHeaderFont(int size)
 {
-    QString label;
-    QString value;
-    bool legacy;
-};
+    return LobbyTheme::pixelFont(size);
+}
 
-static QList<ThemeOption> collectAvailableThemeOptions()
+// A round swatch in the accent list: the color a choice gives (its primary
+// button's) in the current light or dark, or for Custom a ring of hues.
+static QIcon accentDot(const QColor& fill, qreal devicePixelRatio, bool hues = false)
 {
-    QList<ThemeOption> options;
-
-    auto addOption = [&options](const QString& label, const QString& value, bool legacy)
+    const LobbyTheme::Tokens& t = LobbyTheme::tokens();
+    QPixmap pixmap(QSize(14, 14) * devicePixelRatio);
+    pixmap.setDevicePixelRatio(devicePixelRatio);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QRectF dot(1.5, 1.5, 11, 11);
+    if (hues)
     {
-        for (const ThemeOption& existing : options)
+        QConicalGradient wheel(dot.center(), 90);
+        for (int i = 0; i <= 6; ++i)
         {
-            if (existing.value == value)
+            wheel.setColorAt(i / 6.0, QColor::fromHsvF(std::fmod(i / 6.0, 1.0), 0.7, 0.9));
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(wheel);
+    }
+    else
+    {
+        painter.setPen(QPen(t.line2, 1.0));
+        painter.setBrush(fill);
+    }
+    painter.drawEllipse(dot);
+    painter.end();
+    return QIcon(pixmap);
+}
+
+// What an hour of play adds to the replay folder. Measured on recordings of
+// lobby matches: each frame is a record of 3 bytes plus 4 per player, at 60
+// frames a second (2 players: 38.7 KiB a minute, 4: 66.8), and each match
+// adds about 4.3 KB of header and game settings (counted at 12 matches an
+// hour). Nothing else grows with play; a starting save adds 32 KB to a match.
+constexpr qint64 kTwoPlayerReplayBytesPerHour = 60 * 3600 * (3 + 4 * 2) + 12 * 4300;
+constexpr qint64 kFourPlayerReplayBytesPerHour = 60 * 3600 * (3 + 4 * 4) + 12 * 4300;
+
+// The recordings in a replay folder, as the auto-recording limit counts them
+// (RMG-Core: the .krec files directly in it).
+static qint64 replayFolderBytes(const QString& folder)
+{
+    qint64 total = 0;
+    for (const QFileInfo& file : QDir(folder).entryInfoList({ QStringLiteral("*.krec") }, QDir::Files))
+    {
+        total += file.size();
+    }
+    return total;
+}
+
+static QString dataSize(qint64 bytes)
+{
+    // the spin box's MB are MiB (1024 * 1024), as the traditional format's are
+    const int precision = bytes < 10 * 1024 * 1024 || bytes >= qint64(1024) * 1024 * 1024 ? 1 : 0;
+    return QLocale().formattedDataSize(bytes, precision, QLocale::DataSizeTraditionalFormat);
+}
+
+static void showOsdFont(QComboBox* field, const QString& value)
+{
+    int index = field->findData(value);
+    if (index < 0)
+    {
+        const QString label = value.startsWith(QStringLiteral("family:"))
+            ? value.mid(7) : QFileInfo(value).fileName();
+        field->addItem(label, value);
+        index = field->count() - 1;
+    }
+    field->setCurrentIndex(index);
+}
+
+// Picks the font typed in the field: the one of that name, or the only one
+// with that in its name. False, with nothing changed, when there's no such font.
+static bool pickTypedOsdFont(QComboBox* field)
+{
+    const QString text = field->currentText().trimmed();
+    int index = field->currentIndex();
+    if (text.compare(field->itemText(index), Qt::CaseInsensitive) != 0)
+    {
+        index = text.isEmpty() ? 0 : field->findText(text, Qt::MatchFixedString);
+        if (index < 0)
+        {
+            QList<int> matches;
+            for (int i = 0; i < field->count(); ++i)
             {
-                return;
+                if (field->itemText(i).contains(text, Qt::CaseInsensitive))
+                    matches.append(i);
             }
-        }
-
-        options.append({label, value, legacy});
-    };
-
-    addOption("Modern", "Modern", false);
-    addOption("Fusion", "Fusion", false);
-    addOption("Fusion Dark", "Fusion Dark", false);
-    addOption("Native", "Native", true);
-    addOption("Fusion Warm", "Fusion Warm", true);
-
-#ifdef _WIN32
-    addOption("Windows Vista", "Windows Vista", true);
-#endif
-
-    QString directory = QString::fromStdString(CoreGetSharedDataDirectory().string());
-    directory += CORE_DIR_SEPERATOR_STR;
-    directory += "Styles";
-    directory += CORE_DIR_SEPERATOR_STR;
-
-    const QStringList filter{"*.qss"};
-    QDirIterator stylesDirectoryIter(directory, filter, QDir::Files, QDirIterator::NoIteratorFlags);
-    while (stylesDirectoryIter.hasNext())
-    {
-        QFileInfo fileInfo(stylesDirectoryIter.next());
-        const QString value = fileInfo.fileName();
-        const QString label = fileInfo.completeBaseName().isEmpty() ? value : fileInfo.completeBaseName();
-        addOption(label, value, false);
-    }
-
-    return options;
-}
-
-static bool isLegacyThemeValue(const QList<ThemeOption>& options, const QString& themeValue)
-{
-    for (const ThemeOption& option : options)
-    {
-        if (option.value == themeValue)
-        {
-            return option.legacy;
+            if (matches.size() != 1)
+                return false;
+            index = matches.first();
         }
     }
-
-    return false;
-}
-
-static QString selectedThemeValue(const QComboBox* comboBox)
-{
-    if (comboBox == nullptr)
-    {
-        return QString();
-    }
-
-    const QVariant data = comboBox->currentData();
-    if (data.isValid() && !data.toString().isEmpty())
-    {
-        return data.toString();
-    }
-
-    return comboBox->currentText();
-}
-
-static void populateThemeCombo(QComboBox* comboBox, const QList<ThemeOption>& options, bool showLegacy, const QString& selectedValue)
-{
-    if (comboBox == nullptr)
-    {
-        return;
-    }
-
-    comboBox->clear();
-
-    int selectedIndex = -1;
-    for (const ThemeOption& option : options)
-    {
-        if (!showLegacy && option.legacy)
-        {
-            continue;
-        }
-
-        comboBox->addItem(option.label, option.value);
-        if (option.value == selectedValue)
-        {
-            selectedIndex = comboBox->count() - 1;
-        }
-    }
-
-    if (selectedIndex >= 0)
-    {
-        comboBox->setCurrentIndex(selectedIndex);
-    }
+    field->setCurrentIndex(index);
+    return true;
 }
 
 //
@@ -203,7 +348,10 @@ enum class SettingsDialogTab
     Directory  = 12,
     N64DD      = 13,
     Rollback   = 14,
-    Invalid    = 15
+    Diagnostics = 15,
+    Recording  = 16,
+    NetplayOverlay = 17,
+    Invalid    = 18
 };
 
 
@@ -214,22 +362,59 @@ enum class SettingsDialogTab
 SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 {
     this->setupUi(this);
-    connect(this->inputPluginsComboBox, &QComboBox::activated, this, [this](int)
-    {
-        this->manualInputChoice = true;
-    });
 
     this->languageComboBox->setItemData(0, "system");
     this->languageComboBox->setItemData(1, "en");
     this->languageComboBox->setItemData(2, "ja_JP");
 
-    connect(this->showLegacyThemesCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        const QString currentTheme = selectedThemeValue(this->themeComboBox);
-        populateThemeCombo(this->themeComboBox, collectAvailableThemeOptions(), checked, currentTheme);
-    });
+    // what Cancel goes back to: the appearance and accent previewed as they're picked
+    this->savedAppearance = static_cast<int>(AppTheme::appearance());
+    this->savedAccent = LobbyTheme::accentCode();
+    this->setupAppearanceControls();
+
+    // Under the replay folder's limit: how full the folder is, and how much
+    // play the limit holds. Filled in once the folder is measured.
+    this->replayFolderUsage = new QLabel(this->replaySettings);
+    this->replayFolderUsage->setObjectName("ReplayFolderUsage");
+    this->replayFolderUsage->setProperty("role", "muted");
+    this->replayFolderUsage->setWordWrap(true);
+    // lined up with the check box's text (16px box, 8px gap)
+    this->replayFolderUsage->setContentsMargins(24, 0, 0, 0);
+    this->replaySettingsLayout->addWidget(this->replayFolderUsage);
+    connect(this->kailleraRecordingCapMBSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { this->updateReplayFolderUsage(); });
+
     connect(this->osdEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
     connect(this->osdChatEnabledCheckBox, &QCheckBox::toggled, this, &SettingsDialog::updateOSDSettingsEnabledState);
+    // The overlay's fonts: one of the player's choosing, or the bundled one.
+    // They're loaded when the overlay starts, so they show from the next game.
+    QStringList osdFontFamilies;
+    for (const QString& family : QFontDatabase::families())
+    {
+        if (QFontDatabase::isPrivateFamily(family) || !QFontDatabase::isSmoothlyScalable(family))
+            continue;
+        // The overlay can't load a font of nothing but symbols.
+        const auto systems = QFontDatabase::writingSystems(family);
+        if (systems.count(QFontDatabase::Symbol) < systems.size())
+            osdFontFamilies.append(family);
+    }
+    this->setupOsdFontRow(this->osdFontLabel, this->osdFontCombo, this->osdFontChooseButton,
+                          this->osdFontDefaultButton, osdFontFamilies);
+    this->setupOsdFontRow(this->osdLabelFontLabel, this->osdLabelFontCombo, this->osdLabelFontChooseButton,
+                          this->osdLabelFontDefaultButton, osdFontFamilies);
+    // A button beside a field (an overlay font's, a folder's, a PIF ROM's)
+    // takes the field's height, so their tops and bottoms line up: the app's
+    // buttons are a few pixels shorter than this page's fields.
+    for (QPushButton* button : {this->osdFontChooseButton, this->osdFontDefaultButton, this->osdLabelFontChooseButton,
+                                this->osdLabelFontDefaultButton, this->changeScreenShotDirButton,
+                                this->changeSaveStateDirButton, this->changeSaveSramDirButton,
+                                this->changeKailleraRecordsDirectoryButton, this->changeNTSCPifRomButton,
+                                this->changePALPifRomButton})
+    {
+        QSizePolicy policy = button->sizePolicy();
+        policy.setVerticalPolicy(QSizePolicy::Preferred);
+        button->setSizePolicy(policy);
+    }
 
     setupDirectoryChangeButtonIcon(this->changeScreenShotDirButton);
     setupDirectoryChangeButtonIcon(this->changeSaveStateDirButton);
@@ -238,55 +423,44 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 
     QWidget* rollbackTab = new QWidget(this->tabWidget);
     QVBoxLayout* rollbackLayout = new QVBoxLayout(rollbackTab);
-    QGroupBox* rollbackLoggingGroupBox = new QGroupBox(tr("Logging"), rollbackTab);
-    QVBoxLayout* rollbackLoggingLayout = new QVBoxLayout(rollbackLoggingGroupBox);
-    this->rollbackEnableLocalTestingCheckBox = new QCheckBox(tr("Use rollback engine for local play"), rollbackTab);
-    this->rollbackVerboseStatsCheckBox = new QCheckBox(tr("Enable verbose rollback stats logging"), rollbackLoggingGroupBox);
-    this->rollbackStallDiagnosticsCheckBox = new QCheckBox(tr("Log netplay stalls only (lightweight freeze diagnostics)"), rollbackLoggingGroupBox);
+    QWidget* diagnosticsPage = new QWidget(this);
+    QVBoxLayout* diagnosticsLayout = new QVBoxLayout(diagnosticsPage);
+    auto* loggingHeading = new QLabel(tr("Logging"), diagnosticsPage);
+    loggingHeading->setProperty("settingsHeadingOffset", 0);
+    this->rollbackEnableLocalTestingCheckBox = new QCheckBox(tr("Use rollback engine for local play"), diagnosticsPage);
+    this->rollbackVerboseStatsCheckBox = new QCheckBox(tr("Verbose rollback stats"), diagnosticsPage);
+    this->rollbackStallDiagnosticsCheckBox = new QCheckBox(tr("Log netplay stalls"), diagnosticsPage);
     this->rollbackStallDiagnosticsCheckBox->setToolTip(
-        tr("Logs only when a rollback session stalls (a multi-second freeze), with per-peer\n"
-            "network stats so you can see which player's input stopped arriving. Writes nothing\n"
-            "during smooth play, so the log stays tiny — unlike verbose stats, which writes every\n"
-            "frame. Safe to leave on; one player logging is enough to identify the culprit."));
-    this->rollbackPacingTraceCheckBox = new QCheckBox(tr("Enable pacing trace logging"), rollbackLoggingGroupBox);
-    this->rollbackEmulationDiagnosticsCheckBox = new QCheckBox(tr("Enable emulation freeze diagnostics (EEPROM and rollback)"), rollbackLoggingGroupBox);
+        tr("Records per-player network stats during freezes only."));
+    this->rollbackPacingTraceCheckBox = new QCheckBox(tr("Frame pacing traces"), diagnosticsPage);
+    this->rollbackEmulationDiagnosticsCheckBox = new QCheckBox(tr("Emulation freeze diagnostics"), diagnosticsPage);
     this->rollbackEmulationDiagnosticsCheckBox->setToolTip(
-        tr("Records EEPROM reads/writes, rollback saves/restores, frame progress, and CPU/video state\n"
-            "to an emulation log in the Logs folder. Enable on every player before starting a session.\n"
-            "Use only for a short reproduction: detailed logging can affect performance."));
+        tr("Logs EEPROM, rollback and frame state. Enable on every player before reproducing a freeze."));
     this->rollbackPacingTraceCheckBox->setToolTip(
-        tr("Writes detailed frontend and core pacing CSV logs when a rollback session ends.\n"
-            "Enable this only while diagnosing frame pacing; it is disabled by default."));
-    this->rollbackVerbosePifInputLoggingCheckBox = new QCheckBox(tr("Enable verbose PIF input logging"), rollbackLoggingGroupBox);
-    this->rollbackVerboseGlideInputLoggingCheckBox = new QCheckBox(tr("Enable verbose Glide input logging"), rollbackLoggingGroupBox);
-    this->rollbackPingDiagnosticsCheckBox = new QCheckBox(tr("Enable lobby ping diagnostics logging"), rollbackLoggingGroupBox);
+        tr("Writes pacing CSV files when the session ends."));
+    this->rollbackVerbosePifInputLoggingCheckBox = new QCheckBox(tr("Verbose PIF input"), diagnosticsPage);
+    this->rollbackVerboseGlideInputLoggingCheckBox = new QCheckBox(tr("Verbose Glide input"), diagnosticsPage);
+    this->rollbackPingDiagnosticsCheckBox = new QCheckBox(tr("Lobby connection diagnostics"), diagnosticsPage);
     this->rollbackPingDiagnosticsCheckBox->setToolTip(
-        tr("Write a detailed lobby_ping_*.log file (in the Logs folder) tracing ICE/STUN\n"
-            "candidate gathering, signaling, connectivity checks, and peer pings. Candidate\n"
-            "addresses are included, but ICE credentials are redacted. Only useful when\n"
-            "debugging connection problems. Applies the next time you connect to the lobby."));
-    this->rollbackHideLocationCheckBox = new QCheckBox(tr("Hide my location from other players"), rollbackTab);
+        tr("Logs connection setup and peer pings, including IP addresses. Applies on your next lobby connection."));
+    this->rollbackHideLocationCheckBox = new QCheckBox(tr("Hide my country in the lobby"), rollbackTab);
     this->rollbackHideLocationCheckBox->setToolTip(
-        tr("Your row in the netplay lobby shows no country flag, and no country in its\n"
-        "hover tooltip, for everyone on the server. Region-based ping estimates still\n"
-        "work. Players you actually play with still exchange connection addresses —\n"
-        "this hides the flag, not your traffic. Applies the next time you connect."));
-    this->rollbackRememberInputDelayCheckBox = new QCheckBox(tr("Remember my last input delay"), rollbackTab);
-    this->rollbackRememberInputDelayCheckBox->setToolTip(
-        tr("Reuse your last frame delay choice when hosting or joining a rollback lobby room,\n"
-        "including Quick Match. Choosing Auto remembers Auto instead of its calculated value.\n"
-        "When disabled, each new room starts on Auto. Applies the next time you enter a room."));
-    rollbackLayout->addWidget(this->rollbackEnableLocalTestingCheckBox);
-    rollbackLayout->addWidget(this->rollbackHideLocationCheckBox);
+        tr("Hides your country flag and name after reconnecting. Players in your game still exchange IP addresses."));
+    this->rollbackRememberInputDelayCheckBox = new QCheckBox(tr("Remember my last input delay when joining a room"), rollbackTab);
+    this->autoStartNetplayOnStartupCheckBox->setText(tr("Open netplay on startup"));
+    rollbackLayout->addWidget(this->autoStartNetplayOnStartupCheckBox);
     rollbackLayout->addWidget(this->rollbackRememberInputDelayCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackVerboseStatsCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackStallDiagnosticsCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackEmulationDiagnosticsCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackPacingTraceCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackVerbosePifInputLoggingCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackVerboseGlideInputLoggingCheckBox);
-    rollbackLoggingLayout->addWidget(this->rollbackPingDiagnosticsCheckBox);
-    rollbackLayout->addWidget(rollbackLoggingGroupBox);
+    rollbackLayout->addWidget(this->rollbackHideLocationCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackEnableLocalTestingCheckBox);
+    diagnosticsLayout->addWidget(loggingHeading);
+    diagnosticsLayout->addWidget(this->rollbackVerboseStatsCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackStallDiagnosticsCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackEmulationDiagnosticsCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackPacingTraceCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackVerbosePifInputLoggingCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackVerboseGlideInputLoggingCheckBox);
+    diagnosticsLayout->addWidget(this->rollbackPingDiagnosticsCheckBox);
+    diagnosticsLayout->addStretch();
     rollbackLayout->addStretch();
     this->tabWidget->addTab(rollbackTab, tr("Rollback"));
 
@@ -344,9 +518,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     // connect hotkey settings to slot
     this->commonHotkeySettings(SettingsDialogAction::ConnectSignals);
 
-    // Hide Netplay tab - not used with Kaillera netplay
-    this->innerInterfaceTabWidget->setTabVisible(static_cast<int>(SettingsDialogTab::InterfaceNetplay), false);
-
 #ifndef UPDATER
     this->checkForUpdatesCheckBox->setHidden(true);
 #endif // !UPDATER
@@ -356,20 +527,6 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
 #endif // !NETPLAY
 
 #ifdef _WIN32
-    connect(this->exclusiveFullscreenCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        this->betaFullscreenBackendCheckBox->setEnabled(checked);
-        this->exclusiveMonitorComboBox->setEnabled(checked);
-        this->exclusiveResolutionComboBox->setEnabled(checked);
-        this->exclusiveRefreshRateComboBox->setEnabled(checked);
-    });
-    connect(this->betaFullscreenBackendCheckBox, &QCheckBox::toggled, this, [this](bool checked)
-    {
-        if (checked)
-        {
-            this->automaticFullscreenCheckbox->setChecked(true);
-        }
-    });
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
         this->populateExclusiveFullscreenModes();
@@ -379,12 +536,862 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    this->exclusiveFullscreenGroupBox->setVisible(false);
+    // takes it off its page, and so out of the page's search terms
+    this->exclusiveFullscreenSection->setParent(this);
 #endif
+    this->setupNavigation(rollbackTab, diagnosticsPage);
 }
 
 SettingsDialog::~SettingsDialog(void)
 {
+}
+
+void SettingsDialog::SetConfigActions(QAction* controllerAction, QAction* graphicsAction)
+{
+    const auto connectButton = [](QPushButton* button, QAction* action)
+    {
+        button->setEnabled(action->isEnabled());
+        connect(action, &QAction::enabledChanged, button, &QWidget::setEnabled);
+        connect(button, &QPushButton::clicked, action, &QAction::trigger);
+    };
+    connectButton(controllerConfigButton, controllerAction);
+    connectButton(graphicsConfigButton, graphicsAction);
+}
+
+void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnosticsPage)
+{
+    // Keep the existing controls and their persistence bindings, but give each
+    // settings scope a stable ID independent of its position in the sidebar.
+    auto* shell = new QWidget(this);
+    auto* shellLayout = new QHBoxLayout(shell);
+    shellLayout->setContentsMargins(0, 0, 0, 0);
+    shellLayout->setSpacing(16);
+    auto* sidebar = new QFrame(shell);
+    sidebar->setObjectName("SettingsSidebar");
+    sidebar->setFixedWidth(240);
+    auto* sidebarLayout = new QVBoxLayout(sidebar);
+    sidebarLayout->setContentsMargins(12, 12, 12, 12);
+    sidebarLayout->setSpacing(12);
+    settingsSearch = new QLineEdit(sidebar);
+    settingsSearch->setObjectName("SettingsSearch");
+    settingsSearch->setPlaceholderText(tr("Find a setting…"));
+    settingsSearch->setAccessibleName(tr("Find a setting"));
+    settingsSearch->setToolTip(tr("Ctrl+F"));
+    settingsSearch->setClearButtonEnabled(true);
+    sidebarLayout->addWidget(settingsSearch);
+    settingsNavigation = new QTreeWidget(sidebar);
+    settingsNavigation->setObjectName("SettingsNavigation");
+    settingsNavigation->setHeaderHidden(true);
+    settingsNavigation->setRootIsDecorated(false);
+    settingsNavigation->setIndentation(0);
+    settingsNavigation->setExpandsOnDoubleClick(false);
+    settingsNavigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    settingsNavigation->setAccessibleName(tr("Settings categories"));
+    settingsNavigation->setItemDelegate(new NavigationDelegate(settingsNavigation));
+    // In a window too short for every page the list scrolls; a rule along
+    // its bottom then shows where it's cut off, so the row cut in half there
+    // doesn't look like it runs under the buttons.
+    auto* navigationBox = new QVBoxLayout;
+    navigationBox->setContentsMargins(0, 0, 0, 0);
+    navigationBox->setSpacing(0);
+    navigationBox->addWidget(settingsNavigation, 1);
+    auto* navigationEnd = new QFrame(sidebar);
+    navigationEnd->setObjectName("FieldRule");
+    navigationEnd->hide();
+    navigationBox->addWidget(navigationEnd);
+    sidebarLayout->addLayout(navigationBox, 1);
+    connect(settingsNavigation->verticalScrollBar(), &QScrollBar::rangeChanged, navigationEnd,
+            [navigationEnd](int, int maximum) { navigationEnd->setVisible(maximum > 0); });
+    const auto addConfigButton = [sidebar, sidebarLayout](const QString& iconName, const QString& label, const QString& name)
+    {
+        auto* button = new QPushButton(QIcon::fromTheme(iconName), QStringLiteral("\u2009") + label, sidebar);
+        button->setObjectName(name);
+        button->setAccessibleName(label);
+        button->setProperty("settingsConfigButton", true);
+        button->setIconSize(QSize(16, 16));
+        button->setAutoDefault(false);
+        button->setEnabled(false);
+        sidebarLayout->addWidget(button);
+        return button;
+    };
+    controllerConfigButton = addConfigButton(QStringLiteral("gamepad-line"), tr("Controller Config"),
+        QStringLiteral("SettingsControllerConfig"));
+    graphicsConfigButton = addConfigButton(QStringLiteral("computer-line"), tr("Graphics Config"),
+        QStringLiteral("SettingsGraphicsConfig"));
+    shellLayout->addWidget(sidebar);
+    settingsPages = new QStackedWidget(shell);
+    settingsPages->setObjectName("SettingsPages");
+    shellLayout->addWidget(settingsPages, 1);
+
+    auto section = [this](const QString& title)
+    {
+        auto* item = new QTreeWidgetItem(settingsNavigation, {title});
+        item->setFlags(Qt::ItemIsEnabled);
+        item->setData(0, Qt::UserRole, static_cast<int>(SettingsDialogTab::Invalid));
+        item->setExpanded(true);
+        return item;
+    };
+    auto page = [this](QTreeWidgetItem* group, SettingsDialogTab id, QWidget* controls,
+                       const QString& title, std::initializer_list<SettingsDialogTab> extraScopes = {},
+                       const QString& note = QString())
+    {
+        auto* scroll = new QScrollArea(settingsPages);
+        scroll->setObjectName("SettingsPageScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto* content = new QWidget;
+        content->setObjectName("SettingsPage");
+        auto* layout = new QVBoxLayout(content);
+        layout->setContentsMargins(24, 24, 24, 24);
+        layout->setSpacing(18);
+        auto* heading = new QLabel(title, content);
+        heading->setObjectName("SettingsPageTitle");
+        heading->setProperty("settingsHeadingOffset", 12);
+        heading->setWordWrap(true);
+        layout->addWidget(heading);
+        if (!note.isEmpty())
+        {
+            auto* summary = new QLabel(note, content);
+            summary->setWordWrap(true);
+            summary->setProperty("role", "muted");
+            layout->addWidget(summary);
+        }
+        controls->setParent(content);
+        controls->setEnabled(true);
+        if (controls->layout())
+        {
+            controls->layout()->setContentsMargins(0, 0, 0, 0);
+            if (controls->layout()->spacing() < 12) controls->layout()->setSpacing(12);
+        }
+        const bool shortcuts = id == SettingsDialogTab::Hotkey;
+        // Let the page own its unused space so notes stay next to their controls.
+        for (auto* formLayout : controls->findChildren<QLayout*>())
+        {
+            for (int i = formLayout->count() - 1; i >= 0; --i)
+            {
+                auto* spacer = formLayout->itemAt(i)->spacerItem();
+                if (spacer && spacer->expandingDirections().testFlag(Qt::Vertical)
+                    && (!shortcuts || spacer->sizeHint().height() > 0))
+                    delete formLayout->takeAt(i);
+            }
+        }
+        layout->addWidget(controls, shortcuts ? 1 : 0);
+        if (!shortcuts) layout->addStretch();
+        controls->show();
+        scroll->setWidget(content);
+        auto* item = new QTreeWidgetItem(group, {title});
+        item->setData(0, Qt::UserRole, static_cast<int>(id));
+        item->setData(0, Qt::UserRole + 1, settingsPages->addWidget(scroll));
+        QVariantList resetScopes;
+        for (const auto scope : extraScopes) resetScopes.append(static_cast<int>(scope));
+        item->setData(0, Qt::UserRole + 3, resetScopes);
+
+        // Search labels and help text, never the user's paths or entered values.
+        QStringList terms{title, note, group->text(0)};
+        for (auto* widget : controls->findChildren<QWidget*>())
+        {
+            if (auto* label = qobject_cast<QLabel*>(widget)) terms << label->text();
+            if (auto* button = qobject_cast<QAbstractButton*>(widget)) terms << button->text();
+            if (auto* box = qobject_cast<QGroupBox*>(widget)) terms << box->title();
+            terms << widget->toolTip();
+        }
+        item->setData(0, Qt::UserRole + 2, terms.join(' '));
+    };
+
+    // Compose pages by task rather than by the old tab or config section.
+    auto combine = [this](std::initializer_list<std::pair<QString, QWidget*>> sections)
+    {
+        auto* content = new QWidget(this);
+        auto* layout = new QVBoxLayout(content);
+        layout->setSpacing(24);
+        for (const auto& [title, form] : sections)
+        {
+            auto* section = new QVBoxLayout;
+            section->setSpacing(10);
+            if (!title.isEmpty())
+            {
+                auto* heading = new QLabel(title, content);
+                heading->setProperty("settingsHeadingOffset", 1);
+                section->addWidget(heading);
+            }
+            form->setParent(content);
+            if (form->layout())
+            {
+                form->layout()->setContentsMargins(0, 0, 0, 0);
+                form->layout()->setSpacing(12);
+            }
+            section->addWidget(form);
+            layout->addLayout(section);
+            form->show();
+        }
+        return content;
+    };
+
+    // Capture before reparenting: taking a page out changes QTabWidget indices.
+    QWidget* general = innerInterfaceTabWidget->widget(0);
+    QWidget* display = innerInterfaceTabWidget->widget(1);
+    QWidget* library = innerInterfaceTabWidget->widget(2);
+    QWidget* logs = innerInterfaceTabWidget->widget(3);
+    QWidget* overlay = innerInterfaceTabWidget->widget(4);
+    // These controls also apply to rollback despite their historical names.
+    osdChatEnabledCheckBox->setText(tr("Show chat on-screen"));
+    osdKailleraPortLabelsCheckBox->setText(tr("Show player labels"));
+    kailleraRecordByDefaultCheckBox->setText(tr("Record matches by default"));
+    kailleraRecordsFolderLabel->setText(tr("Replay folder"));
+
+    // General application behavior is independent of the game display.
+    auto* statusDuration = new QWidget(this);
+    auto* statusLayout = new QHBoxLayout(statusDuration);
+    statusLayout->setContentsMargins(0, 0, 0, 0);
+    label->setWordWrap(true);
+    statusLayout->addWidget(label);
+    statusLayout->addWidget(statusBarMessageDurationSpinBox);
+    auto* generalLayout = qobject_cast<QVBoxLayout*>(general->layout());
+    int behaviorIndex = generalLayout->indexOf(checkForUpdatesCheckBox) + 1;
+    generalLayout->insertWidget(behaviorIndex++, confirmExitWhileInGameCheckBox);
+    generalLayout->insertWidget(behaviorIndex, statusDuration);
+
+    // Tab visits the moved controls in the order they're shown.
+    setTabOrder(checkForUpdatesCheckBox, confirmExitWhileInGameCheckBox);
+    setTabOrder(confirmExitWhileInGameCheckBox, statusBarMessageDurationSpinBox);
+    QWidget* previous = exclusiveRefreshRateComboBox;
+    QList<QWidget*> themeControls;
+    for (auto* button : appearanceGroup->buttons()) themeControls << button;
+    themeControls << accentSwatch << accentCombo;
+    for (auto* control : themeControls)
+    {
+        setTabOrder(previous, control);
+        previous = control;
+    }
+
+    // The overlay's switches share a row, and its chat settings stand apart
+    // from the ones above them.
+    auto* overlayLayout = qobject_cast<QVBoxLayout*>(overlay->layout());
+    overlayLayout->insertWidget(0, new CheckBoxRow(osdEnabledCheckBox, osdAlignToPictureCheckBox, overlay));
+    overlayLayout->insertSpacing(overlayLayout->indexOf(osdChatSettingsHeadingLabel), 10);
+
+    // Rendering API belongs with video plugin selection, not window behavior.
+    auto* renderingApi = new QHBoxLayout;
+    renderingApi->addWidget(label_6);
+    renderingApi->addWidget(openglTypeComboBox);
+    videoPluginSectionLayout->addLayout(renderingApi);
+    for (auto* form : {pluginsTab, innerGamePluginsTab})
+    {
+        for (auto* combo : form->findChildren<QComboBox*>())
+        {
+            combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            combo->setMinimumContentsLength(12);
+            new ClippedFieldToolTip(combo);
+        }
+    }
+
+    new ClippedFieldToolTip(kailleraRecordsDirectoryLineEdit);
+
+    auto* saveNames = new QWidget(this);
+    auto* saveNamesLayout = new QHBoxLayout(saveNames);
+    saveNamesLayout->setContentsMargins(0, 0, 0, 0);
+    saveNamesLayout->addWidget(label_25);
+    saveNamesLayout->addWidget(coreSaveFilenameFormatComboBox);
+    qobject_cast<QVBoxLayout*>(directoriesTab->layout())->insertWidget(0, saveNames);
+
+    setupShortcutsPage();
+
+    auto* everyday = section(QString());
+#ifdef NETPLAY
+    auto* netplayOverlay = new QWidget(this);
+    auto* netplayOverlayLayout = new QVBoxLayout(netplayOverlay);
+    netplayOverlayLayout->addWidget(osdKailleraPortLabelsCheckBox);
+    netplayOverlayLayout->addWidget(osdLiveReplayStatusCheckBox);
+    // The old Netplay tab (tab_7) isn't shown: its Enhancements go last, under a
+    // section heading like the overlay's (so its own inner heading is hidden).
+    netplayEnhancementsHeadingLabel->hide();
+    page(everyday, SettingsDialogTab::Rollback,
+        combine({{QString(), rollbackPage}, {QString(), replaySettings},
+                 {tr("In-game overlay"), netplayOverlay}, {tr("Enhancements"), netplayEnhancements}}), tr("Netplay"),
+        {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
+#endif
+    page(everyday, SettingsDialogTab::InterfaceEmulation,
+        combine({
+#ifdef _WIN32
+            {tr("Fullscreen"), exclusiveFullscreenSection},
+#endif
+            {tr("Theme"), appearanceSection}, {tr("On-Screen Display"), overlay}}),
+        tr("Display"), {SettingsDialogTab::InterfaceOSD});
+    // found by its short name too
+    auto* displayItem = everyday->child(everyday->childCount() - 1);
+    displayItem->setData(0, Qt::UserRole + 2, displayItem->data(0, Qt::UserRole + 2).toString() + QStringLiteral(" OSD"));
+    page(everyday, SettingsDialogTab::Hotkey, hotkeysTab, tr("Shortcuts"));
+    page(everyday, SettingsDialogTab::Directory,
+        combine({{tr("ROM search"), library}, {tr("Save files"), directoriesTab}}),
+        tr("Games & saves"), {SettingsDialogTab::InterfaceRomBrowser});
+    page(everyday, SettingsDialogTab::InterfaceGeneral,
+        combine({{QString(), general}, {tr("Window"), display}}), tr("Application"));
+    if (showGameSettings)
+    {
+        auto* game = section(tr("This game"));
+        page(game, SettingsDialogTab::Game, innerGameTab, tr("Game settings"));
+        page(game, SettingsDialogTab::GameCore, innerGameCoreTab, tr("Game emulation"));
+        page(game, SettingsDialogTab::GamePlugin, innerGamePluginsTab, tr("Game plugins"));
+    }
+    auto* advanced = section(tr("Advanced"));
+    page(advanced, SettingsDialogTab::Plugin, pluginsTab, tr("Plugins"));
+    page(advanced, SettingsDialogTab::Core, coreTab, tr("Emulation core"));
+#ifdef NETPLAY
+    page(advanced, SettingsDialogTab::Diagnostics,
+        combine({{tr("Application log"), logs}, {tr("Netplay"), diagnosticsPage}}),
+        tr("Diagnostics"), {SettingsDialogTab::InterfaceLog}, tr("Detailed logging can affect performance."));
+    auto* legacy = section(tr("Legacy"));
+    page(legacy, SettingsDialogTab::N64DD, DDTab, tr("Kaillera"));
+#else
+    page(advanced, SettingsDialogTab::InterfaceLog, logs, tr("Diagnostics"));
+    rollbackPage->hide();
+    diagnosticsPage->hide();
+#endif
+
+    auto* empty = new QLabel(tr("No matching settings"), settingsPages);
+    empty->setObjectName("SettingsEmpty");
+    empty->setWordWrap(true);
+    empty->setAlignment(Qt::AlignCenter);
+    const int emptyIndex = settingsPages->addWidget(empty);
+    connect(settingsNavigation, &QTreeWidget::currentItemChanged, this,
+        [this](QTreeWidgetItem* item, QTreeWidgetItem*)
+    {
+        if (!item || !item->parent()) return;
+        settingsPages->setCurrentIndex(item->data(0, Qt::UserRole + 1).toInt());
+        buttonBox->button(QDialogButtonBox::RestoreDefaults)->setEnabled(true);
+    });
+    connect(settingsSearch, &QLineEdit::textChanged, this, [this, emptyIndex](const QString& text)
+    {
+        const auto words = text.simplified().split(' ', Qt::SkipEmptyParts);
+        QTreeWidgetItem* first = nullptr;
+        for (int i = 0; i < settingsNavigation->topLevelItemCount(); ++i)
+        {
+            auto* group = settingsNavigation->topLevelItem(i);
+            bool any = false;
+            for (int j = 0; j < group->childCount(); ++j)
+            {
+                auto* item = group->child(j);
+                bool match = true;
+                const auto terms = item->data(0, Qt::UserRole + 2).toString();
+                for (const auto& word : words) match &= terms.contains(word, Qt::CaseInsensitive);
+                item->setHidden(!match);
+                any |= match;
+                if (match && !item->isDisabled() && !first) first = item;
+            }
+            group->setHidden(!any);
+            group->setExpanded(true);
+        }
+        auto* current = settingsNavigation->currentItem();
+        if (!first)
+        {
+            settingsNavigation->setCurrentItem(nullptr);
+            settingsPages->setCurrentIndex(emptyIndex);
+            buttonBox->button(QDialogButtonBox::RestoreDefaults)->setEnabled(false);
+        }
+        else if (!current || current->isHidden()) settingsNavigation->setCurrentItem(first);
+    });
+    auto* find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, settingsSearch, [this]() { settingsSearch->setFocus(); settingsSearch->selectAll(); });
+    // Enter in the filter moves to the results instead of submitting the dialog.
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter})
+    {
+        auto* browseResults = new QShortcut(QKeySequence(key), settingsSearch);
+        browseResults->setContext(Qt::WidgetShortcut);
+        connect(browseResults, &QShortcut::activated, settingsNavigation, [this]() { settingsNavigation->setFocus(); });
+    }
+    horizontalLayout->removeWidget(tabWidget);
+    tabWidget->hide();
+    horizontalLayout->addWidget(shell);
+    gridLayout->setContentsMargins(16, 16, 16, 12);
+    verticalLayout->setSpacing(12);
+    buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Save"));
+    buttonBox->button(QDialogButtonBox::Ok)->setObjectName("SaveSettings");
+    buttonBox->button(QDialogButtonBox::Ok)->setDefault(true);
+    buttonBox->button(QDialogButtonBox::RestoreDefaults)->setAutoDefault(false);
+    buttonBox->button(QDialogButtonBox::RestoreDefaults)->setText(tr("Reset page"));
+
+    this->applySettingsStyle();
+    setupSettingsFonts(sidebar);
+    for (auto* spinBox : settingsPages->findChildren<QAbstractSpinBox*>())
+    {
+        new ClickToAdjustWheelFilter(spinBox);
+    }
+    for (auto* comboBox : settingsPages->findChildren<QComboBox*>())
+    {
+        new ClickToAdjustWheelFilter(comboBox);
+    }
+    setMinimumSize(760, 540);
+    resize(980, 760);
+#ifdef NETPLAY
+    selectSettingsPage(static_cast<int>(SettingsDialogTab::Rollback));
+#else
+    selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceGeneral));
+#endif
+    settingsNavigation->verticalScrollBar()->setValue(0);
+}
+
+void SettingsDialog::applySettingsStyle(void)
+{
+    // The lobby's tokens and style sheet, as the whole application's.
+    this->appliedStyleKey = LobbyTheme::styleKey(LobbyTheme::isDark());
+    const auto& t = LobbyTheme::tokens();
+    const QColor bg = t.bg, panel = t.panel, ink = t.ink, muted = t.muted;
+    const QColor line = t.line2, accent = t.accent, tint = t.accentTint, well = t.well;
+    const QColor onAccent = t.onAccent, primary = t.primaryFill;
+    const QColor shortcutSurface = t.panelB, stepperPressed = t.raise;
+    QString style = LobbyTheme::styleSheet();
+    style += QStringLiteral(R"(
+        QDialog#SettingsDialog { background: @bg; }
+        QFrame#SettingsSidebar { background: @bg; border: 1px solid @line; border-radius: 12px; }
+        QWidget#SettingsPage, QLabel#SettingsEmpty { background: @panel; color: @ink; border-radius: 12px; }
+        QLabel { color: @ink; }
+        QLabel[role="muted"] { color: @muted; }
+        QTreeWidget#SettingsNavigation { background: transparent; border: none; outline: 0; color: @muted; }
+        QTreeWidget#SettingsNavigation::item { padding: 0 8px; border: 2px solid transparent; border-radius: 7px; }
+        /* marked as a tab is (AppTheme): a faint tint on hover; selected, the
+           page's own surface, ink, and the 2px accent bar on its outer edge
+           (NavigationDelegate's, clipped to the row's rounded corners) */
+        QTreeWidget#SettingsNavigation::item:hover { background: @hoverTint; color: @ink; }
+        QTreeWidget#SettingsNavigation::item:has-children { padding-left: 0; color: @ink; }
+        QTreeWidget#SettingsNavigation::item:has-children:hover { background: transparent; }
+        QTreeWidget#SettingsNavigation::item:selected { background: @panel; color: @ink; }
+        QTreeWidget#SettingsNavigation::item:disabled { color: @muted; }
+        QScrollArea { border: none; background: transparent; }
+        QScrollArea#SettingsPageScroll QScrollBar:horizontal { height: 10px; background: transparent; }
+        QScrollArea#SettingsPageScroll QScrollBar::handle:horizontal { background: @line; border-radius: 4px; min-width: 24px; }
+        QScrollArea#SettingsPageScroll QScrollBar::add-line:horizontal,
+        QScrollArea#SettingsPageScroll QScrollBar::sub-line:horizontal { width: 0; }
+        QScrollArea#SettingsPageScroll QScrollBar::add-page:horizontal,
+        QScrollArea#SettingsPageScroll QScrollBar::sub-page:horizontal { background: transparent; }
+        QGroupBox { border: none; margin: 0; padding: 0; color: @ink; }
+        QGroupBox[checkable="true"] {
+            border: 1px solid @line; border-radius: 9px;
+            margin-top: 16px; padding: 20px 14px 14px;
+        }
+        QGroupBox[checkable="true"]::title {
+            subcontrol-origin: margin; subcontrol-position: top left;
+            left: 12px; padding: 3px 6px; spacing: 8px; color: @ink;
+        }
+        QGroupBox::indicator { width: 18px; height: 18px; border: 1px solid @line; border-radius: 4px; background: @well; }
+        QGroupBox::indicator:checked { background: @accent; border-color: @accent; image: url(@checkIcon); }
+        QGroupBox::indicator:hover { border-color: @accent; }
+        QCheckBox { color: @ink; spacing: 8px; padding: 4px 0; }
+        QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @line; border-radius: 4px; background: @well; }
+        QCheckBox::indicator:checked { background: @accent; border-color: @accent; image: url(@checkIcon); }
+        QCheckBox::indicator:hover { border-color: @accent; }
+        QCheckBox::indicator:disabled { background: @bg; border-color: @line; }
+        QCheckBox:disabled, QLabel:disabled, QGroupBox:disabled { color: @muted; }
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: @well; color: @ink; border: 1px solid @line; border-radius: 6px; padding: 6px 10px; min-height: 24px; }
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: @accent; }
+        QComboBox { padding-right: 24px; }
+        QComboBox::drop-down { border: none; width: 24px; }
+        QComboBox::down-arrow { image: url(@chevron); width: 12px; height: 12px; }
+        QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: @muted; }
+        QSpinBox, QDoubleSpinBox { padding-right: 38px; }
+        QSpinBox::up-button, QSpinBox::down-button,
+        QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+            subcontrol-origin: padding;
+            position: relative; right: 5px;
+            width: 26px; height: 16px;
+            border: none; border-radius: 4px; background: transparent;
+        }
+        QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-position: top right; top: 1px; }
+        QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-position: bottom right; bottom: 1px; }
+        QSpinBox::up-button:hover:enabled, QSpinBox::down-button:hover:enabled,
+        QDoubleSpinBox::up-button:hover:enabled, QDoubleSpinBox::down-button:hover:enabled { background: @tint; }
+        QSpinBox::up-button:pressed:enabled, QSpinBox::down-button:pressed:enabled,
+        QDoubleSpinBox::up-button:pressed:enabled, QDoubleSpinBox::down-button:pressed:enabled { background: @stepperPressed; }
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(@chevronUp); width: 16px; height: 16px; }
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(@chevron); width: 16px; height: 16px; }
+        /* Save, Reset page, Cancel, Change..., Controller and Graphics Config:
+           the app's push buttons (AppTheme's style draws them all alike) */
+        QTabWidget#keybindingsMenuTabWidget::pane {
+            top: -1px; border: none; border-radius: 9px;
+            border-top-left-radius: 0; padding: 3px; background: @shortcutSurface;
+        }
+        QWidget[settingsShortcutPage="true"] { background: @shortcutSurface; }
+        QTabBar#SettingsShortcutTabs { background: transparent; qproperty-drawBase: 0; }
+        QTabBar#SettingsShortcutTabs::tab {
+            height: 34px; padding: 0 10px; margin-right: 2px;
+            color: @muted; background: transparent; border: 1px solid transparent;
+            border-top-left-radius: 7px; border-top-right-radius: 7px;
+        }
+        QTabBar#SettingsShortcutTabs::tab:!selected:hover { color: @ink; background: @hoverTint; }
+        /* the accent bar across its top is AppTheme's, clipped to its corners */
+        QTabBar#SettingsShortcutTabs::tab:selected { color: @ink; background: @shortcutSurface; }
+        QTabBar#SettingsShortcutTabs::scroller { width: 48px; }
+        QTabBar#SettingsShortcutTabs QToolButton {
+            color: @ink; background: @shortcutSurface; border: 1px solid @line; border-radius: 5px;
+        }
+        QTabBar#SettingsShortcutTabs QToolButton:hover { background: @tint; }
+        QTabBar#SettingsShortcutTabs QToolButton:disabled { color: @muted; }
+        /* a shortcut's keys and the custom accent's color are values, in wells,
+           not buttons */
+        QPushButton[shortcutBinding="true"], QPushButton#AccentSwatch {
+            background: @well; color: @ink; border: 1px solid @line; border-radius: 6px; padding: 6px 12px; min-height: 24px;
+        }
+        QPushButton[shortcutBinding="true"]:hover, QPushButton[shortcutBinding="true"]:focus,
+        QPushButton#AccentSwatch:hover, QPushButton#AccentSwatch:focus { border-color: @accent; }
+        QPushButton[shortcutBinding="true"]:pressed, QPushButton#AccentSwatch:pressed { background: @tint; }
+        QPushButton[shortcutBinding="true"]:disabled { color: @muted; }
+        QPushButton[shortcutBinding="true"] { font-weight: 600; }
+        QPushButton#AccentSwatch { border-radius: 14px; padding: 6px 12px 6px 9px; }
+        /* the overlay's colors: a swatch (its fill is set on the button) */
+        QPushButton#changeBackgroundColorButton, QPushButton#changeTextColorButton {
+            border: 1px solid @line; border-radius: 6px; padding: 6px 12px; min-height: 24px;
+        }
+        QPushButton#changeBackgroundColorButton:hover, QPushButton#changeTextColorButton:hover,
+        QPushButton#changeBackgroundColorButton:focus, QPushButton#changeTextColorButton:focus { border-color: @accent; }
+    )");
+    // the check on an accent box, dark where the scheme's text on the accent is
+    style.replace(QStringLiteral("@checkIcon"), onAccent.lightness() < 128
+        ? QStringLiteral(":/icons/black/svg/check-line.svg")
+        : QStringLiteral(":/icons/white/svg/check-line.svg"));
+    const std::pair<const char*, QColor> colors[] = {
+        {"@hoverTint", t.tint}, {"@onAccent", onAccent}, {"@primary", primary},
+        {"@bg", bg}, {"@panel", panel}, {"@ink", ink}, {"@muted", muted},
+        {"@line", line}, {"@accent", accent}, {"@tint", tint}, {"@well", well},
+        {"@shortcutSurface", shortcutSurface}, {"@stepperPressed", stepperPressed}
+    };
+    for (const auto& [name, color] : colors)
+        style.replace(QLatin1String(name), color.name(QColor::HexArgb));
+    style.replace(QStringLiteral("@chevronUp"), bg.lightness() < 128
+        ? QStringLiteral(":/icons/white/svg/arrow-up-s-line.svg")
+        : QStringLiteral(":/icons/black/svg/arrow-up-s-line.svg"));
+    style.replace(QStringLiteral("@chevron"), bg.lightness() < 128
+        ? QStringLiteral(":/icons/white/svg/arrow-down-s-line.svg")
+        : QStringLiteral(":/icons/black/svg/arrow-down-s-line.svg"));
+    setStyleSheet(style);
+
+    // pixmaps drawn in the old colors
+    this->setIconsForEmulationInfoText();
+    this->refreshAppearanceIcons();
+}
+
+void SettingsDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // The appearance or color scheme changed (picked here, as a preview, or in
+    // the lobby's menu): restyle. Our own setStyleSheet sends a PaletteChange
+    // too; the key stops that.
+    if (event->type() == QEvent::PaletteChange && this->appliedStyleKey >= 0 &&
+        this->appliedStyleKey != LobbyTheme::styleKey(LobbyTheme::isDark()))
+    {
+        this->applySettingsStyle();
+    }
+}
+
+void SettingsDialog::setupAppearanceControls(void)
+{
+    // Theme: the appearance, a segmented control, and the accent, a list of
+    // colors with a custom one at its end. A pick shows at once across the
+    // app; Save keeps it and Cancel goes back.
+    this->appearanceSection = new QWidget(this);
+    auto* grid = new QGridLayout(this->appearanceSection);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(16);
+    grid->setVerticalSpacing(12);
+    grid->setColumnStretch(1, 1);
+
+    const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
+                                      const QList<std::pair<QString, int>>& choices) {
+        auto* name = new QLabel(label, this->appearanceSection);
+        grid->addWidget(name, row, 0);
+        auto* seg = new QFrame(this->appearanceSection);
+        seg->setObjectName(QStringLiteral("Seg"));
+        seg->setProperty("seg", true);
+        seg->setAccessibleName(accessibleName);
+        auto* segLayout = new QHBoxLayout(seg);
+        segLayout->setContentsMargins(3, 3, 3, 3);
+        segLayout->setSpacing(2);
+        for (const auto& [text, id] : choices)
+        {
+            // a thin space between the icon and the label, as the sidebar's buttons have
+            auto* button = new QPushButton(QChar(0x2009) + text, seg);
+            button->setAccessibleName(text);
+            button->setProperty("seg", true);
+            button->setCheckable(true);
+            button->setAutoDefault(false);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setIconSize(QSize(16, 16));
+            group->addButton(button, id);
+            segLayout->addWidget(button);
+        }
+        name->setBuddy(group->buttons().value(0));
+        grid->addWidget(seg, row, 1, Qt::AlignRight);
+    };
+
+    this->appearanceGroup = new QButtonGroup(this);
+    this->appearanceGroup->setExclusive(true);
+    addRow(0, tr("Appearance"), tr("Appearance"), this->appearanceGroup,
+           { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
+             { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
+             { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
+    // The accent: a list (each color as it shows in this light or dark), and
+    // for Custom the color picked, which picks another when clicked. It shows
+    // to the left of the list, so the list stays put.
+    auto* accentLabel = new QLabel(tr("Accent color"), this->appearanceSection);
+    grid->addWidget(accentLabel, 1, 0);
+    auto* accentRow = new QHBoxLayout;
+    accentRow->setContentsMargins(0, 0, 0, 0);
+    accentRow->setSpacing(8);
+    this->accentCombo = new QComboBox(this->appearanceSection);
+    this->accentCombo->setObjectName("AccentCombo");
+    this->accentCombo->setAccessibleName(tr("Accent color"));
+    this->accentCombo->setIconSize(QSize(14, 14));
+    const std::pair<QString, LobbyTheme::ColorScheme> accents[] = {
+        { tr("Green"), LobbyTheme::ColorScheme::Green },   { tr("Cream"), LobbyTheme::ColorScheme::Cream },
+        { tr("Blue"), LobbyTheme::ColorScheme::Blue },     { tr("Teal"), LobbyTheme::ColorScheme::Teal },
+        { tr("Purple"), LobbyTheme::ColorScheme::Purple }, { tr("Pink"), LobbyTheme::ColorScheme::Pink },
+        { tr("Red"), LobbyTheme::ColorScheme::Red },       { tr("Orange"), LobbyTheme::ColorScheme::Orange },
+        { tr("Gold"), LobbyTheme::ColorScheme::Gold },     { tr("Custom…"), LobbyTheme::ColorScheme::Custom },
+    };
+    for (const auto& [text, scheme] : accents)
+    {
+        this->accentCombo->addItem(text, static_cast<int>(scheme));
+    }
+    accentLabel->setBuddy(this->accentCombo);
+    this->accentSwatch = new QPushButton(this->appearanceSection);
+    this->accentSwatch->setObjectName("AccentSwatch");
+    this->accentSwatch->setAutoDefault(false);
+    this->accentSwatch->setCursor(Qt::PointingHandCursor);
+    this->accentSwatch->setIconSize(QSize(14, 14));
+    this->accentSwatch->hide();
+    accentRow->addStretch();
+    accentRow->addWidget(this->accentSwatch);
+    accentRow->addWidget(this->accentCombo);
+    grid->addLayout(accentRow, 1, 1);
+
+    // A pick previews across the whole app (not stored until Save).
+    connect(this->appearanceGroup, &QButtonGroup::idClicked, this, [](int id) {
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(id), false);
+    });
+    connect(this->accentCombo, &QComboBox::activated, this, [this](int index) {
+        const auto scheme = static_cast<LobbyTheme::ColorScheme>(this->accentCombo->itemData(index).toInt());
+        // Custom brings back the color picked last (the swatch beside it picks
+        // another); the picker opens here only for the first one. (A wheel
+        // turn over the list lands here too, and shouldn't open a dialog.)
+        if (scheme == LobbyTheme::ColorScheme::Custom && !LobbyTheme::customAccent().isValid())
+        {
+            this->pickCustomAccent();
+            return;
+        }
+        LobbyTheme::setColorScheme(scheme, false);
+        this->selectAppearance(this->appearanceGroup->checkedId(), LobbyTheme::accentCode());
+    });
+    connect(this->accentSwatch, &QPushButton::clicked, this, &SettingsDialog::pickCustomAccent);
+}
+
+void SettingsDialog::pickCustomAccent(void)
+{
+    QColor initial = LobbyTheme::customAccent();
+    if (!initial.isValid())
+    {
+        initial = LobbyTheme::tokens().accent;
+    }
+    const QColor color = QColorDialog::getColor(initial, this, tr("Custom accent color"));
+    if (color.isValid())
+    {
+        LobbyTheme::setCustomAccent(color, false);
+    }
+    // the list shows what's on, Custom or (after Cancel) what was before
+    this->selectAppearance(this->appearanceGroup->checkedId(), LobbyTheme::accentCode());
+}
+
+void SettingsDialog::refreshAppearanceIcons(void)
+{
+    if (this->appearanceGroup == nullptr)
+    {
+        return;
+    }
+
+    const qreal ratio = this->devicePixelRatioF();
+    const std::pair<AppTheme::Appearance, const char*> appearanceIcons[] = {
+        { AppTheme::Appearance::System, "computer-line" },
+        { AppTheme::Appearance::Dark, "moon-line" },
+        { AppTheme::Appearance::Light, "sun-line" },
+    };
+    for (const auto& [appearance, iconName] : appearanceIcons)
+    {
+        if (QAbstractButton* button = this->appearanceGroup->button(static_cast<int>(appearance)))
+        {
+            button->setIcon(LobbyTheme::segmentIcon(QString::fromLatin1(iconName), 16, ratio));
+        }
+    }
+    const bool dark = LobbyTheme::isDark();
+    for (int i = 0; i < this->accentCombo->count(); ++i)
+    {
+        const auto scheme = static_cast<LobbyTheme::ColorScheme>(this->accentCombo->itemData(i).toInt());
+        this->accentCombo->setItemIcon(i, scheme == LobbyTheme::ColorScheme::Custom
+                                              ? accentDot(QColor(), ratio, true)
+                                              : accentDot(LobbyTheme::tokensFor(dark, scheme).primaryFill, ratio));
+    }
+    const QColor custom = LobbyTheme::customAccent();
+    if (custom.isValid())
+    {
+        this->accentSwatch->setIcon(accentDot(custom, ratio));
+        this->accentSwatch->setText(custom.name().toUpper());
+    }
+}
+
+void SettingsDialog::selectAppearance(int appearance, int accentCode)
+{
+    if (QAbstractButton* button = this->appearanceGroup->button(appearance))
+    {
+        button->setChecked(true);
+    }
+    const bool custom = (accentCode & LobbyTheme::kCustomAccentFlag) != 0;
+    const int scheme = custom ? static_cast<int>(LobbyTheme::ColorScheme::Custom) : accentCode;
+    const int index = this->accentCombo->findData(scheme);
+    this->accentCombo->setCurrentIndex(index >= 0 ? index : 0);
+    this->accentSwatch->setVisible(custom);
+    this->refreshAppearanceIcons();
+}
+
+void SettingsDialog::done(int result)
+{
+    // Cancel (or closing the window) goes back to the theme from before the
+    // preview; Save stored what's showing.
+    if (result != QDialog::Accepted)
+    {
+        LobbyTheme::setAccentCode(this->savedAccent, false);
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(this->savedAppearance), false);
+    }
+    QDialog::done(result);
+}
+
+void SettingsDialog::setupSettingsFonts(QWidget* sidebar)
+{
+    auto body = this->font();
+    body.setPixelSize(15);
+    this->setFont(body);
+    for (auto* button : buttonBox->buttons()) button->setFont(body);
+    // Styled controls may retain their application font after a parent changes.
+    for (auto* widget : settingsPages->findChildren<QWidget*>())
+    {
+        const auto offset = widget->property("settingsHeadingOffset");
+        QFont font = body;
+        if (offset.isValid())
+        {
+            const int size = body.pixelSize() + offset.toInt();
+            if (widget->objectName() == "SettingsPageTitle")
+            {
+                font = settingsHeaderFont(size);
+            }
+            else
+            {
+                font.setPixelSize(size);
+                font.setBold(true);
+            }
+        }
+        widget->setFont(font);
+    }
+
+    auto navigation = body;
+    navigation.setPixelSize(18);
+    sidebar->setFont(navigation);
+    settingsNavigation->setFont(navigation);
+    settingsSearch->setFont(navigation);
+    const auto sectionFont = settingsHeaderFont(navigation.pixelSize() + 3);
+    const QFontMetrics rowMetrics(navigation), sectionMetrics(sectionFont);
+    int sidebarWidth = 240;
+    for (QTreeWidgetItemIterator it(settingsNavigation); *it; ++it)
+    {
+        auto* item = *it;
+        const bool section = !item->parent();
+        const auto& metrics = section ? sectionMetrics : rowMetrics;
+        if (section) item->setFont(0, sectionFont);
+        item->setSizeHint(0, QSize(0, item->text(0).isEmpty() ? 1 : metrics.height() + (section ? 22 : 19)));
+        sidebarWidth = qMax(sidebarWidth, metrics.horizontalAdvance(item->text(0)) + 76);
+    }
+    const auto margins = sidebar->layout()->contentsMargins();
+    for (auto* button : {controllerConfigButton, graphicsConfigButton})
+    {
+        button->setFont(body);
+        sidebarWidth = qMax(sidebarWidth, button->sizeHint().width() + margins.left() + margins.right());
+    }
+    sidebar->setFixedWidth(sidebarWidth);
+
+    // The native style can give the chat combo box and spin boxes different heights.
+    const QList<QWidget*> chatFields{osdLocationComboBox, osdDurationSpinBox, osdHorizontalPaddingSpinBox,
+                                    osdVerticalPaddingSpinBox, osdScaleDoubleSpinBox, osdMaxMessagesSpinBox};
+    int chatFieldHeight = 0;
+    for (auto* field : chatFields)
+    {
+        field->ensurePolished();
+        chatFieldHeight = qMax(chatFieldHeight, field->sizeHint().height());
+    }
+    for (auto* field : chatFields) field->setFixedHeight(chatFieldHeight);
+}
+
+void SettingsDialog::setupShortcutsPage()
+{
+    // The tabs stay in place while each list scrolls, as in the lobby's chat.
+    // Remove the old scroll area around the entire tab widget.
+    verticalLayout_33->removeWidget(scrollArea);
+    scrollArea->hide();
+    verticalLayout_33->insertWidget(0, keybindingsMenuTabWidget);
+    keybindingsMenuTabWidget->show();
+    keybindingsMenuTabWidget->setDocumentMode(false);
+    keybindingsMenuTabWidget->setUsesScrollButtons(true);
+    keybindingsMenuTabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    keybindingsMenuTabWidget->setMinimumHeight(180);
+    auto* tabs = keybindingsMenuTabWidget->tabBar();
+    tabs->setObjectName("SettingsShortcutTabs");
+    tabs->setExpanding(false);
+    tabs->setDrawBase(false);
+
+    for (int i = 0; i < keybindingsMenuTabWidget->count(); ++i)
+    {
+        auto* form = keybindingsMenuTabWidget->widget(i);
+        const auto title = keybindingsMenuTabWidget->tabText(i);
+        keybindingsMenuTabWidget->removeTab(i);
+        form->setProperty("settingsShortcutPage", true);
+        if (auto* formLayout = qobject_cast<QVBoxLayout*>(form->layout()))
+        {
+            formLayout->setContentsMargins(16, 14, 16, 14);
+            formLayout->setSpacing(8);
+            formLayout->addStretch();
+        }
+        auto* list = new QScrollArea(keybindingsMenuTabWidget);
+        list->setWidgetResizable(true);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setWidget(form);
+        // A list that scrolls gives its scroll bar the room at its right; one
+        // that doesn't keeps that room empty, so the bindings line up on every tab.
+        QScrollBar* scrollBar = list->verticalScrollBar();
+        const auto keepColumn = [form, scrollBar](int, int maximum) {
+            if (QLayout* layout = form->layout())
+            {
+                const int gutter = maximum > 0 ? 0 : scrollBar->sizeHint().width();
+                layout->setContentsMargins(16, 14, 16 + gutter, 14);
+            }
+        };
+        connect(scrollBar, &QScrollBar::rangeChanged, form, keepColumn);
+        keepColumn(0, scrollBar->maximum());
+        keybindingsMenuTabWidget->insertTab(i, list, title);
+    }
+    keybindingsMenuTabWidget->setCurrentIndex(0);
+    for (auto* binding : hotkeysTab->findChildren<KeybindButton*>())
+    {
+        binding->setProperty("shortcutBinding", true);
+        binding->setFixedWidth(180);
+        binding->setAutoDefault(false);
+    }
+}
+
+void SettingsDialog::selectSettingsPage(int id)
+{
+    settingsSearch->clear();
+    for (QTreeWidgetItemIterator it(settingsNavigation); *it; ++it)
+    {
+        if ((*it)->parent() && !(*it)->isDisabled() && (*it)->data(0, Qt::UserRole).toInt() == id)
+        {
+            settingsNavigation->setCurrentItem(*it);
+            settingsNavigation->scrollToItem(*it);
+            return;
+        }
+    }
 }
 
 #ifdef _WIN32
@@ -542,38 +1549,18 @@ void SettingsDialog::populateExclusiveFullscreenModes(void)
 
 void SettingsDialog::ShowGameTab(void)
 {
-    this->tabWidget->setCurrentIndex(3);
+    this->selectSettingsPage(static_cast<int>(SettingsDialogTab::Game));
 }
 
 void SettingsDialog::ShowPluginsTab(void)
 {
-    this->tabWidget->setCurrentIndex(4);
+    this->selectSettingsPage(static_cast<int>(SettingsDialogTab::Plugin));
 }
 
 int SettingsDialog::currentIndex(void)
 {
-    int currentIndex = this->tabWidget->currentIndex();
-    int index = currentIndex;
-
-    if (currentIndex == 0)
-    { // interface tab
-        index += this->innerInterfaceTabWidget->currentIndex();
-    }
-    else if (currentIndex > 0)
-    { // above interface tab
-        index += this->innerInterfaceTabWidget->count() - 1;
-    }
-
-    if (currentIndex == 3)
-    { // game tab
-        index += this->innerGameTabWidget->currentIndex();
-    }
-    else if (currentIndex > 3)
-    { // above game tab
-        index += this->innerGameTabWidget->count() - 1;
-    }
-
-    return index;
+    auto* item = this->settingsNavigation->currentItem();
+    return item ? item->data(0, Qt::UserRole).toInt() : static_cast<int>(SettingsDialogTab::Invalid);
 }
 
 void SettingsDialog::restoreDefaults(int stackedWidgetIndex)
@@ -632,6 +1619,15 @@ void SettingsDialog::restoreDefaults(int stackedWidgetIndex)
         break;
     case SettingsDialogTab::Rollback:
         this->loadDefaultRollbackSettings();
+        break;
+    case SettingsDialogTab::Diagnostics:
+        this->loadDefaultDiagnosticsSettings();
+        break;
+    case SettingsDialogTab::Recording:
+        this->loadDefaultRecordingSettings();
+        break;
+    case SettingsDialogTab::NetplayOverlay:
+        this->loadDefaultNetplayOverlaySettings();
         break;
     }
 }
@@ -759,18 +1755,19 @@ void SettingsDialog::loadGameCoreSettings(void)
 void SettingsDialog::loadGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameRspPluginsComboBox, this->gameVideoPluginsComboBox,
-                                   this->gameAudioPluginsComboBox, this->gameInputPluginsComboBox};
-    SettingsID settingsId[] = {SettingsID::Game_RSP_Plugin, SettingsID::Game_GFX_Plugin, 
-                                    SettingsID::Game_AUDIO_Plugin, SettingsID::Game_INPUT_Plugin};
-    bool pluginFound[] = {false, false, false, false};
-    QString pluginFileNames[4];
+                                   this->gameAudioPluginsComboBox};
+    const SettingsID settingsId[] = {SettingsID::Game_RSP_Plugin, SettingsID::Game_GFX_Plugin,
+                                    SettingsID::Game_AUDIO_Plugin};
+    constexpr int pluginCount = static_cast<int>(std::size(comboBoxArray));
+    bool pluginFound[pluginCount]{};
+    QString pluginFileNames[pluginCount];
     QString pluginFileName;
     QString pluginName;
 
     QComboBox *comboBox;
     int index = 0;
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         pluginFileName = QString::fromStdString(CoreSettingsGetStringValue(settingsId[i], this->gameSection));
 
@@ -791,15 +1788,10 @@ void SettingsDialog::loadGamePluginSettings(void)
     for (const auto &p : this->pluginList)
     {
         index = (static_cast<int>(p.Type) - 1);
+        if (index < 0 || index >= pluginCount) continue;
 
         comboBox = comboBoxArray[index];
         pluginName = QString::fromStdString(p.Name);
-
-        // Use friendly display names for input plugins (index 3)
-        if (index == 3)
-        {
-            pluginName = getInputPluginDisplayName(QString::fromStdString(p.File), pluginName);
-        }
 
         comboBox->addItem(pluginName, QString::fromStdString(p.File));
 
@@ -810,7 +1802,7 @@ void SettingsDialog::loadGamePluginSettings(void)
         }
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         comboBox = comboBoxArray[i];
 
@@ -871,7 +1863,6 @@ void SettingsDialog::load64DDSettings(void)
     this->kailleraPortSpinBox->setValue(kailleraPort);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
@@ -889,14 +1880,6 @@ void SettingsDialog::loadHotkeySettings(void)
 
 void SettingsDialog::loadInterfaceGeneralSettings(void)
 {
-    const QList<ThemeOption> themeOptions = collectAvailableThemeOptions();
-    const QString currentTheme = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Theme));
-    const bool showLegacy = isLegacyThemeValue(themeOptions, currentTheme);
-    const bool blocked = this->showLegacyThemesCheckBox->blockSignals(true);
-    this->showLegacyThemesCheckBox->setChecked(showLegacy);
-    this->showLegacyThemesCheckBox->blockSignals(blocked);
-    populateThemeCombo(this->themeComboBox, themeOptions, showLegacy, currentTheme);
-    this->iconThemeComboBox->setCurrentText(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_IconTheme)));
     const int languageIndex = this->languageComboBox->findData(
         QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_Language)));
     this->languageComboBox->setCurrentIndex(languageIndex >= 0 ? languageIndex : 0);
@@ -908,23 +1891,25 @@ void SettingsDialog::loadInterfaceGeneralSettings(void)
 
 void SettingsDialog::loadInterfaceEmulationSettings(void)
 {
+    this->selectAppearance(static_cast<int>(AppTheme::appearance()), LobbyTheme::accentCode());
     this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
     this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
     this->hideCursorCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInEmulation));
     this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
     this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen));
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen));
-    this->betaFullscreenBackendCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_BetaFullscreenBackend));
-    if (this->betaFullscreenBackendCheckBox->isChecked())
-    {
-        this->automaticFullscreenCheckbox->setChecked(true);
-    }
     {
         // set saved values into combobox data before populating so they get selected
-        QString savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
-        QString savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
-        int savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        // (without GUI_ExclusiveFullscreen they aren't in use, so the defaults are)
+        QString savedMonitor;
+        QString savedRes;
+        int savedRate = 0;
+        if (CoreSettingsGetBoolValue(SettingsID::GUI_ExclusiveFullscreen))
+        {
+            savedMonitor = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenMonitor));
+            savedRes = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_ExclusiveFullscreenResolution));
+            savedRate = CoreSettingsGetIntValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate);
+        }
         this->exclusiveMonitorComboBox->blockSignals(true);
         this->exclusiveMonitorComboBox->clear();
         // monitor combobox is populated in populateExclusiveFullscreenModes
@@ -956,12 +1941,7 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
         this->exclusiveRefreshRateComboBox->blockSignals(false);
         this->populateExclusiveFullscreenModes();
     }
-    this->betaFullscreenBackendCheckBox->setEnabled(this->exclusiveFullscreenCheckBox->isChecked());
-    this->exclusiveMonitorComboBox->setEnabled(this->exclusiveFullscreenCheckBox->isChecked());
-    this->exclusiveResolutionComboBox->setEnabled(this->exclusiveFullscreenCheckBox->isChecked());
-    this->exclusiveRefreshRateComboBox->setEnabled(this->exclusiveFullscreenCheckBox->isChecked());
 #endif
-    this->confirmDragDropCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmDragDrop));
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_StatusbarMessageDuration));
     this->openglTypeComboBox->setCurrentIndex(CoreSettingsGetBoolValue(SettingsID::GUI_OpenGLES));
@@ -990,6 +1970,11 @@ void SettingsDialog::loadInterfaceOSDSettings(void)
     this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
     this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
+    this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
+    showOsdFont(this->osdFontCombo,
+                QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
 
     std::vector<int> backgroundColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayBackgroundColor);
     std::vector<int> textColor = CoreSettingsGetIntListValue(SettingsID::GUI_OnScreenDisplayTextColor);
@@ -1037,6 +2022,8 @@ void SettingsDialog::loadRollbackSettings(void)
     this->rollbackPingDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_PingDiagnostics));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
+    this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
 
 void SettingsDialog::loadDefaultCoreSettings(void)
@@ -1046,7 +2033,6 @@ void SettingsDialog::loadDefaultCoreSettings(void)
     const int cpuEmulator = CoreSettingsGetDefaultIntValue(SettingsID::CoreOverlay_CPU_Emulator);
     const QString videoCaptureBackend = QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::CoreOverlay_GbCameraVideoCaptureBackend1));
     int siDmaDuration = CoreSettingsGetDefaultIntValue(SettingsID::CoreOverlay_SiDmaDuration);
-    const int saveFilenameFormat = CoreSettingsGetDefaultIntValue(SettingsID::CoreOverLay_SaveFileNameFormat);
     const bool randomizeInterrupt = CoreSettingsGetDefaultBoolValue(SettingsID::CoreOverlay_RandomizeInterrupt);
     const bool usePIFROM = CoreSettingsGetDefaultBoolValue(SettingsID::Core_PIF_Use);
     const QString ntscPifROM = QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Core_PIF_NTSC));
@@ -1055,7 +2041,6 @@ void SettingsDialog::loadDefaultCoreSettings(void)
 
     this->coreCpuEmulatorComboBox->setCurrentIndex(cpuEmulator);
     this->coreVideoCaptureBackendComboBox->setCurrentIndex(videoCaptureBackend == "sdl3" ? 1 : 0);
-    this->coreSaveFilenameFormatComboBox->setCurrentIndex(saveFilenameFormat);
     this->coreRandomizeTimingCheckBox->setChecked(randomizeInterrupt);
 
     this->usePifRomGroupBox->setChecked(usePIFROM);
@@ -1097,7 +2082,7 @@ void SettingsDialog::loadDefaultGameCoreSettings(void)
 void SettingsDialog::loadDefaultGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameVideoPluginsComboBox, this->gameAudioPluginsComboBox,
-                                   this->gameInputPluginsComboBox, this->gameRspPluginsComboBox};
+                                   this->gameRspPluginsComboBox};
 
     for (QComboBox *comboBox : comboBoxArray)
     {
@@ -1107,11 +2092,14 @@ void SettingsDialog::loadDefaultGamePluginSettings(void)
 
 void SettingsDialog::loadDefaultPluginSettings(void)
 {
+    this->openglTypeComboBox->setCurrentIndex(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OpenGLES));
     this->commonPluginSettings(SettingsDialogAction::LoadDefaultSettings);
 }
 
 void SettingsDialog::loadDefaultDirectorySettings(void)
 {
+    this->coreSaveFilenameFormatComboBox->setCurrentIndex(
+        CoreSettingsGetDefaultIntValue(SettingsID::CoreOverLay_SaveFileNameFormat));
     this->screenshotDirLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Core_ScreenshotPath)));
     this->saveStateDirLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Core_SaveStatePath)));
     this->saveSramDirLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Core_SaveSRAMPath)));
@@ -1124,34 +2112,34 @@ void SettingsDialog::loadDefault64DDSettings(void)
     {
         kailleraPort = 27886;
     }
+    this->kailleraPortSpinBox->setValue(kailleraPort);
+    this->kailleraFlashOnJoinCheckBox->setChecked(
+        CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_FlashOnJoin));
+    this->kailleraBeepOnJoinCheckBox->setChecked(
+        CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_BeepOnJoin));
+}
 
+void SettingsDialog::loadDefaultRecordingSettings(void)
+{
     QString recordsDirectoryRaw = QString::fromStdString(
         CoreSettingsGetDefaultStringValue(SettingsID::Kaillera_RecordsDirectory));
     if (recordsDirectoryRaw.isEmpty())
     {
         recordsDirectoryRaw = "records";
     }
-
     int recordingCapMB = CoreSettingsGetDefaultIntValue(SettingsID::Kaillera_RecordingCapMB);
     if (recordingCapMB < 1)
     {
         recordingCapMB = 1;
     }
-
     this->kailleraRecordByDefaultCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
-    this->kailleraPortSpinBox->setValue(kailleraPort);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(this->kailleraRecordsDirectoryLineEdit->text());
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingCapEnabled));
     this->kailleraRecordingCapMBSpinBox->setValue(recordingCapMB);
     this->updateKailleraRecordingCapControls();
-    this->kailleraFlashOnJoinCheckBox->setChecked(
-        CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_FlashOnJoin));
-    this->kailleraBeepOnJoinCheckBox->setChecked(
-        CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_BeepOnJoin));
 }
 
 void SettingsDialog::loadDefaultHotkeySettings(void)
@@ -1161,16 +2149,14 @@ void SettingsDialog::loadDefaultHotkeySettings(void)
 
 void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 {
-    const QList<ThemeOption> themeOptions = collectAvailableThemeOptions();
-    const QString defaultTheme = QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_Theme));
-    const bool showLegacy = isLegacyThemeValue(themeOptions, defaultTheme);
-    const bool blocked = this->showLegacyThemesCheckBox->blockSignals(true);
-    this->showLegacyThemesCheckBox->setChecked(showLegacy);
-    this->showLegacyThemesCheckBox->blockSignals(blocked);
-    populateThemeCombo(this->themeComboBox, themeOptions, showLegacy, defaultTheme);
-    this->iconThemeComboBox->setCurrentText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_IconTheme)));
+    this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
+    this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_StatusbarMessageDuration));
+    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
+    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
+    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
+    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
+    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
     this->languageComboBox->setCurrentIndex(0);
-    this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
 #ifdef UPDATER
     this->checkForUpdatesCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_CheckForUpdates));
 #endif // UPDATER
@@ -1178,26 +2164,17 @@ void SettingsDialog::loadDefaultInterfaceGeneralSettings(void)
 
 void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
 {
-    this->pauseEmulationOnFocusCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_PauseEmulationOnFocusLoss));
-    this->resumeEmulationOnFocusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ResumeEmulationOnFocus));
-    this->hideCursorCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInEmulation));
-    this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
-    this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutomaticFullscreen));
+    // shown as a preview, like a pick
+    const AppTheme::Appearance appearance = AppTheme::fromSettingValue(
+        QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_Theme)));
+    this->selectAppearance(static_cast<int>(appearance), static_cast<int>(LobbyTheme::ColorScheme::Green));
+    LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
+    AppTheme::setAppearance(appearance, false);
 #ifdef _WIN32
-    this->exclusiveFullscreenCheckBox->setChecked(false);
-    this->betaFullscreenBackendCheckBox->setChecked(false);
-    this->betaFullscreenBackendCheckBox->setEnabled(false);
     this->exclusiveMonitorComboBox->setCurrentIndex(0);
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);
-    this->exclusiveMonitorComboBox->setEnabled(false);
-    this->exclusiveResolutionComboBox->setEnabled(false);
-    this->exclusiveRefreshRateComboBox->setEnabled(false);
 #endif
-    this->confirmDragDropCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmDragDrop));
-    this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
-    this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_StatusbarMessageDuration));
-    this->openglTypeComboBox->setCurrentIndex(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OpenGLES));
 }
 
 void SettingsDialog::loadDefaultInterfaceRomBrowserSettings(void)
@@ -1214,6 +2191,11 @@ void SettingsDialog::loadDefaultInterfaceLogSettings(void)
 void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
 {
     this->osdEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayEnabled));
+    this->osdAlignToPictureCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture));
+    showOsdFont(this->osdFontCombo,
+                QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayFont)));
+    showOsdFont(this->osdLabelFontCombo,
+                QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::GUI_OnScreenDisplayLabelFont)));
     this->osdChatEnabledCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayChatEnabled));
     this->osdLocationComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayLocation));
     this->osdVerticalPaddingSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayPaddingY));
@@ -1221,8 +2203,9 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
     this->osdDurationSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayDuration));
     this->osdScaleDoubleSpinBox->setValue(CoreSettingsGetDefaultFloatValue(SettingsID::GUI_OnScreenDisplayScale));
     this->osdMaxMessagesSpinBox->setValue(CoreSettingsGetDefaultIntValue(SettingsID::GUI_OnScreenDisplayMaxMessages));
-    this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
-    this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
+#ifndef NETPLAY
+    this->loadDefaultNetplayOverlaySettings();
+#endif
 
     const std::vector<int> backgroundColor = CoreSettingsGetDefaultIntListValue(SettingsID::GUI_OnScreenDisplayBackgroundColor);
     const std::vector<int> textColor = CoreSettingsGetDefaultIntListValue(SettingsID::GUI_OnScreenDisplayTextColor);
@@ -1241,6 +2224,12 @@ void SettingsDialog::loadDefaultInterfaceOSDSettings(void)
     this->updateOSDSettingsEnabledState();
 }
 
+void SettingsDialog::loadDefaultNetplayOverlaySettings(void)
+{
+    this->osdKailleraPortLabelsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels));
+    this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
+}
+
 void SettingsDialog::loadDefaultInterfaceNetplaySettings(void)
 {
     this->netplayNicknameLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Netplay_Nickname)));
@@ -1251,6 +2240,15 @@ void SettingsDialog::loadDefaultInterfaceNetplaySettings(void)
 
 void SettingsDialog::loadDefaultRollbackSettings(void)
 {
+    this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
+    this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_HideLocation));
+    this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
+    this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_UseInputSuggestions));
+}
+
+void SettingsDialog::loadDefaultDiagnosticsSettings(void)
+{
     this->rollbackVerboseStatsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_VerboseStats));
     this->rollbackStallDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_StallDiagnostics));
     this->rollbackEmulationDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_EmulationDiagnostics));
@@ -1259,8 +2257,6 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
     this->rollbackVerbosePifInputLoggingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_VerbosePifInputLogging));
     this->rollbackVerboseGlideInputLoggingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_VerboseGlideInputLogging));
     this->rollbackPingDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_PingDiagnostics));
-    this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_HideLocation));
-    this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_RememberInputDelay));
 }
 
 void SettingsDialog::saveSettings(void)
@@ -1268,11 +2264,14 @@ void SettingsDialog::saveSettings(void)
     this->saveCoreSettings();
     if (this->showGameSettings)
     {
-        // clean 'game settings'
+        // Preserve existing input overrides when rebuilding the game section.
+        const auto inputPlugin = CoreSettingsGetStringValue(SettingsID::Game_INPUT_Plugin, this->gameSection);
         CoreSettingsDeleteSection(this->gameSection);
         this->saveGameSettings();
         this->saveGameCoreSettings();
         this->saveGamePluginSettings();
+        if (!inputPlugin.empty())
+            CoreSettingsSetValue(SettingsID::Game_INPUT_Plugin, this->gameSection, inputPlugin);
     }
     this->savePluginSettings();
     this->saveDirectorySettings();
@@ -1286,6 +2285,9 @@ void SettingsDialog::saveSettings(void)
     this->saveInterfaceNetplaySettings();
     this->saveRollbackSettings();
     CoreSettingsSave();
+    // Camera smoothing only changes drawing on this PC: apply it to a running game now.
+    if (CoreIsEmulationRunning() || CoreIsEmulationPaused())
+        CoreApplyCameraSmoothSetting();
 }
 
 void SettingsDialog::saveCoreSettings(void)
@@ -1385,13 +2387,13 @@ void SettingsDialog::saveGameCoreSettings(void)
 void SettingsDialog::saveGamePluginSettings(void)
 {
     QComboBox *comboBoxArray[] = {this->gameVideoPluginsComboBox, this->gameAudioPluginsComboBox,
-                                   this->gameInputPluginsComboBox, this->gameRspPluginsComboBox};
-    SettingsID settingsIdArray[] = {SettingsID::Game_GFX_Plugin, SettingsID::Game_AUDIO_Plugin,
-                                     SettingsID::Game_INPUT_Plugin, SettingsID::Game_RSP_Plugin};
+                                   this->gameRspPluginsComboBox};
+    const SettingsID settingsIdArray[] = {SettingsID::Game_GFX_Plugin, SettingsID::Game_AUDIO_Plugin,
+                                         SettingsID::Game_RSP_Plugin};
     QComboBox *comboBox;
     SettingsID id;
 
-    for (int i = 0; i < 4; i++)
+    for (std::size_t i = 0; i < std::size(comboBoxArray); i++)
     {
         comboBox = comboBoxArray[i];
         id = settingsIdArray[i];
@@ -1405,14 +2407,14 @@ void SettingsDialog::saveGamePluginSettings(void)
 
 void SettingsDialog::savePluginSettings(void)
 {
-    QComboBox *comboBoxArray[] = {this->videoPluginsComboBox, this->audioPluginsComboBox, this->inputPluginsComboBox,
+    QComboBox *comboBoxArray[] = {this->videoPluginsComboBox, this->audioPluginsComboBox,
                                    this->rspPluginsComboBox};
-    SettingsID settings[] = {SettingsID::Core_GFX_Plugin, SettingsID::Core_AUDIO_Plugin, 
-                                SettingsID::Core_INPUT_Plugin, SettingsID::Core_RSP_Plugin};
+    const SettingsID settings[] = {SettingsID::Core_GFX_Plugin, SettingsID::Core_AUDIO_Plugin,
+                                   SettingsID::Core_RSP_Plugin};
     QComboBox *comboBox;
     SettingsID settingId;
 
-    for (int i = 0; i < 4; i++)
+    for (std::size_t i = 0; i < std::size(comboBoxArray); i++)
     {
         comboBox = comboBoxArray[i];
         settingId = settings[i];
@@ -1456,8 +2458,6 @@ void SettingsDialog::saveHotkeySettings(void)
 
 void SettingsDialog::saveInterfaceGeneralSettings(void)
 {
-    CoreSettingsSetValue(SettingsID::GUI_Theme, selectedThemeValue(this->themeComboBox).toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_IconTheme, this->iconThemeComboBox->currentText().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_Language, this->languageComboBox->currentData().toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_AutoStartNetplayOnStartup, this->autoStartNetplayOnStartupCheckBox->isChecked());
 #ifdef UPDATER
@@ -1467,22 +2467,30 @@ void SettingsDialog::saveInterfaceGeneralSettings(void)
 
 void SettingsDialog::saveInterfaceEmulationSettings(void)
 {
+    // what's showing (it was previewed as it was picked) is what's kept
+    const int appearance = this->appearanceGroup->checkedId();
+    if (appearance >= 0)
+    {
+        AppTheme::setAppearance(static_cast<AppTheme::Appearance>(appearance), true);
+        this->savedAppearance = appearance;
+    }
+    const int accent = LobbyTheme::accentCode();
+    LobbyTheme::setAccentCode(accent, true);
+    this->savedAccent = accent;
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInEmulation, this->hideCursorCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_HideCursorInFullscreenEmulation, this->hideCursorFullscreenCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_ResumeEmulationOnFocus, this->resumeEmulationOnFocusCheckBox->isChecked());
-#ifdef _WIN32
-    const bool useExperimentalFullscreen = this->betaFullscreenBackendCheckBox->isChecked();
-    CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked() || useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, this->exclusiveFullscreenCheckBox->isChecked());
-    CoreSettingsSetValue(SettingsID::GUI_BetaFullscreenBackend, useExperimentalFullscreen);
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, this->exclusiveMonitorComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, this->exclusiveResolutionComboBox->currentData().toString().toStdString());
-    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, this->exclusiveRefreshRateComboBox->currentData().toInt());
-#else
     CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked());
+#ifdef _WIN32
+    const QString monitor = this->exclusiveMonitorComboBox->currentData().toString();
+    const QString resolution = this->exclusiveResolutionComboBox->currentData().toString();
+    const int refreshRate = this->exclusiveRefreshRateComboBox->currentData().toInt();
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreen, !monitor.isEmpty() || !resolution.isEmpty() || refreshRate != 0);
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenMonitor, monitor.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenResolution, resolution.toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_ExclusiveFullscreenRefreshRate, refreshRate);
 #endif
-    CoreSettingsSetValue(SettingsID::GUI_ConfirmDragDrop, this->confirmDragDropCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_ConfirmExitWhileInGame, this->confirmExitWhileInGameCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_StatusbarMessageDuration, this->statusBarMessageDurationSpinBox->value());
     CoreSettingsSetValue(SettingsID::GUI_OpenGLES, this->openglTypeComboBox->currentIndex() == 1);
@@ -1511,6 +2519,11 @@ void SettingsDialog::saveInterfaceOSDSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayMaxMessages, this->osdMaxMessagesSpinBox->value());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels, this->osdKailleraPortLabelsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus, this->osdLiveReplayStatusCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayAlignToPicture, this->osdAlignToPictureCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayFont,
+                         this->osdFontCombo->currentData().toString().toStdString());
+    CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLabelFont,
+                         this->osdLabelFontCombo->currentData().toString().toStdString());
     CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayBackgroundColor, std::vector<int>({ this->currentBackgroundColor.red(),
                                                                                             this->currentBackgroundColor.green(),
                                                                                             this->currentBackgroundColor.blue(),
@@ -1543,6 +2556,9 @@ void SettingsDialog::saveRollbackSettings(void)
     CoreSettingsSetValue(SettingsID::Rollback_PingDiagnostics, this->rollbackPingDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_HideLocation, this->rollbackHideLocationCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_RememberInputDelay, this->rollbackRememberInputDelayCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::Netplay_SmashCameraSmoothing, this->netplayCameraSmoothingCheckBox->isChecked());
+    // Read when the next match starts (LobbyButtonHints::reset), never mid-match.
+    CoreSettingsSetValue(SettingsID::Netplay_UseInputSuggestions, this->netplayUseInputSuggestionsCheckBox->isChecked());
 }
 
 void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
@@ -1610,6 +2626,8 @@ void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
     {
         { this->increaseVolumeKeyButton, SettingsID::KeyBinding_IncreaseVolume },
         { this->decreaseVolumeKeyButton, SettingsID::KeyBinding_DecreaseVolume },
+        { this->increaseVolumeFineKeyButton, SettingsID::KeyBinding_IncreaseVolumeFine },
+        { this->decreaseVolumeFineKeyButton, SettingsID::KeyBinding_DecreaseVolumeFine },
         { this->muteVolumeKeyButton, SettingsID::KeyBinding_ToggleMuteVolume },
     };
 
@@ -1631,41 +2649,13 @@ void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
     };
 
 
-    if (action == SettingsDialogAction::LoadDefaultSettings)
-    {
-        int index = this->keybindingsMenuTabWidget->currentIndex();
-        switch (index)
-        {
-        default:
-        case 0:
-            keybindings.insert(keybindings.end(), keybindings_System.begin(), keybindings_System.end());
-            break;
-        case 1:
-            keybindings.insert(keybindings.end(), keybindings_SpeedFactor.begin(), keybindings_SpeedFactor.end());
-            break;
-        case 2:
-            keybindings.insert(keybindings.end(), keybindings_CurrentSaveState.begin(), keybindings_CurrentSaveState.end());
-            break;
-        case 3:
-            keybindings.insert(keybindings.end(), keybindings_Audio.begin(), keybindings_Audio.end());
-            break;
-        case 4:
-            keybindings.insert(keybindings.end(), keybindings_Settings.begin(), keybindings_Settings.end());
-            break;
-        case 5:
-            keybindings.insert(keybindings.end(), keybindings_View.begin(), keybindings_View.end());
-            break;
-        }
-    }
-    else
-    {
-        keybindings.insert(keybindings.end(), keybindings_System.begin(), keybindings_System.end());
-        keybindings.insert(keybindings.end(), keybindings_SpeedFactor.begin(), keybindings_SpeedFactor.end());
-        keybindings.insert(keybindings.end(), keybindings_CurrentSaveState.begin(), keybindings_CurrentSaveState.end());
-        keybindings.insert(keybindings.end(), keybindings_Audio.begin(), keybindings_Audio.end());
-        keybindings.insert(keybindings.end(), keybindings_Settings.begin(), keybindings_Settings.end());
-        keybindings.insert(keybindings.end(), keybindings_View.begin(), keybindings_View.end());
-    }
+    // Reset this page covers every shortcuts tab, just like load and save.
+    keybindings.insert(keybindings.end(), keybindings_System.begin(), keybindings_System.end());
+    keybindings.insert(keybindings.end(), keybindings_SpeedFactor.begin(), keybindings_SpeedFactor.end());
+    keybindings.insert(keybindings.end(), keybindings_CurrentSaveState.begin(), keybindings_CurrentSaveState.end());
+    keybindings.insert(keybindings.end(), keybindings_Audio.begin(), keybindings_Audio.end());
+    keybindings.insert(keybindings.end(), keybindings_Settings.begin(), keybindings_Settings.end());
+    keybindings.insert(keybindings.end(), keybindings_View.begin(), keybindings_View.end());
 
     switch (action)
     {
@@ -1704,33 +2694,15 @@ void SettingsDialog::commonHotkeySettings(SettingsDialogAction action)
     }
 }
 
-QString SettingsDialog::getInputPluginDisplayName(const QString& fileName, const QString& originalName)
-{
-    // Map input plugin filenames to friendly display names
-    if (fileName.contains("RMG-Input-GCA", Qt::CaseInsensitive))
-    {
-        return tr("GameCube Adapter");
-    }
-    else if (fileName.contains("RMG-Input", Qt::CaseInsensitive))
-    {
-        return tr("Generic USB Input");
-    }
-    else if (fileName.contains("raphnetraw", Qt::CaseInsensitive))
-    {
-        return tr("Raphnetraw N64 Adapter");
-    }
-    // Return original name for unknown plugins
-    return originalName;
-}
-
 void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
 {
     QComboBox *comboBoxArray[] = {this->rspPluginsComboBox, this->videoPluginsComboBox,
-                                    this->audioPluginsComboBox, this->inputPluginsComboBox};
-    SettingsID settingsIdArray[] = {SettingsID::Core_RSP_Plugin, SettingsID::Core_GFX_Plugin, 
-                                    SettingsID::Core_AUDIO_Plugin, SettingsID::Core_INPUT_Plugin};
-    bool pluginFound[] = {false, false, false, false};
-    QString pluginFileNames[4];
+                                    this->audioPluginsComboBox};
+    const SettingsID settingsIdArray[] = {SettingsID::Core_RSP_Plugin, SettingsID::Core_GFX_Plugin,
+                                         SettingsID::Core_AUDIO_Plugin};
+    constexpr int pluginCount = static_cast<int>(std::size(comboBoxArray));
+    bool pluginFound[pluginCount]{};
+    QString pluginFileNames[pluginCount];
 
     QComboBox *comboBox;
     QString pluginName;
@@ -1743,7 +2715,7 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
         c->clear();
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         pluginFileName = action == SettingsDialogAction::LoadSettings ? 
                             QString::fromStdString(CoreSettingsGetStringValue(settingsIdArray[i])) :
@@ -1758,15 +2730,10 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
     for (const auto &p : this->pluginList)
     {
         index = (static_cast<int>(p.Type) - 1);
+        if (index < 0 || index >= pluginCount) continue;
         comboBox = comboBoxArray[index];
         pluginFileName = pluginFileNames[index];
         pluginName = QString::fromStdString(p.Name);
-
-        // Use friendly display names for input plugins (index 3)
-        if (index == 3)
-        {
-            pluginName = getInputPluginDisplayName(QString::fromStdString(p.File), pluginName);
-        }
 
         comboBox->addItem(pluginName, QString::fromStdString(p.File));
 
@@ -1777,7 +2744,7 @@ void SettingsDialog::commonPluginSettings(SettingsDialogAction action)
         }
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < pluginCount; i++)
     {
         comboBox = comboBoxArray[i];
         if (!pluginFound[i])
@@ -1817,8 +2784,7 @@ void SettingsDialog::setIconsForEmulationInfoText(void)
     QLabel* labels[] = {
         this->infoIconLabel_0, this->infoIconLabel_1, this->infoIconLabel_2,
         this->infoIconLabel_3, this->infoIconLabel_5,
-        this->infoIconLabel_7, this->infoIconLabel_6, this->infoIconLabel_8,
-        this->infoIconLabel_9
+        this->infoIconLabel_6, this->infoIconLabel_8
     };
 
     QIcon infoIcon = QIcon::fromTheme("information-line");
@@ -1849,10 +2815,129 @@ void SettingsDialog::hideEmulationInfoText(void)
 void SettingsDialog::updateKailleraRecordingCapControls(void)
 {
     const bool recordingByDefault = this->kailleraRecordByDefaultCheckBox->isChecked();
-    const bool capEnabled = this->kailleraRecordingCapEnabledCheckBox->isChecked();
+    const bool capEnabled = recordingByDefault && this->kailleraRecordingCapEnabledCheckBox->isChecked();
 
     this->kailleraRecordingCapEnabledCheckBox->setEnabled(recordingByDefault);
-    this->kailleraRecordingCapMBSpinBox->setEnabled(recordingByDefault && capEnabled);
+    this->kailleraRecordingCapMBSpinBox->setEnabled(capEnabled);
+
+    // the folder line: measured again when the folder changed
+    QString folder = this->kailleraRecordsDirectoryLineEdit->property("rawPath").toString();
+    if (folder.isEmpty())
+    {
+        folder = QStringLiteral("records");
+    }
+    if (folder != this->replayFolderMeasured)
+    {
+        this->measureReplayFolder(folder);
+    }
+    else
+    {
+        this->updateReplayFolderUsage();
+    }
+}
+
+void SettingsDialog::measureReplayFolder(const QString& folder)
+{
+    // Off the UI thread: the folder can hold thousands of files, or be on a
+    // network drive. Only the latest measurement is shown.
+    this->replayFolderMeasured = folder;
+    const int measurement = ++this->replayFolderMeasurement;
+    auto bytes = std::make_shared<qint64>(0);
+    QThread* thread = QThread::create([folder, bytes]() { *bytes = replayFolderBytes(folder); });
+    connect(thread, &QThread::finished, this, [this, bytes, measurement]() {
+        if (measurement == this->replayFolderMeasurement)
+        {
+            this->replayFolderSize = *bytes;
+            this->updateReplayFolderUsage();
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void SettingsDialog::updateReplayFolderUsage(void)
+{
+    if (this->replayFolderUsage == nullptr || this->replayFolderSize < 0)
+    {
+        return;
+    }
+    if (!this->kailleraRecordingCapEnabledCheckBox->isChecked())
+    {
+        this->replayFolderUsage->setText(tr("Replays in this folder use %1.").arg(dataSize(this->replayFolderSize)));
+        return;
+    }
+    // "About": a match with a starting save, or a PAL game at 50 frames a
+    // second, takes a little more or less.
+    const qint64 cap = qint64(this->kailleraRecordingCapMBSpinBox->value()) * 1024 * 1024;
+    const auto playTime = [this, cap](qint64 bytesPerHour) {
+        const double hours = double(cap) / double(bytesPerHour);
+        // (the smallest limit, 1 MB, holds 15 minutes: never one of either)
+        if (hours < 2.0)
+        {
+            return tr("%n minutes", nullptr, int(std::lround(hours * 60.0)));
+        }
+        // two figures are all an estimate has
+        const int rounded = hours >= 100.0 ? int(std::lround(hours / 10.0)) * 10 : int(std::lround(hours));
+        return tr("%n hours", nullptr, rounded);
+    };
+    this->replayFolderUsage->setText(
+        tr("Using %1 of %2.").arg(dataSize(this->replayFolderSize), dataSize(cap)) + QLatin1Char('\n') +
+        tr("%1 holds about %2 of two-player matches, or %3 with four players.")
+            .arg(dataSize(cap), playTime(kTwoPlayerReplayBytesPerHour), playTime(kFourPlayerReplayBytesPerHour)));
+}
+
+void SettingsDialog::setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButton *chooseButton, QPushButton *defaultButton,
+                                     const QStringList& families)
+{
+    const QString tip = tr("Applies from the next game you start.");
+    label->setToolTip(tip);
+    chooseButton->setToolTip(tip);
+    chooseButton->setAutoDefault(false);
+    defaultButton->setAutoDefault(false);
+    fonts->setEditable(true);
+    fonts->setInsertPolicy(QComboBox::NoInsert);
+    fonts->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    fonts->setMinimumContentsLength(12);
+    fonts->addItem(tr("Default"), QString());
+    for (const QString& family : families)
+        fonts->addItem(family, QStringLiteral("family:") + family);
+    fonts->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    fonts->completer()->setFilterMode(Qt::MatchContains);
+    fonts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    connect(fonts->lineEdit(), &QLineEdit::editingFinished, this, [fonts]() { pickTypedOsdFont(fonts); });
+    connect(fonts, &QComboBox::currentIndexChanged, this, [defaultButton](int index) {
+        defaultButton->setEnabled(index > 0);
+    });
+    defaultButton->setEnabled(false);
+    connect(chooseButton, &QPushButton::clicked, this, [this, fonts]()
+    {
+        QString start = fonts->currentData().toString();
+        if (start.isEmpty() || start.startsWith(QStringLiteral("family:")))
+        {
+#ifdef _WIN32
+            start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
+#else
+            start = QStringLiteral("/usr/share/fonts");
+#endif
+        }
+        const QString path = QFileDialog::getOpenFileName(this, tr("Choose Overlay Font"), start,
+                                                          tr("Fonts (*.ttf *.otf *.ttc *.otc);;All files (*)"), nullptr,
+                                                          QFileDialog::DontUseNativeDialog);
+        if (path.isEmpty())
+            return;
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id < 0)
+        {
+            QMessageBox::warning(this, tr("Overlay Font"), tr("This file isn't a font the overlay can use."));
+            return;
+        }
+        QFontDatabase::removeApplicationFont(id);
+        showOsdFont(fonts, path);
+    });
+    connect(defaultButton, &QPushButton::clicked, this, [fonts]()
+    {
+        showOsdFont(fonts, QString());
+    });
 }
 
 void SettingsDialog::updateOSDSettingsEnabledState(void)
@@ -1860,9 +2945,11 @@ void SettingsDialog::updateOSDSettingsEnabledState(void)
     const bool osdEnabled = this->osdEnabledCheckBox->isChecked();
     const bool chatEnabled = this->osdChatEnabledCheckBox->isChecked();
 
-    this->osdGlobalSettingsGroupBox->setEnabled(osdEnabled);
+    this->osdAlignToPictureCheckBox->setEnabled(osdEnabled);
+    this->osdGlobalSettings->setEnabled(osdEnabled);
+    this->osdChatSettingsHeadingLabel->setEnabled(osdEnabled);
     this->osdChatEnabledCheckBox->setEnabled(osdEnabled);
-    this->osdChatSettingsGroupBox->setEnabled(osdEnabled && chatEnabled);
+    this->osdChatSettings->setEnabled(osdEnabled && chatEnabled);
     this->osdKailleraPortLabelsCheckBox->setEnabled(osdEnabled);
     this->osdLiveReplayStatusCheckBox->setEnabled(osdEnabled);
 }
@@ -2004,6 +3091,18 @@ void SettingsDialog::on_buttonBox_clicked(QAbstractButton *button)
     QPushButton *cancelButton = this->buttonBox->button(QDialogButtonBox::Cancel);
     QPushButton *okButton = this->buttonBox->button(QDialogButtonBox::Ok);
 
+    // A font typed but not picked is either picked now, or said not to exist.
+    for (QComboBox* fonts : {this->osdFontCombo, this->osdLabelFontCombo})
+    {
+        if (pushButton != okButton || !fonts->isEnabled() || pickTypedOsdFont(fonts))
+            continue;
+        this->selectSettingsPage(static_cast<int>(SettingsDialogTab::InterfaceEmulation));
+        QMessageBox::warning(this, tr("Overlay Font"),
+                             tr("There's no installed font named \"%1\".").arg(fonts->currentText().trimmed()));
+        fonts->setFocus();
+        fonts->lineEdit()->selectAll();
+        return;
+    }
 
     if (pushButton == cancelButton || pushButton == okButton)
     {
@@ -2024,6 +3123,11 @@ void SettingsDialog::on_buttonBox_clicked(QAbstractButton *button)
     if (pushButton == defaultButton)
     {
         this->restoreDefaults(this->currentIndex());
+        if (auto* item = this->settingsNavigation->currentItem())
+        {
+            for (const auto& scope : item->data(0, Qt::UserRole + 3).toList())
+                this->restoreDefaults(scope.toInt());
+        }
     }
     else if (pushButton == cancelButton)
     {
@@ -2073,7 +3177,8 @@ void SettingsDialog::on_changeKailleraRecordsDirectoryButton_clicked(void)
     QString nativePath = QDir::toNativeSeparators(dir);
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", nativePath);
     this->kailleraRecordsDirectoryLineEdit->setText(nativePath);
-    this->kailleraRecordsDirectoryLineEdit->setToolTip(nativePath);
+    // the new folder's size
+    this->updateKailleraRecordingCapControls();
 }
 
 void SettingsDialog::on_kailleraRecordByDefaultCheckBox_toggled(bool checked)
@@ -2176,6 +3281,8 @@ void SettingsDialog::on_KeybindButton_KeybindingChanged(KeybindButton* button)
         this->saveState9KeyButton,
         this->increaseVolumeKeyButton,
         this->decreaseVolumeKeyButton,
+        this->increaseVolumeFineKeyButton,
+        this->decreaseVolumeFineKeyButton,
         this->muteVolumeKeyButton,
         this->exitKeyButton,
         this->graphicsSettingsKeyButton,

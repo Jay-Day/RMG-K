@@ -22,12 +22,17 @@
 #include "m64p/PluginApi.hpp"
 #include "m64p/Api.hpp"
 
+#include <3rdParty/mupen64plus-input-raphnetraw/src/polling_health.h>
+
 #include <filesystem>
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <cstring>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <mutex>
 
 //
 // Local Variables
@@ -36,7 +41,8 @@
 static m64p::PluginApi l_Plugins[4];
 static std::string     l_PluginFiles[4];
 static char l_PluginContext[4][20];
-static std::atomic<int> l_RaphnetHealth{-1};
+static std::atomic<CoreLibraryHandle> l_LiveInputConfigHandle{nullptr};
+static std::atomic<int> l_RaphnetHealth{0};
 static std::atomic<int> l_RaphnetMonitorPauseDepth{0};
 static void raphnet_health_changed(int state) { l_RaphnetHealth.store(state); }
 
@@ -212,7 +218,7 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
 
         if (settingValue != l_PluginFiles[i])
         {
-            if (pluginType == CorePluginType::Input) l_RaphnetHealth.store(-1);
+            if (pluginType == CorePluginType::Input) l_RaphnetHealth.store(0);
             m64p::PluginApi& plugin = l_Plugins[i];
 
             // shutdown plugin when hooked
@@ -231,7 +237,11 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
 
                 // reset plugin
                 plugin.Unhook();
-                if (pluginType == CorePluginType::Input) l_RaphnetHealth.store(-1);
+                if (pluginType == CorePluginType::Input)
+                {
+                    l_LiveInputConfigHandle.store(nullptr);
+                    l_RaphnetHealth.store(0);
+                }
             }
 
             // ensure library file exists
@@ -299,6 +309,8 @@ static bool apply_plugin_settings(const std::array<std::string, 4>& pluginSettin
             }
 
             if (pluginType == CorePluginType::Input) {
+                if (CoreGetLibrarySymbol(handle, "RMGInputConfigureLive"))
+                    l_LiveInputConfigHandle.store(handle);
                 using SetHealthCallback = void (*)(void (*)(int));
                 auto setCallback = reinterpret_cast<SetHealthCallback>(
                     CoreGetLibrarySymbol(handle, "RaphnetSetHealthCallback"));
@@ -502,6 +514,26 @@ CORE_EXPORT bool CoreArePluginsReady(void)
     return true;
 }
 
+CORE_EXPORT bool CorePluginsGetCurrent(CorePluginType type, CorePlugin& plugin)
+{
+    if (static_cast<int>(type) < 1 ||
+        static_cast<int>(type) > 4)
+    {
+        return false;
+    }
+
+    m64p::PluginApi& api = get_plugin(type);
+    const std::string& file = l_PluginFiles[static_cast<int>(type) - 1];
+    if (!api.IsHooked() || file.empty())
+    {
+        return false;
+    }
+
+    const std::string fileName = std::filesystem::path(file).filename().string();
+    plugin = {fileName, get_plugin_name(api, fileName), type};
+    return true;
+}
+
 CORE_EXPORT bool CorePluginsHasConfig(CorePluginType type)
 {
     std::string error;
@@ -621,42 +653,169 @@ CORE_EXPORT bool CorePluginsShutdown(void)
 
             // reset plugin
             plugin->Unhook();
-            if (static_cast<CorePluginType>(i + 1) == CorePluginType::Input) l_RaphnetHealth.store(-1);
+            if (static_cast<CorePluginType>(i + 1) == CorePluginType::Input)
+            {
+                l_LiveInputConfigHandle.store(nullptr);
+                l_RaphnetHealth.store(0);
+            }
         }
     }
 
     return ret == M64ERR_SUCCESS;
 }
 
-// The UI reads a core-owned atomic, never a possibly unloading plugin handle.
-CORE_EXPORT int CoreGetRaphnetHealth(void)
+ArmInputPadSamples CoreGetInputArmPadSamples()
 {
-    return l_RaphnetHealth.load();
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<ArmInputPadSamples>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputArmPadSamples")) : nullptr;
+}
+
+InputPadScheduleFn CoreGetInputPadSchedule()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadScheduleFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadSchedule")) : nullptr;
+}
+
+InputPadStateAgeFn CoreGetInputPadStateAge()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<InputPadStateAgeFn>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "InputGetPadStateAgeUs")) : nullptr;
+}
+
+RaphnetArmHint CoreGetRaphnetArmHint()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<RaphnetArmHint>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RaphnetArmButtonHint")) : nullptr;
+}
+
+RaphnetArmPadSamples CoreGetRaphnetArmPadSamples()
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    return plugin.IsHooked() ? std::bit_cast<RaphnetArmPadSamples>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RaphnetArmPadSamples")) : nullptr;
+}
+
+// The UI reads a core-owned atomic, never a possibly unloading plugin handle.
+CORE_EXPORT bool CoreRaphnetAutoUsesCache(void)
+{
+    return (l_RaphnetHealth.load() & RAPHNET_HEALTH_AUTO_CACHED) != 0;
+}
+
+CORE_EXPORT bool CoreHasRaphnetLatencyWarning(void)
+{
+    return (l_RaphnetHealth.load() & RAPHNET_HEALTH_LATENCY_WARNING) != 0;
+}
+
+CORE_EXPORT unsigned CoreRaphnetRespondingPorts(void)
+{
+    return (l_RaphnetHealth.load() >> RAPHNET_HEALTH_PORT_SHIFT) & 15;
 }
 
 using ConfigureInputLive = m64p_error (CALL *)(void (*)(void*), void*);
-
-static ConfigureInputLive get_live_input_config(void)
-{
-    auto& plugin = get_plugin(CorePluginType::Input);
-    return plugin.IsHooked() ? reinterpret_cast<ConfigureInputLive>(
-        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGInputConfigureLive")) : nullptr;
-}
+using CanConfigureInputLive = int (CALL *)(void);
 
 CORE_EXPORT bool CorePluginsCanConfigureInputLive(void)
 {
-    return get_live_input_config() != nullptr;
+    // The mixed plugin can while none of its players reads a raphnet adapter.
+    const auto handle = l_LiveInputConfigHandle.load();
+    const auto can = handle ? std::bit_cast<CanConfigureInputLive>(
+        CoreGetLibrarySymbol(handle, "RMGInputCanConfigureLive")) : nullptr;
+    return handle != nullptr && (can == nullptr || can() != 0);
 }
 
-CORE_EXPORT bool CorePluginsConfigureInputLive(void (*showDialog)(void*), void* context)
+static std::string lowered_file_name(const std::string& file)
 {
-    const auto configure = get_live_input_config();
-    if (!configure || !showDialog)
+    std::string name = std::filesystem::path(file).filename().string();
+    std::transform(name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return name;
+}
+
+CORE_EXPORT bool CoreIsMixedInputPlugin(const std::string& file)
+{
+    return lowered_file_name(file).rfind("rmg-input-mixed", 0) == 0;
+}
+
+CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(void)
+{
+    return CoreGetInputPlayerTypes(CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin));
+}
+
+CORE_EXPORT std::array<int, 4> CoreGetInputPlayerTypes(const std::string& file)
+{
+    if (CoreIsMixedInputPlugin(file))
+    {
+        const std::vector<int> saved = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);
+        std::array<int, 4> types{};
+        for (size_t i = 0; i < types.size(); i++)
+        {
+            types[i] = i < saved.size() && saved[i] >= 0 && saved[i] <= 2 ? saved[i] : 0;
+        }
+        return types;
+    }
+    const std::string name = lowered_file_name(file);
+    const int type = name.find("raphnetraw") != std::string::npos ? 1 :
+        name.find("gca") != std::string::npos ? 2 : 0;
+    return {type, type, type, type};
+}
+
+CORE_EXPORT void CorePluginsInputSettingsChanged(void)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using SettingsChanged = void (CALL *)(void);
+    const auto changed = plugin.IsHooked() ? reinterpret_cast<SettingsChanged>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputSettingsChanged")) : nullptr;
+    if (changed != nullptr)
+    {
+        changed();
+    }
+}
+
+CORE_EXPORT bool CorePluginsInputSetRumble(int controller, bool on)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using SetRumble = int (CALL *)(int, int);
+    const auto setRumble = plugin.IsHooked() ? reinterpret_cast<SetRumble>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputSetRumble")) : nullptr;
+    return setRumble != nullptr && setRumble(controller, on ? 1 : 0) != 0;
+}
+
+CORE_EXPORT int CorePluginsInputGetPak(int controller)
+{
+    auto& plugin = get_plugin(CorePluginType::Input);
+    using GetPak = int (CALL *)(int);
+    const auto getPak = plugin.IsHooked() ? reinterpret_cast<GetPak>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RMGKInputGetPak")) : nullptr;
+    return getPak != nullptr ? getPak(controller) : -1;
+}
+
+CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context)
+{
+    // Resolve both functions from one handle. Plugin libraries stay loaded
+    // when a ROM ends and the core restores the globally selected plugin.
+    const auto handle = l_LiveInputConfigHandle.load();
+    if (!handle || !showDialog)
     {
         CoreSetError("The active input plugin does not support live binding configuration.");
         return false;
     }
-    const m64p_error result = configure(showDialog, context);
+    const auto configure = std::bit_cast<ConfigureInputLive>(CoreGetLibrarySymbol(handle, "RMGInputConfigureLive"));
+    struct DialogContext
+    {
+        ShowLiveInputDialog showDialog;
+        void* context;
+        ReadGameCubeControllerState readGameCubeState;
+    } dialog{showDialog, context, std::bit_cast<ReadGameCubeControllerState>(
+        CoreGetLibrarySymbol(handle, "RMGGameCubeReadControllerState"))};
+    const m64p_error result = configure([](void* data)
+    {
+        const auto& config = *static_cast<DialogContext*>(data);
+        config.showDialog(config.context, config.readGameCubeState);
+    }, &dialog);
     if (result != M64ERR_SUCCESS)
         CoreSetError("Live input configuration failed: " + std::string(m64p::Core.ErrorMessage(result)));
     return result == M64ERR_SUCCESS;
@@ -684,6 +843,328 @@ CORE_EXPORT bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped
     {
         *rendered = renderedCount;
     }
+    return true;
+}
+
+using SetVulkanOverlay = void (CALL *)(const RmgkVulkanOverlayHooks*);
+
+CORE_EXPORT bool CorePluginsSetGfxVulkanOverlay(const RmgkVulkanOverlayHooks* hooks)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setVulkanOverlay = plugin.IsHooked() ? reinterpret_cast<SetVulkanOverlay>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetVulkanOverlay")) : nullptr;
+    if (setVulkanOverlay == nullptr)
+    {
+        return false;
+    }
+    setVulkanOverlay(hooks);
+    return true;
+}
+
+using SetSkipHiddenRendering = void (CALL *)(int);
+
+CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setSkipRendering = plugin.IsHooked() ? reinterpret_cast<SetSkipHiddenRendering>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetSkipHiddenRendering")) : nullptr;
+    if (setSkipRendering == nullptr)
+    {
+        return false;
+    }
+    setSkipRendering(skip ? 1 : 0);
+    return true;
+}
+
+static bool camera_smooth_rom_supported(void)
+{
+    // A first filter: cartridge ID "AL" (Super Smash Bros. 64 and hacks that
+    // keep its header, such as Smash Remix). GLideN64 narrows this further: it
+    // only smooths ROMs whose camera addresses it has (RSP.cpp: Smash Remix,
+    // Super Smash Bros. US, and the Japanese release with its own address
+    // table), and CameraSmooth.cpp also checks the game's camera matrix itself.
+    CoreRomHeader header;
+    return CoreGetCurrentRomHeader(header) && header.GameID.size() == 4 &&
+        header.GameID.compare(1, 2, "AL") == 0;
+}
+
+using SetCameraSmooth = void (CALL *)(int);
+
+static std::atomic<bool> l_CameraSmoothRomSupported{false};
+
+CORE_EXPORT bool CoreApplyCameraSmoothSetting(bool romOpened)
+{
+    if (romOpened)
+    {
+        // the ROM as it opened, before any game options patched it
+        l_CameraSmoothRomSupported = camera_smooth_rom_supported();
+    }
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    const auto setCameraSmooth = plugin.IsHooked() ? reinterpret_cast<SetCameraSmooth>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetCameraSmooth")) : nullptr;
+    if (setCameraSmooth == nullptr)
+    {
+        // another graphics plugin: the switch does nothing, quietly
+        return false;
+    }
+    const bool on = l_CameraSmoothRomSupported && CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing);
+    setCameraSmooth(on ? 1 : 0);
+    return true;
+}
+
+//
+// Smash 64 music volume and reverb
+//
+
+using SetGameVolumes    = void (CALL *)(unsigned int, int, int, int);
+using SetMusicReverb    = void (CALL *)(int);
+using GetGameSamples    = const void* (CALL *)(unsigned int, unsigned int, const void**, int*, int*);
+using SetSampleSource   = void (CALL *)(GetGameSamples);
+using DropGameSamples   = void (CALL *)(void);
+using GameSamplesState  = void (CALL *)(const void*, int);
+
+// gSYAudioCSPlayers of the ROM that was last started, 0 if it isn't one of these
+static std::atomic<uint32_t> l_SmashSequencePlayers{0};
+// the RSP plugin's for the emulation that was last started, or nullptr
+static std::atomic<DropGameSamples> l_SmashVolumesReset{nullptr};
+static GameSamplesState l_SmashVolumesStateSaved  = nullptr;
+static GameSamplesState l_SmashVolumesStateLoaded = nullptr;
+
+template<typename T>
+static T get_plugin_symbol(CorePluginType type, const char* symbol)
+{
+    auto& plugin = get_plugin(type);
+    return plugin.IsHooked() ? reinterpret_cast<T>(CoreGetLibrarySymbol(plugin.GetHandle(), symbol)) : nullptr;
+}
+
+static uint32_t get_smash_sequence_players(void)
+{
+    CoreRomHeader header;
+    if (CoreGetCurrentRomHeader(header))
+    {
+        if (header.GameID == "NALE")
+        {
+            return 0x8009d960;
+        }
+        if (header.GameID == "NALJ")
+        {
+            return 0x8009a950;
+        }
+    }
+    return 0;
+}
+
+CORE_EXPORT bool CoreHasSmashVolumes(void)
+{
+    return get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes") != nullptr &&
+        get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource") != nullptr;
+}
+
+CORE_EXPORT bool CorePluginsGetVolume(int& volume, bool& muted)
+{
+    typedef int (CALL *GetVolume)(int* muted);
+    const auto getVolume = get_plugin_symbol<GetVolume>(CorePluginType::Audio, "RmgkGetVolume");
+    if (getVolume == nullptr)
+    {
+        return false;
+    }
+
+    int mutedValue = 0;
+    volume = getVolume(&mutedValue);
+    muted  = mutedValue != 0;
+    return true;
+}
+
+CORE_EXPORT bool CoreCanSetSmashVolumes(void)
+{
+    return CoreHasSmashVolumes() &&
+        (l_SmashSequencePlayers != 0 || (!CoreIsEmulationRunning() && !CoreIsEmulationPaused()));
+}
+
+CORE_EXPORT bool CoreSetSmashVolumes(int music, CoreSmashReverb reverb)
+{
+    // one at a time, so that both plugins get the same
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+
+    if (!CoreHasSmashVolumes())
+    {
+        return false;
+    }
+    // the reverb first: the music's share of the sound is for it
+    const auto setMusicReverb = get_plugin_symbol<SetMusicReverb>(CorePluginType::Audio, "RmgkSetMusicReverb");
+    const bool studio = reverb == CoreSmashReverb::Studio && setMusicReverb != nullptr;
+    if (setMusicReverb != nullptr)
+    {
+        setMusicReverb(studio ? 1 : 0);
+    }
+    // players: 0 turns it off for a ROM that isn't one of these. 100: the game's
+    // own reverb stays as it is
+    get_plugin_symbol<SetGameVolumes>(CorePluginType::Rsp, "RmgkSetGameVolumes")(l_SmashSequencePlayers,
+        music, 100, studio ? 1 : 0);
+    return l_SmashSequencePlayers != 0;
+}
+
+CORE_EXPORT bool CoreApplySmashVolumeSettings(bool romOpened)
+{
+    if (romOpened)
+    {
+        // the ROM as it opened, before any game options patched it
+        l_SmashSequencePlayers = get_smash_sequence_players();
+        const bool on = CoreHasSmashVolumes() && l_SmashSequencePlayers != 0;
+        const auto setSampleSource = get_plugin_symbol<SetSampleSource>(CorePluginType::Audio, "RmgkSetSampleSource");
+        if (setSampleSource != nullptr)
+        {
+            setSampleSource(on ? get_plugin_symbol<GetGameSamples>(CorePluginType::Rsp, "RmgkGetGameSamples") : nullptr);
+        }
+        l_SmashVolumesReset       = on ? get_plugin_symbol<DropGameSamples>(CorePluginType::Rsp, "RmgkDropGameSamples") : nullptr;
+        l_SmashVolumesStateSaved  = on ? get_plugin_symbol<GameSamplesState>(CorePluginType::Rsp, "RmgkGameSamplesStateSaved") : nullptr;
+        l_SmashVolumesStateLoaded = on ? get_plugin_symbol<GameSamplesState>(CorePluginType::Rsp, "RmgkGameSamplesStateLoaded") : nullptr;
+    }
+    return CoreSetSmashVolumes(CoreSettingsGetIntValue(SettingsID::Audio_SmashMusicVolume),
+        static_cast<CoreSmashReverb>(CoreSettingsGetIntValue(SettingsID::Audio_SmashReverb)));
+}
+
+void CoreSmashVolumesStateSaved(const void* buffer, int frame)
+{
+    if (l_SmashVolumesStateSaved != nullptr)
+    {
+        l_SmashVolumesStateSaved(buffer, frame);
+    }
+}
+
+void CoreSmashVolumesStateLoaded(const void* buffer, int frame)
+{
+    if (l_SmashVolumesStateLoaded != nullptr)
+    {
+        l_SmashVolumesStateLoaded(buffer, frame);
+    }
+}
+
+void CoreSmashVolumesReset(void)
+{
+    const DropGameSamples reset = l_SmashVolumesReset;
+    if (reset != nullptr)
+    {
+        reset();
+    }
+}
+
+CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
+{
+    // GLideN64 writes RDRAM (frame buffer copies) with the CPU inside its plugin
+    // calls, and so does angrylion-rdp-plus, whose worker threads finish before
+    // its call returns. ParaLLEl-RDP hands RDRAM to Vulkan and the GPU writes it.
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    return gfxFile.find("GLideN64") != std::string::npos ||
+           gfxFile.find("angrylion") != std::string::npos;
+}
+
+CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)
+{
+    if (!get_plugin(CorePluginType::Gfx).IsHooked())
+    {
+        return -1.0f;
+    }
+
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    if (gfxFile.find("GLideN64") != std::string::npos)
+    {
+        // DisplayWindow::_setBufferSize: 4:3 and 16:9 are centered with bars,
+        // stretch and the two "adjust" modes fill the window
+        switch (CoreSettingsGetIntValue("Video-GLideN64", "AspectRatio", 1))
+        {
+        case 1:
+            return 4.0f / 3.0f;
+        case 2:
+            return 16.0f / 9.0f;
+        default:
+            return 0.0f;
+        }
+    }
+    if (gfxFile.find("parallel") != std::string::npos)
+    {
+        // calculate_viewport: a 640x480 picture, 854x480 when stretched to widescreen
+        return CoreSettingsGetBoolValue("Video-Parallel", "WidescreenStretch", false) ? 854.0f / 480.0f : 640.0f / 480.0f;
+    }
+    return -1.0f;
+}
+
+CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
+{
+    auto& gfxPlugin = get_plugin(CorePluginType::Gfx);
+
+    if (synced)
+    {
+        // GLideN64 draws from display lists, which needs the HLE RSP. The other
+        // graphics plugins need the RSP emulated: cxd4 gives the same result
+        // after a rollback, ParaLLEl-RSP doesn't (it keeps state of its own
+        // across a load).
+        const std::string gfxFile = std::filesystem::path(
+            l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+        const bool hle = gfxFile.find("GLideN64") != std::string::npos;
+#ifdef _WIN32
+        const std::string extension = ".dll";
+#else
+        const std::string extension = ".so";
+#endif
+        if (!hle)
+        {
+            // cxd4 has to run the microcode itself here, with nothing that
+            // depends on host timing.
+            CoreSettingsSetValue("rsp-cxd4", "DisplayListToGraphicsPlugin", false);
+            CoreSettingsSetValue("rsp-cxd4", "AudioListToAudioPlugin", false);
+            CoreSettingsSetValue("rsp-cxd4", "WaitForCPUHost", false);
+            CoreSettingsSetValue("rsp-cxd4", "SupportCPUSemaphoreLock", false);
+        }
+        const std::array<std::string, 4> settings =
+        {
+            (hle ? "mupen64plus-rsp-hle" : "mupen64plus-rsp-cxd4") + extension,
+            std::string(), std::string(), std::string()
+        };
+        if (!apply_plugin_settings(settings))
+        {
+            return false;
+        }
+        if (!l_Plugins[static_cast<int>(CorePluginType::Rsp) - 1].IsHooked())
+        {
+            CoreSetError("CorePluginsApplyNetplayMode Failed: " + settings[0] + " is missing, netplay needs it");
+            return false;
+        }
+    }
+
+    using SetNetplayTiming = void (CALL *)(int);
+    const auto setNetplayTiming = gfxPlugin.IsHooked() ? reinterpret_cast<SetNetplayTiming>(
+        CoreGetLibrarySymbol(gfxPlugin.GetHandle(), "RmgkSetNetplayTiming")) : nullptr;
+    if (setNetplayTiming != nullptr)
+    {
+        setNetplayTiming(synced ? 1 : 0);
+    }
+    return true;
+}
+
+CORE_EXPORT bool CorePluginsSetRspExtraRam(uint32_t size)
+{
+    // The HLE RSP reaches 16 MB as it is.
+    const std::string rspFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Rsp) - 1]).filename().string();
+    if (size == 0 || rspFile.find("rsp-hle") != std::string::npos)
+    {
+        return true;
+    }
+
+    auto& plugin = get_plugin(CorePluginType::Rsp);
+    using SetExtraRam = void (CALL *)(unsigned int);
+    const auto setExtraRam = plugin.IsHooked() ? reinterpret_cast<SetExtraRam>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkSetExtraRam")) : nullptr;
+    if (setExtraRam == nullptr)
+    {
+        CoreSetError("CorePluginsSetRspExtraRam Failed: " + rspFile + " can't use the extra RAM this match's game options need");
+        return false;
+    }
+    setExtraRam(size);
     return true;
 }
 
