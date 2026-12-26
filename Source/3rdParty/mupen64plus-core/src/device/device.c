@@ -161,17 +161,18 @@ void init_device(struct device* dev,
         { A(MM_PIF_MEM, 0xffff), M64P_MEM_PIF, { &dev->pif, RW(pif_mem) } }
     };
 
-    /* init and map DD if present */
+    /* map DD if present */
     if (dd_rom_size > 0) {
         mappings[14] = (struct mem_mapping){ A(MM_DOM2_ADDR1, 0xffffff), M64P_MEM_NOTHING, { &dev->dd, RW(dd_regs) } };
         mappings[15] = (struct mem_mapping){ A(MM_DD_ROM, dd_rom_size-1), M64P_MEM_NOTHING, { &dev->dd, RW(dd_rom) } };
-
-        init_dd(&dev->dd,
-                dd_rtc_clock, dd_rtc_iclock,
-                mem_base_u32(base, MM_DD_ROM), dd_rom_size,
-                dd_disk, dd_idisk,
-                &dev->r4300);
     }
+
+    /* PI transfers ask it in every game, and it would keep the last game's DD */
+    init_dd(&dev->dd,
+            dd_rtc_clock, dd_rtc_iclock,
+            (dd_rom_size > 0) ? mem_base_u32(base, MM_DD_ROM) : NULL, dd_rom_size,
+            dd_disk, dd_idisk,
+            &dev->r4300);
 
     struct mem_handler dbg_handler = { &dev->r4300, RW(with_bp_checks) };
 #undef A
