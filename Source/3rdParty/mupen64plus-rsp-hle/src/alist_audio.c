@@ -31,7 +31,7 @@
 #include "memory.h"
 #include "ucodes.h"
 
-enum { DMEM_BASE = 0x5c0 };
+enum { DMEM_BASE = 0x5c0, DMEM_STATE = 0xf90 };
 
 /* helper functions */
 static uint32_t get_address(struct hle_t* hle, uint32_t so)
@@ -65,6 +65,12 @@ static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_clear(hle, dmem, align(count, 16));
 }
 
+/* The envelope stays where RESAMPLE has its state, which saves what is left of it there. */
+static void keep_envelope(struct hle_t* hle, uint32_t address)
+{
+    memcpy(hle->alist_buffer + DMEM_STATE, hle->dram + (address & ~7), 16);
+}
+
 static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     uint8_t  flags   = (w1 >> 16);
@@ -82,6 +88,7 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
             hle->alist_audio.target,
             hle->alist_audio.rate,
             address);
+    keep_envelope(hle, address);
 }
 
 static void ENVMIXER_GE(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -101,6 +108,7 @@ static void ENVMIXER_GE(struct hle_t* hle, uint32_t w1, uint32_t w2)
             hle->alist_audio.target,
             hle->alist_audio.rate,
             address);
+    keep_envelope(hle, address);
 }
 
 static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -111,8 +119,9 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
 
     alist_resample(
             hle,
-            flags & A_INIT,
-            flags & 0x2,
+            RESAMPLE_AUDIO,
+            flags,
+            DMEM_STATE,
             hle->alist_audio.out,
             hle->alist_audio.in,
             align(hle->alist_audio.count, 16),
@@ -258,6 +267,7 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_polef(
             hle,
             flags & A_INIT,
+            DMEM_STATE,
             hle->alist_audio.out,
             hle->alist_audio.in,
             align(hle->alist_audio.count, 16),

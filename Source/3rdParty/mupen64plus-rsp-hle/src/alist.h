@@ -31,6 +31,7 @@ struct hle_t;
 typedef void (*acmd_callback_t)(struct hle_t* hle, uint32_t w1, uint32_t w2);
 
 void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int abi_size);
+void alist_process_at(struct hle_t* hle, uint16_t data, const acmd_callback_t abi[], unsigned int abi_size);
 uint32_t alist_get_address(struct hle_t* hle, uint32_t so, const uint32_t *segments, size_t n);
 void alist_set_address(struct hle_t* hle, uint32_t so, uint32_t *segments, size_t n);
 void alist_clear(struct hle_t* hle, uint16_t dmem, uint16_t count);
@@ -74,10 +75,10 @@ void alist_envmix_lin(
         uint16_t dmem_dl, uint16_t dmem_dr,
         uint16_t dmem_wl, uint16_t dmem_wr,
         uint16_t dmemi, uint16_t count,
-        int16_t dry, int16_t wet,
+        int16_t *dry, int16_t *wet,
         const int16_t *vol,
-        const int16_t *target,
-        const int32_t *rate,
+        int16_t *target,
+        int32_t *rate,
         uint32_t address);
 
 void alist_envmix_nead(
@@ -109,10 +110,14 @@ void alist_adpcm(
         uint32_t loop_address,
         uint32_t last_frame_address);
 
+/* what the ucodes' resamplers have in common, and what they don't: flags and saved state */
+enum resample_abi { RESAMPLE_AUDIO, RESAMPLE_NAUDIO, RESAMPLE_NEAD };
+
 void alist_resample(
-        struct hle_t* hle, 
-        bool init,
-        bool flag2,
+        struct hle_t* hle,
+        enum resample_abi abi,
+        uint8_t flags,
+        uint16_t dmem_state,
         uint16_t dmemo, uint16_t dmemi, uint16_t count,
         uint32_t pitch, uint32_t address);
 
@@ -124,16 +129,25 @@ void alist_resample_zoh(
         uint32_t pitch,
         uint32_t pitch_accu);
 
+/* dmem: where the coefficients go, between 16 bytes of zeros on either side */
+void alist_filter_setup(struct hle_t* hle, uint16_t dmem, uint32_t address);
+
+/* smooth: the coefficients change halfway to the new ones at every call */
 void alist_filter(
         struct hle_t* hle,
+        bool init,
+        bool smooth,
+        uint16_t dmem_state,
+        uint16_t dmem_lut,
         uint16_t dmem,
         uint16_t count,
-        uint32_t address,
-        const uint32_t* lut_address);
+        uint32_t address);
 
+/* dmem_state: where the ucode keeps the filter's state, 0: it starts from zero */
 void alist_polef(
         struct hle_t* hle,
         bool init,
+        uint16_t dmem_state,
         uint16_t dmemo,
         uint16_t dmemi,
         uint16_t count,

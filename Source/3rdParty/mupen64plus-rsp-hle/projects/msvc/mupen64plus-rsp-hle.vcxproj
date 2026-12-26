@@ -164,6 +164,7 @@
     <ClInclude Include="..\..\src\memory.h" />
     <ClInclude Include="..\..\src\osal_dynamiclib.h" />
     <ClInclude Include="..\..\src\ucodes.h" />
+    <ClInclude Include="..\..\src\vector.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
