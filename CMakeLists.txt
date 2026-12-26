@@ -64,6 +64,11 @@ if (GIT_FOUND)
     endif()
 endif(GIT_FOUND)
 if (NOT GIT_FOUND OR NOT ${GIT_RESULT} EQUAL 0)
+    # In a worktree .git is a file that points outside this folder, which a
+    # sandboxed build can't follow. The VERSION file would be wrong there.
+    if (EXISTS "${CMAKE_SOURCE_DIR}/.git" AND NOT IS_DIRECTORY "${CMAKE_SOURCE_DIR}/.git")
+        message(FATAL_ERROR "git can't read this worktree, so the version is unknown. Build from a normal clone instead.")
+    endif()
     if (NOT ${GIT_RESULT} EQUAL 0)
         message(WARNING "git failed to retrieve the current revision, falling back to VERSION file!")
     endif()
