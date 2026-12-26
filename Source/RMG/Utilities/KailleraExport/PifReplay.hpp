@@ -13,6 +13,8 @@ void InitializePifReplay(const KrecData* krecData);
 // after the load plays the first record, as the app's playback does. state
 // must stay valid until the export ends. Call after InitializePifReplay.
 void SetPifReplayJoinState(EmulatorProxy::CoreDoCommandFn doCommand, std::vector<unsigned char>* state);
+// the core finished loading a state, or failed to; a failure ends the replay
+void PifReplayStateLoaded(bool loaded);
 // the core refused that state
 bool PifReplayJoinStateFailed(void);
 void ResetPifReplayFrameSync(void);

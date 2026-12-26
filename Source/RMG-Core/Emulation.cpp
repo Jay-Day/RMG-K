@@ -575,6 +575,10 @@ static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
+// A replay file's join state is queued in the core, which says how the load went
+// later (CoreEmulationStateLoaded). Both are touched only on the emulation thread.
+static bool                s_ReplayJoinStateLoading = false;
+static bool                s_ReplayJoinStateFailed = false;
 
 // Spectate keyframe divergence probe (diagnostic): after loading a keyframe, hash the
 // just-restored state (= the broadcaster's S(frame)) and the state at the start of each
@@ -772,6 +776,7 @@ static void KailleraPifSyncCallback(struct pif* pif)
                     return;
                 }
                 s_SpectateKeyframeLoaded = true;
+                s_ReplayJoinStateLoading = !n02::playbackIsStream();
 
                 if (kSpectateProbeEnabled)
                 {
@@ -1112,6 +1117,27 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
     s_SpectateProbeSeq        = -1;
     s_SpectateProbeFrameBase  = -1;
     s_SpectateInputProbeCount = -1;
+}
+
+//
+// Internal Functions
+//
+
+void CoreEmulationStateLoaded(bool loaded)
+{
+    if (!s_ReplayJoinStateLoading)
+    {
+        return;
+    }
+    s_ReplayJoinStateLoading = false;
+
+    // The replay's inputs follow that state. Without it they would play a
+    // different game, so end it here and let CoreStartEmulation say why.
+    if (!loaded)
+    {
+        s_ReplayJoinStateFailed = true;
+        CoreStopEmulation();
+    }
 }
 
 //
@@ -1792,6 +1818,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // lookup left behind.
         CoreSetError("");
         s_EmulationStartError.clear();
+        s_ReplayJoinStateLoading = false;
+        s_ReplayJoinStateFailed = false;
 
         if (rollbackExecute)
         {
@@ -1829,6 +1857,13 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
                          "OpenGL 3.3+). Update your GPU driver, or pick a different video "
                          "plugin in Settings.";
             }
+        }
+        else if (s_ReplayJoinStateFailed)
+        {
+            // the core was stopped, which it doesn't count as a failure
+            m64p_ret = M64ERR_SYSTEM_FAIL;
+            error = "Couldn't load the game state this replay starts from. "
+                    "Your ROM or RMG-K version is probably different from the players'.";
         }
     }
 

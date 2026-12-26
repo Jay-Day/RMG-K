@@ -34,6 +34,7 @@ static uint32_t s_CachedInput[4] = {};
 static int s_CachedNumPlayers = 0;
 static EmulatorProxy::CoreDoCommandFn s_DoCommand = nullptr;
 static std::vector<unsigned char>* s_JoinState = nullptr;
+static bool s_JoinStateLoading = false; // queued in the core
 static bool s_JoinStateFailed = false;
 
 void InitializePifReplay(const KrecData* krecData)
@@ -47,6 +48,7 @@ void InitializePifReplay(const KrecData* krecData)
     memset(s_CachedInput, 0, sizeof(s_CachedInput));
     s_DoCommand = nullptr;
     s_JoinState = nullptr;
+    s_JoinStateLoading = false;
     s_JoinStateFailed = false;
 }
 
@@ -54,6 +56,20 @@ void SetPifReplayJoinState(EmulatorProxy::CoreDoCommandFn doCommand, std::vector
 {
     s_DoCommand = doCommand;
     s_JoinState = (state != nullptr && !state->empty()) ? state : nullptr;
+}
+
+void PifReplayStateLoaded(bool loaded)
+{
+    if (!s_JoinStateLoading)
+    {
+        return;
+    }
+    s_JoinStateLoading = false;
+    if (!loaded)
+    {
+        s_JoinStateFailed = true;
+        s_ReplayFinished = true;
+    }
 }
 
 bool PifReplayJoinStateFailed(void)
@@ -133,7 +149,9 @@ void PifReplayCallback(struct pif* pifState)
                 s_ReplayFinished = true;
                 return;
             }
-            // the read after the load plays the first record
+            // only queued: PifReplayStateLoaded hears how it went, and the
+            // read after the load plays the first record
+            s_JoinStateLoading = true;
             s_SyncedThisFrame = false;
             return;
         }

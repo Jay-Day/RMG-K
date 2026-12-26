@@ -620,7 +620,8 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     {
         if (errorMessage != nullptr)
         {
-            *errorMessage = PifReplayJoinStateFailed() ? "Failed to load the replay's game state"
+            *errorMessage = PifReplayJoinStateFailed() ? "Couldn't load the game state this replay starts from. "
+                                                         "The ROM or RMG-K version is probably different from the players'"
                                                        : "Replay export emulation failed";
         }
         removeFileIfPresent(tempVideoPath);
