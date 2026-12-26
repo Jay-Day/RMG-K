@@ -151,14 +151,15 @@ jobs:
             echo "vdev-$(git rev-list --count HEAD)-$(git rev-parse --short=8 HEAD)" > VERSION
           fi
           cat VERSION
+          echo "CACHE_WEEK=$(date -u +%G-W%V)" >> $GITHUB_ENV
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: RMG-K.flatpak
           arch: ${{ matrix.architecture }}
           manifest-path: Package/Flatpak/io.github.jay_day.RMG-K.yml
-          cache-key: flatpak-builder-${{ matrix.architecture }}-${{ github.sha }}
+          cache-key: flatpak-builder-${{ matrix.architecture }}-${{ env.CACHE_WEEK }}
           restore-cache: true
-          # the Actions cache is nearly full, only master adds to it
+          # the Actions cache is nearly full: only master adds to it, once a week
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           # otherwise the action also uploads RMG-K.flatpak, one per architecture
           upload-artifact: false
