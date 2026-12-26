@@ -3539,6 +3539,7 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
     buffer[0] = 0x00;
     std::memcpy(buffer + 1, command, static_cast<size_t>(commandLength));
 
+    const bool answeredLast = this->raphnetUnanswered == 0;
     ++this->raphnetUnanswered; // until it answers
     int result = hid_send_feature_report(this->hidDevice, buffer, this->raphnetReportSize + 1);
     if (result < 0)
@@ -3551,7 +3552,7 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
     // Keep ordinary reads bounded by the preview timer's interval, and so the
     // resume sent to an adapter that has just stopped answering: this waits on
     // the UI thread.
-    const int timeoutMs = command[0] == kRaphnetSuspendPolling && this->raphnetUnanswered == 0 ?
+    const int timeoutMs = command[0] == kRaphnetSuspendPolling && answeredLast ?
         100 : this->pollTimer->interval();
     QElapsedTimer wait;
     wait.start();
