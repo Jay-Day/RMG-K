@@ -644,6 +644,12 @@ private:
     void setSpectatorChatVisible(bool visible);
     // Opens and closes the spectators' chat for this client as a player.
     void refreshPlayerSpectatorChat();
+    // The lobby let its players read spectator chat, or stopped (LobbyClient::
+    // spectatorChatSupportedChanged).
+    void onSpectatorChatSharingChanged();
+    // The Spectators tab shows this player's own match, whose chat the lobby
+    // keeps from its players: only who's watching.
+    bool ownSpectatorChatOff() const;
     void refreshSpectatorTab();
     // The strip over the Spectators tab: how many watch the stream it shows,
     // Show chat, and Over the game for a player's own match.
@@ -727,6 +733,41 @@ private:
     // then. Runs from refreshStartButton, when the room's page changes or pops
     // out, and every second for the clock.
     void refreshMatchBanner();
+
+    // The lobby closing matches nobody plays and rooms nobody uses
+    // (LobbyClient::idleCloseSupported; RollbackLobbyIdle.cpp). While this
+    // PC plays a match, it says when its controllers were played; the
+    // lobby's warnings show over the game, in the room and over the open
+    // rooms, and what it closed stays over the open rooms until dismissed.
+    struct IdleNotice
+    {
+        LobbyCard*   card      = nullptr;
+        IconBadge*   badge     = nullptr;
+        QLabel*      title     = nullptr;
+        QLabel*      text      = nullptr;
+        LobbyButton* stillHere = nullptr; // a waiting room's "I'm still here"
+        IconButton*  dismiss   = nullptr; // what was closed, gone when read
+    };
+    // What the lobby closed for sitting idle: a match nobody played, a match
+    // that reached its time limit, a match it's one of the two for (this PC
+    // never got the warning that says which), or a waiting room.
+    enum class IdleClosed { None, Match, MatchTime, MatchUnknown, Room };
+    IdleNotice makeIdleNotice(QWidget* parent);
+    // This PC plays match matchId from now on: reports start with one.
+    void startIdleReports(quint64 matchId);
+    void stopIdleReports();
+    void onIdleTick();
+    // inputChanges: rmgk_gekko::local_input_changes() now.
+    void idleTick(std::uint64_t inputChanges);
+    void onIdleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void onIdleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
+    void clearIdleWarning();
+    // The lobby closed the room (ROOM_LEFT "idle"): what it said it would
+    // close, else what was going on in the room. Call before the room's state
+    // is reset.
+    IdleClosed idleClosedKind() const;
+    void showIdleClosed(IdleClosed kind);
+    void refreshIdleNotices();
     // The stage height at which the room just fits without scrolling, or 0
     // while it's popped out. With no room joined, for one with four seats.
     int roomFitHeight();
@@ -737,7 +778,8 @@ private:
 
     // Join limits (host-only room option): the highest ping to the host a
     // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
-    // without it.
+    // without it; each limit also while the lobby doesn't allow it
+    // (LobbyClient::joinLimitsAllowedChanged).
     void updateJoinLimitControls();
     void updateRoomSizeControls();
     // Room name (host-only, in any state, like the join limits): shown on
@@ -798,6 +840,12 @@ private:
     // Host: a saved set was made, renamed or deleted; a room using one hears
     // its new name, or that it's custom now.
     void onSavedGameSettingsChanged();
+    // The lobby's rulesets changed (LobbyClient::gameRulesetsChanged): the
+    // Game settings lists, Create Room's and a Game Settings view that's open
+    // offer the new set and name rooms by it. No room's settings change: a
+    // room on one that's gone keeps its options, and its host's list shows
+    // them as custom.
+    void onGameRulesetsChanged();
     // Host: the server didn't take the saved set's name it was sent (its
     // moderation filter), so the options go again as custom.
     void onGameOptionsResyncTimeout();
@@ -1132,6 +1180,10 @@ private:
     QCheckBox* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
+    // The label's row, with the ping list; Wired only is on the row under
+    // it, or in the list's place while the lobby allows no ping limit.
+    QHBoxLayout*  m_joinLimitsRow   = nullptr;
+    QWidget*      m_wiredOnlyRow    = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
     QCheckBox*    m_wiredOnlyCheck  = nullptr;
     bool          m_roomHasJoinLimits = false;
@@ -1289,6 +1341,29 @@ private:
     // When this client's game started (notifyEmulationStarted). The clock
     // only shows while m_emulationActive, so an old value is never read.
     qint64       m_matchClockStartMs = 0;
+
+    // Idle close (see makeIdleNotice). Times are steady-clock milliseconds.
+    IdleNotice m_idleRoomNotice;   // over the seats
+    IdleNotice m_idleBrowseNotice; // over the open rooms
+    struct IdleWarning
+    {
+        QString scope;          // "match" or "room"; empty: none
+        QString rule;           // "matchIdle", "roomIdle" or "matchMax"
+        quint64 roomId = 0;
+        quint64 matchId = 0;    // scope "match"
+        qint64 deadlineMs = 0;  // when the lobby closes it
+        qint64 answeredMs = 0;  // this PC's input went off after it (hidden); 0: not yet
+        qint64 stillHereMs = 0; // "I'm still here" sent, waiting to hear back
+        // Input puts it off: not a match's time limit.
+        bool answerable() const { return rule != QLatin1String("matchMax"); }
+    };
+    IdleWarning m_idleWarning;
+    QTimer* m_idleTimer = nullptr;
+    quint64 m_idleMatchId = 0;             // the match this PC reports input for
+    std::uint64_t m_idleInputReported = 0; // rmgk_gekko::local_input_changes() then
+    qint64 m_idleReportedMs = 0;           // ...and when
+    QString m_idleOverlayText;             // what the game's screen says
+    IdleClosed m_idleClosed = IdleClosed::None;
 
     // Trades lag numbers with the other players during a match, for /lagstat
     // and the Lag Stats window.

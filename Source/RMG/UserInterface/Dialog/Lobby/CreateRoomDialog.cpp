@@ -114,6 +114,26 @@ void CreateRoomDialog::setMinimumPlayers(int players)
     }
 }
 
+void CreateRoomDialog::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
+{
+    if (wiredOnly == m_wiredOnlyAllowed && maxPing == m_maxPingAllowed)
+        return;
+    m_wiredOnlyAllowed = wiredOnly;
+    m_maxPingAllowed = maxPing;
+    // Hidden, a field keeps what's picked in it (saveDefaults).
+    m_maxPingBox->setVisible(maxPing);
+    m_connectionBox->setVisible(wiredOnly);
+    m_limitsRow->setVisible(maxPing || wiredOnly);
+    // Open, the window fits the form again, measured with the fields as they
+    // are now (the layout only catches up later on its own); on its way to
+    // being shown, it does that anyway.
+    if (isVisible())
+    {
+        layout()->activate();
+        adjustSize();
+    }
+}
+
 void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& defaultRoomName)
 {
     auto* root = new QVBoxLayout(this);
@@ -250,9 +270,15 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     body->addWidget(m_passwordError);
 
     // Who the room takes, by connection. The server checks both on every join.
-    auto* limits = new QHBoxLayout;
+    // A lobby can turn either off (setJoinLimitsAllowed): its field goes and
+    // the other has the row; with both off, the row goes, its gap with it.
+    m_limitsRow = new QWidget(this);
+    auto* limits = new QHBoxLayout(m_limitsRow);
+    limits->setContentsMargins(0, 0, 0, kFieldGap);
     limits->setSpacing(14);
-    auto* pingBox = new QVBoxLayout;
+    m_maxPingBox = new QWidget(m_limitsRow);
+    auto* pingBox = new QVBoxLayout(m_maxPingBox);
+    pingBox->setContentsMargins(0, 0, 0, 0);
     pingBox->setSpacing(6);
     pingBox->addWidget(makeFieldLabel(tr("Max ping")));
     m_maxPingCombo = new LobbyComboBox(this);
@@ -261,9 +287,11 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     fillPingLimitCombo(m_maxPingCombo);
     m_maxPingCombo->setToolTip(tr("Uses their measured ping to you, or an estimate from where they are."));
     pingBox->addWidget(m_maxPingCombo);
-    limits->addLayout(pingBox, 1);
+    limits->addWidget(m_maxPingBox, 1);
 
-    auto* wifiBox = new QVBoxLayout;
+    m_connectionBox = new QWidget(m_limitsRow);
+    auto* wifiBox = new QVBoxLayout(m_connectionBox);
+    wifiBox->setContentsMargins(0, 0, 0, 0);
     wifiBox->setSpacing(6);
     wifiBox->addWidget(makeFieldLabel(tr("Connection")));
     auto* wifiSeg = new QFrame(this);
@@ -293,9 +321,8 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     wifiLay->addWidget(m_anyConnectionButton, 1);
     wifiLay->addWidget(m_wiredOnlyButton, 1);
     wifiBox->addWidget(wifiSeg);
-    limits->addLayout(wifiBox, 1);
-    body->addLayout(limits);
-    body->addSpacing(kFieldGap);
+    limits->addWidget(m_connectionBox, 1);
+    body->addWidget(m_limitsRow);
 
     // What the game options packs offer for this game: a preset, a set saved
     // under a name, or one made in the Custom view, the same list and button
@@ -497,8 +524,8 @@ void CreateRoomDialog::onCreateClicked()
     m_romRegion  = ""; // baked into the ROM; resolved later via md5 lookup
     m_maxPlayers = m_playersGroup->checkedId();
     m_password   = m_passwordButton->isChecked() ? m_passwordEdit->text() : QString();
-    m_maxPing    = m_maxPingCombo->currentData().toInt();
-    m_wiredOnly  = m_wiredOnlyButton->isChecked();
+    m_maxPing    = m_maxPingAllowed ? m_maxPingCombo->currentData().toInt() : 0;
+    m_wiredOnly  = m_wiredOnlyAllowed && m_wiredOnlyButton->isChecked();
 
     setFormEnabled(false);
     setStatus(tr("Creating room..."), false);
@@ -606,6 +633,11 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
+    m_gameSettingsOptions = current.Options;
+    m_gameSettingsLists = current.Lists;
+    const CoreGameOptionPresetInfo* preset =
+        current.Type == GameSettingsChoice::Kind::Preset ? catalog.offeredPreset(current.Id) : nullptr;
+    m_gameSettingsRuleset = preset && preset->Server;
     QString tip = catalog.choiceTip(current, items.at(index));
     if (current.Type != GameSettingsChoice::Kind::Default)
         tip += QLatin1Char('\n') + tr("Every player's game is changed for the match, and so is its replay.");
@@ -630,6 +662,29 @@ GameSettingsChoice CreateRoomDialog::gameSettingsChoice() const
     const GameSettingsChoice choice = catalog.choiceFromData(m_gameSettingsData, saved, m_customGameOptions, m_customGameLists);
     return catalog.choiceFor(choice.Options, choice.Lists, saved,
                              choice.Type == GameSettingsChoice::Kind::Saved ? choice.Id : QString());
+}
+
+void CreateRoomDialog::refreshGameSettings()
+{
+    if (!m_gameSettingsCombo)
+        return;
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+    // The lobby took back the ruleset that's picked: the host keeps its
+    // options, as a set of their own, rather than the room quietly going
+    // without them. A pack's preset the ruleset replaced has its id again, but
+    // isn't what was picked.
+    const CoreGameOptionPresetInfo* offered = m_gameSettingsData.startsWith(QLatin1String("preset:"))
+        ? catalog.offeredPreset(m_gameSettingsData.mid(7)) : nullptr;
+    const bool gone = !offered || (m_gameSettingsRuleset && !offered->Server);
+    if (m_gameSettingsData.startsWith(QLatin1String("preset:")) && gone && !m_gameSettingsOptions.isEmpty())
+    {
+        m_customGameOptions = m_gameSettingsOptions;
+        m_customGameLists = m_gameSettingsLists;
+        m_gameSettingsData = QStringLiteral("custom");
+    }
+    fillGameSettings(gameSettingsChoice());
+    if (m_customGameSettings)
+        m_customGameSettings->refreshPresets();
 }
 
 void CreateRoomDialog::onGameSettingsPicked()
@@ -666,6 +721,7 @@ void CreateRoomDialog::openCustomGameSettings()
     if (m_gameOptionsCheck)
         dialog->setApplyCheck(m_gameOptionsCheck);
     m_customGameSettingsOpen = true;
+    m_customGameSettings = dialog;
     // Save as in the editor also updates the picker.
     connect(dialog, &GameSettingsDialog::savedSetsChanged, this, [this]() { fillGameSettings(gameSettingsChoice()); });
     connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
@@ -690,12 +746,16 @@ void CreateRoomDialog::openCustomGameSettings()
 
 void CreateRoomDialog::saveDefaults()
 {
+    // The join limits as picked, not as sent: a limit the lobby turned off
+    // keeps what was picked before, for a lobby that allows it.
+    const int maxPing = m_maxPingCombo->currentData().toInt();
+    const bool wiredOnly = m_wiredOnlyButton->isChecked();
     QSettings s("RMG-K", "n02");
     s.beginGroup("Lobby/CreateRoom");
     // The game selection is persisted by the lobby's shared picker, not here.
     s.setValue("MaxPlayers", m_maxPlayers);
-    s.setValue("MaxPing", m_maxPing);
-    s.setValue("WiredOnly", m_wiredOnly);
+    s.setValue("MaxPing", maxPing);
+    s.setValue("WiredOnly", wiredOnly);
     // Rollback-setting persistence lives in the room view.
     s.endGroup();
     // The room view publishes this preference when the new room arrives.
@@ -704,8 +764,8 @@ void CreateRoomDialog::saveDefaults()
     // And for this game's next room. The room view adds what's chosen there.
     s.beginGroup(romSettingsGroup(m_romMd5));
     s.setValue("MaxPlayers", m_maxPlayers);
-    s.setValue("MaxPing", m_maxPing);
-    s.setValue("WiredOnly", m_wiredOnly);
+    s.setValue("MaxPing", maxPing);
+    s.setValue("WiredOnly", wiredOnly);
     s.setValue("LiveReplay", m_liveReplaySwitch->isChecked());
     // The room view applies these, or the custom set picked here, once the
     // server says the room takes game options

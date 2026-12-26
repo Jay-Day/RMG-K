@@ -158,6 +158,7 @@ if (NETPLAY)
         UserInterface/Dialog/Lobby/CreateRoomDialog.cpp
         UserInterface/Dialog/Lobby/RollbackLobbyDialog.cpp
         UserInterface/Dialog/Lobby/RollbackLobbySocial.cpp
+        UserInterface/Dialog/Lobby/RollbackLobbyIdle.cpp
         UserInterface/Dialog/Lobby/LagStats.cpp
         UserInterface/Dialog/Lobby/LagStatsDialog.cpp
         UserInterface/Dialog/Lobby/NetplaySaveDialogs.cpp

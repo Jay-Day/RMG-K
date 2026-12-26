@@ -1016,6 +1016,22 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_client, &LobbyClient::roomJoinFailed,       this, &RollbackLobbyDialog::onRoomJoinFailed);
     connect(m_client, &LobbyClient::roomLeft,             this, &RollbackLobbyDialog::onRoomLeft);
     connect(m_client, &LobbyClient::roomStateChanged,     this, &RollbackLobbyDialog::onRoomStateChanged);
+    // The lobby's operator can turn a join limit off or on at any time: the
+    // room's settings and an open Create Room follow at once.
+    connect(m_client, &LobbyClient::joinLimitsAllowedChanged, this, [this]() {
+        updateJoinLimitControls();
+        if (m_createRoomDialog)
+            m_createRoomDialog->setJoinLimitsAllowed(m_client->wiredOnlyLimitAllowed(), m_client->maxPingLimitAllowed());
+    });
+    // So can spectator chat's reaching the players: a player's Spectators tab
+    // gains or loses its chat mid-match, and a spectator's tab says who reads it.
+    connect(m_client, &LobbyClient::spectatorChatSupportedChanged, this,
+            &RollbackLobbyDialog::onSpectatorChatSharingChanged);
+    // And the rulesets it offers next to the packs' presets.
+    connect(m_client, &LobbyClient::gameRulesetsChanged, this, &RollbackLobbyDialog::onGameRulesetsChanged);
+    // Its warnings before it closes a match nobody plays or a room nobody uses.
+    connect(m_client, &LobbyClient::idleWarning,          this, &RollbackLobbyDialog::onIdleWarning);
+    connect(m_client, &LobbyClient::idleWarningCleared,   this, &RollbackLobbyDialog::onIdleWarningCleared);
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
     connect(m_client, &LobbyClient::localPlayersChanged,  this, &RollbackLobbyDialog::refreshLocalRoster);
@@ -1111,6 +1127,13 @@ RollbackLobbyDialog::~RollbackLobbyDialog()
     // invoked on the emulation thread (emulation should already be stopped here).
     if (m_broadcasting)
         n02::setRecordingStreamSink(nullptr);
+    // The lobby's rulesets go with it, without redrawing what's being torn down.
+    if (m_client)
+        disconnect(m_client, &LobbyClient::gameRulesetsChanged, this, nullptr);
+    CoreSetGameOptionRulesets(std::string());
+    // An idle warning on the game's screen doesn't outlast the lobby.
+    if (!m_idleOverlayText.isEmpty())
+        emit overlayCenterMessage(QString());
     if (m_client)
         m_client->disconnectFromServer();
 }
@@ -1655,6 +1678,17 @@ LobbyCard* RollbackLobbyDialog::buildBrowseView()
     m_panelLayout->setBrowse(m_browseSplitter, m_liveGallery, m_roomsColumn);
     m_liveGallery->setFrameless(true);
     m_roomsColumn->setFrameless(true);
+
+    // Over the lists: an idle warning for the room this player is in while
+    // they look around, and after the lobby closed it for sitting idle, why.
+    auto* idleHolder = new QWidget(page);
+    auto* idleLay = new QVBoxLayout(idleHolder);
+    idleLay->setContentsMargins(8, 8, 8, 0);
+    idleLay->setSpacing(0);
+    m_idleBrowseNotice = makeIdleNotice(idleHolder);
+    idleLay->addWidget(m_idleBrowseNotice.card);
+    idleHolder->setVisible(false);
+    lay->addWidget(idleHolder);
     lay->addWidget(m_browseSplitter, 1);
 
     refreshSameGameFilter();
@@ -1759,6 +1793,10 @@ void RollbackLobbyDialog::buildInRoomView()
     rosterBody->setSpacing(6);
     lay->addLayout(rosterBody, 1);
     rosterBody->addWidget(m_matchBanner);
+    // The lobby's warning before it closes this room or its match for
+    // sitting idle, under the banner where it can't be missed.
+    m_idleRoomNotice = makeIdleNotice(page);
+    rosterBody->addWidget(m_idleRoomNotice.card);
 
     // ── Seats: a port card each, sharing the width ──
     auto* seatsBox = new QWidget(page);
@@ -2056,25 +2094,26 @@ void RollbackLobbyDialog::buildInRoomView()
     auto* limitsLay = new QVBoxLayout(m_joinLimitsBox);
     limitsLay->setContentsMargins(0, 2, 0, 0);
     limitsLay->setSpacing(6);
-    auto* limitsRow = new QHBoxLayout;
-    limitsRow->setSpacing(formGap);
-    limitsRow->addWidget(joinLabel);
+    m_joinLimitsRow = new QHBoxLayout;
+    m_joinLimitsRow->setSpacing(formGap);
+    m_joinLimitsRow->addWidget(joinLabel);
     m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
     m_joinPingCombo->setObjectName("JoinPingCombo");
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
     m_joinPingCombo->setAccessibleName(tr("Who can join"));
-    limitsRow->addWidget(m_joinPingCombo, 1);
-    limitsLay->addLayout(limitsRow);
-    auto* wiredRow = new QHBoxLayout;
+    m_joinLimitsRow->addWidget(m_joinPingCombo, 1);
+    limitsLay->addLayout(m_joinLimitsRow);
+    m_wiredOnlyRow = new QWidget(m_joinLimitsBox);
+    auto* wiredRow = new QHBoxLayout(m_wiredOnlyRow);
     wiredRow->setContentsMargins(labelWidth + formGap, 0, 0, 0);
-    m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_joinLimitsBox);
+    m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_wiredOnlyRow);
     m_wiredOnlyCheck->setObjectName("WiredOnlyBox");
     m_wiredOnlyCheck->setProperty("roomRule", true);
     m_wiredOnlyCheck->setFont(LobbyTheme::uiFont(12));
     m_wiredOnlyCheck->setCursor(Qt::PointingHandCursor);
     wiredRow->addWidget(m_wiredOnlyCheck);
     wiredRow->addStretch(1);
-    limitsLay->addLayout(wiredRow);
+    limitsLay->addWidget(m_wiredOnlyRow);
     m_joinLimitsBox->setVisible(false);
     panelLay->addWidget(m_joinLimitsBox);
 
@@ -2089,6 +2128,7 @@ void RollbackLobbyDialog::buildInRoomView()
         if (m_suppressSettingsSignal || m_currentRoomId == 0 || !m_client ||
             m_currentRoomHostId != m_client->selfUserId())
             return;
+        // A limit the lobby turned off goes as unset (LobbyClient sees to it).
         m_client->updateRoomJoinLimits(m_joinPingCombo->currentData().toInt(), m_wiredOnlyCheck->isChecked());
     };
     connect(m_joinPingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, publishJoinLimits);
@@ -2793,6 +2833,9 @@ void RollbackLobbyDialog::refreshChatInput()
 
 void RollbackLobbyDialog::refreshCompose(QLineEdit* input, StatusTag* as, int tab, bool connected)
 {
+    // A player's Spectators tab where the lobby keeps its chat from them:
+    // nothing to write in (refreshSpectatorStrip).
+    input->parentWidget()->setVisible(tab != kChatTabSpectators || !ownSpectatorChatOff());
     if (const PrivateConversation* pm = m_privateChats->conversationAt(tab))
     {
         const bool asOther = !pm->localIsOwner && !pm->gone;
@@ -3644,6 +3687,8 @@ void RollbackLobbyDialog::refreshTheme()
     refreshStartButton();
     // The role line under the name is coloured as it's set.
     updateUserChip();
+    // So are the idle notices.
+    refreshIdleNotices();
     onRoomListChanged();
     refreshPlayerGroups();
     // Live replay viewer windows are processes of their own: they hear of a
@@ -4289,6 +4334,9 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         m_roomSwitch = {};
         m_joinSentRoomId = 0;
         resetSocialState();
+        // An idle warning is the lobby's to keep or take back; without it, it's
+        // stale. A match this PC plays goes on reporting once it's back.
+        clearIdleWarning();
 
         if (m_chatViewLobby) m_chatViewLobby->clear();
         if (matchTransportInProgress())
@@ -5775,6 +5823,7 @@ void RollbackLobbyDialog::onCreateRoomClicked()
         m_username, m_lastRoomName, romName, romMd5, this);
     m_createRoomDialog->setCoverPath(coverPathForMd5(romMd5));
     m_createRoomDialog->setMinimumPlayers(m_client->seatsOnThisPc());
+    m_createRoomDialog->setJoinLimitsAllowed(m_client->wiredOnlyLimitAllowed(), m_client->maxPingLimitAllowed());
     m_createRoomDialog->setGameOptionsCheck(
         [this, romMd5](const QStringList& ids, const QMap<QString, QString>& lists, QString& error) {
             return checkGameOptionsOnRom(romMd5, ids, lists, &error);
@@ -5881,6 +5930,9 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     m_currentRoomId = roomId;
     m_roomSwitch = {};
     m_liveReplayPreferencePublished = false;
+    // Word that the last room was closed for sitting idle is old news in a new one.
+    m_idleClosed = IdleClosed::None;
+    clearIdleWarning();
 
     // The dialog survives reconnects and room changes. Recheck storage and
     // reset the recording choice on entry, then preserve it for this room.
@@ -6361,9 +6413,14 @@ namespace
         const CoreStageList entries = roomStageList(romMd5, option, info);
         if (!option.paramPresetId.isEmpty())
         {
-            const CoreStageListPreset* own = SavedGameSettings::isPresetId(option.paramPresetId)
-                ? nullptr : info.preset(option.paramPresetId.toStdString());
-            return own ? QString::fromStdString(own->Label) : option.paramPresetLabel;
+            const bool saved = SavedGameSettings::isPresetId(option.paramPresetId);
+            const CoreStageListPreset* own = saved ? nullptr : info.preset(option.paramPresetId.toStdString());
+            if (own)
+                return QString::fromStdString(own->Label);
+            // A lobby's ruleset's list goes by the ruleset's name.
+            const QString ruleset = saved ? QString()
+                : GameSettingsCatalog::forRom(romMd5).rulesetListName(option.id, option.paramPresetId, option.param);
+            return !ruleset.isEmpty() ? ruleset : option.paramPresetLabel;
         }
         for (const CoreStageListPreset& preset : info.Presets)
         {
@@ -7023,7 +7080,29 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     if (!m_joinLimitsBox)
         return;
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
-    m_joinLimitsBox->setVisible(m_roomHasJoinLimits);
+    // Only the limits the lobby allows; with neither, not the label either.
+    const bool pingAllowed = !m_client || m_client->maxPingLimitAllowed();
+    const bool wiredAllowed = !m_client || m_client->wiredOnlyLimitAllowed();
+    m_joinLimitsBox->setVisible(m_roomHasJoinLimits && (pingAllowed || wiredAllowed));
+    m_joinPingCombo->setVisible(pingAllowed);
+    // Without the ping list, Wired only goes in its place beside the label
+    // rather than under an empty row.
+    const bool wiredBesideLabel = m_joinLimitsRow->indexOf(m_wiredOnlyCheck) >= 0;
+    if (pingAllowed == wiredBesideLabel)
+    {
+        if (pingAllowed)
+        {
+            m_joinLimitsRow->removeWidget(m_wiredOnlyCheck);
+            static_cast<QBoxLayout*>(m_wiredOnlyRow->layout())->insertWidget(0, m_wiredOnlyCheck);
+        }
+        else
+        {
+            m_wiredOnlyRow->layout()->removeWidget(m_wiredOnlyCheck);
+            m_joinLimitsRow->addWidget(m_wiredOnlyCheck, 1);
+        }
+    }
+    m_wiredOnlyCheck->setVisible(wiredAllowed);
+    m_wiredOnlyRow->setVisible(pingAllowed && wiredAllowed);
     const bool wasSuppressed = m_suppressSettingsSignal;
     m_suppressSettingsSignal = true;
     const int index = m_joinPingCombo->findData(m_roomMaxPing);
@@ -7044,7 +7123,7 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     if (m_roomSettingsButton)
     {
         // A tinted gear says something under it isn't the default.
-        const bool custom = !m_predictionAuto || m_roomMaxPing > 0 || m_roomWiredOnly;
+        const bool custom = !m_predictionAuto || (pingAllowed && m_roomMaxPing > 0) || (wiredAllowed && m_roomWiredOnly);
         m_roomSettingsButton->setIconColorOverride(custom ? LobbyTheme::tokens().accentInk : QColor());
     }
 }
@@ -7630,8 +7709,9 @@ QString RollbackLobbyDialog::gameOptionsTip(const QString& romMd5,
     if (!presetName.isEmpty())
     {
         const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(romMd5);
-        const CoreGameOptionPresetInfo* own = !preset.id.isEmpty() ? catalog.preset(preset.id)
-                                                                   : catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
+        const CoreGameOptionPresetInfo* own = !preset.id.isEmpty()
+            ? catalog.presetAsPicked(preset.id, gameOptionIds(options), gameOptionLists(options))
+            : catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
         // An older host may advertise the same preset ID with a different stage list.
         if (own && !own->Description.empty() && GameSettingsCatalog::presetLists(*own) == gameOptionLists(options))
             lines << QStringLiteral("%1: %2").arg(presetName, QString::fromStdString(own->Description));
@@ -7675,7 +7755,9 @@ QString RollbackLobbyDialog::gameOptionsPresetName(const QString& romMd5,
     const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(romMd5);
     if (!preset.id.isEmpty())
     {
-        const CoreGameOptionPresetInfo* own = catalog.preset(preset.id);
+        // A lobby's ruleset by the version the room has.
+        const CoreGameOptionPresetInfo* own =
+            catalog.presetAsPicked(preset.id, gameOptionIds(options), gameOptionLists(options));
         return own ? QString::fromStdString(own->Label) : GameSettingsCatalog::markedName(preset.id, preset.label);
     }
     const CoreGameOptionPresetInfo* own = catalog.presetFor(gameOptionIds(options), gameOptionLists(options));
@@ -7778,7 +7860,8 @@ QStringList RollbackLobbyDialog::matchGameOptionIds(int players) const
     const QStringList on = gameOptionIds(m_roomGameOptions);
     if (on.isEmpty())
         return on;
-    return GameSettingsCatalog::forRom(m_currentRoomMd5).matchOptions(on, m_roomGameOptionsPreset.id, players);
+    return GameSettingsCatalog::forRom(m_currentRoomMd5).matchOptions(on, m_roomGameOptionsPreset.id, players,
+                                                                      gameOptionLists(m_roomGameOptions));
 }
 
 QStringList RollbackLobbyDialog::blankSaveGameOptions() const
@@ -7818,6 +7901,8 @@ void RollbackLobbyDialog::updateGameOptionControls()
     // The host's saved set the room is on, when it is one: by the room's
     // preset, else by its options (its name went as custom).
     std::optional<SavedGameSettings> hostSaved;
+    // Likewise a lobby ruleset: its id and the name the room carries.
+    QString rulesetId, rulesetName;
     if (editable && !catalog.isEmpty())
     {
         // Default, the presets, the host's saved sets, the host's own set,
@@ -7830,6 +7915,12 @@ void RollbackLobbyDialog::updateGameOptionControls()
         if (const SavedGameSettings* set = choice.Type == GameSettingsChoice::Kind::Saved
                 ? GameSettingsCatalog::findSaved(saved, choice.Id) : nullptr)
             hostSaved = *set;
+        if (const CoreGameOptionPresetInfo* info = choice.Type == GameSettingsChoice::Kind::Preset
+                ? catalog.offeredPreset(choice.Id) : nullptr; info && info->Server)
+        {
+            rulesetId = choice.Id;
+            rulesetName = roomGameOptionsPreset(*info).label;
+        }
     }
     else
     {
@@ -7853,6 +7944,9 @@ void RollbackLobbyDialog::updateGameOptionControls()
     if (hostSaved && preset.id != hostSaved->presetId() && m_refusedSavedNames.contains(hostSaved->Name))
         what += QLatin1Char('\n') + tr("The lobby server didn't take the name \"%1\", so other players see "
                                        "these settings as custom.").arg(hostSaved->Name);
+    else if (!rulesetId.isEmpty() && preset.id != rulesetId && m_refusedSavedNames.contains(rulesetName))
+        what += QLatin1Char('\n') + tr("The lobby server didn't take the name \"%1\", so other players see "
+                                       "these settings as custom.").arg(rulesetName);
     const QString who = !iAmHost ? tr("The host picks the game settings.")
                       : !editable ? tr("Game settings can't be changed during a match.")
                       : !on.isEmpty() ? tr("Every player's game is changed for the match, and so is its replay.")
@@ -8059,6 +8153,16 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
     // match start checks again.
     if (!checkGameOptionsOnRom(m_currentRoomMd5, ordered, orderedLists, error))
         return false;
+    // The preset they make up: a pack's or the lobby's, else a saved set of
+    // the host's by its own name (once the server refused that name, none:
+    // custom).
+    const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
+    const GameSettingsChoice choice = catalog.choiceFor(ordered, orderedLists, saved, savedHint);
+    const CoreGameOptionPresetInfo* ruleset =
+        choice.Type == GameSettingsChoice::Kind::Preset ? catalog.offeredPreset(choice.Id) : nullptr;
+    if (ruleset && !ruleset->Server)
+        ruleset = nullptr;
+
     QList<LobbyClient::LobbyGameOption> list;
     QMap<QString, QString> savedListNames;
     for (const QString& id : ordered)
@@ -8066,9 +8170,10 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
         LobbyClient::LobbyGameOption option = roomGameOption(*catalog.option(id));
         // A stage list goes as its code: everyone sees it, and the host's
         // client makes the patches from it when the match starts. With it its
-        // name, when it has one: a preset list's English label, or the host's
-        // name for a saved list (the one the room has first, unless the
-        // server refused that name).
+        // name, when it has one: a preset list's English label, a lobby
+        // ruleset's own list by the ruleset's, or the host's name for a saved
+        // list (the one the room has first, unless the server refused that
+        // name).
         option.param = orderedLists.value(id);
         if (!option.param.isEmpty())
         {
@@ -8081,13 +8186,28 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
             }
             const StageListChoice listChoice = catalog.stageListChoiceFor(id, option.param, savedLists, hint);
             CoreStageListInfo info;
-            const CoreStageListPreset* preset = listChoice.Type == StageListChoice::Kind::Preset && catalog.stageList(id, info)
+            const bool known = catalog.stageList(id, info);
+            const CoreStageListPreset* preset = listChoice.Type == StageListChoice::Kind::Preset && known
                 ? info.preset(listChoice.Id.toStdString()) : nullptr;
             const QString name = catalog.stageListName(id, listChoice, savedLists);
+            const auto rulesetList = ruleset ? ruleset->Lists.find(id.toStdString()) : std::map<std::string, std::string>::const_iterator();
+            // By the ruleset's id, unless that's a preset list's (which
+            // other clients would name the list by).
+            const bool fromRuleset = ruleset && rulesetList != ruleset->Lists.end() &&
+                QString::fromStdString(rulesetList->second) == option.param && known && !info.preset(ruleset->Id) &&
+                !m_refusedSavedNames.contains(roomLabel(ruleset->EnglishLabel));
             if (preset)
             {
                 option.paramPresetId = listChoice.presetId();
                 option.paramPresetLabel = roomLabel(preset->EnglishLabel);
+            }
+            else if (fromRuleset)
+            {
+                // The lobby's moderation filter may refuse it, like a saved
+                // list's name (onGameOptionsResyncTimeout).
+                option.paramPresetId = QString::fromStdString(ruleset->Id);
+                option.paramPresetLabel = roomLabel(ruleset->EnglishLabel);
+                savedListNames.insert(id, option.paramPresetLabel);
             }
             else if (listChoice.Type == StageListChoice::Kind::Saved && !m_refusedSavedNames.contains(name))
             {
@@ -8099,14 +8219,14 @@ bool RollbackLobbyDialog::publishGameOptions(const QStringList& ids, const QMap<
         list.append(option);
     }
 
-    // The preset they make up: a pack's, else a saved set of the host's by its
-    // own name (once the server refused that name, none: custom).
-    const QList<SavedGameSettings> saved = catalog.savedSets(m_currentRoomMd5);
-    const GameSettingsChoice choice = catalog.choiceFor(ordered, orderedLists, saved, savedHint);
     LobbyClient::LobbyGameOption presetEntry;
     if (choice.Type == GameSettingsChoice::Kind::Preset)
     {
+        // A lobby ruleset's name the lobby's own filter refused goes as
+        // custom, like a saved set's.
         presetEntry = roomGameOptionsPreset(*catalog.preset(choice.Id));
+        if (ruleset && m_refusedSavedNames.contains(presetEntry.label))
+            presetEntry = {};
     }
     else if (choice.Type == GameSettingsChoice::Kind::Saved)
     {
@@ -8146,14 +8266,19 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
     // A saved set's name is the one thing in a change the server may refuse
     // that this client can't check first (its moderation filter): once the
     // room didn't take it, the same options go again without it.
-    // The same goes for a saved stage list's name; when the change carried
-    // both, both go without (the server refuses a change whole).
+    // The same goes for a saved stage list's name, and a lobby ruleset's
+    // (its operator's filter may not let its own name through); when the
+    // change carried several, all go without (the server refuses a change
+    // whole).
     const LobbyClient::LobbyGameOption sent = m_sentGameOptionsPreset;
     const QMap<QString, QString> sentLists = m_sentSavedListNames;
     m_sentGameOptionsPreset = {};
     m_sentSavedListNames.clear();
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
-    const bool presetRefused = SavedGameSettings::isPresetId(sent.id) && m_roomGameOptionsPreset.id != sent.id;
+    const CoreGameOptionPresetInfo* sentPreset =
+        sent.id.isEmpty() ? nullptr : GameSettingsCatalog::forRom(m_currentRoomMd5).preset(sent.id);
+    const bool named = SavedGameSettings::isPresetId(sent.id) || (sentPreset && sentPreset->Server);
+    const bool presetRefused = named && m_roomGameOptionsPreset.id != sent.id;
     bool listRefused = false;
     for (auto it = sentLists.cbegin(); it != sentLists.cend(); ++it)
     {
@@ -8164,7 +8289,7 @@ void RollbackLobbyDialog::onGameOptionsResyncTimeout()
     }
     if (iAmHost && m_currentRoomState == "waiting" && (presetRefused || listRefused))
     {
-        if (SavedGameSettings::isPresetId(sent.id))
+        if (named)
             m_refusedSavedNames.insert(sent.label);
         for (const QString& name : sentLists)
             m_refusedSavedNames.insert(name);
@@ -8200,6 +8325,21 @@ void RollbackLobbyDialog::onSavedGameSettingsChanged()
         (SavedGameSettings::isPresetId(preset.id) || hasList))
         publishGameOptions(gameOptionIds(options), gameOptionLists(options), nullptr,
                            SavedGameSettings::isPresetId(preset.id) ? preset.id.mid(5) : QString(), false);
+}
+
+void RollbackLobbyDialog::onGameRulesetsChanged()
+{
+    CoreSetGameOptionRulesets(m_client->gameRulesets().toStdString());
+    // Rooms named by a ruleset, in the list and the room (its line under the
+    // name, and the start button's reasons).
+    onRoomListChanged();
+    updateGameOptionControls();
+    if (m_currentRoomId != 0)
+        refreshStartButton();
+    if (m_gameSettingsDialog)
+        m_gameSettingsDialog->refreshPresets();
+    if (m_createRoomDialog)
+        m_createRoomDialog->refreshGameSettings();
 }
 
 void RollbackLobbyDialog::refreshStartButton()
@@ -8545,6 +8685,9 @@ void RollbackLobbyDialog::notifyEmulationStarted()
     refreshAdmitButtons();
     if (m_lateJoin.role == LateJoinRole::Joiner)
         return;
+    // Tells the lobby when this PC's controllers are played, if it closes
+    // matches nobody plays. A joiner starts once it's in the game.
+    startIdleReports(m_currentMatchId);
     m_client->reportMatchConnected(m_currentMatchId, 0);
     appendChatSystemLine(CHANNEL_ROOM, tr("Match started — playing now."));
 }
@@ -8567,6 +8710,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     m_awaitingEmulationStart = false;
     if (m_matchWatchTimer)
         m_matchWatchTimer->stop();
+    stopIdleReports();
     endLiveRollbackSettings();
     finishMatchSave();
     // No game after this match boots with its controllers.
@@ -8738,6 +8882,12 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
         recording_player_names[slot - 1][0] = '\0';
         emit portLabelsChanged();
     }
+
+    // The lobby closing the room for sitting idle takes everyone out of the
+    // match at once; the room's closing (ROOM_LEFT "idle") says why, so a
+    // "dropped (idle)" line about the host would only confuse.
+    if (reason == QLatin1String("idle"))
+        return;
 
     QString who = QString::number(userId);
     if (m_client)
@@ -9218,6 +9368,11 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    // Closed for sitting idle: what was closed, read before the room's state
+    // goes. Its warning and this PC's reports end with the room.
+    const IdleClosed idleClosed = reason == QLatin1String("idle") ? idleClosedKind() : IdleClosed::None;
+    stopIdleReports();
+    clearIdleWarning();
     if (reason != QLatin1String("left"))
         m_roomSwitch = {};
     if (m_lateJoin.role != LateJoinRole::None)
@@ -9333,7 +9488,13 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
         QMessageBox::information(this, tr("Room closed"),
             tr("The room was closed by a moderator."));
     else
+    {
+        // Not a box to click away: whoever left the PC finds it over the open
+        // rooms when they come back, until they dismiss it.
+        if (idleClosed != IdleClosed::None)
+            showIdleClosed(idleClosed);
         finishRoomSwitch();
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -9349,6 +9510,9 @@ void RollbackLobbyDialog::onChatSendClicked()
     const int tab = activeChatTab();
     const bool spectateOpen = watchingStream(m_chatStreamShown) ||
                               (m_playerChatLive && m_chatStreamShown == m_playerChatMatchId);
+    // A line typed for spectators whose chat has closed goes nowhere else.
+    if (tab == kChatTabSpectators && !spectateOpen)
+        return;
     const QString channel = tab == kChatTabSpectators && spectateOpen ? CHANNEL_SPECTATE
         : tab == kChatTabRoom && m_currentRoomId != 0 ? CHANNEL_ROOM
                                                       : CHANNEL_LOBBY;
@@ -12456,6 +12620,9 @@ void RollbackLobbyDialog::finishLateJoin(bool resumed)
             {
                 appendChatSystemLine(CHANNEL_ROOM, tr("You joined the game as P%1.").arg(joiner.slot));
                 emit overlayMessage(tr("You joined the game as P%1").arg(joiner.slot));
+                // In the game now: this PC's controllers count from here.
+                if (role == LateJoinRole::Joiner)
+                    startIdleReports(m_currentMatchId);
             }
             else
             {

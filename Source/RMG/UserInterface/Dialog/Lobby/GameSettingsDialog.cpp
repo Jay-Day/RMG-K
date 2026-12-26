@@ -200,6 +200,7 @@ const CoreGameOptionInfo* GameSettingsCatalog::option(const QString& id) const
 
 const CoreGameOptionPresetInfo* GameSettingsCatalog::preset(const QString& id) const
 {
+    // The withdrawn ones come last.
     const std::string key = id.toStdString();
     for (const CoreGameOptionPresetInfo& info : Presets)
     {
@@ -209,17 +210,52 @@ const CoreGameOptionPresetInfo* GameSettingsCatalog::preset(const QString& id) c
     return nullptr;
 }
 
+const CoreGameOptionPresetInfo* GameSettingsCatalog::offeredPreset(const QString& id) const
+{
+    const CoreGameOptionPresetInfo* info = preset(id);
+    return info && !info->Withdrawn ? info : nullptr;
+}
+
+const CoreGameOptionPresetInfo* GameSettingsCatalog::presetAsPicked(const QString& id, const QStringList& on,
+                                                                    const GameOptionLists& lists) const
+{
+    const std::string key = id.toStdString();
+    const bool lobbys = std::any_of(Presets.begin(), Presets.end(),
+                                    [&key](const CoreGameOptionPresetInfo& info) { return info.Id == key && info.Server; });
+    if (!lobbys)
+        return preset(id);
+    const GameOptionLists wanted = listsFor(on, lists);
+    for (const CoreGameOptionPresetInfo& info : Presets)
+    {
+        if (info.Id == key && sameSet(optionIds(info), on) && presetLists(info) == wanted)
+            return &info;
+    }
+    return nullptr;
+}
+
 const CoreGameOptionPresetInfo* GameSettingsCatalog::presetOrAlias(const QString& id) const
 {
-    if (const CoreGameOptionPresetInfo* info = preset(id))
+    if (const CoreGameOptionPresetInfo* info = offeredPreset(id))
         return info;
     const std::string key = id.toStdString();
     for (const CoreGameOptionPresetInfo& info : Presets)
     {
-        if (std::find(info.Aliases.begin(), info.Aliases.end(), key) != info.Aliases.end())
+        if (!info.Withdrawn && std::find(info.Aliases.begin(), info.Aliases.end(), key) != info.Aliases.end())
             return &info;
     }
     return nullptr;
+}
+
+QString GameSettingsCatalog::rulesetListName(const QString& optionId, const QString& presetId, const QString& code) const
+{
+    const std::string key = presetId.toStdString();
+    for (const CoreGameOptionPresetInfo& info : Presets)
+    {
+        const auto list = info.Lists.find(optionId.toStdString());
+        if (info.Server && info.Id == key && list != info.Lists.end() && QString::fromStdString(list->second) == code)
+            return QString::fromStdString(info.Label);
+    }
+    return QString();
 }
 
 QStringList GameSettingsCatalog::extraOptionIds(const CoreGameOptionPresetInfo& preset, int players)
@@ -235,9 +271,13 @@ QStringList GameSettingsCatalog::extraOptionIds(const CoreGameOptionPresetInfo& 
     return ids;
 }
 
-QStringList GameSettingsCatalog::matchOptions(const QStringList& on, const QString& presetId, int players) const
+QStringList GameSettingsCatalog::matchOptions(const QStringList& on, const QString& presetId, int players,
+                                              const GameOptionLists& lists) const
 {
-    const CoreGameOptionPresetInfo* info = presetId.isEmpty() ? nullptr : preset(presetId);
+    // The one the room has the options of: the lobby may have changed its
+    // ruleset since, or taken it back, and a pack's preset it replaced is
+    // still known.
+    const CoreGameOptionPresetInfo* info = presetId.isEmpty() ? nullptr : presetAsPicked(presetId, on, lists);
     if (!info || !sameSet(optionIds(*info), on))
         return on;
     const QStringList extra = extraOptionIds(*info, players);
@@ -299,6 +339,8 @@ const CoreGameOptionPresetInfo* GameSettingsCatalog::presetFor(const QStringList
     const GameOptionLists wanted = listsFor(sorted, lists);
     for (const CoreGameOptionPresetInfo& info : Presets)
     {
+        if (info.Withdrawn)
+            continue;
         QStringList presetIds = optionIds(info);
         presetIds.sort();
         if (presetIds == sorted && presetLists(info) == wanted)
@@ -768,8 +810,13 @@ QString GameSettingsCatalog::savedNameFor(const QString& text, QString* error) c
         return name;
     // Not one of the list's own entries, which it would pass for.
     QStringList taken = { tr("Default"), QStringLiteral("Default"), tr("Custom"), QStringLiteral("Custom") };
+    // A lobby's ruleset comes and goes: a copy of it may keep its name. A
+    // pack's preset it hides or replaces is still one of the list's.
     for (const CoreGameOptionPresetInfo& preset : Presets)
-        taken << QString::fromStdString(preset.Label) << QString::fromStdString(preset.EnglishLabel);
+    {
+        if (!preset.Server)
+            taken << QString::fromStdString(preset.Label) << QString::fromStdString(preset.EnglishLabel);
+    }
     for (const QString& other : std::as_const(taken))
     {
         if (name.compare(other, Qt::CaseInsensitive) == 0)
@@ -866,9 +913,11 @@ GameSettingsChoice GameSettingsCatalog::lastUnsaved(const QList<SavedGameSetting
                                                    s.value("LastUnsavedGameOptionLists").toString(), saved);
     if (choice.Type == GameSettingsChoice::Kind::Custom)
         return choice;
-    if (choice.Type != GameSettingsChoice::Kind::Default)
+    // It's a preset or a saved set now. A lobby's ruleset may go again, so
+    // the set is kept for then.
+    const CoreGameOptionPresetInfo* info = choice.Type == GameSettingsChoice::Kind::Preset ? offeredPreset(choice.Id) : nullptr;
+    if (choice.Type != GameSettingsChoice::Kind::Default && !(info && info->Server))
     {
-        // It's a preset or a saved set now.
         s.remove("LastUnsavedGameOptions");
         s.remove("LastUnsavedGameOptionLists");
     }
@@ -918,7 +967,7 @@ GameSettingsChoice GameSettingsCatalog::choiceFromData(const QString& data, cons
     GameSettingsChoice choice;
     if (data.startsWith(QLatin1String("preset:")))
     {
-        if (const CoreGameOptionPresetInfo* info = preset(data.mid(7)))
+        if (const CoreGameOptionPresetInfo* info = offeredPreset(data.mid(7)))
         {
             choice.Type = GameSettingsChoice::Kind::Preset;
             choice.Id = QString::fromStdString(info->Id);
@@ -954,12 +1003,22 @@ QList<GameSettingsListItem> GameSettingsCatalog::listItems(const QList<SavedGame
     const QString tooMany = tr("This lobby server takes at most %1 game options.").arg(limit);
     QList<GameSettingsListItem> items;
     items.append({ tr("Default"), QStringLiteral("default"), QString() });
+    // The lobby's rulesets come first, and a line sets them apart from what
+    // this client has of its own.
+    bool afterRulesets = false;
     for (const CoreGameOptionPresetInfo& info : Presets)
     {
+        if (info.Withdrawn)
+            continue;
+        if (afterRulesets && !info.Server)
+            items.append({ QString(), QString(), QString(), true, true });
+        afterRulesets = info.Server;
         const bool fits = int(info.Options.size()) <= limit;
         items.append({ QString::fromStdString(info.Label), QStringLiteral("preset:") + QString::fromStdString(info.Id),
                        fits ? QString::fromStdString(info.Description) : tooMany, fits });
     }
+    if (afterRulesets && !saved.isEmpty())
+        items.append({ QString(), QString(), QString(), true, true });
     for (const SavedGameSettings& set : saved)
     {
         const bool fits = set.Options.size() <= limit;
@@ -1939,6 +1998,9 @@ QString GameSettingsDialog::roomListName(const QString& id) const
             if (const CoreStageListPreset* preset = info.preset(it->first.toStdString()))
                 return QString::fromStdString(preset->Label);
         }
+        // A lobby's ruleset's list, by the ruleset's name.
+        if (const QString name = m_catalog.rulesetListName(id, it->first, m_lists.value(id)); !name.isEmpty())
+            return name;
     }
     return it->second;
 }
@@ -2280,7 +2342,8 @@ QString GameSettingsDialog::saveBlocker() const
         return tr("Turn some options on to save them.");
     if (const QString problem = m_catalog.listsProblem(m_on, m_lists); !problem.isEmpty())
         return problem;
-    if (const CoreGameOptionPresetInfo* preset = m_catalog.presetFor(m_on, m_lists))
+    // A lobby's ruleset can be kept as a copy: the lobby may take it back.
+    if (const CoreGameOptionPresetInfo* preset = m_catalog.presetFor(m_on, m_lists); preset && !preset->Server)
         return tr("These are the %1 preset's settings.").arg(QString::fromStdString(preset->Label));
     if (const SavedGameSettings* saved = savedMatching(m_on, m_lists))
         return m_editable ? tr("These are saved as \"%1\".").arg(saved->Name)
@@ -2473,6 +2536,16 @@ void GameSettingsDialog::enableSavedSets(const QString& romMd5, const QString& o
     refresh();
 }
 
+void GameSettingsDialog::refreshPresets()
+{
+    if (m_catalog.RomMd5.isEmpty())
+        return;
+    // Only the presets come from the lobby: the options, and so the switches,
+    // stay as they are.
+    m_catalog.Presets = GameSettingsCatalog::forRom(m_catalog.RomMd5).Presets;
+    refresh();
+}
+
 const SavedGameSettings* GameSettingsDialog::savedMatching(const QStringList& ids, const GameOptionLists& lists) const
 {
     if (ids.isEmpty())
@@ -2493,9 +2566,12 @@ void GameSettingsDialog::openSaveBar()
     setError(QString());
     m_help->setVisible(false);
     m_saveBar->setVisible(true);
+    // A lobby's ruleset's name, to keep or type over.
+    const CoreGameOptionPresetInfo* ruleset = m_catalog.presetFor(m_on, m_lists);
+    const QString rulesetName = ruleset && ruleset->Server ? QString::fromStdString(ruleset->Label) : QString();
     if (m_editable)
     {
-        m_saveName->clear();
+        m_saveName->setText(rulesetName);
     }
     else
     {
@@ -2504,7 +2580,7 @@ void GameSettingsDialog::openSaveBar()
         m_saved = m_catalog.savedSets(m_romMd5);
         refresh();
         // The host's name for their saved set, to keep or type over.
-        m_saveName->setText(m_roomSavedByHost ? m_roomPresetLabel : QString());
+        m_saveName->setText(m_roomSavedByHost ? m_roomPresetLabel : rulesetName);
     }
     checkSaveName();
     setEnterButton(m_saveConfirm);

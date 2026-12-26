@@ -779,6 +779,152 @@ namespace
 
         return QString();
     }
+
+    // GAME_RULESETS limits: past these the lobby is sending something else.
+    constexpr int kMaxGameRulesets = 64;
+    constexpr int kMaxHiddenPresets = 64;
+    constexpr int kMaxRulesetLanguages = 16;
+    constexpr int kMaxRulesetLabel = 48;
+    constexpr int kMaxRulesetDescription = 500;
+
+    bool isRulesetId(const QJsonValue& value)
+    {
+        static const QRegularExpression pattern(QStringLiteral("^[a-z0-9-]{1,32}$"));
+        return value.isString() && pattern.match(value.toString()).hasMatch();
+    }
+
+    bool isPackId(const QJsonValue& value)
+    {
+        static const QRegularExpression pattern(QStringLiteral("^[a-z0-9._-]{1,64}$"));
+        return value.isString() && pattern.match(value.toString()).hasMatch();
+    }
+
+    // Text shown as it is: no control or direction characters, nor line
+    // breaks unless lines, at most max characters.
+    bool isRulesetText(const QJsonValue& value, int max, bool lines = false)
+    {
+        if (!value.isString())
+            return false;
+        const QString text = value.toString();
+        const QList<uint> points = text.toUcs4();
+        if (text.trimmed().isEmpty() || text.trimmed() != text || points.size() > max)
+            return false;
+        for (const uint c : points)
+        {
+            if ((c < 0x20 && !(lines && c == '\n')) || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 ||
+                (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfffd)
+                return false;
+        }
+        return true;
+    }
+
+    // An entry's "translations" as the packs have them, { "ja": { "label",
+    // "description" } }, without what isn't text of that shape.
+    QJsonObject cleanRulesetTranslations(const QJsonValue& value)
+    {
+        static const QRegularExpression language(QStringLiteral("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})?$"));
+        QJsonObject out;
+        const QJsonObject in = value.toObject();
+        for (auto it = in.begin(); it != in.end() && out.size() < kMaxRulesetLanguages; ++it)
+        {
+            if (!language.match(it.key()).hasMatch())
+                continue;
+            const QJsonObject text = it.value().toObject();
+            QJsonObject kept;
+            if (isRulesetText(text.value("label"), kMaxRulesetLabel))
+                kept["label"] = text.value("label");
+            if (isRulesetText(text.value("description"), kMaxRulesetDescription, true))
+                kept["description"] = text.value("description");
+            if (!kept.isEmpty())
+                out[it.key()] = kept;
+        }
+        return out;
+    }
+
+    // A list of option ids, 1 to CoreGameOptionsMaxOptions of them.
+    bool isRulesetOptionList(const QJsonValue& value)
+    {
+        const QJsonArray list = value.toArray();
+        if (!value.isArray() || list.isEmpty() || list.size() > CoreGameOptionsMaxOptions)
+            return false;
+        return std::all_of(list.begin(), list.end(), [](const QJsonValue& id) { return isRulesetId(id); });
+    }
+
+    // One of GAME_RULESETS' rulesets with only the members a ruleset has, or
+    // why it can't be one. Text that isn't fit to show is dropped, the
+    // ruleset kept; anything that would change what it turns on refuses it.
+    QJsonObject cleanRuleset(const QJsonValue& value, QString& why)
+    {
+        const QJsonObject in = value.toObject();
+        const QString id = in.value("id").toString();
+        QJsonObject out;
+        if (!isRulesetId(in.value("id")) || id.startsWith(QLatin1String("custom-")) || id.startsWith(QLatin1String("user-")))
+            why = QStringLiteral("no valid id");
+        else if (!isPackId(in.value("game")))
+            why = QStringLiteral("no valid game");
+        else if (!isRulesetText(in.value("label"), kMaxRulesetLabel))
+            why = QStringLiteral("no valid label");
+        else if (!isRulesetOptionList(in.value("options")))
+            why = QStringLiteral("no valid options");
+        if (!why.isEmpty())
+            return {};
+        out["id"] = id;
+        out["game"] = in.value("game");
+        out["label"] = in.value("label");
+        out["options"] = in.value("options");
+        if (isRulesetText(in.value("description"), kMaxRulesetDescription, true))
+            out["description"] = in.value("description");
+        if (const QJsonObject text = cleanRulesetTranslations(in.value("translations")); !text.isEmpty())
+            out["translations"] = text;
+
+        // option id -> one of its preset lists, or a share code.
+        if (in.contains("stageLists"))
+        {
+            static const QRegularExpression list(QStringLiteral("^[A-Za-z0-9-]{1,256}$"));
+            const QJsonObject lists = in.value("stageLists").toObject();
+            bool ok = in.value("stageLists").isObject() && lists.size() <= CoreGameOptionsMaxOptions;
+            for (auto it = lists.begin(); ok && it != lists.end(); ++it)
+                ok = isRulesetId(QJsonValue(it.key())) && it.value().isString() &&
+                     list.match(it.value().toString()).hasMatch();
+            if (!ok)
+            {
+                why = QStringLiteral("bad stageLists");
+                return {};
+            }
+            out["stageLists"] = lists;
+        }
+
+        if (in.contains("withPlayers"))
+        {
+            const QJsonArray rules = in.value("withPlayers").toArray();
+            QJsonArray kept;
+            bool ok = in.value("withPlayers").isArray() && rules.size() <= 3;
+            for (const QJsonValue& entry : rules)
+            {
+                const QJsonObject rule = entry.toObject();
+                const double players = rule.value("minPlayers").toDouble();
+                ok = ok && entry.isObject() && rule.value("minPlayers").isDouble() &&
+                     (players == 2 || players == 3 || players == 4) && isRulesetOptionList(rule.value("options"));
+                if (!ok)
+                    break;
+                QJsonObject cleaned;
+                cleaned["minPlayers"] = int(players);
+                cleaned["options"] = rule.value("options");
+                if (isRulesetText(rule.value("description"), kMaxRulesetDescription, true))
+                    cleaned["description"] = rule.value("description");
+                if (const QJsonObject text = cleanRulesetTranslations(rule.value("translations")); !text.isEmpty())
+                    cleaned["translations"] = text;
+                kept.append(cleaned);
+            }
+            if (!ok)
+            {
+                why = QStringLiteral("bad withPlayers");
+                return {};
+            }
+            out["withPlayers"] = kept;
+        }
+        return out;
+    }
 } // namespace
 
 LobbyClient::LobbyClient(QObject* parent)
@@ -886,6 +1032,11 @@ void LobbyClient::connectToServer(const QString& wsUrl, const QString& username,
     m_viewerListSupported = false;
     m_challengeSettingsSupported = false;
     m_pmSettingsSupported = false;
+    // Until HELLO_OK says otherwise.
+    setJoinLimitsAllowed(true, true);
+    // Each lobby sends its own rulesets.
+    m_gameRulesetsSupported = false;
+    setGameRulesets(QByteArray());
     // Subscriptions end with the old connection.
     m_spectateMatchIds.clear();
     m_kfRecv.clear();
@@ -1144,12 +1295,18 @@ void LobbyClient::onWsConnected()
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
     data["challengeLog"] = true;
     data["spectatorChat"] = true;
+    // The lobby's operator turning spectator chat for players off or on
+    // reaches this client while it's connected (SPECTATOR_CHAT_FOR_PLAYERS).
+    data["spectatorChatLive"] = true;
     data["saveData"] = true;
     data["gameOptions"] = true;
     // A room with more options than older clients take keeps them out of its
     // matches (CoreGameOptionsLegacyMaxOptions).
     data["gameOptionsMax"] = CoreGameOptionsMaxOptions;
     data["pingCheck"] = true;
+    // This PC says when its controllers were played in a match (MATCH_ACTIVITY),
+    // for a lobby that closes matches and rooms nobody uses (HELLO_OK "idleClose").
+    data["inputActivity"] = true;
     if (m_challengesOff)
         data["noChallenges"] = true;
     if (m_privateMessagesOff)
@@ -1189,6 +1346,12 @@ void LobbyClient::onWsDisconnected()
     m_udpKeepaliveTimer->stop();
     m_isModerator = false; // role is per-connection; must re-auth after reconnect
     m_moderatorUsers.clear();
+    // The next lobby says for itself which join limits it allows, and which
+    // rulesets it has.
+    setJoinLimitsAllowed(true, true);
+    m_gameRulesetsSupported = false;
+    setGameRulesets(QByteArray());
+    m_idleCloseSupported = false;
     // User ids restart when the server does — drop measurements so a recycled
     // id can't inherit another player's ping history.
     m_measuredPing.clear();
@@ -1291,6 +1454,11 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MOD_RESULT")           handleModResult(data);
     else if (type == "MOD_TARGET_INFO")      handleModTargetInfo(data);
     else if (type == "MOD_PEERS")            handleModPeers(data);
+    else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
+    else if (type == "SPECTATOR_CHAT_FOR_PLAYERS") handleSpectatorChatForPlayers(data);
+    else if (type == "GAME_RULESETS")        handleGameRulesets(data);
+    else if (type == "IDLE_WARNING")         handleIdleWarning(data);
+    else if (type == "IDLE_WARNING_CLEARED") handleIdleWarningCleared(data);
     else qDebug() << "lobby: unknown message type" << type;
 }
 
@@ -1312,6 +1480,18 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
+    // Its GAME_RULESETS follows; a lobby that doesn't say has none.
+    m_gameRulesetsSupported = data.value("gameRulesets").toBool();
+    if (!m_gameRulesetsSupported)
+        setGameRulesets(QByteArray());
+    // Only a lobby that says so hears about input, or warns of closing.
+    m_idleCloseSupported = data.value("idleClose").toBool();
+    // Which join limits hosts may set. A lobby from before its operator could
+    // turn them off doesn't say, and allows both; so does a missing member.
+    {
+        const QJsonObject joinLimits = data.value("joinLimits").toObject();
+        setJoinLimitsAllowed(joinLimits.value("wiredOnly").toBool(true), joinLimits.value("maxPing").toBool(true));
+    }
     emit localPlayersChanged();
 
     std::string stunHost = "stun.l.google.com";
@@ -1397,6 +1577,154 @@ void LobbyClient::handleHelloFail(const QJsonObject& data)
     setState(ConnectionState::Failed);
     if (m_ws)
         m_ws->close();
+}
+
+void LobbyClient::handleJoinLimitsAllowed(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "joinLimits": a missing member allows that limit.
+    setJoinLimitsAllowed(data.value("wiredOnly").toBool(true), data.value("maxPing").toBool(true));
+}
+
+void LobbyClient::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
+{
+    if (wiredOnly == m_wiredOnlyLimitAllowed && maxPing == m_maxPingLimitAllowed)
+        return;
+    m_wiredOnlyLimitAllowed = wiredOnly;
+    m_maxPingLimitAllowed = maxPing;
+    qInfo() << "Rollback lobby join limits allowed" << "wiredOnly" << wiredOnly << "maxPing" << maxPing;
+    // The lobby lists a limit that's off as unset; until its next room list,
+    // the one held here says the same, so no room is shown or turned away
+    // by it.
+    bool roomsChanged = false;
+    for (LobbyRoomSummary& room : m_rooms)
+    {
+        const int roomMaxPing = maxPing ? room.maxPing : 0;
+        const bool roomWiredOnly = wiredOnly && room.wiredOnly;
+        roomsChanged = roomsChanged || roomMaxPing != room.maxPing || roomWiredOnly != room.wiredOnly;
+        room.maxPing = roomMaxPing;
+        room.wiredOnly = roomWiredOnly;
+    }
+    emit joinLimitsAllowedChanged();
+    if (roomsChanged)
+        emit roomListChanged();
+}
+
+void LobbyClient::handleSpectatorChatForPlayers(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "spectatorChat".
+    const bool on = data.value("on").toBool();
+    if (on == m_spectatorChatSupported)
+        return;
+    m_spectatorChatSupported = on;
+    qInfo() << "Rollback lobby spectator chat for players" << on;
+    emit spectatorChatSupportedChanged();
+}
+
+void LobbyClient::handleIdleWarning(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    const QString scope = data.value("scope").toString();
+    const auto roomId = static_cast<quint64>(data.value("roomId").toDouble());
+    const auto matchId = static_cast<quint64>(data.value("matchId").toDouble());
+    const double seconds = data.value("secondsLeft").toDouble(-1);
+    if ((scope != QLatin1String("match") && scope != QLatin1String("room")) || roomId == 0 ||
+        (scope == QLatin1String("match") && matchId == 0) || !(seconds >= 0))
+    {
+        qWarning() << "lobby: IDLE_WARNING not understood" << data;
+        return;
+    }
+    // Which limit ran out: "matchIdle", "roomIdle", or "matchMax" (a match's
+    // longest run, which input can't put off).
+    const QString rule = data.value("rule").toString();
+    // A day is more than any lobby warns ahead.
+    emit idleWarning(scope, rule, roomId, matchId, static_cast<int>(std::min(seconds, 86400.0)));
+}
+
+void LobbyClient::handleIdleWarningCleared(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    emit idleWarningCleared(data.value("scope").toString(), static_cast<quint64>(data.value("roomId").toDouble()),
+                            static_cast<quint64>(data.value("matchId").toDouble()));
+}
+
+void LobbyClient::sendMatchActivity(quint64 matchId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || matchId == 0)
+        return;
+    QJsonObject d;
+    d["matchId"] = QJsonValue(qint64(matchId));
+    sendEnvelope("MATCH_ACTIVITY", d);
+}
+
+void LobbyClient::sendRoomStillHere(quint64 roomId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || roomId == 0)
+        return;
+    QJsonObject d;
+    d["roomId"] = QJsonValue(qint64(roomId));
+    sendEnvelope("ROOM_STILL_HERE", d);
+}
+
+void LobbyClient::handleGameRulesets(const QJsonObject& data)
+{
+    if (!m_gameRulesetsSupported)
+    {
+        qWarning() << "lobby: GAME_RULESETS from a lobby that didn't say it sends them; ignored";
+        return;
+    }
+    // Each one is the whole set: what isn't in it is gone. Entries that
+    // aren't shaped like a ruleset are left out, the rest kept.
+    QJsonArray rulesets;
+    QSet<QString> seen;
+    const QJsonArray received = data.value("rulesets").toArray();
+    for (const QJsonValue& value : received)
+    {
+        if (rulesets.size() >= kMaxGameRulesets)
+        {
+            qWarning() << "lobby: more than" << kMaxGameRulesets << "game rulesets; the rest are ignored";
+            break;
+        }
+        QString why;
+        const QJsonObject ruleset = cleanRuleset(value, why);
+        const QString key = ruleset.value("game").toString() + QLatin1Char('/') + ruleset.value("id").toString();
+        if (why.isEmpty() && seen.contains(key))
+            why = QStringLiteral("a second ruleset with that id for its game");
+        if (!why.isEmpty())
+        {
+            qWarning() << "lobby: ignored game ruleset" << value.toObject().value("id").toString().left(32) << why;
+            continue;
+        }
+        seen.insert(key);
+        rulesets.append(ruleset);
+    }
+    QJsonArray hidden;
+    for (const QJsonValue& value : data.value("hidden").toArray())
+    {
+        const QJsonObject entry = value.toObject();
+        if (hidden.size() >= kMaxHiddenPresets)
+            break;
+        if (isPackId(entry.value("game")) && isRulesetId(entry.value("id")))
+            hidden.append(QJsonObject{ { "game", entry.value("game") }, { "id", entry.value("id") } });
+    }
+    QJsonObject set;
+    set["rulesets"] = rulesets;
+    set["hidden"] = hidden;
+    // Never empty here, even with nothing in it: an empty set takes back what
+    // was offered, which rooms may still be on; no set at all forgets it.
+    const QByteArray json = QJsonDocument(set).toJson(QJsonDocument::Compact);
+    if (json != m_gameRulesets)
+        qInfo() << "Rollback lobby game rulesets" << rulesets.size() << "hidden presets" << hidden.size();
+    setGameRulesets(json);
+}
+
+void LobbyClient::setGameRulesets(const QByteArray& rulesets)
+{
+    if (rulesets == m_gameRulesets)
+        return;
+    m_gameRulesets = rulesets;
+    emit gameRulesetsChanged();
 }
 
 void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
@@ -1501,8 +1829,9 @@ void LobbyClient::handleRoomList(const QJsonObject& data)
         r.viewerIds    = parseViewerIds(o.value("viewerIds"));
         r.lateJoin     = o.value("lateJoin").toBool();
         r.privateRoom  = o.value("private").toBool();
-        r.maxPing      = qMax(0, o.value("maxPing").toInt());
-        r.wiredOnly    = o.value("wiredOnly").toBool();
+        // A limit the lobby has turned off counts for nothing (setJoinLimitsAllowed).
+        r.maxPing      = m_maxPingLimitAllowed ? qMax(0, o.value("maxPing").toInt()) : 0;
+        r.wiredOnly    = m_wiredOnlyLimitAllowed && o.value("wiredOnly").toBool();
         r.gameOptions  = parseGameOptions(o.value("gameOptions"));
         r.gameOptionsPreset = parseGameOptionsPreset(o.value("gameOptionsPreset"));
         for (const auto& n : o.value("playerNames").toArray())
@@ -4805,9 +5134,10 @@ void LobbyClient::createRoom(const QString& name, const QString& romName, const 
     d["pacing"]     = pacing;
     if (!password.isEmpty())
         d["password"] = password;
-    if (maxPing > 0)
+    // A limit the lobby has turned off goes as unset, whatever was picked.
+    if (maxPing > 0 && m_maxPingLimitAllowed)
         d["maxPing"] = maxPing;
-    if (wiredOnly)
+    if (wiredOnly && m_wiredOnlyLimitAllowed)
         d["wiredOnly"] = true;
 
     sendEnvelope("ROOM_CREATE", d);
@@ -4857,8 +5187,9 @@ void LobbyClient::updateRoomLateJoin(bool enabled)
 void LobbyClient::updateRoomJoinLimits(int maxPing, bool wiredOnly)
 {
     QJsonObject d;
-    d["maxPing"] = maxPing;
-    d["wiredOnly"] = wiredOnly;
+    // A limit the lobby has turned off goes as unset.
+    d["maxPing"] = m_maxPingLimitAllowed ? maxPing : 0;
+    d["wiredOnly"] = m_wiredOnlyLimitAllowed && wiredOnly;
     sendEnvelope("ROOM_UPDATE_JOIN_LIMITS", d);
 }
 

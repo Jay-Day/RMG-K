@@ -261,12 +261,36 @@ public:
     // Private messages and challenges work on this server.
     bool socialSupported() const { return m_socialSupported; }
 
-    // A match's players share its spectators' chat on this server.
+    // A match's players share its spectators' chat on this server. The lobby's
+    // operator can turn that off and on while it runs
+    // (spectatorChatSupportedChanged).
     bool spectatorChatSupported() const { return m_spectatorChatSupported; }
 
     // This server says who watches a live replay (LobbyRoomSummary::viewerIds),
     // not only how many.
     bool viewerListSupported() const { return m_viewerListSupported; }
+
+    // Game settings presets this lobby offers on top of the packs' own, which
+    // its operator adds, changes and takes back while it runs (HELLO_OK
+    // "gameRulesets", then GAME_RULESETS, each one the whole set): the message's
+    // data as compact JSON, { "rulesets": [...], "hidden": [...] }, with what
+    // isn't shaped like a ruleset left out. A lobby that has taken all of them
+    // back gives empty arrays; an empty string is no connection, or a lobby
+    // without rulesets.
+    // What the packs make of them is CoreSetGameOptionRulesets's business.
+    const QByteArray& gameRulesets() const { return m_gameRulesets; }
+
+    // This lobby closes matches nobody plays and rooms nobody uses (HELLO_OK
+    // "idleClose"), warning first (idleWarning). It can't see the game, so
+    // each PC says when its controllers were played. Both sends do nothing on
+    // a lobby that doesn't say so.
+    bool idleCloseSupported() const { return m_idleCloseSupported; }
+    // This PC is in match matchId and had input in it: when the match starts
+    // here, then at most once a minute while it plays, and at once on the first
+    // input after a warning. Never while nothing is pressed.
+    void sendMatchActivity(quint64 matchId);
+    // The "I'm still here" answer to a waiting room's warning.
+    void sendRoomStillHere(quint64 roomId);
 
     // Challenges. From inside a room the server makes this an invite to it and
     // ignores the ROM.
@@ -319,6 +343,13 @@ public:
     void updateRoomLateJoin(bool enabled);
     // Host-only: who may join from now on. Players already seated stay.
     void updateRoomJoinLimits(int maxPing, bool wiredOnly);
+    // Whether hosts may turn away PCs on Wi-Fi, and set a maximum ping. The
+    // lobby's operator can turn either off, also while it runs
+    // (joinLimitsAllowedChanged); a lobby that doesn't say allows both. A
+    // limit that's off goes as unset in createRoom and updateRoomJoinLimits,
+    // and rooms() shows it unset.
+    bool wiredOnlyLimitAllowed() const { return m_wiredOnlyLimitAllowed; }
+    bool maxPingLimitAllowed() const { return m_maxPingLimitAllowed; }
     // Host-only, waiting room: how many seats it has. The server won't go
     // below the players seated, and moves anyone in a seat that goes away.
     void updateRoomMaxPlayers(int maxPlayers);
@@ -524,6 +555,21 @@ signals:
     void roomJoinFailed(const QString& reason);
     void roomLeft(QString reason);
     void roomStateChanged(const QJsonObject& roomState);
+    // wiredOnlyLimitAllowed or maxPingLimitAllowed changed.
+    void joinLimitsAllowedChanged();
+    // spectatorChatSupported changed while connected.
+    void spectatorChatSupportedChanged();
+    // gameRulesets changed: a new set from the lobby, or none with the
+    // connection gone.
+    void gameRulesetsChanged();
+    // The lobby closes match matchId (scope "match") or the waiting room (scope
+    // "room", matchId 0) in secondsLeft. rule is why: "matchIdle" (nobody had
+    // input in the match) and "roomIdle" (nothing done in the room) hold unless
+    // that changes; "matchMax" (the match ran as long as one may) holds anyway.
+    // idleWarningCleared: it no longer does (matchId 0 if the lobby didn't
+    // say). The closing itself is roomLeft with reason "idle".
+    void idleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void idleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -643,6 +689,18 @@ private:
     // Specific message handlers
     void handleHelloOk(const QJsonObject& data);
     void handleHelloFail(const QJsonObject& data);
+    // JOIN_LIMITS_ALLOWED: the operator changed which join limits hosts may set.
+    void handleJoinLimitsAllowed(const QJsonObject& data);
+    void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
+    // SPECTATOR_CHAT_FOR_PLAYERS: the operator turned spectatorChatSupported
+    // off or on.
+    void handleSpectatorChatForPlayers(const QJsonObject& data);
+    // GAME_RULESETS: the lobby's rulesets, the whole set.
+    void handleGameRulesets(const QJsonObject& data);
+    void setGameRulesets(const QByteArray& rulesets);
+    // IDLE_WARNING / IDLE_WARNING_CLEARED (idleCloseSupported).
+    void handleIdleWarning(const QJsonObject& data);
+    void handleIdleWarningCleared(const QJsonObject& data);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);
@@ -782,10 +840,17 @@ private:
     bool m_pingCheckSupported = false;
     bool m_spectatorChatSupported = false;
     bool m_viewerListSupported = false;
+    // HELLO_OK said the lobby sends GAME_RULESETS, and the last one's data.
+    bool m_gameRulesetsSupported = false;
+    QByteArray m_gameRulesets;
+    bool m_idleCloseSupported = false;
     bool m_challengeSettingsSupported = false;
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;
     bool m_privateMessagesOff = false;
+    // See wiredOnlyLimitAllowed; both again with every new connection.
+    bool m_wiredOnlyLimitAllowed = true;
+    bool m_maxPingLimitAllowed = true;
     QString m_connection; // what HELLO reported: "lan", "wifi" or empty
     bool m_localPlayersSupported = false;
     QList<LocalPlayer> m_localPlayers;

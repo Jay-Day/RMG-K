@@ -12,6 +12,7 @@
 #include <QDialog>
 #include <QList>
 #include <QMap>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -31,6 +32,7 @@ namespace Dialog
 
 class CartridgeTile;
 class GameSettingsCombo;
+class GameSettingsDialog;
 class LobbyButton;
 class ToggleSwitch;
 struct GameSettingsChoice;
@@ -59,8 +61,14 @@ public:
     int     prediction() const { return m_prediction; }
     QString password()   const { return m_password; }
     // Who may join: the highest ping to the host (0 for any), and wired only.
+    // A limit the lobby doesn't allow is 0 / false.
     int     maxPing()    const { return m_maxPing; }
     bool    wiredOnly()  const { return m_wiredOnly; }
+
+    // Which join limits the lobby lets hosts set; any time, also while open.
+    // A limit it doesn't allow isn't offered, and the room goes without it.
+    // What was picked for it is still remembered for a lobby that does.
+    void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
 
     // The ping limits a room can have, 0 meaning none; shared with the room's
     // own settings so both offer the same choices.
@@ -71,6 +79,10 @@ public:
 
     // The game settings picked for the room.
     GameSettingsChoice gameSettingsChoice() const;
+    // The lobby's rulesets changed: the list offers the new set, and the
+    // Custom view if it's open. A ruleset that's picked follows its changes;
+    // once it's gone, what it turned on stays picked, as a custom set.
+    void refreshGameSettings();
 
     // The selected game's cover art, for the dialog's header tile.
     void setCoverPath(const QString& coverPath);
@@ -148,9 +160,15 @@ private:
     QVBoxLayout* m_body           = nullptr;
     QWidget*     m_passwordBox    = nullptr;
     QLineEdit*   m_passwordEdit   = nullptr;
+    // The join limits' row, and each limit's field in it.
+    QWidget*     m_limitsRow      = nullptr;
+    QWidget*     m_maxPingBox     = nullptr;
+    QWidget*     m_connectionBox  = nullptr;
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;
+    bool         m_wiredOnlyAllowed = true;
+    bool         m_maxPingAllowed   = true;
     ToggleSwitch* m_liveReplaySwitch = nullptr;
     // Default, the game options packs' presets, the host's saved sets,
     // "Custom (n)" while it's the choice, and "Last unsaved (n)"; null for a game without a pack.
@@ -159,9 +177,15 @@ private:
     GameSettingsCombo* m_gameSettingsCombo = nullptr;
     LobbyButton* m_gameSettingsButton = nullptr;
     QString      m_gameSettingsData;
+    // What the choice turned on when the list was last filled.
+    QStringList  m_gameSettingsOptions;
+    QMap<QString, QString> m_gameSettingsLists;
+    // ...and whether it was one of the lobby's rulesets, not a pack's preset.
+    bool         m_gameSettingsRuleset = false;
     QStringList  m_customGameOptions;
     QMap<QString, QString> m_customGameLists;
     bool         m_customGameSettingsOpen = false;
+    QPointer<GameSettingsDialog> m_customGameSettings;
     QString      m_romPath;
     std::function<bool(const QStringList&, const QMap<QString, QString>&, QString&)> m_gameOptionsCheck;
     LobbyButton* m_createButton   = nullptr;
