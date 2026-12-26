@@ -6,6 +6,7 @@
 #include "FrameCapture.hpp"
 #include "KrecParser.hpp"
 #include "PifReplay.hpp"
+#include "n02_client.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -14,6 +15,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <RMG-Core/Compression.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/GameOptions.hpp>
@@ -515,6 +517,33 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         }
     }
 
+    // A late joiner's replay starts from the state they joined from. From
+    // the file, so bounded before anything is allocated for it.
+    std::vector<unsigned char> joinState;
+    if (!krecData.joinState.empty())
+    {
+        uint32_t stateSize = 0;
+        if (n02::krecJoinStateSize(krecData.joinState, stateSize))
+        {
+            joinState.resize(stateSize);
+            if (!CoreZlibInflateExact(krecData.joinState.data() + 4, krecData.joinState.size() - 4,
+                                      joinState.data(), joinState.size()))
+            {
+                joinState.clear();
+            }
+        }
+        if (joinState.empty())
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's game state is damaged";
+            }
+            return false;
+        }
+        std::string().swap(krecData.joinState);
+    }
+
     const std::filesystem::path tempVideoPath = options.outputPath.string() + ".tmp_v.mp4";
     const std::filesystem::path tempAudioPath = options.outputPath.string() + ".tmp_a.raw";
 
@@ -534,6 +563,10 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     encoderConfig.crf = options.crf;
 
     InitializePifReplay(&krecData);
+    if (!joinState.empty())
+    {
+        SetPifReplayJoinState(emulator.coreDoCommand, &joinState);
+    }
     emulator.setPifCallback(PifReplayCallback);
 
     PortLabelConfig portLabelConfig;
@@ -583,11 +616,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     shutdownGuard();
 
-    if (executeResult != M64ERR_SUCCESS)
+    if (executeResult != M64ERR_SUCCESS || PifReplayJoinStateFailed())
     {
         if (errorMessage != nullptr)
         {
-            *errorMessage = "Replay export emulation failed";
+            *errorMessage = PifReplayJoinStateFailed() ? "Couldn't load the game state this replay starts from. "
+                                                         "The ROM or RMG-K version is probably different from the players'"
+                                                       : "Replay export emulation failed";
         }
         removeFileIfPresent(tempVideoPath);
         removeFileIfPresent(tempAudioPath);

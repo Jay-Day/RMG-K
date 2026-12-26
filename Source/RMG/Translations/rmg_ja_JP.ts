@@ -3719,10 +3719,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>開始後の参加を許可</translation>
         </message>
         <message>
-            <source>You joined while a game is running, so you won't get a replay of this one.</source>
-            <translation>ゲーム中に参加したため、このゲームのリプレイは保存されません。</translation>
-        </message>
-        <message>
             <source>Late join can't be changed during a match.</source>
             <translation>対戦中は途中参加の設定を変更できません。</translation>
         </message>
@@ -3733,22 +3729,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Need at least 2 players to start. To start alone, turn on Allow joins after start.</source>
             <translation>開始するには2人以上のプレイヤーが必要です。1人で開始するには「開始後の参加を許可」をオンにしてください。</translation>
-        </message>
-        <message>
-            <source>Late join is on in this room. Only the host saves a local replay, so Save replay is off for you.</source>
-            <translation>このルームでは途中参加がオンです。ローカルにリプレイを保存するのはホストだけなので、あなたの「リプレイを保存」はオフになります。</translation>
-        </message>
-        <message>
-            <source>The host turned on late join. Only the host saves a local replay, so Save replay is off for you.</source>
-            <translation>ホストが途中参加をオンにしました。ローカルにリプレイを保存するのはホストだけなので、あなたの「リプレイを保存」はオフになります。</translation>
-        </message>
-        <message>
-            <source>Only the host saves a local replay, so Save replay is off for you.</source>
-            <translation>ローカルにリプレイを保存するのはホストだけなので、あなたの「リプレイを保存」はオフになります。</translation>
-        </message>
-        <message>
-            <source>Off: with late join on, only the host saves</source>
-            <translation>オフ（途中参加中はホストだけが保存）</translation>
         </message>
         <message>
             <source>You can add players mid-game</source>

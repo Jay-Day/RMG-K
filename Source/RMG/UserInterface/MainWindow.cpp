@@ -5781,44 +5781,42 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
             seatCount = slot;
     }
 
-    // A late joiner's replay would start mid-game with nothing to restore
-    // from, so it records nothing; the players who started the match have all of it.
-    if (!lateJoiner)
-    {
-        // A match that starts from save data keeps it in the replay file, and
-        // so does one played with game options.
-        std::string saveData;
-        if (!CoreGetNetplaySaveData().IsEmpty())
-            CoreSerializeNetplaySaveData(CoreGetNetplaySaveData(), saveData);
-        n02::recordingSetSaveData(saveData);
-        std::string gameOptions;
-        if (!CoreGetNetplayGameOptions().IsEmpty())
-            CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
-        n02::recordingSetGameOptions(gameOptions);
-        // And whether it emulates its own controllers, with their paks when
-        // a port has one (on the ports the header counts), as its manifest
-        // gave them.
-        CoreNetplayControllers controllers;
-        const bool sessionControllers = CoreGetNetplayControllers(controllers);
-        controllers.Ports = std::clamp(seatCount, 1, 4);
-        for (size_t port = static_cast<size_t>(controllers.Ports); port < controllers.Paks.size(); ++port)
-            controllers.Paks[port] = CoreNetplayPak::None;
-        const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
-            [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
-        n02::recordingSetControllers(sessionControllers,
-            sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
-        // And one that runs on its host's own per-game ROM settings.
-        CoreNetplayRomSettings romSettings;
-        n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
-            ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
-        // And with game fixes, so its replay plays with them too.
-        n02::recordingSetGameFixes(CoreGetNetplayGameFixes() != 0
-            ? CoreSerializeNetplayGameFixes(CoreGetNetplayGameFixes()) : std::string());
-        const std::string recAppName = "RMG-K " + CoreGetVersion();
-        n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
-                           localPlayer, seatCount);
-    }
-    else
+    // A match that starts from save data keeps it in the replay file, and
+    // so does one played with game options.
+    std::string saveData;
+    if (!CoreGetNetplaySaveData().IsEmpty())
+        CoreSerializeNetplaySaveData(CoreGetNetplaySaveData(), saveData);
+    n02::recordingSetSaveData(saveData);
+    std::string gameOptions;
+    if (!CoreGetNetplayGameOptions().IsEmpty())
+        CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
+    n02::recordingSetGameOptions(gameOptions);
+    // And whether it emulates its own controllers, with their paks when
+    // a port has one (on the ports the header counts), as its manifest
+    // gave them.
+    CoreNetplayControllers controllers;
+    const bool sessionControllers = CoreGetNetplayControllers(controllers);
+    controllers.Ports = std::clamp(seatCount, 1, 4);
+    for (size_t port = static_cast<size_t>(controllers.Ports); port < controllers.Paks.size(); ++port)
+        controllers.Paks[port] = CoreNetplayPak::None;
+    const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
+        [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
+    n02::recordingSetControllers(sessionControllers,
+        sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
+    // And one that runs on its host's own per-game ROM settings.
+    CoreNetplayRomSettings romSettings;
+    n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
+        ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
+    // And with game fixes, so its replay plays with them too.
+    n02::recordingSetGameFixes(CoreGetNetplayGameFixes() != 0
+        ? CoreSerializeNetplayGameFixes(CoreGetNetplayGameFixes()) : std::string());
+    // A late joiner's replay starts where they join, from the game state the
+    // host sends them, so it waits for that state (the lobby dialog hands it
+    // over as it arrives, and the game says when it has loaded).
+    const std::string recAppName = "RMG-K " + CoreGetVersion();
+    n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
+                       localPlayer, seatCount, lateJoiner);
+    if (lateJoiner)
     {
         // Drawn on the boot frame and held there until the game arrives.
         OnScreenDisplaySetCenterMessage(tr("Joining the game...").toStdString());
@@ -6503,6 +6501,13 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
     }
 
 #ifdef NETPLAY
+    // A replay file whose game couldn't start (a damaged one, say) ends its
+    // playback too, so Replays shows it stopped rather than playing frame 0.
+    if (!ret && n02::isPlaybackActive() && !n02::playbackIsStream())
+    {
+        n02::endGame();
+    }
+
     if (this->netplaySessionDialog != nullptr)
     {
         this->netplaySessionDialog->deleteLater();

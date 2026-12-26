@@ -575,8 +575,11 @@ signals:
                          const QList<LobbyClient::LobbyMatchPeer>& peers);
     void matchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
                         int frame, bool ok, const QString& reason);
-    // A reassembled, decompressed blob step.
-    void matchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    // A reassembled, decompressed blob step. zlib is the zlib stream raw came
+    // in, already checked to inflate to raw, or empty when it came
+    // uncompressed (the joiner's replay keeps the state compressed).
+    void matchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw,
+                        const QByteArray& zlib);
     void matchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
     // Port swap: a hand-off started to move slotA's player to slotB and
     // back. peers is the match's roster on its new ports; seats is the

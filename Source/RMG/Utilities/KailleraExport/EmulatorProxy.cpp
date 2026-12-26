@@ -1,4 +1,5 @@
 #include "EmulatorProxy.hpp"
+#include "PifReplay.hpp"
 #include "VidExtProxy.hpp"
 
 #include <algorithm>
@@ -64,8 +65,12 @@ static void debugCallback(void*, int level, const char* message)
     writeLog(level, "[m64p] %s", message);
 }
 
-static void stateCallback(void*, m64p_core_param, int)
+static void stateCallback(void*, m64p_core_param param, int value)
 {
+    if (param == M64CORE_STATE_LOADCOMPLETE)
+    {
+        PifReplayStateLoaded(value != 0);
+    }
 }
 
 bool EmulatorProxy::loadCore(const std::string& path)

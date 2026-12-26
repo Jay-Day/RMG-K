@@ -29,6 +29,7 @@
 #include "SpeedLimiter.hpp"
 #include "SpeedFactor.hpp"
 #include "Callback.hpp"
+#include "Compression.hpp"
 #include "rmgk_gekko.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
@@ -574,6 +575,10 @@ static std::vector<unsigned char> s_SpectateKeyframeLoadBuf;
 static int                 s_SpectateKeyframeFrame = -1;
 static bool                s_SpectateKeyframeStaged = false;
 static bool                s_SpectateKeyframeLoaded = false;
+// A replay file's join state is queued in the core, which says how the load went
+// later (CoreEmulationStateLoaded). Both are touched only on the emulation thread.
+static bool                s_ReplayJoinStateLoading = false;
+static bool                s_ReplayJoinStateFailed = false;
 
 // Spectate keyframe divergence probe (diagnostic): after loading a keyframe, hash the
 // just-restored state (= the broadcaster's S(frame)) and the state at the start of each
@@ -742,8 +747,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
             // saved state, so frameIndex[0] is exactly that next record. Loading before
             // it arrives would leave nothing to realign the reader to.
 #ifdef RMGK_HAVE_P2P_TRANSPORT
-            if (s_SpectateKeyframeStaged && !s_SpectateKeyframeLoaded && !s_SpectateKeyframeBuf.empty() &&
-                n02::playbackGetTotalFrames() > 0) {
+            // A late joiner's replay file starts from its state the same way (staged
+            // in CoreStartEmulation). Only ever into a playback: never a live game.
+            if (inPlayback && s_SpectateKeyframeStaged && !s_SpectateKeyframeLoaded &&
+                !s_SpectateKeyframeBuf.empty() && n02::playbackGetTotalFrames() > 0) {
                 // The deferred load keeps a raw pointer until gen_interrupt drains it,
                 // outside this lock. Hand it a copy only this thread touches, so a new
                 // keyframe arriving or CoreClearSpectateKeyframe() on the UI thread
@@ -758,7 +765,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
                 // Realign the krec reader to the first record after the snapshot. ROM boot
                 // may poll controllers before the deferred load lands; seeking to zero
                 // ensures none of those speculative reads shift the post-load input tail.
-                const bool seekOk = n02::playbackSeekToFrame(0);
+                // A replay file whose first record is still unplayed stays where it is,
+                // so the chat ahead of that record still shows.
+                const bool seekOk = (!n02::playbackIsStream() && n02::playbackGetCurrentFrame() == 0) ||
+                                    n02::playbackSeekToFrame(0);
                 if (!deferOk || !seekOk)
                 {
                     CoreSetError("Could not align the live replay keyframe with its input tail");
@@ -766,6 +776,7 @@ static void KailleraPifSyncCallback(struct pif* pif)
                     return;
                 }
                 s_SpectateKeyframeLoaded = true;
+                s_ReplayJoinStateLoading = !n02::playbackIsStream();
 
                 if (kSpectateProbeEnabled)
                 {
@@ -1109,8 +1120,73 @@ CORE_EXPORT void CoreClearSpectateKeyframe(void)
 }
 
 //
+// Internal Functions
+//
+
+void CoreEmulationStateLoaded(bool loaded)
+{
+    if (!s_ReplayJoinStateLoading)
+    {
+        return;
+    }
+    s_ReplayJoinStateLoading = false;
+
+    // The replay's inputs follow that state. Without it they would play a
+    // different game, so end it here and let CoreStartEmulation say why.
+    if (!loaded)
+    {
+        s_ReplayJoinStateFailed = true;
+        CoreStopEmulation();
+    }
+}
+
+//
 // Local Functions
 //
+
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+// A late joiner's replay file starts from the state they joined from. It's
+// staged as a live replay's keyframe is, so the PIF sync loads it at the
+// first controller read and the file's first input plays right after it, as
+// the joiner's did. Any other file clears what a live replay left staged.
+// Returns false when the file's state is damaged; staged says whether one is.
+static bool stage_replay_join_state(bool& staged)
+{
+    staged = false;
+    const std::string payload = n02::playbackJoinState();
+    if (payload.empty())
+    {
+        CoreClearSpectateKeyframe();
+        return true;
+    }
+
+    // From the file, so bounded before anything is allocated for it.
+    uint32_t stateSize = 0;
+    std::vector<unsigned char> state;
+    if (n02::krecJoinStateSize(payload, stateSize))
+    {
+        state.resize(stateSize);
+        if (!CoreZlibInflateExact(payload.data() + 4, payload.size() - 4, state.data(), state.size()))
+        {
+            state.clear();
+        }
+    }
+    if (state.empty())
+    {
+        CoreClearSpectateKeyframe();
+        CoreSetError("This replay's game state is damaged, so it can't be played.");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(s_SpectateKeyframeMutex);
+    s_SpectateKeyframeBuf    = std::move(state);
+    s_SpectateKeyframeFrame  = 0;
+    s_SpectateKeyframeStaged = true;
+    s_SpectateKeyframeLoaded = false;
+    staged = true;
+    return true;
+}
+#endif
 
 static bool get_emulation_state(m64p_emu_state& state)
 {
@@ -1393,6 +1469,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     const bool gameOptionsSession = false;
 #endif
 
+    // set when a late joiner's replay file staged the state it starts from
+    bool joinStateStaged = false;
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // A replay file starts from the save its match did, with its game
     // options. (A live replay's viewer got both from the match's manifest.)
@@ -1409,12 +1487,14 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         uint32_t replayFixes = 0;
         // The replay names its game options by id: this client's pack makes
         // their patches, for this ROM.
+        // A late joiner's starts from the state they joined from, too.
         if ((!recorded.empty() && !CoreDeserializeNetplaySaveData(recorded, replaySave)) ||
             (!recordedFixes.empty() && !CoreDeserializeNetplayGameFixes(recordedFixes, replayFixes, true)) ||
             (!recordedOptions.empty() && !CoreDeserializeNetplayGameOptions(recordedOptions, replayOptions, true)) ||
             (!replayOptions.IsEmpty() && (!CoreGetCurrentRomSettings(replayRom) ||
                                           !CoreResolveNetplayGameOptions(replayRom.MD5, replayOptions, true))) ||
-            (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)))
+            (!recordedRomSettings.empty() && !CoreDeserializeNetplayRomSettings(recordedRomSettings, replayRomSettings)) ||
+            !stage_replay_join_state(joinStateStaged))
         {
             CoreClearCheats();
             CoreDetachPlugins();
@@ -1738,6 +1818,8 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // lookup left behind.
         CoreSetError("");
         s_EmulationStartError.clear();
+        s_ReplayJoinStateLoading = false;
+        s_ReplayJoinStateFailed = false;
 
         if (rollbackExecute)
         {
@@ -1776,11 +1858,24 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
                          "plugin in Settings.";
             }
         }
+        else if (s_ReplayJoinStateFailed)
+        {
+            // the core was stopped, which it doesn't count as a failure
+            m64p_ret = M64ERR_SYSTEM_FAIL;
+            error = "Couldn't load the game state this replay starts from. "
+                    "Your ROM or RMG-K version is probably different from the players'.";
+        }
     }
 
     // a seek cut short by the end of emulation still restores normal output
     CoreStopPlaybackSeek();
     s_PlaybackSpeedRestore = -1;
+
+    // a late joiner's replay restages its state each time it starts
+    if (joinStateStaged)
+    {
+        CoreClearSpectateKeyframe();
+    }
 
     if (!netplay && rollbackExecute)
     {

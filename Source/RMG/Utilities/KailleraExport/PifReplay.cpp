@@ -14,6 +14,17 @@ enum
     JCMD_RESET = 0xFF
 };
 
+// m64p_rollback_state, and the checksum that asks the core to load it at its
+// next safe point instead of in the middle of this PIF read
+struct RollbackLoadState
+{
+    unsigned char* buffer;
+    int len;
+    int checksum;
+    int frame;
+};
+static constexpr int kRollbackLoadDeferSentinel = 0x44454645; // 'DEFE'
+
 static const KrecData* s_KrecData = nullptr;
 static int s_InputFrameIndex = 0;
 static int s_FramesSinceInput = 0; // frames that ended since the one that read it
@@ -21,6 +32,10 @@ static bool s_SyncedThisFrame = false;
 static bool s_ReplayFinished = false;
 static uint32_t s_CachedInput[4] = {};
 static int s_CachedNumPlayers = 0;
+static EmulatorProxy::CoreDoCommandFn s_DoCommand = nullptr;
+static std::vector<unsigned char>* s_JoinState = nullptr;
+static bool s_JoinStateLoading = false; // queued in the core
+static bool s_JoinStateFailed = false;
 
 void InitializePifReplay(const KrecData* krecData)
 {
@@ -31,6 +46,35 @@ void InitializePifReplay(const KrecData* krecData)
     s_ReplayFinished = false;
     s_CachedNumPlayers = 0;
     memset(s_CachedInput, 0, sizeof(s_CachedInput));
+    s_DoCommand = nullptr;
+    s_JoinState = nullptr;
+    s_JoinStateLoading = false;
+    s_JoinStateFailed = false;
+}
+
+void SetPifReplayJoinState(EmulatorProxy::CoreDoCommandFn doCommand, std::vector<unsigned char>* state)
+{
+    s_DoCommand = doCommand;
+    s_JoinState = (state != nullptr && !state->empty()) ? state : nullptr;
+}
+
+void PifReplayStateLoaded(bool loaded)
+{
+    if (!s_JoinStateLoading)
+    {
+        return;
+    }
+    s_JoinStateLoading = false;
+    if (!loaded)
+    {
+        s_JoinStateFailed = true;
+        s_ReplayFinished = true;
+    }
+}
+
+bool PifReplayJoinStateFailed(void)
+{
+    return s_JoinStateFailed;
 }
 
 void ResetPifReplayFrameSync(void)
@@ -93,6 +137,24 @@ void PifReplayCallback(struct pif* pifState)
     if (isControllerRead && !s_SyncedThisFrame)
     {
         s_SyncedThisFrame = true;
+
+        if (s_JoinState != nullptr)
+        {
+            RollbackLoadState load = {s_JoinState->data(), static_cast<int>(s_JoinState->size()),
+                                      kRollbackLoadDeferSentinel, 0};
+            s_JoinState = nullptr;
+            if (s_DoCommand == nullptr || s_DoCommand(M64CMD_ROLLBACK_LOAD_STATE, 0, &load) != M64ERR_SUCCESS)
+            {
+                s_JoinStateFailed = true;
+                s_ReplayFinished = true;
+                return;
+            }
+            // only queued: PifReplayStateLoaded hears how it went, and the
+            // read after the load plays the first record
+            s_JoinStateLoading = true;
+            s_SyncedThisFrame = false;
+            return;
+        }
 
         const int bytesPerFrame = numPlayers * 4;
         const int offset = s_InputFrameIndex * bytesPerFrame;

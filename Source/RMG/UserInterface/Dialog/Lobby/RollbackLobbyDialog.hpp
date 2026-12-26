@@ -276,7 +276,8 @@ private slots:
                            const QList<LobbyClient::LobbyMatchPeer>& peers);
     void onMatchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
                           int frame, bool ok, const QString& reason);
-    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw,
+                          const QByteArray& zlib);
     void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
     void onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
                             int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
@@ -1123,13 +1124,10 @@ private:
     // Per-player local toggle: when checked, this client writes a .krec of the
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
+    // A late joiner's replay starts from the frame they join.
     QCheckBox* m_recordCheck  = nullptr;
-    // The player's own choice. While they wait to join a running game, the
-    // switch shows off and this keeps what to restore.
-    bool          m_recordLocallyChoice = false;
 
-    // Host-only room option: the next match can take players mid-game. Those
-    // who join it mid-game don't record it (see updateRecordingControls).
+    // Host-only room option: the next match can take players mid-game.
     // Hidden on servers without the option.
     QCheckBox* m_lateJoinCheck = nullptr;
 
