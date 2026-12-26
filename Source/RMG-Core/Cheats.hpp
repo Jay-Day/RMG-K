@@ -146,6 +146,9 @@ bool CoreApplyCheats(void);
 // attempts to remove all cheats from the currently opened ROM
 bool CoreClearCheats(void);
 
+// returns whether the cheats are few and small enough for netplay
+bool CoreCheckNetplayCheats(const std::vector<CoreCheat>& cheats);
+
 // attempts to set netplay cheats
 bool CoreSetNetplayCheats(const std::vector<CoreCheat>& cheats);
 

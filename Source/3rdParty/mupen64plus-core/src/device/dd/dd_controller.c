@@ -804,6 +804,11 @@ unsigned int dd_dom_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_ad
     DebugMessage(M64MSG_VERBOSE, "DD DMA read dram=%08x  cart=%08x length=%08x",
             dram_addr, cart_addr, length);
 
+    if (dd->rom == NULL) {
+        /* no DD, nothing takes the data */
+        return (length * 63) / 25;
+    }
+
     if (cart_addr == MM_DD_DS_BUFFER) {
         cart_addr = (cart_addr - MM_DD_DS_BUFFER) & 0x3fffff;
         mem = dd->ds_buf;
@@ -821,7 +826,7 @@ unsigned int dd_dom_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_ad
         return (length * 63) / 25;
     }
 
-    for (i = 0; i < length; ++i) {
+    for (i = 0; i < length && (cart_addr + i) < sizeof(dd->ds_buf); ++i) {
         mem[(cart_addr + i) ^ S8] = dram[(dram_addr + i) ^ S8];
     }
 
@@ -834,21 +839,30 @@ unsigned int dd_dom_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, u
     struct dd_controller* dd = (struct dd_controller*)opaque;
     unsigned int cycles;
     const uint8_t* mem;
+    size_t size;
     size_t i;
 
     DebugMessage(M64MSG_VERBOSE, "DD DMA write dram=%08x  cart=%08x length=%08x",
             dram_addr, cart_addr, length);
 
-    if (cart_addr < MM_DD_ROM) {
+    if (dd->rom == NULL) {
+        /* no DD, reads as zeros */
+        mem = NULL;
+        size = 0;
+        cycles = (length * 63) / 25;
+    }
+    else if (cart_addr < MM_DD_ROM) {
         if (cart_addr == MM_DD_C2S_BUFFER) {
             /* C2 sector buffer */
             cart_addr = (cart_addr - MM_DD_C2S_BUFFER);
             mem = (const uint8_t*)&dd->c2s_buf;
+            size = sizeof(dd->c2s_buf);
         }
         else if (cart_addr == MM_DD_DS_BUFFER) {
             /* Data sector buffer */
             cart_addr = (cart_addr - MM_DD_DS_BUFFER);
             mem = (const uint8_t*)&dd->ds_buf;
+            size = sizeof(dd->ds_buf);
         }
         else {
             DebugMessage(M64MSG_ERROR, "Unknown DD dma write dram=%08x  cart=%08x length=%08x",
@@ -865,13 +879,14 @@ unsigned int dd_dom_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, u
         /* DD ROM */
         cart_addr = (cart_addr - MM_DD_ROM);
         mem = (const uint8_t*)dd->rom;
+        size = dd->rom_size;
 
         /* Recommended Count Per Op = 1, this seems to break very easily */
         cycles = (length * 63) / 25;
     }
 
     for (i = 0; i < length; ++i) {
-        dram[(dram_addr + i) ^ S8] = mem[(cart_addr + i) ^ S8];
+        dram[(dram_addr + i) ^ S8] = (cart_addr + i < size) ? mem[(cart_addr + i) ^ S8] : 0;
     }
 
     invalidate_r4300_cached_code(dd->r4300, R4300_KSEG0 + dram_addr, length);
