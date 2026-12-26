@@ -490,6 +490,17 @@ EXPORT void CALL GetKeys( int Control, BUTTONS *Keys )
 	}
 }
 
+/* Optional rollback extension: sample the requested emulator ports together
+ * even when player one selected the adapter's second physical port. */
+EXPORT void CALL InputGetKeysBatch(int count, BUTTONS *keys)
+{
+    unsigned int channels = 0, values[MAX_CONTROLLERS] = {0};
+    if (!keys || count < 1 || count > MAX_CONTROLLERS) return;
+    for (int i = 0; i < count; ++i) channels |= 1u << EMU_2_ADAP_PORT(i);
+    pb_getKeysBatch(channels, values);
+    for (int i = 0; i < count; ++i) keys[i].Value = values[EMU_2_ADAP_PORT(i)];
+}
+
 EXPORT void CALL RomClosed(void)
 {
 	pb_romClosed();

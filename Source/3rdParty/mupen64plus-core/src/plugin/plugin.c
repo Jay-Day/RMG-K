@@ -107,7 +107,8 @@ static const input_plugin_functions dummy_input = {
     dummyinput_SetMicState,
     dummyinput_ReadVRUResults,
     dummyinput_ClearVRUWords,
-    dummyinput_SetVRUWordMask
+    dummyinput_SetVRUWordMask,
+    NULL
 };
 
 static const rsp_plugin_functions dummy_rsp = {
@@ -423,6 +424,7 @@ static m64p_error plugin_connect_input(m64p_dynlib_handle plugin_handle)
             DebugMessage(M64MSG_INFO, "input plugin did not specify a render callback; there will be no on screen display by the input plugin.");
         }
 
+        (void)GET_FUNC(ptr_InputGetKeysBatch, input.getKeysBatch, "InputGetKeysBatch");
         l_InputAttached = 1;
     }
     else

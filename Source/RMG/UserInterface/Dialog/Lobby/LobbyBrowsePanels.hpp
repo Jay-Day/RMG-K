@@ -9,11 +9,9 @@
 #include <QList>
 #include <QPoint>
 
-class QComboBox;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
-class QPushButton;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -21,6 +19,22 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+ToggleSwitch* makeListViewSwitch(QWidget* parent);
+
+// In priority order. Smash puts the roster first, even when it's the only tag.
+struct BrowseGameSettings
+{
+    struct Tag
+    {
+        QString text;
+        StatusTag::Kind color;
+        QString icon;
+    };
+    QList<Tag> tags;
+    bool hasRoster = false;
+    QString tip;
+};
 
 // What one running match looks like to this client. The dialog fills these in
 // from the room list; the gallery only draws them and reports clicks.
@@ -49,12 +63,10 @@ struct LiveMatchView
     bool watchingInWindow = false; // ...in a viewer window of its own
     bool watchingOther = false; // the main window is watching a different one
     bool inRoom = false;      // this client is seated in a room
-    bool mine = false;        // ...this match's room, or plays in it: never watched
+    bool canSwitchRooms = false;
+    bool mine = false;        // playing or joining this match
     QList<Player> players;
-    // The host's game settings, named for this client (the preset, the one
-    // option, or "Custom (n)"; empty for none), and what they do.
-    QString gameOptions;
-    QString gameOptionsTip;
+    BrowseGameSettings settings;
 };
 
 // What one joinable room looks like to this client.
@@ -84,10 +96,7 @@ struct RoomRowView
     enum class Refusal { None, WiredOnly, PingTooHigh };
     Refusal refusal = Refusal::None;
     bool measuring = false;   // joining waits on a ping check to the host
-    // The host's game settings, named for this client (the preset, the one
-    // option, or "Custom (n)"; empty for none), and what they do.
-    QString gameOptions;
-    QString gameOptionsTip;
+    BrowseGameSettings settings;
 };
 
 // What Watch does, everywhere a match can be watched from (its button, a
@@ -130,6 +139,7 @@ signals:
     void contextMenuRequested(quint64 roomId, const QPoint& globalPos);
     // A right-click on a player's name.
     void playerMenuRequested(const QString& name, const QPoint& globalPos);
+    void filterOptionsChanged();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -139,6 +149,7 @@ private:
     enum class Sort { MostWatched, Newest, Longest };
 
     bool wideEnoughToFeature() const;
+    void showFilterMenu();
     void fitHeader();
     void rebuild();
     void setExpandedRoom(quint64 roomId);
@@ -155,13 +166,14 @@ private:
     quint64 m_expandedRoomId = 0;
     bool m_builtWide = false;
     bool m_thisGameOnly = false;
+    bool m_thisGameAvailable = false;
+    Sort m_sort = Sort::MostWatched;
     bool m_offline = false;
     bool m_minimal = false;
 
-    QPushButton* m_allChip = nullptr;
-    QPushButton* m_thisGameChip = nullptr;
-    QComboBox* m_sortCombo = nullptr;
-    IconButton* m_compactButton = nullptr;
+    QLabel* m_countLabel = nullptr;
+    IconButton* m_filterButton = nullptr;
+    ToggleSwitch* m_compactButton = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;
@@ -228,8 +240,9 @@ private:
     int m_maxPing = 0;
 
     QLabel* m_countLabel = nullptr;
+    QLabel* m_title = nullptr;
     IconButton* m_filterButton = nullptr;
-    IconButton* m_compactButton = nullptr;
+    ToggleSwitch* m_compactButton = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;

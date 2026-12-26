@@ -1579,11 +1579,13 @@ int LobbyClient::localPlayerController(quint64 userId) const
     return 0;
 }
 
-void LobbyClient::addLocalPlayer(const QString& name, int controller)
+void LobbyClient::addLocalPlayer(const QString& name, int controller, quint64 roomId)
 {
     m_pendingLocalControllers.insert(name, controller);
     QJsonObject d;
     d["name"] = name;
+    if (roomId)
+        d["roomId"] = QJsonValue(qint64(roomId));
     sendEnvelope("LOCAL_PLAYER_ADD", d);
 }
 
@@ -4858,6 +4860,13 @@ void LobbyClient::updateRoomMaxPlayers(int maxPlayers)
     QJsonObject d;
     d["maxPlayers"] = maxPlayers;
     sendEnvelope("ROOM_UPDATE_MAX_PLAYERS", d);
+}
+
+void LobbyClient::updateRoomName(const QString& name)
+{
+    QJsonObject d;
+    d["name"] = name;
+    sendEnvelope("ROOM_UPDATE_NAME", d);
 }
 
 void LobbyClient::updateRoomSaveData(bool enabled, const QString& label, const QStringList& kinds,

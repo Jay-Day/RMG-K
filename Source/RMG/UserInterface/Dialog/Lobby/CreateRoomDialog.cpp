@@ -158,7 +158,7 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         return label;
     };
     const auto makeSegment = [this](const QString& text) {
-        auto* button = new QPushButton(text, this);
+        auto* button = new SegmentButton(text, this);
         button->setProperty("seg", true);
         button->setCheckable(true);
         button->setAutoDefault(false);

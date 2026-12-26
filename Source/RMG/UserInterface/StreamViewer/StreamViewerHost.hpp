@@ -75,6 +75,7 @@ public:
     void setColorScheme(int scheme);
     // The same for the appearance (an AppTheme::Appearance).
     void setAppearance(int appearance);
+    void refreshOverlays();
 
 signals:
     // The list, a stream's state or its sound changed.

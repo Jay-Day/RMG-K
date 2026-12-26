@@ -1030,6 +1030,18 @@
             <translation>N64 ROMおよびディスク (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)</translation>
         </message>
         <message>
+            <source>Recen&amp;t</source>
+            <translation>最近遊んだゲーム(&amp;T)</translation>
+        </message>
+        <message>
+            <source>No recently played games</source>
+            <translation>最近遊んだゲームはありません</translation>
+        </message>
+        <message>
+            <source>&amp;Clear List</source>
+            <translation>一覧を消去(&amp;C)</translation>
+        </message>
+        <message>
             <source>Open N64 ROM</source>
             <translation>N64 ROM を開く</translation>
         </message>
@@ -2082,8 +2094,8 @@ Choose N64 Controller (Raphnet) for better support.</source>
             <translation>Raphnetのrawアクセス対応アダプターが見つかりませんでした。</translation>
         </message>
         <message>
-            <source>Could not start the raphnet input test. Close other apps using the adapter; RMG-K will retry automatically.</source>
-            <translation>Raphnet入力テストを開始できませんでした。アダプターを使用中の他のアプリを閉じてください。RMG-Kが自動的に再試行します。</translation>
+            <source>The Raphnet adapter didn't respond. Retrying automatically.</source>
+            <translation>Raphnetアダプターが応答しませんでした。自動的に再試行します。</translation>
         </message>
         <message>
             <source>No valid controller response. Check the selected adapter port and connection.</source>
@@ -2921,8 +2933,8 @@ A local replay is saved only if Record locally is checked.</source>
             <translation>  （あなた）</translation>
         </message>
         <message>
-            <source>Message the lobby…</source>
-            <translation>ロビーにメッセージを送信…</translation>
+            <source>Message Global…</source>
+            <translation>グローバルチャットにメッセージを送信…</translation>
         </message>
         <message>
             <source>LOBBY CHAT</source>
@@ -3099,6 +3111,14 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Couldn't join room</source>
             <translation>ルームに参加できませんでした</translation>
+        </message>
+        <message>
+            <source>The lobby didn&apos;t answer when you left your room. Try again.</source>
+            <translation>ルームの退出にロビーが応答しませんでした。もう一度お試しください。</translation>
+        </message>
+        <message>
+            <source>Your game took too long to close. Try joining again once it has.</source>
+            <translation>ゲームの終了に時間がかかりすぎています。終了してからもう一度参加してください。</translation>
         </message>
         <message>
             <source>Leave your current room before joining another.</source>
@@ -3351,8 +3371,68 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>チャット</translation>
         </message>
         <message>
-            <source>Lobby</source>
-            <translation>ロビー</translation>
+            <source>Global</source>
+            <translation>グローバル</translation>
+        </message>
+        <message>
+            <source>Move room chat</source>
+            <translation>ルームチャットを移動</translation>
+        </message>
+        <message>
+            <source>Left of the seats</source>
+            <translation>席の左</translation>
+        </message>
+        <message>
+            <source>Right of the seats</source>
+            <translation>席の右</translation>
+        </message>
+        <message>
+            <source>Above the seats</source>
+            <translation>席の上</translation>
+        </message>
+        <message>
+            <source>Below the seats</source>
+            <translation>席の下</translation>
+        </message>
+        <message>
+            <source>In a panel of its own</source>
+            <translation>独立したパネルに表示</translation>
+        </message>
+        <message>
+            <source>Over the room lists</source>
+            <translation>ルーム一覧に重ねて表示</translation>
+        </message>
+        <message>
+            <source>Go to room</source>
+            <translation>ルームへ移動</translation>
+        </message>
+        <message>
+            <source>unread</source>
+            <translation>未読</translation>
+        </message>
+        <message>
+            <source>Delay</source>
+            <translation>遅延</translation>
+        </message>
+        <message>
+            <source>Return to chat tabs</source>
+            <translation>チャットタブに戻す</translation>
+        </message>
+        <message>
+            <source>Spectate</source>
+            <translation>観戦</translation>
+        </message>
+        <message>
+            <source>Switch rooms</source>
+            <translation>ルームを移動</translation>
+        </message>
+        <message>
+            <source>Leave your room and join &quot;%1&quot;?</source>
+            <translation>現在のルームを退出して「%1」に参加しますか？</translation>
+        </message>
+        <message>
+            <source>End your game, leave your room and join &quot;%1&quot;?</source>
+            <translation>ゲームを終了し、現在のルームを退出して「%1」に参加しますか？</translation>
         </message>
         <message>
             <source>Spectators</source>
@@ -4647,12 +4727,48 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>既定</translation>
         </message>
         <message>
-            <source>Custom</source>
-            <translation>カスタム</translation>
+            <source>Vanilla</source>
+            <translation>初代</translation>
         </message>
         <message>
-            <source>Session</source>
-            <translation>セッション</translation>
+            <source>Remix</source>
+            <translation>Remix</translation>
+        </message>
+        <message>
+            <source>North America</source>
+            <translation>北米</translation>
+        </message>
+        <message>
+            <source>Japan</source>
+            <translation>日本</translation>
+        </message>
+        <message>
+            <source>J version</source>
+            <translation>日本版</translation>
+        </message>
+        <message>
+            <source>Dream Land</source>
+            <translation>プププランド</translation>
+        </message>
+        <message>
+            <source>Competitive</source>
+            <translation>大会向け</translation>
+        </message>
+        <message>
+            <source>Remix Comp</source>
+            <translation>Remix大会向け</translation>
+        </message>
+        <message>
+            <source>DL variants</source>
+            <translation>プププ地形</translation>
+        </message>
+        <message>
+            <source>%1 characters · %2 · %3 stages</source>
+            <translation>キャラ %1 · %2 · ステージ %3</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>カスタム</translation>
         </message>
         <message>
             <source>Save replay</source>
@@ -4699,12 +4815,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ルーム内</translation>
         </message>
         <message>
-            <source> · %1 of %2 seats</source>
-            <translation> · %2席中%1席</translation>
-        </message>
-        <message>
             <source>Return to room</source>
             <translation>ルームに戻る</translation>
+        </message>
+        <message>
+            <source>Browse rooms</source>
+            <translation>ルーム一覧</translation>
         </message>
         <message>
             <source>Searching…</source>
@@ -4863,8 +4979,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ホストが設定（%1）</translation>
         </message>
         <message>
-            <source>This PC</source>
-            <translation>このPC</translation>
+            <source>Local</source>
+            <translation>ローカル</translation>
         </message>
         <message>
             <source>That room doesn't have a free seat for everyone on this PC.</source>
@@ -4927,6 +5043,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>コントローラー%1は%2を使いますが、接続されていません。接続するか、入力設定で別のものを選んでください。</translation>
         </message>
         <message>
+            <source>Controller %1 reads %2, but no controller answers there. Plug one in, or pick another port in Input settings.</source>
+            <translation>コントローラー%1は%2を使いますが、そこにコントローラーの応答がありません。接続するか、入力設定で別のポートを選んでください。</translation>
+        </message>
+        <message>
             <source>Controller %1 reads %2, but no GameCube adapter was found. Plug one in (Wii U/Switch mode), or pick another in Input settings.</source>
             <translation>コントローラー%1は%2を使いますが、GameCubeアダプターが見つかりません。アダプターを（Wii U/Switchモードで）接続するか、入力設定で別のものを選んでください。</translation>
         </message>
@@ -4963,6 +5083,26 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>このPCのプレイヤーを変更するには、ルームを退出してください。</translation>
         </message>
         <message>
+            <source>This server only supports adding local players outside a room.</source>
+            <translation>このサーバーでは、ルームの外でのみローカルプレイヤーを追加できます。</translation>
+        </message>
+        <message>
+            <source>This room is full.</source>
+            <translation>このルームは満員です。</translation>
+        </message>
+        <message>
+            <source>You can only add a local player while the room is waiting.</source>
+            <translation>ローカルプレイヤーを追加できるのは対戦の開始前だけです。</translation>
+        </message>
+        <message>
+            <source>Another player needs to update to support local players.</source>
+            <translation>ローカルプレイヤーを追加するには、他のプレイヤーのアップデートが必要です。</translation>
+        </message>
+        <message>
+            <source>This player was kicked from the room.</source>
+            <translation>このプレイヤーはルームからキックされました。</translation>
+        </message>
+        <message>
             <source>Stop searching to change who's playing on this PC.</source>
             <translation>このPCのプレイヤーを変更するには、検索を停止してください。</translation>
         </message>
@@ -4979,10 +5119,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1が使うコントローラーです。</translation>
         </message>
         <message>
-            <source>This controller is off. Turn it on in Input settings before playing.</source>
-            <translation>このコントローラーはオフです。プレイする前に入力設定でオンにしてください。</translation>
-        </message>
-        <message>
             <source>Remove %1 from this PC</source>
             <translation>%1をこのPCから外す</translation>
         </message>
@@ -4991,12 +5127,16 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>追加した人は自分のコントローラーで、あなたと一緒にすべてのルームに参加します。</translation>
         </message>
         <message>
-            <source>%1 can't play yet: controller %2 is off. Turn it on in Input settings.</source>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, which isn&apos;t plugged in.</source>
+            <translation>%1はまだプレイできません。コントローラー%2が使う%3が接続されていません。</translation>
+        </message>
+        <message>
+            <source>%1 can&apos;t play yet: controller %2 is off. Turn it on in Input settings.</source>
             <translation>%1はまだプレイできません。コントローラー%2がオフです。入力設定でオンにしてください。</translation>
         </message>
         <message>
-            <source>%1 can&apos;t play yet: controller %2 reads %3, which isn&apos;t plugged in.</source>
-            <translation>%1はまだプレイできません。コントローラー%2が使う%3が接続されていません。</translation>
+            <source>%1 can&apos;t play yet: controller %2 reads %3, but no controller answers there.</source>
+            <translation>%1はまだプレイできません。コントローラー%2は%3を使いますが、そこにコントローラーの応答がありません。</translation>
         </message>
         <message>
             <source>%1 can&apos;t play yet: controller %2 reads %3, but no GameCube adapter was found.</source>
@@ -5231,8 +5371,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>%1は対戦中です</translation>
         </message>
         <message>
-            <source>They've just started a match. You can watch it from Live now.</source>
-            <translation>対戦が始まったところです。進行中の対戦から観戦できます。</translation>
+            <source>They've just started a match. You can watch it from the Playing panel.</source>
+            <translation>対戦が始まったところです。「対戦中」パネルから観戦できます。</translation>
         </message>
         <message>
             <source>%1 doesn't have that game</source>
@@ -5563,8 +5703,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>配信なし</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>This room doesn't allow spectators.</source>
@@ -5672,8 +5812,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
     <context>
         <name>UserInterface::Dialog::LiveGallery</name>
         <message>
-            <source>Live now</source>
-            <translation>進行中の対戦</translation>
+            <source>Playing</source>
+            <translation>対戦中</translation>
         </message>
         <message>
             <source>Only show matches of the game selected in the picker.</source>
@@ -5783,8 +5923,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>自分のルームに戻ります。</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>You don't have the ROM this room is using.</source>
@@ -5942,8 +6082,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>その他</translation>
         </message>
         <message>
-            <source>Only the two of you see this. It's gone when either of you leaves the lobby.</source>
-            <translation>2人だけに表示されます。どちらかがロビーを退出すると消えます。</translation>
+            <source>This is a private message with %1</source>
+            <translation>%1 とのプライベートメッセージです</translation>
         </message>
         <message>
             <source>%1 left the lobby. Messages can't reach them.</source>
@@ -6992,6 +7132,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
 <context>
     <name>UserInterface::Dialog::PanelLayout</name>
     <message>
+        <source>Room</source>
+        <translation>ルーム</translation>
+    </message>
+    <message>
         <source>Players</source>
         <translation>プレイヤー</translation>
     </message>
@@ -7000,8 +7144,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <translation>チャット</translation>
     </message>
     <message>
-        <source>Live now</source>
-        <translation>進行中の対戦</translation>
+        <source>Playing</source>
+        <translation>対戦中</translation>
     </message>
     <message>
         <source>Open rooms</source>
@@ -7960,8 +8104,8 @@ The save you picked comes back when it's off.</source>
             <translation>メインウィンドウで観戦</translation>
         </message>
         <message>
-            <source>No ROM</source>
-            <translation>ROMなし</translation>
+            <source>Missing ROM</source>
+            <translation>ROMがありません</translation>
         </message>
         <message>
             <source>You're in this match</source>
@@ -8587,8 +8731,8 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>カード表示</translation>
         </message>
         <message>
-            <source>One chat pane</source>
-            <translation>チャットを1つに戻す</translation>
+            <source>Cancel split</source>
+            <translation>分割をキャンセル</translation>
         </message>
         <message>
             <source>Spectator chat is hidden. Turn on Show chat to read it.</source>
@@ -8694,6 +8838,38 @@ Undo it in Ignored players… in your account menu.</source>
             <source>System</source>
             <translation>システム</translation>
         </message>
+        <message>
+            <source>Prediction</source>
+            <translation>予測</translation>
+        </message>
+        <message>
+            <source>Room name</source>
+            <translation>ルーム名</translation>
+        </message>
+        <message>
+            <source>Shares %1&apos;s input delay: one for every player on this PC.</source>
+            <translation>%1の入力遅延を共有します。このPCのプレイヤー全員で同じ値です。</translation>
+        </message>
+        <message>
+            <source>Spectators</source>
+            <comment>room summary: spectators are allowed</comment>
+            <translation>観戦可</translation>
+        </message>
+        <message>
+            <source>Late joins</source>
+            <comment>room summary: players can join after the match starts</comment>
+            <translation>途中参加可</translation>
+        </message>
+        <message>
+            <source>Synced save</source>
+            <comment>room summary: the match starts from the host&apos;s save data</comment>
+            <translation>セーブ同期</translation>
+        </message>
+        <message>
+            <source>Your replay saved</source>
+            <comment>room summary: this player saves a replay file</comment>
+            <translation>リプレイを保存</translation>
+        </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>
@@ -8712,6 +8888,10 @@ Undo it in Ignored players… in your account menu.</source>
         <message>
             <source>Pop out room</source>
             <translation>ルームを別ウィンドウに</translation>
+        </message>
+        <message>
+            <source>Move room</source>
+            <translation>ルームを移動</translation>
         </message>
     </context>
     <context>
@@ -8794,14 +8974,6 @@ Undo it in Ignored players… in your account menu.</source>
         <message>
             <source>Custom accent color</source>
             <translation>カスタムのアクセントカラー</translation>
-        </message>
-        <message>
-            <source>This mode shows it a little lighter, so it stays readable.</source>
-            <translation>このモードでは、読みやすさを保つため少し明るく表示されます。</translation>
-        </message>
-        <message>
-            <source>This mode shows it a little darker, so it stays readable.</source>
-            <translation>このモードでは、読みやすさを保つため少し暗く表示されます。</translation>
         </message>
         <message>
             <source>Replays in this folder use %1.</source>

@@ -48,6 +48,7 @@ enum class Message : quint8
     Close    = 41, // close now (the main window quits, or a match of its own starts)
     ColorScheme = 42, // qint32 LobbyTheme::accentCode(): the user picked another accent
     Appearance  = 43, // qint32 AppTheme::Appearance: System, Dark or Light changed
+    Overlays    = 44, // bool OSD enabled, bool port labels, bool viewer count
 };
 
 // A stream's progress, as the lobby's Watching strip shows it.

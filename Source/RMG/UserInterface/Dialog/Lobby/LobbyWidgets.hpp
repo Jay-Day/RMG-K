@@ -51,6 +51,8 @@ protected:
 //
 // Whether text in font is wider than width, so drawing it there elides it.
 bool textElided(const QFont& font, const QString& text, int width);
+// Draw a single line with a transparent right edge only when clipped.
+void drawFadedText(QPainter& painter, const QRect& area, const QString& text, const QColor& color);
 // For a widget drawing text it may cut off (a QLabel, a painted box): its
 // tooltip (or fullText, when it has none) shows only while elided() says the
 // text is cut off. The widget keeps the filter.
@@ -75,6 +77,7 @@ public:
     QString text() const { return m_text; }
     void setRole(LobbyTheme::Role role);
     void setAlignment(Qt::Alignment alignment);
+    void setFadeOverflow(bool fade) { m_fadeOverflow = fade; update(); }
     // Whether the lead and text don't fit as it's sized now.
     bool isElided() const;
 
@@ -90,6 +93,7 @@ private:
     QString m_lead;
     LobbyTheme::Role m_role;
     Qt::Alignment m_alignment = Qt::AlignLeft | Qt::AlignVCenter;
+    bool m_fadeOverflow = false;
 };
 
 // The lobby's buttons, drawn with a console-style lip that the face presses into.
@@ -98,7 +102,7 @@ class LobbyButton : public QPushButton
     Q_OBJECT
 
 public:
-    enum class Kind { Primary, Secondary, Ghost, Danger };
+    enum class Kind { Primary, Secondary, Ghost, Danger, Alert };
     enum class Size { Compact, Small, Medium, Large }; // 24, 28, 34 and 44 px tall
 
     explicit LobbyButton(const QString& text, Kind kind = Kind::Secondary, QWidget* parent = nullptr);
@@ -153,6 +157,25 @@ public:
     QSize minimumSizeHint() const override;
 };
 
+// One choice of a segmented control drawn by the style sheet
+// (QPushButton[seg="true"]), holding an icon and a word: the icon as far from
+// the word as on the lobby's other buttons. The sheet's own label puts them
+// 4 px apart, edge of icon box to text, a gap Qt hard-codes. Without an icon
+// or a word it's drawn as any push button.
+class SegmentButton : public QPushButton
+{
+    Q_OBJECT
+
+public:
+    using QPushButton::QPushButton;
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+};
+
 // A small flat button holding one icon: the search and filter toggles, the
 // kick cross on a port card, the chat send button.
 class IconButton : public QToolButton
@@ -166,6 +189,8 @@ public:
     void setIconColorOverride(const QColor& color);
     // A visible outline, for the stepper's plus and minus.
     void setBoxed(bool boxed);
+    // Boxed icon with a dropdown arrow.
+    void setDropdown();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -174,6 +199,22 @@ private:
     QString m_iconName;
     QColor m_override;
     bool m_boxed = false;
+    bool m_dropdown = false;
+};
+
+// Includes the 1px bottom divider.
+inline constexpr int kPanelHeaderHeight = 40;
+class PanelHeader final : public QFrame
+{
+public:
+    PanelHeader(QWidget* parent, const char* name);
+    void setDividerGap(const QRect& gap);
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+
+private:
+    QRect m_gap;
 };
 
 // The icons at the right end of a panel's header: as big, as far apart and as
@@ -224,6 +265,7 @@ class LobbyCard : public QFrame
     Q_OBJECT
 
 public:
+    static constexpr qreal kRadius = 12;
     explicit LobbyCard(QWidget* parent = nullptr, bool scanlines = false);
 
     void setBorderColor(const QColor& color);
@@ -236,6 +278,8 @@ public:
     // foot), in the border's color.
     void setDocked(bool docked, Qt::Edges rules = {});
     bool isDocked() const { return m_docked; }
+    // An enclosing card paints the shared background and border.
+    void setFrameless(bool frameless) { m_frameless = frameless; update(); }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -244,6 +288,7 @@ private:
     bool m_scanlines;
     QColor m_borderColor;
     QColor m_fillTint;
+    bool m_frameless = false;
     bool m_docked = false;
     Qt::Edges m_rules;
 };
@@ -406,10 +451,10 @@ class StatusTag : public QWidget
     Q_OBJECT
 
 public:
-    enum class Kind { Neutral, Red, Green, Amber, Purple, Live, Accent };
+    enum class Kind { Neutral, Red, Green, Amber, Purple, Live, Accent, Gold, Blue, Teal, Japan };
 
     explicit StatusTag(Kind kind = Kind::Neutral, QWidget* parent = nullptr);
-    void setTag(Kind kind, const QString& text);
+    void setTag(Kind kind, const QString& text, const QString& icon = {});
 
     QSize sizeHint() const override;
 
@@ -421,6 +466,7 @@ private:
 
     Kind m_kind;
     QString m_text;
+    QString m_icon;
 };
 
 // "P1" in the port's colour.
@@ -567,6 +613,9 @@ public:
     bool isAutomatic() const { return m_automatic; }
     // Show the reset chip with labels for the default and custom states.
     void setChipLabels(const QString& automaticLabel, const QString& manualLabel);
+    // Small, for a port's delay box: buttons this big, and the number in the
+    // width between them. No chip.
+    void setCompact(int side);
 
 signals:
     void edited();
@@ -582,12 +631,83 @@ private:
     int m_maximum;
     int m_value;
     bool m_automatic = true;
+    bool m_compact = false;
     QString m_automaticLabel;
     QString m_manualLabel;
     IconButton* m_minus;
     IconButton* m_plus;
     QLabel* m_valueLabel;
     QPushButton* m_chip;
+};
+
+// A small on/off chip with a word in it (AUTO on a port's delay box): lit in
+// the accent while it's on.
+class ChipToggle : public QCheckBox
+{
+    Q_OBJECT
+
+public:
+    explicit ChipToggle(const QString& text, QWidget* parent = nullptr);
+
+    void setChipHeight(int height);
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool hitButton(const QPoint& pos) const override { return rect().contains(pos); }
+
+private:
+    QFont chipFont() const;
+
+    int m_height = 14;
+};
+
+// Your own input delay, set on your port: the delay box with an Auto chip by
+// its label and a stepper in place of its number. Slim, it's one line (the
+// label when there's room, the chip, then the stepper) unless it's stacked.
+class DelayControl : public QWidget
+{
+    Q_OBJECT
+
+public:
+    DelayControl(const QString& title, const QString& autoText, QWidget* parent = nullptr);
+
+    FrameStepper* stepper() const { return m_stepper; }
+    ChipToggle* autoChip() const { return m_auto; }
+    // The label and the controls on one line, this tall; 0 for two lines.
+    void setSlim(int height);
+    // Slim, the controls on two lines after all, as tall as a full-size box,
+    // keeping their slim size. Setting slim puts them back on one.
+    void setStacked(bool stacked);
+    // The least width on one line (slim) and on two.
+    int lineWidth() const;
+    int stackedWidth() const;
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
+
+private:
+    static QFont titleFont();
+    int titleWidth() const;
+    int stepperWidth() const;
+    bool oneLine() const { return m_slim > 0 && !m_stacked; }
+    // On one line: whether the label fits beside the chip and the stepper.
+    bool titleShown() const;
+    void place();
+    void refit();
+
+    QString m_title;
+    int m_slim = 0;
+    bool m_stacked = false;
+    FrameStepper* m_stepper;
+    ChipToggle* m_auto;
 };
 
 // A checkbox drawn as a switch, with a title and a line of explanation. The
@@ -616,6 +736,7 @@ protected:
     // Space ends in nextCheckState, which Qt runs with checkStateSet held back.
     void checkStateSet() override;
     void nextCheckState() override;
+    qreal knobPosition() const { return m_knob; }
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     // A menu row flips on Return too, and keeps the menu open.
@@ -697,6 +818,14 @@ public:
     void setCountry(const QString& country, const QString& tooltip);
     void setConnection(const QString& connection);
     void setDelay(int frames);
+    // Your own seat: the delay you set, in place of the one it shows. The
+    // control stays the caller's; nullptr gives the shown delay back (the
+    // control stays hidden in the card until it's put somewhere else).
+    void setDelayControl(DelayControl* control);
+    DelayControl* delayControl() const { return m_delayControl; }
+    // Another player on your PC: their delay is yours, which this says (a
+    // mark by the label, and tip as its tooltip). Empty: their own.
+    void setDelayShared(const QString& tip);
 
     // What the Link stat shows: this client, a measured ping, or the state of
     // a connection that isn't up yet.
@@ -810,6 +939,7 @@ private:
     StatBox* m_linkStat = nullptr;
     StatBox* m_delayStat = nullptr;
     StatBox* m_waitingStat = nullptr;
+    DelayControl* m_delayControl = nullptr;
     LobbyButton* m_admit = nullptr;
 };
 

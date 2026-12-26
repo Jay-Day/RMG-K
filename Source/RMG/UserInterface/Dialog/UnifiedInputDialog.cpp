@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -3316,6 +3317,23 @@ void UnifiedInputDialog::clearPreview(void)
 
 void UnifiedInputDialog::openPreviewSource(void)
 {
+    // An adapter's ports share one raw HID interface, so between players on the
+    // same adapter only the next read's channel changes. A device refresh
+    // closes it first.
+    const size_t player = static_cast<size_t>(this->currentPageIndex());
+    const int raphnetPort = this->raphnetPorts[player];
+    if (this->previewBackend == PreviewBackend::Raphnet &&
+        this->typeOf(this->currentPageIndex()) == InputPluginType::Raphnet &&
+        raphnetPort < this->raphnetChannels.size() &&
+        this->raphnetChannels[raphnetPort].path == this->raphnetMeasurementDevice)
+    {
+        this->raphnetPreviewChannel = this->raphnetChannels[raphnetPort].channel;
+        this->clearPreview();
+        this->updateRaphnetDiagnostics();
+        this->updateWarningLabel();
+        this->pollPreview();
+        return;
+    }
     this->closePreviewSource();
     this->clearPreview();
     this->gamecubeSelectedPortMissingController = false;
@@ -3497,10 +3515,11 @@ bool UnifiedInputDialog::openRaphnetPreview(void)
     this->raphnetReportSize = channel.reportSize;
     this->raphnetPreviewChannel = channel.channel;
     hid_set_nonblocking(this->hidDevice, 1);
+    this->raphnetUnanswered = 0;
 
     if (!this->setRaphnetPollingSuspended(true))
     {
-        show_status(page->statusLabel, tr("Could not start the raphnet input test. Close other apps using the adapter; RMG-K will retry automatically."));
+        show_status(page->statusLabel, tr("The Raphnet adapter didn't respond. Retrying automatically."));
         return false;
     }
     this->previewBackend = PreviewBackend::Raphnet;
@@ -3520,13 +3539,24 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
     buffer[0] = 0x00;
     std::memcpy(buffer + 1, command, static_cast<size_t>(commandLength));
 
+    const bool answeredLast = this->raphnetUnanswered == 0;
+    ++this->raphnetUnanswered; // until it answers
     int result = hid_send_feature_report(this->hidDevice, buffer, this->raphnetReportSize + 1);
     if (result < 0)
     {
         return false;
     }
 
-    for (int attempt = 0; attempt < 8; attempt++)
+    // Empty reports mean the adapter is still busy. With both ports in
+    // use, suspending its own polling can take dozens of USB transfers.
+    // Keep ordinary reads bounded by the preview timer's interval, and so the
+    // resume sent to an adapter that has just stopped answering: this waits on
+    // the UI thread.
+    const int timeoutMs = command[0] == kRaphnetSuspendPolling && answeredLast ?
+        100 : this->pollTimer->interval();
+    QElapsedTimer wait;
+    wait.start();
+    do
     {
         std::memset(buffer, 0, sizeof(buffer));
         buffer[0] = 0x00;
@@ -3545,9 +3575,10 @@ bool UnifiedInputDialog::exchangeRaphnetCommand(const unsigned char* command, in
         std::memcpy(response, buffer + 1, static_cast<size_t>(responseLength));
         if (response[0] == command[0])
         {
+            this->raphnetUnanswered = 0;
             return true;
         }
-    }
+    } while (wait.elapsed() < timeoutMs);
 
     return false;
 }
@@ -3583,6 +3614,16 @@ bool UnifiedInputDialog::pollRaphnetPreview(void)
         this->raphnetPollingHealth.missingResponse();
         this->updateWarningLabel();
         this->updateRaphnetDiagnostics();
+        // An adapter without a controller still answers. One that doesn't would
+        // hold up the UI thread at every tick: let it go, and the device timer
+        // tries again.
+        constexpr int kMaxUnanswered = 3;
+        if (this->raphnetUnanswered >= kMaxUnanswered)
+        {
+            this->closePreviewSource();
+            show_status(page->statusLabel, tr("The Raphnet adapter didn't respond. Retrying automatically."));
+            return false;
+        }
         show_status(page->statusLabel, tr("No valid controller response. Check the selected adapter port and connection."));
         return false;
     }
@@ -4495,6 +4536,7 @@ std::array<UnifiedInputDialog::ControllerSource, 4> UnifiedInputDialog::Describe
     {
         const auto channels = FindRaphnetChannels();
         const auto ports = raphnet_player_ports();
+        const unsigned responding = CoreRaphnetRespondingPorts();
         for (size_t i = 0; i < sources.size(); ++i)
         {
             if (typeOf(i) != InputPluginType::Raphnet) continue;
@@ -4504,6 +4546,7 @@ std::array<UnifiedInputDialog::ControllerSource, 4> UnifiedInputDialog::Describe
                 tr("adapter %1, port %2").arg(channels[port].adapter + 1).arg(channels[port].channel + 1);
             sources[i].key = QStringLiteral("raphnet:%1").arg(port);
             sources[i].connected = port < channels.size();
+            sources[i].answering = responding & (1u << port);
         }
     }
 
@@ -4560,10 +4603,26 @@ std::array<UnifiedInputDialog::ControllerSource, 4> UnifiedInputDialog::Describe
         SDL_UpdateJoysticks();
         int count = 0;
         SDL_JoystickID* list = SDL_GetJoysticks(&count);
+        // Reading one opens it, which can take a while, and the lobby asks at a
+        // match's start. SDL gives every connection a new id, so what was read
+        // holds until it's unplugged.
+        static std::map<SDL_JoystickID, InputDeviceIdentity> known;
+        for (auto it = known.begin(); it != known.end();)
+        {
+            const bool connected = std::find(list, list + count, it->first) != list + count;
+            it = connected ? std::next(it) : known.erase(it);
+        }
         for (int i = 0; i < count; ++i)
         {
-            auto identity = ReadInputDeviceIdentity(list[i]);
-            if (!identity.hasInputs) continue;
+            auto it = known.find(list[i]);
+            if (it == known.end())
+            {
+                auto read = ReadInputDeviceIdentity(list[i]);
+                // (also when it couldn't be opened: read again next time)
+                if (!read.hasInputs) continue;
+                it = known.emplace(list[i], std::move(read)).first;
+            }
+            InputDeviceIdentity identity = it->second;
             if (!raphnetPlayers || SDL_GetJoystickVendorForID(list[i]) != kRaphnetVendorId)
                 automaticChoices.push_back(static_cast<int>(joysticks.size()));
             joysticks.push_back(list[i]);

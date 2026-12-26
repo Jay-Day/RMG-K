@@ -93,6 +93,7 @@ typedef struct _audio_plugin_functions
 extern audio_plugin_functions audio;
 
 /* input plugin function pointers */
+typedef void (*ptr_InputGetKeysBatch)(int count, BUTTONS *keys);
 typedef struct _input_plugin_functions
 {
 	ptr_PluginGetVersion    getVersion;
@@ -110,6 +111,7 @@ typedef struct _input_plugin_functions
 	ptr_ReadVRUResults      readVRUResults;
 	ptr_ClearVRUWords       clearVRUWords;
 	ptr_SetVRUWordMask      setVRUWordMask;
+    ptr_InputGetKeysBatch   getKeysBatch;
 } input_plugin_functions;
 
 extern input_plugin_functions input;

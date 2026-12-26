@@ -710,6 +710,11 @@ CORE_EXPORT bool CoreHasRaphnetLatencyWarning(void)
     return (l_RaphnetHealth.load() & RAPHNET_HEALTH_LATENCY_WARNING) != 0;
 }
 
+CORE_EXPORT unsigned CoreRaphnetRespondingPorts(void)
+{
+    return (l_RaphnetHealth.load() >> RAPHNET_HEALTH_PORT_SHIFT) & 15;
+}
+
 using ConfigureInputLive = m64p_error (CALL *)(void (*)(void*), void*);
 using CanConfigureInputLive = int (CALL *)(void);
 

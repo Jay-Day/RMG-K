@@ -58,7 +58,13 @@ struct Tokens
     QColor stateWaiting;
     // The grey a port colour fades toward on a seat that's out of the match.
     QColor portDim;
-    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip;
+    // A secondary button is secondaryA over secondaryB, bordered
+    // secondaryBorder, on a secondaryLip lip: on dark, a lighter grey than any
+    // surface it sits on, so the button reads as tall as a primary beside it.
+    // flatLip is the lip under a face that isn't raised (a disabled button, a
+    // field lined up with buttons, a flat button's hover): the face's outline
+    // carried down on dark, so the box keeps the buttons' height.
+    QColor secondaryA, secondaryB, secondaryBorder, secondaryLip, flatLip;
     // The app's own windows' buttons (the main window's header, the Replays
     // window): a darker step than the lobby's secondary, close to a disabled
     // button's shade, so a row of them reads as one. Same in every scheme.
@@ -76,12 +82,8 @@ enum class Role { Ink, Ink2, Muted, Faint, Accent, Ok, Warn, Bad, Live, Watch };
 
 // The accent: the color of primary buttons, selection and focus, in every
 // window. Green (the default) and Cream (cream on dark, ink on light) are
-// drawn by hand. The others, a custom color among them, are each derived from
-// one color, separately for light and dark: a fill that stands 3:1 off the
-// window (so focus rings, checks and selection marks show), labelled white or
-// near-black, whichever reads better, at 4.5:1 or more (the fill moves until
-// it does), a tint of the fill, text in the accent at 4.5:1 on light's darkest
-// surface or on dark's tinted ones, and the hover, border and lip around them.
+// drawn by hand. The other presets and custom colors keep their chosen fill
+// in both modes. Labels, accent-colored text, tints and shading adapt to it.
 // Read from the settings on first use; setColorScheme and setCustomAccent
 // store it and restyle the whole application (AppTheme::refresh), every
 // window the way it does for a palette change.

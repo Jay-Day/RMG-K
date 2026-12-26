@@ -103,6 +103,7 @@ class UnifiedInputDialog : public QDialog
         QString key;            // the same for controllers reading the same thing; empty when it can't be told
         bool on = true;         // turned on (Enable Port)
         bool connected = true;  // plugged in now, as far as can be seen
+        bool answering = true;  // raphnet: a controller answers on the adapter's port
         bool bound = true;      // something set to play with: USB/keyboard players need a button or stick direction
         bool keyboard = false;  // reads the keyboard (it has keys, not buttons)
     };
@@ -369,6 +370,7 @@ class UnifiedInputDialog : public QDialog
 
     hid_device* hidDevice = nullptr;
     int raphnetReportSize = 63;
+    int raphnetUnanswered = 0; // commands in a row the adapter hasn't answered
     // The raw channels of every raphnet adapter, in the plugin's order: adapters
     // as HID lists them, each one's channels in turn.
     struct RaphnetChannel

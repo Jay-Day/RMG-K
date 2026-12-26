@@ -830,6 +830,9 @@ static void pb_publishHealth(void)
     const int64_t now = pb_nowUs();
     for (int i = 0; i < g_n_channels; ++i) {
         const int64_t sample_time = atomic_load(&g_sample_time[i]);
+        if ((sample_time && now - sample_time < 1000000) ||
+            (!atomic_load(&g_rom_active) && g_health[i].last_valid_us && now - g_health[i].last_valid_us < 1000000))
+            status |= 1 << (RAPHNET_HEALTH_PORT_SHIFT + i);
         if (sample_time && now - sample_time < 1000000) {
             // Report measured trouble, not a precautionary choice when a
             // bounded pre-game check did not produce enough evidence.
@@ -936,19 +939,29 @@ static int pb_probeFits(int control, int64_t armed, int64_t now)
         now >= atomic_load(&g_direct_retry_us);
 }
 
-static int pb_pollGetKeys(int control, unsigned int *keys, int64_t probe_armed_us, int64_t requested_us)
+/* The scanner keeps both ports of a dual adapter adjacent. A pair of reads
+ * fits in one block IO report. Older firmware uses blockIO's SI fallback. */
+static int pb_isPair(int first)
 {
-    unsigned char command[7] = {1, 4, 1, 0, 0, 0, 0};
-    struct blockio_op bio = {0};
-    int valid = 0;
-    if (!keys || !pb_commandIsValid(control, command)) return 0;
-    *keys = 0;
+    return first + 1 < g_n_channels && g_channels[first].adapter == g_channels[first + 1].adapter;
+}
+
+static int pb_pollGetKeys(int control, int count, unsigned int *keys, int64_t probe_armed_us, int64_t requested_us)
+{
+    unsigned char command = 1;
+    struct blockio_op bio[2] = {0};
+    unsigned char data[2][4] = {0};
+    if (!keys || control < 0 || control >= g_n_channels ||
+        (count != 1 && (count != 2 || !pb_isPair(control)))) return 0;
     struct rawChannel *channel = &g_channels[control];
-    bio.chn = channel->chn;
-    bio.tx_len = 1;
-    bio.rx_len = 4;
-    bio.tx_data = command + 2;
-    bio.rx_data = command + 3;
+    for (int j = 0; j < count; ++j) {
+        keys[j] = 0;
+        bio[j].chn = channel[j].chn;
+        bio[j].tx_len = 1;
+        bio[j].rx_len = 4;
+        bio[j].tx_data = &command;
+        bio[j].rx_data = data[j];
+    }
 
     int64_t start;
     if (requested_us) {
@@ -967,34 +980,35 @@ static int pb_pollGetKeys(int control, unsigned int *keys, int64_t probe_armed_u
     /* The cached worker's exchanges during a game are timed for pb_getSchedule. */
     const int timed = !requested_us && !probe_armed_us && atomic_load(&g_rom_active) &&
         atomic_load(&g_cached_mode[control]);
-    if (timed) atomic_store(&g_exchange_start_us[control], start);
-    if (channel->adapter->handle) {
-        const int res = gcn64lib_blockIO(channel->adapter->handle, &bio, 1);
-        atomic_store(&g_transport_failed[channel->adapter - g_adapters], res != 0);
-        valid = res == 0 && bio.rx_len == 4;
-    }
+    if (timed)
+        for (int j = 0; j < count; ++j) atomic_store(&g_exchange_start_us[control + j], start);
+    const int res = gcn64lib_blockIO(channel->adapter->handle, bio, count);
+    atomic_store(&g_transport_failed[channel->adapter - g_adapters], res != 0);
     const int64_t end = pb_nowUs();
-    if (valid) {
-        *keys = (unsigned int)command[3] | ((unsigned int)command[4] << 8) |
-            ((unsigned int)command[5] << 16) | ((unsigned int)command[6] << 24);
+    for (int j = 0; j < count; ++j) {
+        const int valid = res == 0 && bio[j].rx_len == 4;
+        if (valid) {
+            const unsigned char *rx = data[j];
+            keys[j] = (unsigned int)rx[0] | ((unsigned int)rx[1] << 8) |
+                ((unsigned int)rx[2] << 16) | ((unsigned int)rx[3] << 24);
+        }
+        if (requested_us) pb_recordOfficialRead(control + j, valid, requested_us, end);
+        pb_recordSample(control + j, valid, keys[j], end - start, end);
+        if (timed) pb_recordExchange(control + j, valid, start, end, channel->adapter->handle);
     }
-    if (requested_us) {
-        pb_recordOfficialRead(control, valid, requested_us, end);
-        pb_noteGameRead(requested_us, end);
-    }
+    if (requested_us) pb_noteGameRead(requested_us, end);
+    const int valid = res == 0 && bio[0].rx_len == 4;
     if (probe_armed_us) {
         direct_hint_finished(&g_direct_stats, valid, start, end);
         atomic_store(&g_direct_retry_us, g_direct_stats.next_probe_us);
     }
-    pb_recordSample(control, valid, *keys, end - start, end);
-    if (timed) pb_recordExchange(control, valid, start, end, channel->adapter->handle);
     pb_mutexUnlockIo();
     return valid;
 }
 
 static int pb_pollGetKeysOnce(int control, unsigned int *keys)
 {
-    return pb_pollGetKeys(control, keys, 0, 0);
+    return pb_pollGetKeys(control, 1, keys, 0, 0);
 }
 
 static void pb_checkBeforeGame(void)
@@ -1134,9 +1148,16 @@ static PB_THREAD_RETURN pb_getKeysPollingThread(void *unused)
             const int64_t interval = !valid ? 250000 : (active ? 0 : 8000);
             if (now - g_last_probe[i] < interval) continue;
             g_last_probe[i] = now;
-            unsigned int keys;
-            const int ok = pb_pollGetKeys(i, &keys, direct ? hint.armed_us : 0, 0);
-            if (eligible && ok && revision < 8 && pb_nowUs() - hint.armed_us < 16000) {
+            const int pair = active && !direct && valid && pb_isPair(i) &&
+                atomic_load(&g_sample_time[i + 1]) && atomic_load(&g_cached_mode[i + 1]);
+            unsigned int samples[2];
+            const int ok = pb_pollGetKeys(i, pair ? 2 : 1, samples, direct ? hint.armed_us : 0, 0);
+            const int second = pair && hint.channel == i + 1;
+            const int hinted = second ? armed && age >= 0 && age < 15000 && atomic_load(&g_sample_time[i + 1])
+                                      : eligible && ok;
+            if (pair) g_last_probe[++i] = now;
+            if (hinted && revision < 8 && pb_nowUs() - hint.armed_us < 16000) {
+                const unsigned int keys = samples[second];
                 /* Same two button bytes, in the core's N64 wire order. */
                 const unsigned int buttons = ((keys & 255) << 8) | ((keys >> 8) & 255);
                 if (hint.sample) {
@@ -1947,13 +1968,28 @@ int pb_getKeys(int control, unsigned int *keys)
     if (!keys || control < 0 || control >= g_n_channels) return 0;
     if (!atomic_load(&g_cached_mode[control])) {
         atomic_fetch_add(&g_game_io_pending, 1);
-        const int valid = pb_pollGetKeys(control, keys, 0, pb_nowUs());
+        const int valid = pb_pollGetKeys(control, 1, keys, 0, pb_nowUs());
         atomic_fetch_sub(&g_game_io_pending, 1);
         return valid;
     }
     const int64_t sample_time = atomic_load(&g_sample_time[control]);
     *keys = sample_time && pb_nowUs() - sample_time < 250000 ? atomic_load(&g_cached_keys[control]) : 0;
     return 1;
+}
+
+void pb_getKeysBatch(unsigned int channels, unsigned int *keys)
+{
+    for (int i = 0; i < g_n_channels; ++i) {
+        if (!(channels & (1u << i))) continue;
+        if (pb_isPair(i) && (channels & (2u << i)) && !atomic_load(&g_cached_mode[i])) {
+            atomic_fetch_add(&g_game_io_pending, 1);
+            pb_pollGetKeys(i, 2, keys + i, 0, pb_nowUs());
+            atomic_fetch_sub(&g_game_io_pending, 1);
+            ++i;
+        } else {
+            pb_getKeys(i, keys + i);
+        }
+    }
 }
 
 static int pb_performIo(void)

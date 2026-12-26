@@ -182,6 +182,13 @@ void StreamViewerClient::handle(Message type, const QByteArray& body)
             emit colorSchemeRequested(scheme);
         break;
     }
+    case Message::Overlays:
+    {
+        bool enabled, labels, viewers;
+        if (read(body, enabled, labels, viewers))
+            emit overlaysRequested(enabled, labels, viewers);
+        break;
+    }
     case Message::Appearance:
     {
         qint32 appearance = 0;
