@@ -280,8 +280,9 @@ void VI_UpdateScreen()
 
 	DebugMsg(DEBUG_DETAIL, "VI_UpdateScreen Origin: %08x, Old origin: %08x, width: %d\n", *REG.VI_ORIGIN, VI.lastOrigin, *REG.VI_WIDTH);
 
-	if (ConfigOpen)
-		return;
+#if defined(M64P_GLIDENUI) || !defined(MUPENPLUSAPI)
+	Config_TakeChanges();
+#endif
 
 	perf.increaseVICount();
 	FBLight_CheckVi();

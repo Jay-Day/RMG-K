@@ -134,9 +134,9 @@ void ConfigDialog::_init(bool reInit, bool blockCustomSettings)
 	m_blockReInit = true;
 
 	if (reInit && m_romName != nullptr && ui->customSettingsCheckBox->isChecked() && ui->settingsDestGameRadioButton->isChecked()) {
-		loadCustomRomSettings(m_strIniPath, m_strSharedIniPath, m_romName);
+		loadCustomRomSettings(config, m_strIniPath, m_strSharedIniPath, m_romName);
 	} else if (reInit) {
-		loadSettings(m_strIniPath, m_strSharedIniPath);
+		loadSettings(config, m_strIniPath, m_strSharedIniPath);
 	}
 
 	// Video settings
@@ -203,7 +203,7 @@ void ConfigDialog::_init(bool reInit, bool blockCustomSettings)
 
 	QStringList fullscreenModesList, fullscreenRatesList;
 	int fullscreenMode = 0, fullscreenRate = 0;
-	fillFullscreenResolutionsList(fullscreenModesList, fullscreenMode, fullscreenRatesList, fullscreenRate);
+	fillFullscreenResolutionsList(config, fullscreenModesList, fullscreenMode, fullscreenRatesList, fullscreenRate);
 #ifdef M64P_GLIDENUI
 	if (fullscreenModesList.isEmpty() && fullscreenRatesList.isEmpty()) {
 		ui->fullScreenResolutionFrame->setVisible(false);
@@ -519,7 +519,7 @@ void ConfigDialog::setIniPath(const QString & _strIniPath, const QString & _strS
 		delete ui->userInterfaceSpacer;
 	}
 
-	const QString currentTranslation = getTranslationFile();
+	const QString currentTranslation = getTranslationFile(config);
 	int listIndex = 0;
 	QStringList translationLanguages("English");
 	for (int i = 0; i < translationFiles.size(); ++i) {
@@ -558,9 +558,10 @@ void ConfigDialog::setRomName(const char * _romName)
 	this->on_customSettingsCheckBox_toggled(ui->customSettingsCheckBox->isChecked());
 }
 
-ConfigDialog::ConfigDialog(QWidget *parent, Qt::WindowFlags f, unsigned int _maxMsaaLevel, unsigned int _maxAnisotropy) :
+ConfigDialog::ConfigDialog(Config & _config, QWidget *parent, Qt::WindowFlags f, unsigned int _maxMsaaLevel, unsigned int _maxAnisotropy) :
 QDialog(parent, f),
 ui(new Ui::ConfigDialog),
+config(_config),
 m_accepted(false),
 m_fontsInited(false),
 m_blockReInit(false),
@@ -942,9 +943,9 @@ void ConfigDialog::accept(bool justSave) {
 		config.debug.dumpMode |= DEBUG_DETAIL;
 
 	if (config.generalEmulation.enableCustomSettings && ui->settingsDestGameRadioButton->isChecked() && m_romName != nullptr)
-		saveCustomRomSettings(m_strIniPath, m_strSharedIniPath, m_romName);
+		saveCustomRomSettings(config, m_strIniPath, m_strSharedIniPath, m_romName);
 	else
-		writeSettings(m_strIniPath);
+		writeSettings(config, m_strIniPath);
 
 	if (!justSave) {
 		QDialog::accept();
@@ -990,7 +991,7 @@ void ConfigDialog::on_buttonBox_clicked(QAbstractButton *button)
 		_markDestructive(msgBox.button(QMessageBox::RestoreDefaults), msgBox.button(QMessageBox::Cancel));
 		if (msgBox.exec() == QMessageBox::RestoreDefaults) {
 			const u32 enableCustomSettings = config.generalEmulation.enableCustomSettings;
-			resetSettings(m_strIniPath);
+			resetSettings(config, m_strIniPath);
 			config.generalEmulation.enableCustomSettings = enableCustomSettings;
 			setTitle();
 			setRomName(m_romName);
@@ -1242,7 +1243,7 @@ void ConfigDialog::on_profilesComboBox_currentTextChanged(const QString &profile
 				msgBox.exec();
 			} else {
 				ui->profilesComboBox->insertItem(0, newProfile);
-				addProfile(m_strIniPath, newProfile);
+				addProfile(config, m_strIniPath, newProfile);
 				if (ui->profilesComboBox->count() > 3) {
 					ui->removeProfilePushButton->setEnabled(true);
 				}
@@ -1258,7 +1259,7 @@ void ConfigDialog::on_profilesComboBox_currentTextChanged(const QString &profile
 		}
 		return;
 	}
-	changeProfile(m_strIniPath, m_strSharedIniPath, profile);
+	changeProfile(config, m_strIniPath, m_strSharedIniPath, profile);
 	_init(true);
 }
 
@@ -1287,7 +1288,7 @@ void ConfigDialog::on_removeProfilePushButton_clicked()
 		removeProfile(m_strIniPath, profile);
 		ui->profilesComboBox->blockSignals(true);
 		ui->profilesComboBox->removeItem(ui->profilesComboBox->currentIndex());
-		changeProfile(m_strIniPath, m_strSharedIniPath, ui->profilesComboBox->itemText(ui->profilesComboBox->currentIndex()));
+		changeProfile(config, m_strIniPath, m_strSharedIniPath, ui->profilesComboBox->itemText(ui->profilesComboBox->currentIndex()));
 		ui->profilesComboBox->blockSignals(false);
 		_init(true);
 		ui->removeProfilePushButton->setDisabled(ui->profilesComboBox->count() == 3);

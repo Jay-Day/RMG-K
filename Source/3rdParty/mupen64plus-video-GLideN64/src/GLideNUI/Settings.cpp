@@ -19,7 +19,7 @@ static const char * strCustomSettingsFileName = "GLideN64.custom.ini";
 static QString strUserProfile("User");
 
 static
-void _loadSettings(QSettings & settings)
+void _loadSettings(Config & config, QSettings & settings)
 {
 	config.version = settings.value("version").toInt();
 
@@ -165,7 +165,7 @@ void _loadSettings(QSettings & settings)
 }
 
 static
-void _writeSettingsToFile(const QString & filename)
+void _writeSettingsToFile(const Config & config, const QString & filename)
 {
 //	QSettings settings("Emulation", "GLideN64");
 	QSettings settings(filename, QSettings::IniFormat);
@@ -315,7 +315,7 @@ bool _readOnlyUserFiles()
 }
 
 static
-void _loadSettingsFromFile(const QString & filename)
+void _loadSettingsFromFile(Config & config, const QString & filename)
 {
 	bool rewriteSettings = false;
 	{
@@ -327,25 +327,25 @@ void _loadSettingsFromFile(const QString & filename)
 		config.generalEmulation.hacks = hacks;
 		config.translationFile = configTranslationFile.toLocal8Bit().constData();
 		if (configVersion < CONFIG_WITH_PROFILES && _readOnlyUserFiles()) {
-			_loadSettings(settings);
+			_loadSettings(config, settings);
 			config.version = CONFIG_VERSION_CURRENT;
 			return;
 		}
 		if (configVersion < CONFIG_WITH_PROFILES) {
-			_loadSettings(settings);
+			_loadSettings(config, settings);
 			config.version = CONFIG_VERSION_CURRENT;
 			settings.clear();
 			settings.setValue("version", CONFIG_VERSION_CURRENT);
 			settings.setValue("profile", strUserProfile);
 			settings.setValue("translation", config.translationFile.c_str());
 			settings.beginGroup(strUserProfile);
-			_writeSettingsToFile(filename);
+			_writeSettingsToFile(config, filename);
 			settings.endGroup();
 		}
 		QString profile = settings.value("profile", strUserProfile).toString();
 		if (settings.childGroups().indexOf(profile) >= 0) {
 			settings.beginGroup(profile);
-			_loadSettings(settings);
+			_loadSettings(config, settings);
 			settings.endGroup();
 		} else
 			rewriteSettings = true;
@@ -360,11 +360,11 @@ void _loadSettingsFromFile(const QString & filename)
 			settings.remove(profile);
 		}
 		config.version = CONFIG_VERSION_CURRENT;
-		_writeSettingsToFile(filename);
+		_writeSettingsToFile(config, filename);
 	}
 }
 
-void loadSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder)
+void loadSettings(Config & config, const QString & _strIniFolder, const QString & _strSharedIniFolder)
 {
 	QString sharedSettingsFilename = _strSharedIniFolder + "/" + strIniFileName;
 	QString settingsFilename = _strIniFolder + "/" + strIniFileName;
@@ -374,23 +374,23 @@ void loadSettings(const QString & _strIniFolder, const QString & _strSharedIniFo
 	// fallback to shared file if no config file exists
 	// in the config directory yet
 	if (sharedSettingsFile.exists() && !settingsFile.exists()) {
-		_loadSettingsFromFile(sharedSettingsFilename);
+		_loadSettingsFromFile(config, sharedSettingsFilename);
 	} else {
-		_loadSettingsFromFile(settingsFilename);
+		_loadSettingsFromFile(config, settingsFilename);
 	}
 }
 
-void writeSettings(const QString & _strIniFolder)
+void writeSettings(const Config & config, const QString & _strIniFolder)
 {
-	_writeSettingsToFile(_strIniFolder + "/" + strIniFileName);
+	_writeSettingsToFile(config, _strIniFolder + "/" + strIniFileName);
 }
 
-void resetSettings(const QString & _strIniFolder)
+void resetSettings(Config & config, const QString & _strIniFolder)
 {
 	QString defaultSettingsFilename = _strIniFolder + "/" + strDefaultIniFileName;
 	QFile defaultFile(defaultSettingsFilename);
 	if (defaultFile.exists()) {
-		_loadSettingsFromFile(defaultSettingsFilename);
+		_loadSettingsFromFile(config, defaultSettingsFilename);
 	} else {
 		config.resetToDefaults();
 	}
@@ -435,7 +435,7 @@ QString _getRomName(const char * _strRomName) {
 		QString::number(Adler32(0xFFFFFFFF, bytes.data(), bytes.length()), 16).toUpper();
 }
 
-void loadCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)
+void loadCustomRomSettings(Config & config, const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)
 {
 	QSettings settings(_strIniFolder + "/" + strCustomSettingsFileName, QSettings::IniFormat);
 	QSettings sharedSettings(_strSharedIniFolder + "/" + strCustomSettingsFileName, QSettings::IniFormat);
@@ -449,12 +449,12 @@ void loadCustomRomSettings(const QString & _strIniFolder, const QString & _strSh
 	if (settings.childGroups().indexOf(romName) >= 0) {
 		// use user settings
 		settings.beginGroup(romName);
-		_loadSettings(settings);
+		_loadSettings(config, settings);
 		settings.endGroup();
 	} else {
 		// use shared settings
 		sharedSettings.beginGroup(romName);
-		_loadSettings(sharedSettings);
+		_loadSettings(config, sharedSettings);
 		sharedSettings.endGroup();
 	}
 
@@ -498,13 +498,11 @@ bool rmgkIniByteCompareLite(const QString & _strSharedIniFolder, const char * _s
 	return on;
 }
 
-void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)
+void saveCustomRomSettings(const Config & config, const QString & _strIniFolder, const QString & _strSharedIniFolder, const char * _strRomName)
 {
 	Config origConfig;
 	origConfig.resetToDefaults();
-	std::swap(config, origConfig);
-	loadSettings(_strIniFolder, _strSharedIniFolder);
-	std::swap(config, origConfig);
+	loadSettings(origConfig, _strIniFolder, _strSharedIniFolder);
 
 	QSettings settings(_strIniFolder + "/" + strCustomSettingsFileName, QSettings::IniFormat);
 	const QString romName = _getRomName(_strRomName);
@@ -648,7 +646,7 @@ void saveCustomRomSettings(const QString & _strIniFolder, const QString & _strSh
 	settings.endGroup();
 }
 
-QString getTranslationFile()
+QString getTranslationFile(const Config & config)
 {
 	return config.translationFile.c_str();
 }
@@ -665,22 +663,22 @@ QString getCurrentProfile(const QString & _strIniFolder)
 	return settings.value("profile", strUserProfile).toString();
 }
 
-void changeProfile(const QString & _strIniFolder, const QString & _strSharedIniFolder, const QString & _strProfile)
+void changeProfile(Config & config, const QString & _strIniFolder, const QString & _strSharedIniFolder, const QString & _strProfile)
 {
 	{
 		QSettings settings(_strIniFolder + "/" + strIniFileName, QSettings::IniFormat);
 		settings.setValue("profile", _strProfile);
 	}
-	loadSettings(_strIniFolder, _strSharedIniFolder);
+	loadSettings(config, _strIniFolder, _strSharedIniFolder);
 }
 
-void addProfile(const QString & _strIniFolder, const QString & _strProfile)
+void addProfile(const Config & config, const QString & _strIniFolder, const QString & _strProfile)
 {
 	{
 		QSettings settings(_strIniFolder + "/" + strIniFileName, QSettings::IniFormat);
 		settings.setValue("profile", _strProfile);
 	}
-	writeSettings(_strIniFolder);
+	writeSettings(config, _strIniFolder);
 }
 
 void removeProfile(const QString & _strIniFolder, const QString & _strProfile)

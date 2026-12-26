@@ -295,6 +295,8 @@ extern Config config;
 void Config_LoadConfig();
 #if defined(M64P_GLIDENUI) || !defined(MUPENPLUSAPI)
 void Config_DoConfig(void* parent);
+// RMG-K: emulation thread, takes what the settings window changed
+void Config_TakeChanges();
 #endif
 
 bool isHWLightingAllowed();

@@ -291,11 +291,6 @@ void RSP_ProcessDList()
 	struct BcListEnd { ~BcListEnd() { FBBc_ListEnd(); } } bcListEnd;
 	RSP.LLE = false;
 
-	if (ConfigOpen) {
-		*REG.MI_INTR |= MI_INTR_DP;
-		CheckInterrupts();
-		return;
-	}
 	// RMG-K diff-then-draw (FBByteCmp.h): what the CPU, DMA and RSP wrote over the buffers since, into their pictures
 	FBBc_DiffAll();
 

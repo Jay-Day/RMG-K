@@ -184,7 +184,6 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     CoreRollbackState ui_RollbackDebugState;
 
     bool ui_ForceClose = false;
-    bool ui_GraphicsSettingsOpen = false;
 
     QList<QAction*> ui_Actions;
     bool ui_AddedActions = false;

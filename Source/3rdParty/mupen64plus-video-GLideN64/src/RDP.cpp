@@ -576,11 +576,6 @@ void RDP_ProcessRDPList()
 	FBBc_PullDma();	// RMG-K byte compare: what DMA and the RSP wrote since the last list
 	// RMG-K byte compare (FBByteCmp.h): the list's box in the current buffer, before the CPU runs again
 	struct BcListEnd { ~BcListEnd() { FBBc_ListEnd(); } } bcListEnd;
-	if (ConfigOpen) {
-		dp_current = dp_end;
-		gDPFullSync();
-		return;
-	}
 	FBBc_DiffAll();	// RMG-K diff-then-draw (FBByteCmp.h)
 
 	const u32 length = dp_end - dp_current;
