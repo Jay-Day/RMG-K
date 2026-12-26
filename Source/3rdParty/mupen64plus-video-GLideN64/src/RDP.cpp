@@ -570,7 +570,7 @@ inline u32 READ_RDP_DATA(u32 address)
 
 void RDP_ProcessRDPList()
 {
-	if (ConfigOpen || dwnd().isResizeWindow()) {
+	if (ConfigOpen) {
 		dp_current = dp_end;
 		gDPFullSync();
 		return;

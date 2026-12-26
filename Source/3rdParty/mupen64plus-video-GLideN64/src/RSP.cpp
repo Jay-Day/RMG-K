@@ -250,7 +250,7 @@ void RSP_ProcessDList()
 {
 	RSP.LLE = false;
 
-	if (ConfigOpen || dwnd().isResizeWindow()) {
+	if (ConfigOpen) {
 		*REG.MI_INTR |= MI_INTR_DP;
 		CheckInterrupts();
 		return;
@@ -315,7 +315,10 @@ void RSP_ProcessDList()
 			*REG.SP_STATUS |= 0x800;   // set sig4
 		}
 
-		const bool skipHidden = s_skipHiddenRendering && config.frameBufferEmulation.enable == 0;
+		// RMG-K: nor does anybody see what is drawn while a resize waits for the
+		// next VI. Players resize at different times, so the same rule applies.
+		const bool unseen = s_skipHiddenRendering || dwnd().isResizeWindow();
+		const bool skipHidden = unseen && config.frameBufferEmulation.enable == 0;
 		if (s_skipRendering || skipHidden) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
