@@ -3662,6 +3662,13 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
                 error = QString::fromStdString(CoreGetError());
                 return false;
             }
+            CoreNetplayRomSettings hostSettings;
+            if (!CoreGetNetplayRomSettings(hostSettings) && CoreRomNeedsHostSettings(romFile.toStdU32String()))
+            {
+                error = QStringLiteral("Pre-match sync failed: the host's RMG-K is too old for this game. "
+                                       "Ask them to update.");
+                return false;
+            }
 
             const QByteArray ack = buildPrematchPacket(
                 ANCHOR_OP_PREMATCH_ACK, m_selfUserId, manifestHash);

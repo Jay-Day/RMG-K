@@ -228,6 +228,14 @@ CORE_EXPORT bool CoreApplyRomSettingsOverlay(void)
     return CoreApplyRomSettings(settings);
 }
 
+CORE_EXPORT bool CoreRomNeedsHostSettings(std::filesystem::path file)
+{
+    CoreRomSettings defaultSettings;
+
+    return CoreGetCachedRomHeaderAndSettings(file, nullptr, nullptr, &defaultSettings, nullptr) &&
+            defaultSettings.GoodName == l_NameOnlyGoodName;
+}
+
 CORE_EXPORT bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings)
 {
     CoreRomSettings defaultSettings;
@@ -241,7 +249,7 @@ CORE_EXPORT bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::
     // A ROM the database only knows by its internal name gets other settings on
     // builds without that lookup, so the host always sends them, and replays
     // record them. Builds that can't read them refuse the match.
-    const bool nameOnly = defaultSettings.GoodName == l_NameOnlyGoodName;
+    const bool nameOnly = CoreRomNeedsHostSettings(file);
 
     CoreNetplayRomSettings own = to_netplay_settings(defaultSettings);
     // the same test as CoreApplyRomSettingsOverlay

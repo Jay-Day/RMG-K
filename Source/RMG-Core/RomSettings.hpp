@@ -96,6 +96,11 @@ struct CoreNetplayRomSettings
 // are out of range.
 bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings);
 
+// Whether the ROM database knows this ROM only by its internal name. Builds
+// without that lookup run it with other settings and send none, so a match
+// whose host sent none must be refused.
+bool CoreRomNeedsHostSettings(std::filesystem::path file);
+
 // Stages what the next lobby match, late join, live replay or replay runs
 // its ROM with: the host's settings, or the ROM database's when there are
 // none. Offline, Kaillera server and direct games never use them.
