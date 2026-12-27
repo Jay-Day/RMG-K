@@ -29,6 +29,8 @@ MainDialog::MainDialog(QWidget* parent, bool muted) : QDialog(parent), muted(mut
 
     this->setIconsForEmulationInfoText();
 
+    this->volumeSlider->setProperty("clickToSet", true);
+    this->musicSlider->setProperty("clickToSet", true);
     this->volumeSlider->setValue(CoreSettingsGetIntValue(SettingsID::Audio_Volume));
     this->muteCheckBox->setChecked(this->muted);
     this->on_volumeSlider_valueChanged(this->volumeSlider->value());

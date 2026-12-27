@@ -430,6 +430,26 @@ bool ContextImpl::loadShadersStorage(graphics::Combiners & _combiners)
 	return storage.loadShadersStorage(_combiners);
 }
 
+void ContextImpl::updatePendingCombinerPrograms()
+{
+	if (m_combinerProgramBuilder)
+		m_combinerProgramBuilder->updatePending();
+}
+
+void ContextImpl::startGeneralCombinerPrograms()
+{
+	if (!m_combinerProgramBuilder->usesGeneralPrograms())
+		return;
+	const std::size_t shadersHash = m_combinerProgramBuilder->writeGeneralShaders();
+	glsl::ShaderStorage storage(m_glInfo, m_cachedFunctions->getCachedUseProgram());
+	const bool useStorage = config.generalEmulation.enableShadersStorage != 0;
+	if (useStorage)
+		storage.loadGeneralPrograms(m_combinerProgramBuilder->getGeneralPrograms(), shadersHash);
+	m_combinerProgramBuilder->startGeneralPrograms();
+	if (useStorage)
+		storage.saveGeneralPrograms(m_combinerProgramBuilder->getGeneralPrograms(), shadersHash);
+}
+
 graphics::ShaderProgram * ContextImpl::createDepthFogShader()
 {
 	return m_specialShadersFactory->createShadowMapShader();

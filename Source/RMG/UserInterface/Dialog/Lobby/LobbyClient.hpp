@@ -20,11 +20,15 @@
 #include <QFutureWatcher>
 
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 
+#include "LobbyPingMemory.hpp"
 #include "LobbyPingTracker.hpp"
 
 #include <optional>
+#include <string>
+#include <unordered_map>
 
 class QWebSocket;
 class QUdpSocket;
@@ -36,6 +40,8 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+class LobbyLastMile;
 
 // LobbyClient is the Qt-side wrapper around the WebSocket protocol spoken by
 // rmgk-lobby. It owns one QWebSocket plus a UDP socket that talks to the
@@ -72,6 +78,9 @@ public:
         // region string itself still flows for ping estimation.
         bool anonymous = false;
         quint16 pingToServer = 0;
+        // Their PC's round trip to the lobby's nearest STUN node, roughly its
+        // access link; 0 when unknown (or the server doesn't relay it).
+        quint16 lastMile = 0;
         quint64 currentRoomId = 0;
         QString currentRoomName;
         QString searchingRom;    // ROM the user is queued for while state == searching
@@ -97,6 +106,12 @@ public:
         QString param;
         QString paramPresetId;
         QString paramPresetLabel;
+
+        bool operator==(const LobbyGameOption& other) const
+        {
+            return id == other.id && label == other.label && param == other.param &&
+                paramPresetId == other.paramPresetId && paramPresetLabel == other.paramPresetLabel;
+        }
     };
     // The "gameOptions" array of ROOM_STATE or a ROOM_LIST entry.
     static QList<LobbyGameOption> parseGameOptions(const QJsonValue& value);
@@ -226,8 +241,8 @@ public:
     const QHash<quint64, LobbyUser>& users() const { return m_users; }
     const QHash<quint64, LobbyRoomSummary>& rooms() const { return m_rooms; }
 
-    // Local players. They're added and removed in the lobby; the server refuses
-    // both while in a room or searching.
+    // A waiting room can also seat a new player. Removals require leaving
+    // the room first, and searching locks the whole roster.
     bool localPlayersSupported() const { return m_localPlayersSupported; }
     const QList<LocalPlayer>& localPlayers() const { return m_localPlayers; }
     // The seats this PC needs: its own, plus one per local player.
@@ -236,7 +251,7 @@ public:
     // This client's own user, or one of its local players.
     bool isOnThisPc(quint64 userId) const { return userId == m_selfUserId || isLocalPlayer(userId); }
     int localPlayerController(quint64 userId) const;
-    void addLocalPlayer(const QString& name, int controller);
+    void addLocalPlayer(const QString& name, int controller, quint64 roomId);
     void removeLocalPlayer(quint64 userId);
     void setLocalPlayerController(quint64 userId, int controller);
     // A seat's connection: its peerId, or its user with a server that sends none.
@@ -254,12 +269,36 @@ public:
     // Private messages and challenges work on this server.
     bool socialSupported() const { return m_socialSupported; }
 
-    // A match's players share its spectators' chat on this server.
+    // A match's players share its spectators' chat on this server. The lobby's
+    // operator can turn that off and on while it runs
+    // (spectatorChatSupportedChanged).
     bool spectatorChatSupported() const { return m_spectatorChatSupported; }
 
     // This server says who watches a live replay (LobbyRoomSummary::viewerIds),
     // not only how many.
     bool viewerListSupported() const { return m_viewerListSupported; }
+
+    // Game settings presets this lobby offers on top of the packs' own, which
+    // its operator adds, changes and takes back while it runs (HELLO_OK
+    // "gameRulesets", then GAME_RULESETS, each one the whole set): the message's
+    // data as compact JSON, { "rulesets": [...], "hidden": [...] }, with what
+    // isn't shaped like a ruleset left out. A lobby that has taken all of them
+    // back gives empty arrays; an empty string is no connection, or a lobby
+    // without rulesets.
+    // What the packs make of them is CoreSetGameOptionRulesets's business.
+    const QByteArray& gameRulesets() const { return m_gameRulesets; }
+
+    // This lobby closes matches nobody plays and rooms nobody uses (HELLO_OK
+    // "idleClose"), warning first (idleWarning). It can't see the game, so
+    // each PC says when its controllers were played. Both sends do nothing on
+    // a lobby that doesn't say so.
+    bool idleCloseSupported() const { return m_idleCloseSupported; }
+    // This PC is in match matchId and had input in it: when the match starts
+    // here, then at most once a minute while it plays, and at once on the first
+    // input after a warning. Never while nothing is pressed.
+    void sendMatchActivity(quint64 matchId);
+    // The "I'm still here" answer to a waiting room's warning.
+    void sendRoomStillHere(quint64 roomId);
 
     // Challenges. From inside a room the server makes this an invite to it and
     // ignores the ROM.
@@ -312,9 +351,20 @@ public:
     void updateRoomLateJoin(bool enabled);
     // Host-only: who may join from now on. Players already seated stay.
     void updateRoomJoinLimits(int maxPing, bool wiredOnly);
+    // Whether hosts may turn away PCs on Wi-Fi, and set a maximum ping. The
+    // lobby's operator can turn either off, also while it runs
+    // (joinLimitsAllowedChanged); a lobby that doesn't say allows both. A
+    // limit that's off goes as unset in createRoom and updateRoomJoinLimits,
+    // and rooms() shows it unset.
+    bool wiredOnlyLimitAllowed() const { return m_wiredOnlyLimitAllowed; }
+    bool maxPingLimitAllowed() const { return m_maxPingLimitAllowed; }
     // Host-only, waiting room: how many seats it has. The server won't go
     // below the players seated, and moves anyone in a seat that goes away.
     void updateRoomMaxPlayers(int maxPlayers);
+    // Host-only, on servers whose ROOM_STATE says "renamable": the room's
+    // name. The server cleans and filters it as at create; one it refuses
+    // leaves the room as it was.
+    void updateRoomName(const QString& name);
     // Host-only, waiting room: the save the next match starts from, as shown
     // to the room. The bytes themselves go to the players in the pre-match
     // manifest (setPrematchSaveData), never through the server.
@@ -334,6 +384,11 @@ public:
     // ids; every player, late joiner and live viewer stages them from it
     // (CoreGetNetplayGameOptions) and makes the patches from its own pack.
     void setPrematchGameOptions(CoreNetplayGameOptions options) { m_prematchGameOptions = std::move(options); }
+    // Host: the game fixes the next pre-match manifest carries (GameFixes.hpp),
+    // 0 for none. Set it right before syncPrematchManifest, like the save.
+    // Every player, late joiner and live viewer stages them from it
+    // (CoreGetNetplayGameFixes).
+    void setPrematchGameFixes(uint32_t fixes) { m_prematchGameFixes = fixes; }
     void kickFromRoom(quint64 userId);
 
     // Host-only: swap two seats (P1-P4) to re-order players before the match.
@@ -354,6 +409,14 @@ public:
     // there is none worth showing: a measurement counts while an ICE
     // connection to them is up, or for two minutes after it was taken.
     int measuredPingMs(quint64 userId) const;
+
+    // What the ping to this user is likely to be while there's no measurement,
+    // shown as an estimate; 0 when there's nothing to go on. In order: the
+    // last ping measured to them (kept on disk), the lobby's learned table for
+    // the two countries, the region table. The tables are adjusted for both
+    // PCs' last mile where known and held within what both pings to the lobby
+    // allow (LobbyPing::predictPingMs).
+    int predictedPingMs(quint64 userId) const;
 
     // Worst measured RTT across every unordered pair in `roomUserIds`.
     // Host-local paths come from our probes; non-host paths are reported to
@@ -430,6 +493,10 @@ public:
     // Host → joiner: a compressed blob step ("manifest" or "state"), split
     // to fit the server's message size limit.
     void sendAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    // Host: swap the controller ports of two seats in the running match. It
+    // runs as a hand-off without a joiner (MATCH_RESEAT_BEGIN, then the cut
+    // steps above).
+    void sendMatchReseat(quint64 matchId, int slotA, int slotB);
     // Connect to a room member mid-match. Only adds an agent; the match's
     // established ones are left alone.
     void ensureIcePeer(quint64 userId);
@@ -476,9 +543,16 @@ public:
     // cheat set (a desync/crash, not a clean error). romMd5 is the room's ROM:
     // the manifest's game option ids resolve against this client's pack for
     // it before the ack, so a player who can't resolve one refuses the match
-    // with an error saying which.
-    bool syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
+    // with an error saying which. seats is every seat of the match, the ones
+    // of several players on a PC included: each PC tells the host the pak of
+    // each seat it plays (its own setting for that controller), and the
+    // manifest carries them for every seat.
+    bool syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int localSlot,
                               quint64 hostUserId, const QString& romFile, const QString& romMd5, QString& error);
+    // After syncPrematchManifest: the seats this PC plays (P1-P4) whose pak
+    // the host didn't hear of in time, so the match has none there, and the
+    // pak each would have had.
+    const QList<QPair<int, CoreNetplayPak>>& prematchLatePaks() const { return m_prematchLatePaks; }
 
 signals:
     void stateChanged(LobbyClient::ConnectionState newState);
@@ -497,6 +571,21 @@ signals:
     void roomJoinFailed(const QString& reason);
     void roomLeft(QString reason);
     void roomStateChanged(const QJsonObject& roomState);
+    // wiredOnlyLimitAllowed or maxPingLimitAllowed changed.
+    void joinLimitsAllowedChanged();
+    // spectatorChatSupported changed while connected.
+    void spectatorChatSupportedChanged();
+    // gameRulesets changed: a new set from the lobby, or none with the
+    // connection gone.
+    void gameRulesetsChanged();
+    // The lobby closes match matchId (scope "match") or the waiting room (scope
+    // "room", matchId 0) in secondsLeft. rule is why: "matchIdle" (nobody had
+    // input in the match) and "roomIdle" (nothing done in the room) hold unless
+    // that changes; "matchMax" (the match ran as long as one may) holds anyway.
+    // idleWarningCleared: it no longer does (matchId 0 if the lobby didn't
+    // say). The closing itself is roomLeft with reason "idle".
+    void idleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void idleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
 
     void chatMessageReceived(const LobbyClient::ChatMessage& msg);
     void chatHistoryReceived(const QString& channel, const QList<LobbyClient::ChatMessage>& msgs);
@@ -517,6 +606,10 @@ signals:
     void pingProbeMeasured(quint64 targetUserId, int rttMs);
     // A measurement stopped counting (see measuredPingMs): show the estimate.
     void pingMeasurementExpired(quint64 userId);
+    // predictedPingMs may have changed for everyone: the lobby's learned
+    // table arrived, or this PC's own last mile, lobby round trip or country
+    // changed.
+    void pingPredictionsChanged();
     // A startPingCheck ended: pingMs to the host when measured, else -1.
     void pingCheckFinished(quint64 roomId, int pingMs, bool measured);
     // Emitted whenever libjuice advances a peer's ICE state. `connected` is
@@ -548,9 +641,18 @@ signals:
                          const QList<LobbyClient::LobbyMatchPeer>& peers);
     void matchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
                         int frame, bool ok, const QString& reason);
-    // A reassembled, decompressed blob step.
-    void matchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    // A reassembled, decompressed blob step. zlib is the zlib stream raw came
+    // in, already checked to inflate to raw, or empty when it came
+    // uncompressed (the joiner's replay keeps the state compressed).
+    void matchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw,
+                        const QByteArray& zlib);
     void matchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
+    // Port swap: a hand-off started to move slotA's player to slotB and
+    // back. peers is the match's roster on its new ports; seats is the
+    // ports every client emulates.
+    void matchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
+                          int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
+    void matchReseatFailed(quint64 matchId, const QString& reason);
     void matchPeerLeft(quint64 matchId, quint64 userId, int slot, const QString& reason);
 
     void quickMatchStatus(bool searching, int queueSize);
@@ -607,6 +709,18 @@ private:
     // Specific message handlers
     void handleHelloOk(const QJsonObject& data);
     void handleHelloFail(const QJsonObject& data);
+    // JOIN_LIMITS_ALLOWED: the operator changed which join limits hosts may set.
+    void handleJoinLimitsAllowed(const QJsonObject& data);
+    void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
+    // SPECTATOR_CHAT_FOR_PLAYERS: the operator turned spectatorChatSupported
+    // off or on.
+    void handleSpectatorChatForPlayers(const QJsonObject& data);
+    // GAME_RULESETS: the lobby's rulesets, the whole set.
+    void handleGameRulesets(const QJsonObject& data);
+    void setGameRulesets(const QByteArray& rulesets);
+    // IDLE_WARNING / IDLE_WARNING_CLEARED (idleCloseSupported).
+    void handleIdleWarning(const QJsonObject& data);
+    void handleIdleWarningCleared(const QJsonObject& data);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
     void handlePresenceDelta(const QJsonObject& data);
@@ -644,6 +758,15 @@ private:
     void recordPingSample(quint64 sampleId, int rttMs, bool fromProbe);
     void checkMeasurementExpiry();
     void sendRoomPingReport(quint64 targetUserId, int rttMs);
+
+    // Ping predictions (predictedPingMs). PING_TABLE: the lobby's learned table.
+    void handlePingTable(const QJsonObject& data);
+    // A real measurement to a peer: remembered on disk for everyone on that PC,
+    // and gathered for a PING_REPORT to a lobby that learns from them.
+    void notePeerMeasurement(quint64 sampleId, int rttMs);
+    // Sends the PING_REPORTs whose few samples are in (or whose wait is over).
+    void flushPingReports();
+    void savePingMemory();
 
     // Probe-only ICE agents for ping checks (see pingCheckSupported). Keyed by
     // the id signals go to; never room members, never a match's transport.
@@ -685,6 +808,8 @@ private:
     void handleMatchAdmitBegin(const QJsonObject& data);
     void handleMatchAdmitSignal(const QJsonObject& data);
     void handleMatchAdmitFail(const QJsonObject& data);
+    void handleMatchReseatBegin(const QJsonObject& data);
+    void handleMatchReseatFail(const QJsonObject& data);
     void handleQuickMatchStatus(const QJsonObject& data);
     void handleLocalPlayerAdded(const QJsonObject& data);
     void handleLocalPlayerRemoved(const QJsonObject& data);
@@ -736,16 +861,25 @@ private:
     QByteArray m_prematchManifest;
     std::optional<CoreNetplaySaveData> m_prematchSaveData;
     CoreNetplayGameOptions m_prematchGameOptions;
+    uint32_t m_prematchGameFixes = 0;
     int m_matchSeats = 0;
+    QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 
     bool m_socialSupported = false;
     bool m_pingCheckSupported = false;
     bool m_spectatorChatSupported = false;
     bool m_viewerListSupported = false;
+    // HELLO_OK said the lobby sends GAME_RULESETS, and the last one's data.
+    bool m_gameRulesetsSupported = false;
+    QByteArray m_gameRulesets;
+    bool m_idleCloseSupported = false;
     bool m_challengeSettingsSupported = false;
     bool m_challengesOff = false;
     bool m_pmSettingsSupported = false;
     bool m_privateMessagesOff = false;
+    // See wiredOnlyLimitAllowed; both again with every new connection.
+    bool m_wiredOnlyLimitAllowed = true;
+    bool m_maxPingLimitAllowed = true;
     QString m_connection; // what HELLO reported: "lan", "wifi" or empty
     bool m_localPlayersSupported = false;
     QList<LocalPlayer> m_localPlayers;
@@ -859,6 +993,9 @@ private:
     QHash<QString, qint64> m_heartbeatSentMs; // monotonic
     quint32 m_heartbeatSeq = 0;
     int     m_serverRttMs = 0;
+    // The one predictions use. It follows m_serverRttMs in steps, each with a
+    // pingPredictionsChanged, so every view shows the same prediction.
+    int     m_predictionServerRttMs = 0;
 
     QHash<quint64, LobbyUser> m_users;
     QHash<quint64, LobbyRoomSummary> m_rooms;
@@ -964,6 +1101,36 @@ private:
     };
     PingCheck m_pingCheck;
     quint32 m_pingCheckSeq = 0;
+
+    // The lobby's learned table (PING_TABLE), by LobbyPing::pingTableKey of
+    // the two buckets. Empty with a lobby that doesn't send one.
+    struct PingTableCell
+    {
+        int ms = 0;
+        int backboneMs = -1; // -1: unknown
+    };
+    std::unordered_map<std::string, PingTableCell> m_pingTable;
+    // HELLO_OK said the lobby takes PING_REPORTs.
+    bool m_pingReportsSupported = false;
+    // A PING_REPORT per peer at most every 10 minutes, carrying the lowest of
+    // the first few samples after the last one.
+    struct PingReport
+    {
+        qint64 sentAtMs = -1;     // monotonic; -1 before the first
+        qint64 firstSampleMs = 0; // monotonic, of the samples gathered so far
+        int samples = 0;
+        int bestMs = 0;
+    };
+    QHash<quint64, PingReport> m_pingReports;
+    // The last ping measured to each player, on disk across sessions; saved a
+    // minute after a change, and on disconnect.
+    LobbyPingMemory m_pingMemory;
+    QTimer* m_pingMemorySaveTimer = nullptr;
+    // Peers measured on this connection: their later samples are smoothed
+    // into the remembered value rather than replacing it.
+    QSet<quint64> m_rememberedPeers;
+    // This PC's last mile, probed when the lobby lists STUN endpoints.
+    LobbyLastMile* m_lastMile = nullptr;
 };
 
 } // namespace Dialog

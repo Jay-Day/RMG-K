@@ -107,7 +107,8 @@ static const input_plugin_functions dummy_input = {
     dummyinput_SetMicState,
     dummyinput_ReadVRUResults,
     dummyinput_ClearVRUWords,
-    dummyinput_SetVRUWordMask
+    dummyinput_SetVRUWordMask,
+    NULL
 };
 
 static const rsp_plugin_functions dummy_rsp = {
@@ -155,9 +156,18 @@ static void backcompat_setRenderCallbackIntercept(void (*callback)(int))
     l_mainRenderCallback = callback;
 }
 
+/* RMG-K: optional video plugin exports (GLideN64) for a display list that waits
+ * for the CPU, kept in rollback saves (savestates.c); NULL when the plugin has none */
+ptr_RmgkListStateSize gfx_list_state_size = NULL;
+ptr_RmgkListStateSave gfx_list_state_save = NULL;
+ptr_RmgkListStateLoad gfx_list_state_load = NULL;
+
 static void plugin_disconnect_gfx(void)
 {
     gfx = dummy_gfx;
+    gfx_list_state_size = NULL;
+    gfx_list_state_save = NULL;
+    gfx_list_state_load = NULL;
     l_GfxAttached = 0;
     l_mainRenderCallback = NULL;
 }
@@ -222,6 +232,16 @@ static m64p_error plugin_connect_gfx(m64p_dynlib_handle plugin_handle)
         {
             DebugMessage(M64MSG_WARNING, "Fallback for Video plugin API (%02i.%02i.%02i) < 2.2.0. Resizable video will not work", VERSION_PRINTF_SPLIT(APIVersion));
             gfx.resizeVideoOutput = dummyvideo_ResizeVideoOutput;
+        }
+
+        gfx_list_state_size = (ptr_RmgkListStateSize)osal_dynlib_getproc(plugin_handle, "RmgkListStateSize");
+        gfx_list_state_save = (ptr_RmgkListStateSave)osal_dynlib_getproc(plugin_handle, "RmgkListStateSave");
+        gfx_list_state_load = (ptr_RmgkListStateLoad)osal_dynlib_getproc(plugin_handle, "RmgkListStateLoad");
+        if (gfx_list_state_size == NULL || gfx_list_state_save == NULL || gfx_list_state_load == NULL)
+        {
+            gfx_list_state_size = NULL;
+            gfx_list_state_save = NULL;
+            gfx_list_state_load = NULL;
         }
 
         l_GfxAttached = 1;
@@ -423,6 +443,7 @@ static m64p_error plugin_connect_input(m64p_dynlib_handle plugin_handle)
             DebugMessage(M64MSG_INFO, "input plugin did not specify a render callback; there will be no on screen display by the input plugin.");
         }
 
+        (void)GET_FUNC(ptr_InputGetKeysBatch, input.getKeysBatch, "InputGetKeysBatch");
         l_InputAttached = 1;
     }
     else
@@ -451,10 +472,19 @@ static m64p_error plugin_start_input(void)
     return M64ERR_SUCCESS;
 }
 
+/* RMG-K: optional RSP plugin exports (rsp-hle) for the HLE state that outlives
+ * one task, kept in rollback saves (savestates.c); NULL when the plugin has none */
+ptr_RmgkHleStateSize rsp_hle_state_size = NULL;
+ptr_RmgkHleStateSave rsp_hle_state_save = NULL;
+ptr_RmgkHleStateLoad rsp_hle_state_load = NULL;
+
 static void plugin_disconnect_rsp(void)
 {
     rsp = dummy_rsp;
     l_RspAttached = 0;
+    rsp_hle_state_size = NULL;
+    rsp_hle_state_save = NULL;
+    rsp_hle_state_load = NULL;
 }
 
 static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
@@ -488,6 +518,14 @@ static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
         }
 
         l_RspAttached = 1;
+        if (!GET_FUNC(ptr_RmgkHleStateSize, rsp_hle_state_size, "RmgkHleStateSize") ||
+            !GET_FUNC(ptr_RmgkHleStateSave, rsp_hle_state_save, "RmgkHleStateSave") ||
+            !GET_FUNC(ptr_RmgkHleStateLoad, rsp_hle_state_load, "RmgkHleStateLoad"))
+        {
+            rsp_hle_state_size = NULL;
+            rsp_hle_state_save = NULL;
+            rsp_hle_state_load = NULL;
+        }
     }
     else
         plugin_disconnect_rsp();

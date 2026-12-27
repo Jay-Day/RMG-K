@@ -966,6 +966,10 @@ void runCommand(u32 w0, u32 w1)
 	GBI.cmd[_SHIFTR(w0, 24, 8)](w0, w1);
 };
 
+// RMG-K: what the microcode keeps in DMEM here. Not in DMEM itself: that is part of the saved states, and a rollback's
+// re-run may leave the list out
+alignas(4) static u8 s_bgMem[0x580];
+
 static
 void BgRect1CycStripped(u32 _bgAddr)
 {
@@ -1005,8 +1009,8 @@ void BgRect1CycStripped(u32 _bgAddr)
 		s16 Dh = ((objBg.frameY + Bh) * 0x4000) >> 16;
 		s16 Eh = ((objBg.frameH - Ah - Bh - Ch) * 0x4000) >> 16;
 
-		*reinterpret_cast<u32*>(DMEM + 0x548) = (Dw << 16) | Ew;
-		*reinterpret_cast<u32*>(DMEM + 0x54C) = (Dh << 16) | Eh;
+		*reinterpret_cast<u32*>(s_bgMem + 0x548) = (Dw << 16) | Ew;
+		*reinterpret_cast<u32*>(s_bgMem + 0x54C) = (Dh << 16) | Eh;
 
 		// Step 3
 		u16 Fw = objBg.imageW << 3;
@@ -1057,14 +1061,14 @@ void BgRect1CycStripped(u32 _bgAddr)
 			O = Fw;
 		P = (((O + (M >> 16)) * (M & 0xFFFF)) >> 16) + 1;
 
-		*reinterpret_cast<u32*>(DMEM + 0x550) = (K << 24) | (J_2 << 16) | P;
-		*reinterpret_cast<s32*>(DMEM + 0x554) = I;
+		*reinterpret_cast<u32*>(s_bgMem + 0x550) = (K << 24) | (J_2 << 16) | P;
+		*reinterpret_cast<s32*>(s_bgMem + 0x554) = I;
 
 		// Step 5
 		u16 Q = L / (P * 2) + K * 0xFFFF;
 		s32 R = (0x100000 * Q) / objBg.scaleH;
 
-		*reinterpret_cast<u32*>(DMEM + 0x558) = R;
+		*reinterpret_cast<u32*>(s_bgMem + 0x558) = R;
 
 		// Step 6
 		s32 S = ((s64(I) * 0x4000000 / objBg.scaleH) >> 16) & 0xFFFFFC00;
@@ -1077,8 +1081,8 @@ void BgRect1CycStripped(u32 _bgAddr)
 		s32 W = R * V;
 		s32 Z = R - S + W;
 
-		*reinterpret_cast<u32*>(DMEM + 0x55C) = Z;
-		*reinterpret_cast<s32*>(DMEM + 0x560) = objBg.imageYorig;
+		*reinterpret_cast<u32*>(s_bgMem + 0x55C) = Z;
+		*reinterpret_cast<s32*>(s_bgMem + 0x560) = objBg.imageYorig;
 
 		// Step 7
 		u32 A1 = S - (W & 0xFFFFFC00);
@@ -1110,14 +1114,14 @@ void BgRect1CycStripped(u32 _bgAddr)
 		u32 K2 = (objBg.imagePal << 20) | 0x0007C1F0;
 		u16 L2 = objBg.imageH >> 2;
 
-		*reinterpret_cast<u32*>(DMEM + 0x564) = (C2 << 16) | D2;
-		*reinterpret_cast<u32*>(DMEM + 0x568) = I2;
-		*reinterpret_cast<u32*>(DMEM + 0x56C) = J2;
-		//*reinterpret_cast<u32*>(DMEM + 0x570) = (Q << 16) | E1;
-		*reinterpret_cast<u32*>(DMEM + 0x570) = (E1 << 16) | Q;
-		*reinterpret_cast<u32*>(DMEM + 0x574) = F2;
-		*reinterpret_cast<u32*>(DMEM + 0x578) = G2;
-		*reinterpret_cast<u32*>(DMEM + 0x57C) = (L2 << 16) | A2_1;
+		*reinterpret_cast<u32*>(s_bgMem + 0x564) = (C2 << 16) | D2;
+		*reinterpret_cast<u32*>(s_bgMem + 0x568) = I2;
+		*reinterpret_cast<u32*>(s_bgMem + 0x56C) = J2;
+		//*reinterpret_cast<u32*>(s_bgMem + 0x570) = (Q << 16) | E1;
+		*reinterpret_cast<u32*>(s_bgMem + 0x570) = (E1 << 16) | Q;
+		*reinterpret_cast<u32*>(s_bgMem + 0x574) = F2;
+		*reinterpret_cast<u32*>(s_bgMem + 0x578) = G2;
+		*reinterpret_cast<u32*>(s_bgMem + 0x57C) = (L2 << 16) | A2_1;
 
 		runCommand(J2, 0x27000000);
 		runCommand(J2_1, K2);
@@ -1130,17 +1134,17 @@ void BgRect1CycStripped(u32 _bgAddr)
 	//Part two
 	{
 
-	u32 VV = *reinterpret_cast<u32*>(DMEM + 0x57C);
+	u32 VV = *reinterpret_cast<u32*>(s_bgMem + 0x57C);
 	s16 AA = _SHIFTR(VV, 16, 16) - _SHIFTR(VV, 0, 16);
-	VV = *reinterpret_cast<u32*>(DMEM + 0x570);
+	VV = *reinterpret_cast<u32*>(s_bgMem + 0x570);
 	s32 CC = VV >> 16;
-	u32 DD = *reinterpret_cast<u32*>(DMEM + 0x55C);
-	u32 EE = *reinterpret_cast<u32*>(DMEM + 0x558);
-	VV = *reinterpret_cast<u32*>(DMEM + 0x54C);
+	u32 DD = *reinterpret_cast<u32*>(s_bgMem + 0x55C);
+	u32 EE = *reinterpret_cast<u32*>(s_bgMem + 0x558);
+	VV = *reinterpret_cast<u32*>(s_bgMem + 0x54C);
 	s32 FF = _SHIFTR(VV,  0, 16);
 	u16 JJ = _SHIFTR(VV, 16, 16);
-	u32 GG = *reinterpret_cast<u32*>(DMEM + 0x574);
-	VV = *reinterpret_cast<u32*>(DMEM + 0x548);
+	u32 GG = *reinterpret_cast<u32*>(s_bgMem + 0x574);
+	VV = *reinterpret_cast<u32*>(s_bgMem + 0x548);
 	u32 HH = _SHIFTR(VV, 16, 16) << 0x0C;
 	u32 II = _SHIFTR(VV,  0, 16) << 0x0C;
 
@@ -1151,8 +1155,8 @@ void BgRect1CycStripped(u32 _bgAddr)
 
 	auto setTexture = [&]() {
 //		0x28000000, 0x00000000
-		runCommand((*reinterpret_cast<u32*>(DMEM + 0x56C) | AAA), 0x27000000);
-		runCommand((*reinterpret_cast<u32*>(DMEM + 0x568)), SS);
+		runCommand((*reinterpret_cast<u32*>(s_bgMem + 0x56C) | AAA), 0x27000000);
+		runCommand((*reinterpret_cast<u32*>(s_bgMem + 0x568)), SS);
 //		0x26000000, 0x00000000
 		runCommand(0xF4000000, (((P + 0x6FF)<<16) | ((RR << 2) - 1)));
 	};
@@ -1172,18 +1176,18 @@ void BgRect1CycStripped(u32 _bgAddr)
 			if (AA > 0)
 				E2_1 += GG;
 			else {
-				VV = *reinterpret_cast<u32*>(DMEM + 0x564);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x564);
 				E2_1 = imagePtr + _SHIFTR(VV, 16, 16) + _SHIFTR(VV, 0, 16) * (-AA);
-				VV = *reinterpret_cast<u32*>(DMEM + 0x57C);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x57C);
 				AA += _SHIFTR(VV, 16, 16);
 			}
 			step = 4;
 			break;
 		case 4:
 			DD += EE;
-			VV = *reinterpret_cast<u32*>(DMEM + 0x570);
+			VV = *reinterpret_cast<u32*>(s_bgMem + 0x570);
 			CC = s32(_SHIFTR(VV, 0, 16));
-			GG = *reinterpret_cast<u32*>(DMEM + 0x578);
+			GG = *reinterpret_cast<u32*>(s_bgMem + 0x578);
 			F1_1 = 0;
 			step = 2;
 			break;
@@ -1193,7 +1197,7 @@ void BgRect1CycStripped(u32 _bgAddr)
 			if (FF < 0) {
 				CC += ((objBg.scaleH * FF) >> 10) + 1;
 				KK += FF;
-				VV = *reinterpret_cast<u32*>(DMEM + 0x570);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x570);
 				if (CC - s32(_SHIFTR(VV, 0, 16)) > 0)
 					CC = s32(_SHIFTR(VV, 0, 16));
 			}
@@ -1201,7 +1205,7 @@ void BgRect1CycStripped(u32 _bgAddr)
 			break;
 		case 6:
 			LL = JJ + KK;
-			VV = *reinterpret_cast<u32*>(DMEM + 0x550);
+			VV = *reinterpret_cast<u32*>(s_bgMem + 0x550);
 			P = _SHIFTR(VV, 0, 16);
 			MM = CC + _SHIFTR(VV, 24, 8);
 			NN = AA - _SHIFTR(VV, 16, 8);
@@ -1214,7 +1218,7 @@ void BgRect1CycStripped(u32 _bgAddr)
 			RR = MM - AA;
 			AAA = AA;
 			if (RR > 0) {
-				VV = *reinterpret_cast<u32*>(DMEM + 0x564);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x564);
 				SS = imagePtr + _SHIFTR(VV, 16, 16);
 				if ((AAA & 1) != 0) {
 					AAA--;
@@ -1229,7 +1233,7 @@ void BgRect1CycStripped(u32 _bgAddr)
 		case 77:
 			RR = MM;
 			SS = E2_1;
-			runCommand(*reinterpret_cast<u32*>(DMEM + 0x568), SS);
+			runCommand(*reinterpret_cast<u32*>(s_bgMem + 0x568), SS);
 			//0x26000000, 0x00000000
 			runCommand(0xF4000000, (((P + 0x6FF) << 16) | ((RR << 2) - 1)));
 			AA -= CC;
@@ -1237,12 +1241,12 @@ void BgRect1CycStripped(u32 _bgAddr)
 			step = 11;
 			break;
 		case 8:
-			VV = *reinterpret_cast<u32*>(DMEM + 0x550);
+			VV = *reinterpret_cast<u32*>(s_bgMem + 0x550);
 			if (_SHIFTR(VV, 16, 8) != 0) {
 				SS = imagePtr;
 				s16 BBB = NN;
 				RR = NN & 1;
-				VV = *reinterpret_cast<u32*>(DMEM + 0x564);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x564);
 				if (RR != 0) {
 					BBB--;
 					SS -= _SHIFTR(VV, 0, 16);
@@ -1264,9 +1268,9 @@ void BgRect1CycStripped(u32 _bgAddr)
 		case 9:
 			AA -= CC;
 			if (NN <= 0) {
-				runCommand(*reinterpret_cast<u32*>(DMEM + 0x56C), 0x27000000);
+				runCommand(*reinterpret_cast<u32*>(s_bgMem + 0x56C), 0x27000000);
 			} else {
-				VV = *reinterpret_cast<u32*>(DMEM + 0x550);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x550);
 				P = _SHIFTR(VV, 0, 16);
 				SS = E2_1;
 				RR = NN;
@@ -1279,9 +1283,9 @@ void BgRect1CycStripped(u32 _bgAddr)
 			if (AA > 0) {
 				E2_1 += GG;
 			} else {
-				VV = *reinterpret_cast<u32*>(DMEM + 0x564);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x564);
 				E2_1 = imagePtr + _SHIFTR(VV, 16, 16) + _SHIFTR(VV, 0, 16) * (-AA);
-				VV = *reinterpret_cast<u32*>(DMEM + 0x57C);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x57C);
 				AA += _SHIFTR(VV, 16, 16);
 			}
 			step = 11;
@@ -1298,9 +1302,9 @@ void BgRect1CycStripped(u32 _bgAddr)
 			else {
 				JJ = LL;
 				DD = DD + EE;
-				VV = *reinterpret_cast<u32*>(DMEM + 0x570);
+				VV = *reinterpret_cast<u32*>(s_bgMem + 0x570);
 				CC = _SHIFTR(VV, 0, 16);
-				GG = *reinterpret_cast<u32*>(DMEM + 0x578);
+				GG = *reinterpret_cast<u32*>(s_bgMem + 0x578);
 				F1_1 = 0;
 				step = 2;
 			}

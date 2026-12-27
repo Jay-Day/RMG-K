@@ -233,7 +233,9 @@ enum { MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT = 64 * 1024 };
 
 enum {
     MB_RDRAM_DRAM = 0,
-    MB_RSP_MEM  = MB_RDRAM_DRAM + RDRAM_MAX_SIZE,
+    /* The HLE RSP plugin and 64DD transfers add up two 24-bit values without
+     * knowing how much RAM there is, so keep that whole range inside the block */
+    MB_RSP_MEM  = MB_RDRAM_DRAM + 0x2000000,
     MB_DD_ROM   = MB_RSP_MEM    + SP_MEM_SIZE,
     MB_PIF_MEM  = MB_DD_ROM     + DD_ROM_MAX_SIZE,
     MB_MAX_SIZE = MB_PIF_MEM    + PIF_ROM_SIZE + PIF_RAM_SIZE,

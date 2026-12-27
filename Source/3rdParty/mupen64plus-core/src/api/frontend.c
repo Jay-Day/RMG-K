@@ -91,13 +91,14 @@ static m64p_error rollback_sample_input(m64p_rollback_input_sample* sample)
 #else
     SDL_JoystickUpdate();
 #endif
+    BUTTONS keys[4] = {0};
+    if (sample->players > 1 && input.getKeysBatch != NULL)
+        input.getKeysBatch(sample->players, keys);
+    else
+        for (i = 0; i < sample->players; ++i)
+            input.getKeys(i, &keys[i]);
     for (i = 0; i < sample->players; ++i)
-    {
-        BUTTONS keys;
-        memset(&keys, 0, sizeof(keys));
-        input.getKeys(i, &keys);
-        values[i] = rollback_sample_input_value(keys);
-    }
+        values[i] = rollback_sample_input_value(keys[i]);
 
     return M64ERR_SUCCESS;
 }

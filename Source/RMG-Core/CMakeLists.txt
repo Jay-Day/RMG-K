@@ -39,6 +39,7 @@ set(RMG_CORE_SOURCES
     SaveState.cpp
     RollbackNetcode.cpp
     rmgk_gekko.cpp
+    rmgk_logwriter.cpp
     Callback.cpp
     Settings.cpp
     Archive.cpp
@@ -50,7 +51,9 @@ set(RMG_CORE_SOURCES
     Version.cpp
     Cheats.cpp
     NetplaySave.cpp
+    NetplayControllers.cpp
     GameOptions.cpp
+    GameFixes.cpp
     StageList.cpp
     String.cpp
     Volume.cpp

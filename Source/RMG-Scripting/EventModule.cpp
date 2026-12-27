@@ -8,6 +8,7 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "EventModule.hpp"
+#include "ScriptManager.hpp"
 #include "ScriptEngine.hpp"
 #include "../RMG-Core/Emulation.hpp"
 #include "../RMG-Core/Library.hpp"
@@ -216,11 +217,17 @@ static JSValue Emu_Input(JSContext* ctx, JSValue, int argc, JSValue* argv)
         }
     }
 
+    // waiting for an answer pauses the game, for every player in a match
+    if (CoreIsSynchronizedNetplayActive())
+        return JS_ThrowTypeError(ctx, "emu.input is disabled during netplay, use emu.on_input");
+
     ScriptEngine* engine = GetEngineFromContext(ctx);
     if (!engine)
         return JS_ThrowInternalError(ctx, "script engine unavailable");
 
     std::string result = engine->DoInputPrompt(message);
+    if (result == kScriptInputCancelled)
+        return JS_ThrowInternalError(ctx, "input cancelled");
     return JS_NewStringLen(ctx, result.c_str(), result.size());
 }
 

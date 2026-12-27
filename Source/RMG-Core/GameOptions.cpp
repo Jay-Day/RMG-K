@@ -1733,7 +1733,24 @@ static void link_options(const JsonValue& options, LoadedPack& pack)
     }
 }
 
-static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPreset& preset, std::string& error)
+// A stage list's share code as stageLists may give one ("STG-..."), not a
+// preset list's id.
+static bool is_share_code(const CoreStageListInfo& info, const std::string& text)
+{
+    const std::string& prefix = info.CodePrefix;
+    if (prefix.empty() || text.size() <= prefix.size() + 1 || text[prefix.size()] != '-')
+    {
+        return false;
+    }
+    return std::equal(prefix.begin(), prefix.end(), text.begin(), [](char a, char b) {
+        return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b));
+    });
+}
+
+// shareCodes: stageLists may give a list's share code too (a lobby server's
+// ruleset), not only one of the option's preset lists.
+static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPreset& preset, std::string& error,
+                         bool shareCodes = false)
 {
     const std::string* id = json.type == JsonValue::Type::Object ? string_member(json, "id") : nullptr;
     if (id == nullptr || !valid_option_id(*id))
@@ -1783,6 +1800,24 @@ static bool parse_preset(const JsonValue& json, const LoadedPack& pack, LoadedPr
             const LoadedOption* option = optionOf(optionId);
             const CoreStageListPreset* list = option != nullptr && option->StageList != nullptr &&
                 presetId.type == JsonValue::Type::String ? option->StageList->Info.preset(presetId.text) : nullptr;
+            if (list == nullptr && shareCodes && option != nullptr && option->StageList != nullptr &&
+                presetId.type == JsonValue::Type::String && is_share_code(option->StageList->Info, presetId.text))
+            {
+                // Read as a pasted code is, and kept as rooms carry one.
+                CoreStageList decoded;
+                const CoreStageListProblem problem = CoreDecodeStageList(option->StageList->Info, presetId.text, decoded);
+                const std::string code = problem == CoreStageListProblem::None
+                    ? CoreEncodeStageList(option->StageList->Info, decoded) : std::string();
+                if (code.empty())
+                {
+                    error = "preset \"" + preset.Id + "\": stageLists gives \"" + optionId +
+                        "\" a share code its stage list can't read";
+                    return false;
+                }
+                listPresets[optionId] = presetId.text;
+                preset.Lists[optionId] = code;
+                continue;
+            }
             if (list == nullptr)
             {
                 error = "preset \"" + preset.Id + "\": stageLists names \"" + optionId +
@@ -2295,6 +2330,278 @@ static std::vector<std::pair<const LoadedPack*, const LoadedOption*>> offered_op
     return offered;
 }
 
+//
+// The lobby server's rulesets (CoreSetGameOptionRulesets). Like the packs'
+// own reads, only the UI thread touches them.
+//
+
+// More than this is something else than a lobby's rulesets.
+static constexpr size_t kMaxRulesetsJsonBytes = 1024 * 1024;
+static constexpr size_t kMaxRulesets = 64;
+static constexpr size_t kMaxHiddenPresets = 64;
+// Rulesets taken back or changed since the connection began, kept for a room
+// that's on one.
+static constexpr size_t kMaxRetiredRulesets = 32;
+
+namespace
+{
+struct ServerRuleset
+{
+    std::string PackId;
+    LoadedPreset Preset;
+};
+} // namespace
+
+// As the lobby sent them, read again with the packs.
+static std::string l_RulesetsText;
+static JsonValue l_RulesetsJson;
+// What this client's packs make of them, in the lobby's order.
+static std::vector<ServerRuleset> l_Rulesets;
+// The packs' presets not to offer: pack id, preset id.
+static std::vector<std::pair<std::string, std::string>> l_HiddenPresets;
+// Newest first.
+static std::vector<ServerRuleset> l_RetiredRulesets;
+
+static void log_ruleset(const std::string& id, const std::string& message)
+{
+    CoreAddCallbackMessage(CoreDebugMessageType::Warning,
+        "Game options: the lobby server's ruleset \"" + id + "\" isn't offered: " + message);
+}
+
+static JsonValue json_string(const std::string& text)
+{
+    JsonValue value;
+    value.type = JsonValue::Type::String;
+    value.text = text;
+    return value;
+}
+
+// The option an id a ruleset names is in this pack now: the option itself
+// while it's offered, a retired one's replacedBy, or the option an alias
+// stands for (with the options it brings in with, and its preset list in
+// list). Null for none of those.
+static const LoadedOption* option_now(const LoadedPack& pack, const std::string& id, std::vector<std::string>* with,
+                                      std::string* list)
+{
+    const auto find = [&pack](const std::string& wanted) -> const LoadedOption* {
+        for (const LoadedOption& option : pack.Options)
+        {
+            if (option.Id == wanted)
+                return &option;
+        }
+        return nullptr;
+    };
+    if (const LoadedOption* option = find(id))
+    {
+        if (!option->Retired)
+            return option;
+        const LoadedOption* next = option->ReplacedBy.empty() ? nullptr : find(option->ReplacedBy);
+        return next != nullptr && !next->Retired ? next : nullptr;
+    }
+    for (const LoadedOption& option : pack.Options)
+    {
+        if (option.Retired)
+            continue;
+        for (const CoreGameOptionAlias& alias : option.Aliases)
+        {
+            if (alias.Id != id)
+                continue;
+            if (with != nullptr)
+                *with = alias.With;
+            if (list != nullptr)
+                *list = alias.StageListPreset;
+            return &option;
+        }
+    }
+    return nullptr;
+}
+
+// One ruleset as a preset of its pack: parse_preset, after its option ids
+// are put the way the pack has them now (a ruleset written for an older
+// pack still works), and with share codes allowed in stageLists.
+static bool read_ruleset(const JsonValue& entry, const LoadedPack& pack, LoadedPreset& preset, std::string& error)
+{
+    JsonValue json;
+    json.type = JsonValue::Type::Object;
+    std::vector<std::pair<std::string, std::string>> aliasLists;
+    for (const auto& [key, value] : entry.object)
+    {
+        if (key == "options" && value.type == JsonValue::Type::Array)
+        {
+            JsonValue options;
+            options.type = JsonValue::Type::Array;
+            for (const JsonValue& id : value.array)
+            {
+                std::vector<std::string> with;
+                std::string list;
+                const LoadedOption* now = id.type == JsonValue::Type::String ? option_now(pack, id.text, &with, &list) : nullptr;
+                if (now == nullptr)
+                {
+                    options.array.push_back(id); // parse_preset says why
+                    continue;
+                }
+                options.array.push_back(json_string(now->Id));
+                for (const std::string& other : with)
+                    options.array.push_back(json_string(other));
+                if (!list.empty())
+                    aliasLists.emplace_back(now->Id, list);
+            }
+            json.object.emplace_back(key, std::move(options));
+        }
+        else if (key == "stageLists" && value.type == JsonValue::Type::Object)
+        {
+            JsonValue lists;
+            lists.type = JsonValue::Type::Object;
+            for (const auto& [optionId, list] : value.object)
+            {
+                const LoadedOption* now = option_now(pack, optionId, nullptr, nullptr);
+                lists.object.emplace_back(now != nullptr ? now->Id : optionId, list);
+            }
+            json.object.emplace_back(key, std::move(lists));
+        }
+        else if (key == "withPlayers" && value.type == JsonValue::Type::Array)
+        {
+            JsonValue rules = value;
+            for (JsonValue& rule : rules.array)
+            {
+                for (auto& [ruleKey, ids] : rule.object)
+                {
+                    if (ruleKey != "options" || ids.type != JsonValue::Type::Array)
+                        continue;
+                    for (JsonValue& id : ids.array)
+                    {
+                        std::vector<std::string> with;
+                        std::string list;
+                        const LoadedOption* now = id.type == JsonValue::Type::String ? option_now(pack, id.text, &with, &list) : nullptr;
+                        // One for one only: an alias that brings others in or
+                        // a list isn't.
+                        if (now != nullptr && with.empty() && list.empty())
+                            id.text = now->Id;
+                    }
+                }
+            }
+            json.object.emplace_back(key, std::move(rules));
+        }
+        else if (key != "aliases")
+        {
+            json.object.emplace_back(key, value);
+        }
+    }
+    // An alias's list for an option the ruleset gives none.
+    JsonValue* lists = nullptr;
+    for (auto& member : json.object)
+    {
+        if (member.first == "stageLists")
+            lists = &member.second;
+    }
+    for (const auto& [optionId, list] : aliasLists)
+    {
+        if (lists == nullptr)
+        {
+            JsonValue object;
+            object.type = JsonValue::Type::Object;
+            json.object.emplace_back("stageLists", std::move(object));
+            lists = &json.object.back().second;
+        }
+        if (lists->type == JsonValue::Type::Object && lists->find(optionId) == nullptr)
+            lists->object.emplace_back(optionId, json_string(list));
+    }
+    return parse_preset(json, pack, preset, error, true);
+}
+
+// l_Rulesets and l_HiddenPresets from l_RulesetsJson and the packs, logging
+// what's left out.
+static void read_rulesets(void)
+{
+    l_Rulesets.clear();
+    l_HiddenPresets.clear();
+    if (l_RulesetsJson.type != JsonValue::Type::Object)
+    {
+        return;
+    }
+    if (const JsonValue* hidden = l_RulesetsJson.find("hidden"); hidden != nullptr && hidden->type == JsonValue::Type::Array)
+    {
+        for (const JsonValue& entry : hidden->array)
+        {
+            const std::string* game = entry.type == JsonValue::Type::Object ? string_member(entry, "game") : nullptr;
+            const std::string* id = entry.type == JsonValue::Type::Object ? string_member(entry, "id") : nullptr;
+            if (game != nullptr && id != nullptr && valid_pack_id(*game) && valid_option_id(*id) &&
+                l_HiddenPresets.size() < kMaxHiddenPresets)
+                l_HiddenPresets.emplace_back(*game, *id);
+        }
+    }
+    const JsonValue* rulesets = l_RulesetsJson.find("rulesets");
+    if (rulesets == nullptr || rulesets->type != JsonValue::Type::Array)
+    {
+        return;
+    }
+    for (const JsonValue& entry : rulesets->array)
+    {
+        const std::string* id = entry.type == JsonValue::Type::Object ? string_member(entry, "id") : nullptr;
+        const std::string name = id != nullptr && valid_option_id(*id) ? *id : std::string("?");
+        if (l_Rulesets.size() >= kMaxRulesets)
+        {
+            log_ruleset(name, "the lobby server sent more than " + std::to_string(kMaxRulesets));
+            break;
+        }
+        // Never a custom pack's id, nor a host's saved set's.
+        if (id == nullptr || !valid_option_id(*id) || id->rfind("custom-", 0) == 0 || id->rfind("user-", 0) == 0)
+        {
+            log_ruleset(name, "its id isn't one a ruleset can have");
+            continue;
+        }
+        const std::string* game = string_member(entry, "game");
+        const LoadedPack* pack = nullptr;
+        for (const LoadedPack& candidate : l_Packs)
+        {
+            if (game != nullptr && candidate.Id == *game)
+                pack = &candidate;
+        }
+        if (pack == nullptr)
+        {
+            log_ruleset(name, "it's for \"" + (game != nullptr && valid_pack_id(*game) ? *game : std::string("?")) +
+                "\", a game options pack this client doesn't have");
+            continue;
+        }
+        if (pack->Custom)
+        {
+            log_ruleset(name, "it's for a pack in the config folder");
+            continue;
+        }
+        const bool twice = std::any_of(l_Rulesets.begin(), l_Rulesets.end(), [&](const ServerRuleset& other) {
+            return other.PackId == pack->Id && other.Preset.Id == *id;
+        });
+        if (twice)
+        {
+            log_ruleset(name, "the lobby server sent a second ruleset with that id");
+            continue;
+        }
+        LoadedPreset preset;
+        std::string error;
+        if (!read_ruleset(entry, *pack, preset, error))
+        {
+            log_ruleset(name, error);
+            continue;
+        }
+        const auto same = std::find_if(l_Rulesets.begin(), l_Rulesets.end(), [&](const ServerRuleset& other) {
+            return other.PackId == pack->Id && other.Preset.Options == preset.Options && other.Preset.Lists == preset.Lists;
+        });
+        if (same != l_Rulesets.end())
+        {
+            log_ruleset(name, "it turns on the same options as \"" + same->Preset.Id + "\"");
+            continue;
+        }
+        for (const LoadedPreset& shipped : pack->Presets)
+        {
+            if (shipped.Id != preset.Id && shipped.Options == preset.Options && shipped.Lists == preset.Lists)
+                CoreAddCallbackMessage(CoreDebugMessageType::Info, "Game options: the lobby server's ruleset \"" +
+                    preset.Id + "\" turns on the same options as the pack's preset \"" + shipped.Id +
+                    "\", which isn't offered while it is");
+        }
+        l_Rulesets.push_back({ pack->Id, std::move(preset) });
+    }
+}
+
 // The ROM file's bytes in .z64 order, read the way CoreOpenRom reads it.
 static bool read_rom_image(const std::filesystem::path& rom, std::vector<char>& image)
 {
@@ -2480,9 +2787,68 @@ CORE_EXPORT size_t CoreNetplayGameOptions::TotalPatchBytes(void) const
 CORE_EXPORT void CoreReloadGameOptionPacks(void)
 {
     std::vector<LoadedPack> packs = load_packs();
-    std::lock_guard<std::mutex> lock(l_PacksMutex);
-    l_Packs = std::move(packs);
-    l_PacksLoaded.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(l_PacksMutex);
+        l_Packs = std::move(packs);
+        l_PacksLoaded.store(true, std::memory_order_release);
+    }
+    // The lobby's rulesets against the packs as they are now.
+    read_rulesets();
+}
+
+CORE_EXPORT void CoreSetGameOptionRulesets(const std::string& json)
+{
+    ensure_packs_loaded();
+    if (json == l_RulesetsText)
+    {
+        return;
+    }
+    std::vector<ServerRuleset> before = std::move(l_Rulesets);
+    l_Rulesets.clear();
+    l_RulesetsText = json;
+    l_RulesetsJson = JsonValue();
+    if (json.empty())
+    {
+        // No lobby, or one without rulesets: nothing of theirs is known.
+        l_HiddenPresets.clear();
+        l_RetiredRulesets.clear();
+        return;
+    }
+    std::string error;
+    if (json.size() > kMaxRulesetsJsonBytes || !JsonReader(json).parse(l_RulesetsJson, error) ||
+        l_RulesetsJson.type != JsonValue::Type::Object)
+    {
+        CoreAddCallbackMessage(CoreDebugMessageType::Warning,
+            "Game options: the lobby server's rulesets can't be read" + (error.empty() ? std::string() : ": " + error));
+        l_RulesetsJson = JsonValue();
+    }
+    read_rulesets();
+
+    // One the lobby took back or changed may be what a room is on: kept, not
+    // offered, newest first. One that's back is offered again.
+    const auto sameAs = [](const ServerRuleset& a) {
+        return [&a](const ServerRuleset& b) {
+            return a.PackId == b.PackId && a.Preset.Id == b.Preset.Id && a.Preset.Options == b.Preset.Options &&
+                a.Preset.Lists == b.Preset.Lists;
+        };
+    };
+    for (ServerRuleset& old : before)
+    {
+        if (std::any_of(l_Rulesets.begin(), l_Rulesets.end(), sameAs(old)))
+            continue;
+        l_RetiredRulesets.erase(std::remove_if(l_RetiredRulesets.begin(), l_RetiredRulesets.end(), sameAs(old)),
+                                l_RetiredRulesets.end());
+        l_RetiredRulesets.insert(l_RetiredRulesets.begin(), std::move(old));
+    }
+    for (const ServerRuleset& current : l_Rulesets)
+    {
+        l_RetiredRulesets.erase(std::remove_if(l_RetiredRulesets.begin(), l_RetiredRulesets.end(), sameAs(current)),
+                                l_RetiredRulesets.end());
+    }
+    if (l_RetiredRulesets.size() > kMaxRetiredRulesets)
+    {
+        l_RetiredRulesets.resize(kMaxRetiredRulesets);
+    }
 }
 
 CORE_EXPORT std::vector<CoreGameOptionInfo> CoreGetGameOptions(const std::string& romMd5, const std::string& language)
@@ -2589,6 +2955,84 @@ CORE_EXPORT std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const
 
     const auto offered = offered_options(romMd5);
     const std::string md5 = upper_md5(romMd5);
+    const auto packFor = [&md5](const std::string& id) -> const LoadedPack* {
+        for (const LoadedPack& pack : l_Packs)
+        {
+            if (pack.Id == id && contains(pack.RomMd5, md5))
+                return &pack;
+        }
+        return nullptr;
+    };
+    // Its options as this pack has them: another pack that came first may
+    // offer an option of the same id that does something else.
+    const auto ownOptions = [&offered](const LoadedPack& pack, const LoadedPreset& preset) {
+        const auto ownOption = [&](const std::string& id) {
+            return std::any_of(offered.begin(), offered.end(),
+                [&](const auto& entry) { return entry.first == &pack && entry.second->Id == id; });
+        };
+        return std::all_of(preset.Options.begin(), preset.Options.end(), ownOption) &&
+            std::all_of(preset.WithPlayers.begin(), preset.WithPlayers.end(), [&](const CoreGameOptionPresetExtra& rule) {
+                return std::all_of(rule.Options.begin(), rule.Options.end(), ownOption);
+            });
+    };
+    // An offered one with the same id or the same options and lists.
+    const auto takenBy = [&infos](const LoadedPreset& preset) -> const CoreGameOptionPresetInfo* {
+        for (const CoreGameOptionPresetInfo& info : infos)
+        {
+            if (info.Id == preset.Id || (info.Options == preset.Options && info.Lists == preset.Lists))
+                return &info;
+        }
+        return nullptr;
+    };
+    const auto infoOf = [&language](const LoadedPack& pack, const LoadedPreset& preset) {
+        CoreGameOptionPresetInfo info;
+        info.Id = preset.Id;
+        info.EnglishLabel = preset.Label;
+        info.EnglishDescription = preset.Description;
+        info.Label = preset.Label;
+        info.Description = preset.Description;
+        info.Options = preset.Options;
+        info.Lists = preset.Lists;
+        info.WithPlayers = preset.WithPlayers;
+        for (size_t i = 0; i < info.WithPlayers.size() && i < preset.WithPlayersText.size(); i++)
+        {
+            const auto* translation = find_translation(preset.WithPlayersText[i], language);
+            if (translation != nullptr && !translation->second.empty())
+                info.WithPlayers[i].Description = translation->second;
+        }
+        info.Aliases = preset.Aliases;
+        info.PackId = pack.Id;
+        if (const auto* translation = find_translation(preset.Text, language))
+        {
+            if (!translation->first.empty())
+                info.Label = translation->first;
+            if (!translation->second.empty())
+                info.Description = translation->second;
+        }
+        return info;
+    };
+    std::vector<CoreGameOptionPresetInfo> withdrawn;
+
+    // The lobby server's rulesets first.
+    for (const ServerRuleset& ruleset : l_Rulesets)
+    {
+        const LoadedPack* pack = packFor(ruleset.PackId);
+        if (pack == nullptr || !ownOptions(*pack, ruleset.Preset) || takenBy(ruleset.Preset) != nullptr)
+        {
+            continue;
+        }
+        CoreGameOptionPresetInfo info = infoOf(*pack, ruleset.Preset);
+        info.Server = true;
+        // In place of the pack's preset with its id: what's remembered by that
+        // one's old ids is this one now.
+        for (const LoadedPreset& preset : pack->Presets)
+        {
+            if (preset.Id == info.Id)
+                info.Aliases = preset.Aliases;
+        }
+        infos.push_back(std::move(info));
+    }
+
     for (const LoadedPack& pack : l_Packs)
     {
         if (!contains(pack.RomMd5, md5))
@@ -2597,50 +3041,39 @@ CORE_EXPORT std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const
         }
         for (const LoadedPreset& preset : pack.Presets)
         {
-            // Its options as this pack has them: another pack that came first
-            // may offer an option of the same id that does something else.
-            const auto ownOption = [&](const std::string& id) {
-                return std::any_of(offered.begin(), offered.end(),
-                    [&](const auto& entry) { return entry.first == &pack && entry.second->Id == id; });
-            };
-            const bool ownOptions = std::all_of(preset.Options.begin(), preset.Options.end(), ownOption) &&
-                std::all_of(preset.WithPlayers.begin(), preset.WithPlayers.end(), [&](const CoreGameOptionPresetExtra& rule) {
-                    return std::all_of(rule.Options.begin(), rule.Options.end(), ownOption);
-                });
-            const bool taken = std::any_of(infos.begin(), infos.end(), [&preset](const CoreGameOptionPresetInfo& info) {
-                return info.Id == preset.Id || (info.Options == preset.Options && info.Lists == preset.Lists);
-            });
-            if (!ownOptions || taken)
+            if (!ownOptions(pack, preset))
             {
                 continue;
             }
-            CoreGameOptionPresetInfo info;
-            info.Id = preset.Id;
-            info.EnglishLabel = preset.Label;
-            info.EnglishDescription = preset.Description;
-            info.Label = preset.Label;
-            info.Description = preset.Description;
-            info.Options = preset.Options;
-            info.Lists = preset.Lists;
-            info.WithPlayers = preset.WithPlayers;
-            for (size_t i = 0; i < info.WithPlayers.size() && i < preset.WithPlayersText.size(); i++)
+            // One the lobby server hides, replaces or has a ruleset with the
+            // same options for is only known; one another pack has is skipped.
+            const CoreGameOptionPresetInfo* by = takenBy(preset);
+            const bool hidden = std::find(l_HiddenPresets.begin(), l_HiddenPresets.end(),
+                                          std::make_pair(pack.Id, preset.Id)) != l_HiddenPresets.end();
+            if (by != nullptr && !by->Server)
             {
-                const auto* translation = find_translation(preset.WithPlayersText[i], language);
-                if (translation != nullptr && !translation->second.empty())
-                    info.WithPlayers[i].Description = translation->second;
+                continue;
             }
-            info.Aliases = preset.Aliases;
-            info.PackId = pack.Id;
-            if (const auto* translation = find_translation(preset.Text, language))
-            {
-                if (!translation->first.empty())
-                    info.Label = translation->first;
-                if (!translation->second.empty())
-                    info.Description = translation->second;
-            }
-            infos.push_back(std::move(info));
+            CoreGameOptionPresetInfo info = infoOf(pack, preset);
+            info.Withdrawn = hidden || by != nullptr;
+            (info.Withdrawn ? withdrawn : infos).push_back(std::move(info));
         }
     }
+
+    // The lobby's rulesets it took back or changed, newest first.
+    for (const ServerRuleset& ruleset : l_RetiredRulesets)
+    {
+        const LoadedPack* pack = packFor(ruleset.PackId);
+        if (pack == nullptr || !ownOptions(*pack, ruleset.Preset))
+        {
+            continue;
+        }
+        CoreGameOptionPresetInfo info = infoOf(*pack, ruleset.Preset);
+        info.Server = true;
+        info.Withdrawn = true;
+        withdrawn.push_back(std::move(info));
+    }
+    infos.insert(infos.end(), std::make_move_iterator(withdrawn.begin()), std::make_move_iterator(withdrawn.end()));
     return infos;
 }
 

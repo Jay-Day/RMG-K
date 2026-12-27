@@ -113,7 +113,9 @@
 #include <RMG-Core/SpeedLimiter.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
+#include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 #include <RMG-Core/Screenshot.hpp>
 #include <RMG-Core/Emulation.hpp>
@@ -1612,6 +1614,7 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
 
     this->connectActionSignals();
     this->configureActions();
+    this->configureRecentRomsMenu();
 #ifdef NETPLAY
     if (this->isStreamViewer())
         this->configureStreamViewerUI();
@@ -1855,6 +1858,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
         CoreSettingsSetValue(SettingsID::GUI_ToolbarArea, this->getToolbarSettingAreaFromArea(toolbarArea));
     }
 
+#ifdef SCRIPTING_ENABLED
+    // before the wait below: a script can be holding the emulation thread
+    if (this->scriptingConsoleDialog != nullptr)
+    {
+        this->scriptingConsoleDialog->StopScriptsForExit();
+    }
+#endif // SCRIPTING_ENABLED
+
     // attempt to shutdown emulation
     this->ui_NoSwitchToRomBrowser = true;
     this->on_Action_System_Shutdown();
@@ -1864,6 +1875,16 @@ void MainWindow::closeEvent(QCloseEvent *event)
     {
         QCoreApplication::processEvents();
     }
+
+#ifdef _WIN32
+    // The thread is still exiting when isRunning() turns false. Wait for its
+    // end too: the render widget must not be destroyed before (see
+    // retireRenderWidget), and it goes with this window.
+    while (!this->ui_RetiredRenderWidgets.isEmpty())
+    {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    }
+#endif
 
     this->ui_Widget_RomBrowser->StopRefreshRomList();
 
@@ -2188,9 +2209,11 @@ void MainWindow::applyChromeStyle(void)
 
 void MainWindow::updatePluginLinks(bool inEmulation)
 {
-    // a running game can load other plugins for itself (per game settings,
-    // netplay); the links name what's configured
-    if (this->ui_PluginLinks == nullptr || inEmulation)
+    // the links name the plugins loaded now: a running game can load other
+    // plugins for itself (per game settings, netplay's RSP). While a game
+    // starts or stops they're being swapped, so the links wait for it to run.
+    if (this->ui_PluginLinks == nullptr ||
+        (inEmulation && !CoreIsEmulationRunning() && !CoreIsEmulationPaused()))
     {
         return;
     }
@@ -2319,6 +2342,12 @@ void MainWindow::applyAutomaticInputSelection(void)
 {
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
     const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
+    // Players given different controller types chose them themselves: their
+    // setup is kept, also when an adapter isn't plugged in.
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        return;
+    }
     // Automatic selection covers the built-in controller backends. Preserve
     // an explicitly configured third-party input plugin.
     if (!currentFile.empty() && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
@@ -2373,11 +2402,58 @@ bool MainWindow::applyInputPluginSelection(InputPluginType plugin, bool remember
     return true;
 }
 
+bool MainWindow::applyInputPlayerTypes(const std::array<InputPluginType, 4>& types, bool rememberPreference)
+{
+    const std::vector<int> previousTypes = CoreSettingsGetIntListValue(SettingsID::GUI_InputPlayerTypes);
+    if (std::all_of(types.begin(), types.end(), [&types](InputPluginType type) { return type == types[0]; }))
+    {
+        // one type for everyone: that type's own plugin, as before types could differ
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, std::vector<int>{});
+        if (this->applyInputPluginSelection(types[0], rememberPreference)) return true;
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        return false;
+    }
+
+    std::vector<int> values;
+    for (const InputPluginType type : types) values.push_back(static_cast<int>(type));
+    CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, values);
+    const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
+    if (CoreIsMixedInputPlugin(currentFile))
+    {
+        // already in use: it starts and stops the types' plugins as needed
+        CoreSettingsSave();
+        CorePluginsInputSettingsChanged();
+        if (rememberPreference) this->rememberInputPluginPreference();
+        return true;
+    }
+
+    CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string(CORE_MIXED_INPUT_PLUGIN));
+    CoreSettingsSave();
+    if (!CoreApplyPluginSettings())
+    {
+        const QString error = QString::fromStdString(CoreGetError());
+        CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, currentFile);
+        CoreSettingsSetValue(SettingsID::GUI_InputPlayerTypes, previousTypes);
+        CoreSettingsSave();
+        CoreApplyPluginSettings();
+        this->showErrorMessage("CoreApplyPluginSettings() Failed", error);
+        return false;
+    }
+
+    if (rememberPreference) this->rememberInputPluginPreference();
+    this->updateActions(CoreIsEmulationRunning(), CoreIsEmulationPaused());
+    return true;
+}
+
 void MainWindow::rememberInputPluginPreference(void)
 {
     const std::string file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType plugin = plugin_type_from_filename(file);
-    const bool builtIn = QFileInfo(QString::fromStdString(file)).fileName().compare(
+    // (with types that differ, Player 1's)
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const InputPluginType plugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(file);
+    const bool builtIn = mixed || QFileInfo(QString::fromStdString(file)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(plugin)), Qt::CaseInsensitive) == 0;
     CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, builtIn ? static_cast<int>(plugin) : -1);
     CoreSettingsSave();
@@ -2654,6 +2730,21 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         return;
     }
 
+    // Graphics settings left open would still skip the match's graphics tasks
+    // (see updateActions), so they are closed before it starts.
+    if (netplay && this->ui_GraphicsSettingsOpen)
+    {
+        if (QWidget* window = QApplication::activeModalWidget())
+        {
+            window->close();
+        }
+        QTimer::singleShot(50, this, [this, cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop]()
+        {
+            this->launchEmulationThread(cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop);
+        });
+        return;
+    }
+
     if (!netplay)
     {
         this->ui_AutoStartNetplayOnStartupPending = false;
@@ -2731,6 +2822,8 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
     // isn't playing it. (Set here, after any previous game has ended.)
     this->ui_PlayHistoryMd5.clear();
     this->ui_PlayHistoryPending = !this->isStreamViewer();
+    this->ui_PlayHistoryRomFile = cartRom;
+    this->ui_PlayHistoryDiskFile = diskRom;
 #ifdef NETPLAY
     if (this->ui_SpectateActive || CoreIsKailleraPlaybackMode())
     {
@@ -2884,7 +2977,13 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->updateSaveStateSlotActions(inEmulation, isPaused);
 
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_GraphicsSettings));
-    this->action_Settings_Graphics->setEnabled(CorePluginsHasConfig(CorePluginType::Gfx));
+    // GLideN64 skips the game's graphics tasks while its settings are open,
+    // which the other players' games don't.
+    bool synchronizedGame = inEmulation && synchronizedNetplayActive;
+#ifdef NETPLAY
+    synchronizedGame = synchronizedGame || (inEmulation && this->ui_RollbackNetplayLaunchActive);
+#endif // NETPLAY
+    this->action_Settings_Graphics->setEnabled(CorePluginsHasConfig(CorePluginType::Gfx) && !synchronizedGame);
     this->action_Settings_Graphics->setShortcut(QKeySequence(keyBinding));
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_AudioSettings));
     this->action_Settings_Audio->setEnabled(CorePluginsHasConfig(CorePluginType::Audio));
@@ -3281,6 +3380,7 @@ void MainWindow::connectActionSignals(void)
     connect(this->action_View_GameList, &QAction::toggled, this, &MainWindow::on_Action_View_GameList);
     connect(this->action_View_GameGrid, &QAction::toggled, this, &MainWindow::on_Action_View_GameGrid);
     connect(this->action_View_UniformSize, &QAction::toggled, this, &MainWindow::on_Action_View_UniformSize);
+    this->action_View_Fullscreen->setAutoRepeat(false);
     connect(this->action_View_Fullscreen, &QAction::triggered, this, &MainWindow::on_Action_View_Fullscreen);
     connect(this->action_View_RefreshRoms, &QAction::triggered, this, &MainWindow::on_Action_View_RefreshRoms);
     connect(this->action_View_ClearRomCache, &QAction::triggered, this, &MainWindow::on_Action_View_ClearRomCache);
@@ -4010,7 +4110,7 @@ void MainWindow::on_Action_System_OpenRom(void)
         this->on_Action_System_Pause();
     }
 
-    QString romFile = QFileDialog::getOpenFileName(this, tr("Open N64 ROM or 64DD Disk"), "", tr("N64 ROMs & Disks (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)"));
+    QString romFile = QFileDialog::getOpenFileName(this, tr("Open N64 ROM or 64DD Disk"), OpenRomStartDirectory(), tr("N64 ROMs & Disks (*.n64 *.z64 *.v64 *.ndd *.d64 *.zip *.7z)"));
     if (romFile.isEmpty())
     {
         if (isRunning && !isPaused)
@@ -4026,6 +4126,101 @@ void MainWindow::on_Action_System_OpenRom(void)
     }
 
     this->launchEmulationThread(romFile);
+}
+
+QString MainWindow::OpenRomStartDirectory(void)
+{
+    // (an empty path would be the working directory to QDir)
+    const QString romDirectory = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::RomBrowser_Directory));
+    if (romDirectory.isEmpty() || !QDir(romDirectory).exists())
+    {
+        return QString();
+    }
+    return romDirectory;
+}
+
+void MainWindow::configureRecentRomsMenu(void)
+{
+    this->ui_RecentRomsMenu = new QMenu(tr("Recen&t"), this->menuSystem);
+    this->ui_RecentRomsMenu->setObjectName("menuRecent");
+    this->ui_RecentRomsMenu->setIcon(QIcon::fromTheme("history-line"));
+    // a game's tooltip is where its file is
+    this->ui_RecentRomsMenu->setToolTipsVisible(true);
+
+    const QList<QAction*> systemActions = this->menuSystem->actions();
+    const qsizetype openRom = systemActions.indexOf(this->action_System_StartRom);
+    QAction* below = openRom >= 0 && openRom + 1 < systemActions.size() ? systemActions.at(openRom + 1) : nullptr;
+    this->menuSystem->insertMenu(below, this->ui_RecentRomsMenu);
+
+    connect(this->ui_RecentRomsMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentRomsMenu);
+
+    const auto followOpenRom = [this]()
+    {
+        this->ui_RecentRomsMenu->menuAction()->setEnabled(this->action_System_StartRom->isEnabled());
+    };
+    connect(this->action_System_StartRom, &QAction::changed, this, followOpenRom);
+    followOpenRom();
+}
+
+void MainWindow::fillRecentRomsMenu(void)
+{
+    QMenu* menu = this->ui_RecentRomsMenu;
+    menu->clear();
+
+    const QList<Widget::RomLibrary::RecentRom> roms = Widget::RomLibrary::Instance()->RecentRoms();
+    if (roms.isEmpty())
+    {
+        menu->addAction(tr("No recently played games"))->setEnabled(false);
+        return;
+    }
+
+    int number = 0;
+    for (const Widget::RomLibrary::RecentRom& rom : roms)
+    {
+        number++;
+        // numbered for the keyboard (the tenth by its 0); the name's own
+        // ampersands stay ampersands
+        QString name = rom.name;
+        name.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        if (!rom.disk.isEmpty())
+        {
+            name += QStringLiteral(" + ") + QFileInfo(rom.disk).fileName().replace(QLatin1Char('&'), QStringLiteral("&&"));
+        }
+        const QString key = number < 10 ? QStringLiteral("&%1").arg(number) : QStringLiteral("1&0");
+        QAction* action = menu->addAction(key + QLatin1Char(' ') + name);
+
+        QString where = QDir::toNativeSeparators(rom.file);
+        if (!rom.disk.isEmpty())
+        {
+            where += QLatin1Char('\n') + QDir::toNativeSeparators(rom.disk);
+        }
+        action->setToolTip(where);
+
+        const QString file = rom.file;
+        const QString disk = rom.disk;
+        connect(action, &QAction::triggered, this, [this, file, disk]()
+        {
+            this->openRecentRom(file, disk);
+        });
+    }
+
+    menu->addSeparator();
+    QAction* clear = menu->addAction(tr("&Clear List"));
+    connect(clear, &QAction::triggered, this, []()
+    {
+        Widget::RomLibrary::Instance()->ClearRecentRoms();
+    });
+}
+
+void MainWindow::openRecentRom(const QString& file, const QString& disk)
+{
+    // as Open ROM... does with the file it's given
+    if (this->ui_Widgets->currentIndex() != 0)
+    {
+        this->ui_NoSwitchToRomBrowser = true;
+    }
+
+    this->launchEmulationThread(file, disk);
 }
 
 void MainWindow::on_Action_System_OpenCombo(void)
@@ -4366,7 +4561,9 @@ void MainWindow::on_Action_System_GSButton(void)
 
 void MainWindow::on_Action_Settings_Graphics(void)
 {
+    this->ui_GraphicsSettingsOpen = true;
     CorePluginsOpenConfig(CorePluginType::Gfx, this);
+    this->ui_GraphicsSettingsOpen = false;
 }
 
 void MainWindow::on_Action_Settings_Audio(void)
@@ -4471,7 +4668,8 @@ void MainWindow::showInputSettings(QWidget* over, int player)
             if (dialog.ShouldRememberInputChoice())
             {
                 // The running ROM can override the globally configured plugin.
-                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(plugin));
+                // (Player 1's type: with types that differ, the dialog has them.)
+                CoreSettingsSetValue(SettingsID::GUI_PreferredInputPlugin, static_cast<int>(dialog.GetSelectedPlugin()));
                 CoreSettingsSave();
             }
         }, &settings))
@@ -4482,8 +4680,11 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     }
 
     const std::string currentFile = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-    const InputPluginType currentPlugin = plugin_type_from_filename(currentFile);
-    if (QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
+    // (with types that differ, the dialog reads each player's)
+    const bool mixed = CoreIsMixedInputPlugin(currentFile);
+    const InputPluginType currentPlugin = mixed ? static_cast<InputPluginType>(CoreGetInputPlayerTypes()[0]) :
+        plugin_type_from_filename(currentFile);
+    if (!mixed && QFileInfo(QString::fromStdString(currentFile)).fileName().compare(
         QString::fromStdString(plugin_filename_from_type(currentPlugin)), Qt::CaseInsensitive) != 0)
     {
         CorePluginsOpenConfig(CorePluginType::Input, this);
@@ -4496,8 +4697,7 @@ void MainWindow::showInputSettings(QWidget* over, int player)
     const int result = dialog.exec();
     if (result == QDialog::Accepted)
     {
-        const InputPluginType selectedPlugin = dialog.GetSelectedPlugin();
-        this->applyInputPluginSelection(selectedPlugin, dialog.ShouldRememberInputChoice());
+        this->applyInputPlayerTypes(dialog.GetPlayerTypes(), dialog.ShouldRememberInputChoice());
     }
 }
 
@@ -4772,9 +4972,11 @@ void MainWindow::cleanupLobbySpectateSession()
     }
     this->ui_SpectateCleanupPending = false;
     CoreSetNetplayCheats({}); // also clear a manifest staged before the ROM opened
+    CoreClearNetplayControllers();
     CoreClearNetplaySaveData();
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
+    CoreClearNetplayGameFixes();
 
     if (this->kailleraSessionManager != nullptr)
     {
@@ -4885,6 +5087,10 @@ void MainWindow::showSettings(QWidget* over)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
+#ifdef NETPLAY
+        if (this->rollbackLobbyDialog)
+            this->rollbackLobbyDialog->refreshViewerOverlays();
+#endif
     }
 
     // reload UI,
@@ -4919,6 +5125,10 @@ void MainWindow::on_Action_Settings_Plugins(void)
     if (result == QDialog::Accepted)
     {
         CoreRollbackSetVerboseStats(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
+#ifdef NETPLAY
+        if (this->rollbackLobbyDialog)
+            this->rollbackLobbyDialog->refreshViewerOverlays();
+#endif
     }
 
     // reload UI,
@@ -5602,29 +5812,48 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
             seatCount = slot;
     }
 
-    // A late joiner's replay would start mid-game with nothing to restore
-    // from, so it records nothing; the players who started the match have all of it.
-    if (!lateJoiner)
-    {
-        // A match that starts from save data keeps it in the replay file, and
-        // so does one played with game options.
-        std::string saveData;
-        if (!CoreGetNetplaySaveData().IsEmpty())
-            CoreSerializeNetplaySaveData(CoreGetNetplaySaveData(), saveData);
-        n02::recordingSetSaveData(saveData);
-        std::string gameOptions;
-        if (!CoreGetNetplayGameOptions().IsEmpty())
-            CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
-        n02::recordingSetGameOptions(gameOptions);
-        // And one that runs on its host's own per-game ROM settings.
-        CoreNetplayRomSettings romSettings;
-        n02::recordingSetRomSettings(CoreGetNetplayRomSettings(romSettings)
-            ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
-        const std::string recAppName = "RMG-K " + CoreGetVersion();
-        n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
-                           localPlayer, seatCount);
-    }
-    else
+    // A match that starts from save data keeps it in the replay file, and
+    // so does one played with game options.
+    std::string saveData;
+    if (!CoreGetNetplaySaveData().IsEmpty())
+        CoreSerializeNetplaySaveData(CoreGetNetplaySaveData(), saveData);
+    n02::recordingSetSaveData(saveData);
+    std::string gameOptions;
+    if (!CoreGetNetplayGameOptions().IsEmpty())
+        CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
+    n02::recordingSetGameOptions(gameOptions);
+    // And whether it emulates its own controllers, with their paks when
+    // a port has one (on the ports the header counts), as its manifest
+    // gave them.
+    CoreNetplayControllers controllers;
+    const bool sessionControllers = CoreGetNetplayControllers(controllers);
+    controllers.Ports = std::clamp(seatCount, 1, 4);
+    for (size_t port = static_cast<size_t>(controllers.Ports); port < controllers.Paks.size(); ++port)
+        controllers.Paks[port] = CoreNetplayPak::None;
+    const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
+        [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
+    n02::recordingSetControllers(sessionControllers,
+        sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
+    // And the ROM settings it runs on, its host's or the ROM database's: a
+    // later version's database can have others.
+    CoreNetplayRomSettings romSettings;
+    n02::recordingSetRomSettings(CoreGetMatchRomSettings(romFile.toStdU32String(), romSettings)
+        ? CoreSerializeNetplayRomSettings(romSettings) : std::string());
+    // And with game fixes, so its replay plays with them too.
+    n02::recordingSetGameFixes(CoreGetNetplayGameFixes() != 0
+        ? CoreSerializeNetplayGameFixes(CoreGetNetplayGameFixes()) : std::string());
+    // And with its host's cheats.
+    std::string cheats;
+    if (!CoreGetNetplayCheats().empty())
+        CoreSerializeNetplayCheats(CoreGetNetplayCheats(), cheats);
+    n02::recordingSetCheats(cheats);
+    // A late joiner's replay starts where they join, from the game state the
+    // host sends them, so it waits for that state (the lobby dialog hands it
+    // over as it arrives, and the game says when it has loaded).
+    const std::string recAppName = "RMG-K " + CoreGetVersion();
+    n02::recordingOpen(recAppName.c_str(), gameName.toStdString().c_str(),
+                       localPlayer, seatCount, lateJoiner);
+    if (lateJoiner)
     {
         // Drawn on the boot frame and held there until the game arrives.
         OnScreenDisplaySetCenterMessage(tr("Joining the game...").toStdString());
@@ -6309,6 +6538,13 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
     }
 
 #ifdef NETPLAY
+    // A replay file whose game couldn't start (a damaged one, say) ends its
+    // playback too, so Replays shows it stopped rather than playing frame 0.
+    if (!ret && n02::isPlaybackActive() && !n02::playbackIsStream())
+    {
+        n02::endGame();
+    }
+
     if (this->netplaySessionDialog != nullptr)
     {
         this->netplaySessionDialog->deleteLater();
@@ -6922,6 +7158,9 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             {
                 OnScreenDisplayResume();
 
+                // the game's own plugins are loaded now
+                this->updatePluginLinks(true);
+
                 // the game is running: it was played now (the ROM it
                 // opened, identified before any netplay game options patch it)
                 if (this->ui_PlayHistoryPending)
@@ -6933,6 +7172,9 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
                         this->ui_PlayHistoryMd5 = QString::fromStdString(romSettings.MD5);
                         Widget::RomLibrary::Instance()->MarkPlayed(this->ui_PlayHistoryMd5);
                     }
+                    // and System > Recent has its file at the top
+                    Widget::RomLibrary::Instance()->AddRecentRom(this->ui_PlayHistoryRomFile, this->ui_PlayHistoryDiskFile,
+                                                                 QString::fromStdString(romSettings.GoodName));
                 }
 #ifdef NETPLAY
                 // The audio plugin is up now: a viewer window that opened

@@ -36,6 +36,21 @@ struct ZSortBOSSState {
 
 struct ZSortBOSSState gstate;
 
+unsigned int ZSortBOSS_StateSize()
+{
+	return sizeof(gstate);
+}
+
+void ZSortBOSS_SaveState(void * _out)
+{
+	memcpy(_out, &gstate, sizeof(gstate));
+}
+
+void ZSortBOSS_LoadState(const void * _in)
+{
+	memcpy(&gstate, _in, sizeof(gstate));
+}
+
 void ZSortBOSS_EndMainDL( u32, u32 )
 {
 	if(gstate.subdl == PROCESSED) {

@@ -31,14 +31,15 @@
     {
       "id": "vanilla-tournament",
       "label": "Vanilla Tournament",
-      "description": "The original characters and stages on the original select screens, with Remix tournament settings. With 4 players it starts on Team Battle.",
+      "description": "The original 12 characters, Dream Land only and Remix tournament settings. With 4 players it starts on Team Battle.",
       "translations": {
         "ja": {
           "label": "初代 大会",
-          "description": "初代のキャラクターとステージを初代の選択画面で選び、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
+          "description": "初代の12キャラクターとプププランドのみで、大会向けの設定で遊びます。4人のときはチーム戦で始まります。"
         }
       },
-      "options": ["vanilla-css", "vanilla-sss", "skip-to-css", "tournament-profile"],
+      "options": ["vanilla-css", "stage-list", "skip-to-css", "tournament-profile"],
+      "stageLists": { "stage-list": "dream-land" },
       "withPlayers": [
         { "minPlayers": 4, "options": ["teams-default"], "description": "starts on Team Battle (players can still change it)",
           "translations": { "ja": { "description": "チーム戦で始まります（ゲーム内で変更できます）" } } }

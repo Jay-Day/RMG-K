@@ -114,6 +114,9 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
 /* changed_rdram_pages has a bit for each 4 KiB RDRAM page the restore changed,
  * or is NULL when that isn't known. */
 void new_dynarec_rollback_invalidate_changed_code(const uint64_t* changed_rdram_pages);
+/* After a rollback load that kept the TLB lookup tables: memory_map's TLB
+ * pages as a full invalidation would leave them. */
+void new_dynarec_rollback_remap_tlb(void);
 #endif
 void new_dynarec_rollback_stats_reset(void);
 void new_dynarec_rollback_stats_get(struct new_dynarec_rollback_stats* stats);

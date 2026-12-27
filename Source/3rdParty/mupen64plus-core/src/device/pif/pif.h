@@ -58,7 +58,6 @@ struct pif_rollback_stats
 };
 
 void disable_pif_channel(struct pif_channel* channel);
-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size);
 
 struct pif
 {
@@ -71,6 +70,13 @@ struct pif
     struct r4300_core* r4300;
     struct si_controller* si;
 };
+
+/* The channels as savestates keep them. A channel stays as it was set up when
+ * the game later puts other data into PIF RAM, so PIF RAM alone doesn't say
+ * how long its command is: layout has the length where PIF RAM says something
+ * else, and is 0 when all channels follow from offsets and PIF RAM. */
+uint32_t save_pif_channels(const struct pif* pif, int8_t offsets[PIF_CHANNELS_COUNT]);
+void load_pif_channels(struct pif* pif, const int8_t offsets[PIF_CHANNELS_COUNT], uint32_t layout);
 
 static osal_inline uint32_t pif_address(uint32_t address)
 {
