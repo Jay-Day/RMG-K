@@ -347,6 +347,7 @@ void RSP_ProcessDList()
 
 		if ((uc_start != RSP.uc_start) || (uc_dstart != RSP.uc_dstart))
 			gSPLoadUcodeEx(uc_start, uc_dstart, uc_dsize);
+		gSPBeginOtherMode(uc_dstart, uc_dsize);
 
 		depthBufferList().setCleared(false);
 

@@ -166,6 +166,7 @@ void RDP_SetOtherMode( u32 w0, u32 w1 )
 {
 	gDPSetOtherMode( _SHIFTR( w0, 0, 24 ),	// mode0
 					 w1 );					// mode1
+	gSPKeepOtherMode();
 }
 
 void RDP_SetPrimDepth( u32 w0, u32 w1 )

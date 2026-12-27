@@ -22,6 +22,7 @@
 #include "Log.h"
 #include "DisplayWindow.h"
 #include "CameraSmooth.h"
+#include "uCodes/F3DEX2.h"
 
 using namespace std;
 using namespace graphics;
@@ -1909,10 +1910,50 @@ void gSPClearGeometryMode( u32 mode )
 		mode & G_CLIPPING ? "G_CLIPPING" : "" );
 }
 
+// The RSP keeps its own copy of the other modes: a command for a part of them changes the copy and sends the RDP all of it. The
+// copy comes with the data of the microcode, so it is new with each task, whatever the RDP had before. A game can count on that
+// (the score of Mario Party 3's Picking Panic is drawn without a palette, although the task before ends with one)
+void gSPBeginOtherMode(u32 _ucodeData, u32 _size)
+{
+	gSP.otherMode.valid = false;
+	const u32 start = _ucodeData & 0x1FFFFFFC;
+	const u32 end = min(start + min(_size, 0x1000U), RDRAMSize);
+	for (u32 i = start; i + 8 <= end; i += 8) {
+		if (*(u32*)&RDRAM[i] == 0xEF080CFF && *(u32*)&RDRAM[i + 4] == 0) {
+			gSP.otherMode.valid = true;
+			gSP.otherMode.h = 0x080CFF;
+			gSP.otherMode.l = 0;
+			break;
+		}
+	}
+}
+
+// A command for all of them goes to the RDP. Only the microcodes since F3DEX2 also take it into the copy
+void gSPKeepOtherMode()
+{
+	if (G_SETOTHERMODE_H == F3DEX2_SETOTHERMODE_H) {
+		gSP.otherMode.h = gDP.otherMode.h;
+		gSP.otherMode.l = gDP.otherMode.l;
+	}
+}
+
+static
+void _changeOtherMode(u32 _maskH, u32 _maskL, u32 _data)
+{
+	if (gSP.otherMode.valid && (gSP.otherMode.h != gDP.otherMode.h || gSP.otherMode.l != gDP.otherMode.l))
+		gDPSetOtherMode(gSP.otherMode.h, gSP.otherMode.l);
+	if (_maskH != 0)
+		gDP.otherMode.h = (gDP.otherMode.h & ~_maskH) | _data;
+	else
+		gDP.otherMode.l = (gDP.otherMode.l & ~_maskL) | _data;
+	gSP.otherMode.h = gDP.otherMode.h;
+	gSP.otherMode.l = gDP.otherMode.l;
+}
+
 void gSPSetOtherMode_H(u32 _length, u32 _shift, u32 _data)
 {
 	const u32 mask = (((u64)1 << _length) - 1) << _shift;
-	gDP.otherMode.h = (gDP.otherMode.h&(~mask)) | _data;
+	_changeOtherMode(mask, 0U, _data);
 
 	if (mask & 0x00300000)  // cycle type
 		gDP.changed |= CHANGED_CYCLETYPE;
@@ -1968,7 +2009,7 @@ void gSPSetOtherMode_H(u32 _length, u32 _shift, u32 _data)
 void gSPSetOtherMode_L(u32 _length, u32 _shift, u32 _data)
 {
 	const u32 mask = (((u64)1 << _length) - 1) << _shift;
-	gDP.otherMode.l = (gDP.otherMode.l&(~mask)) | _data;
+	_changeOtherMode(0U, mask, _data);
 
 	if (mask & 0x00000003)  // alpha compare
 		gDP.changed |= CHANGED_ALPHACOMPARE;
@@ -2093,6 +2134,7 @@ void gSPSprite2DBase(u32 _base)
 	_loadSpriteImage(pSprite);
 	gSPTexture( 1.0f, 1.0f, 0, 0, TRUE );
 	gDP.otherMode.texturePersp = 1;
+	gSP.otherMode.h = (gSP.otherMode.h & ~0x0008C000U) | (gDP.otherMode.h & 0x0008C000U);
 
 	const f32 z = (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz;
 	const f32 w = 1.0f;

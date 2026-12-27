@@ -116,6 +116,12 @@ struct gSPInfo
 	u32 geometryMode;
 	u32 changed;
 
+	// the RSP's own copy of the other modes (gSPBeginOtherMode)
+	struct {
+		bool valid;
+		u32 h, l;
+	} otherMode;
+
 	struct {
 		u8 sid;
 		u32 flag;
@@ -190,6 +196,8 @@ void gSPEndDisplayList();
 void gSPGeometryMode( u32 clear, u32 set );
 void gSPSetGeometryMode( u32 mode );
 void gSPClearGeometryMode( u32 mode );
+void gSPBeginOtherMode(u32 _ucodeData, u32 _size);
+void gSPKeepOtherMode();
 void gSPSetOtherMode_H(u32 _length, u32 _shift, u32 _data);
 void gSPSetOtherMode_L(u32 _length, u32 _shift, u32 _data);
 void gSPLine3D( u32 v0, u32 v1, s32 wd, u32 flag );
