@@ -131,15 +131,16 @@ bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compresse
     return true;
 }
 
-std::string SanitizePlayerName(const std::array<char, 32>& raw)
+// Cap each player name at 24 bytes to keep filenames short.
+constexpr std::size_t kMaxPlayerNameBytes = 24u;
+
+std::string SanitizePlayerName(const std::array<char, 32>& raw, std::size_t maxBytes)
 {
-    // Cap each player name at 24 bytes to keep filenames short.
-    constexpr std::size_t kMaxPlayerNameBytes = 24u;
     const void* nul = std::memchr(raw.data(), '\0', raw.size());
     const std::size_t len = nul
         ? static_cast<std::size_t>(static_cast<const char*>(nul) - raw.data())
         : raw.size();
-    std::size_t capped = std::min<std::size_t>(len, kMaxPlayerNameBytes);
+    std::size_t capped = std::min<std::size_t>(len, maxBytes);
     // Never end on part of a multi-byte UTF-8 character: if the cut lands inside one, drop
     // the whole character.
     if (capped < len)
@@ -163,6 +164,56 @@ std::string SanitizePlayerName(const std::array<char, 32>& raw)
         }
     }
     return out;
+}
+
+std::string FormatLocalTime(std::uint64_t epochMillis, const char* format)
+{
+    const std::time_t time = static_cast<std::time_t>(epochMillis / 1000u);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    char text[16]{};
+    std::strftime(text, sizeof(text), format, &local);
+    return text;
+}
+
+std::string BuildStem(
+    std::uint64_t epochMillis,
+    const std::array<std::array<char, 32>, 4>& playerNames,
+    std::size_t maxNameBytes)
+{
+    std::string stem = FormatLocalTime(epochMillis, "%Y%m%d-%H%M%S");
+    for (const auto& name : playerNames)
+    {
+        const std::string sanitized = SanitizePlayerName(name, maxNameBytes);
+        if (!sanitized.empty())
+        {
+            stem += '-';
+            stem += sanitized;
+        }
+    }
+    return stem;
+}
+
+// The longest session folder name that leaves room for any match's file. Windows limits a
+// path to 259 characters, and both the folder and the file can hold four player names.
+std::size_t MaxSessionFolderBytes([[maybe_unused]] const std::filesystem::path& outputDir) noexcept
+{
+#ifdef _WIN32
+    constexpr std::size_t kMaxPathChars = 259u;
+    constexpr std::size_t kYearChars = 5u;                                        // a separator and the year
+    constexpr std::size_t kMaxStemChars = 15u + 4u * (1u + kMaxPlayerNameBytes); // see BuildStem
+    constexpr std::size_t kMaxTempSuffixChars = 24u;                              // ".<pid>-<count>.tmp"
+    constexpr std::size_t kSeparators = 2u;                                       // around the folder
+    const std::size_t used = outputDir.native().size() + kYearChars + kSeparators +
+        kMaxStemChars + kMaxTempSuffixChars;
+    return (used < kMaxPathChars) ? (kMaxPathChars - used) : 0u;
+#else
+    return std::numeric_limits<std::size_t>::max();
+#endif
 }
 
 // Convert a UTF-8 filename component into a filesystem path without ANSI code-page garbling
@@ -212,27 +263,20 @@ std::string BuildReplayFileStem(
     std::uint64_t recordedAtEpochMillis,
     const std::array<std::array<char, 32>, 4>& playerNames)
 {
-    const std::time_t now = static_cast<std::time_t>(recordedAtEpochMillis / 1000u);
-    std::tm localNow{};
-#ifdef _WIN32
-    localtime_s(&localNow, &now);
-#else
-    localtime_r(&now, &localNow);
-#endif
-    char datePart[16]{};
-    std::strftime(datePart, sizeof(datePart), "%Y%m%d-%H%M%S", &localNow);
+    return BuildStem(recordedAtEpochMillis, playerNames, kMaxPlayerNameBytes);
+}
 
-    std::string stem(datePart);
-    for (const auto& name : playerNames)
+std::string BuildSessionFolderName(
+    std::uint64_t sessionStartedAtEpochMillis,
+    const std::array<std::array<char, 32>, 4>& playerNames,
+    std::size_t maxBytes)
+{
+    for (std::size_t nameBytes = kMaxPlayerNameBytes;; --nameBytes)
     {
-        std::string sanitized = SanitizePlayerName(name);
-        if (!sanitized.empty())
-        {
-            stem += '-';
-            stem += sanitized;
-        }
+        std::string name = BuildStem(sessionStartedAtEpochMillis, playerNames, nameBytes);
+        while (name.back() == ' ' || name.back() == '.') { name.pop_back(); }
+        if (name.size() <= maxBytes || nameBytes == 0u) { return name; }
     }
-    return stem;
 }
 
 AsyncFileWriter::AsyncFileWriter(std::size_t maxQueuedJobs, std::function<void()> testOnJobStart)
@@ -431,6 +475,7 @@ void AsyncFileWriter::WorkerLoop()
         try
         {
             if (this->testOnJobStart_) { this->testOnJobStart_(); }
+            job.outputDir = this->SessionDirectory(job);
             WriteJobToDisk(job);
         }
         catch (...) { this->Notify("Replay: unexpected error writing replay", DescribeJobTarget(job)); }
@@ -441,6 +486,21 @@ void AsyncFileWriter::WorkerLoop()
             if (this->ringCount_ == 0 || this->abandonQueued_) { this->doneCv_.notify_all(); }
         }
     }
+}
+
+std::filesystem::path AsyncFileWriter::SessionDirectory(const WriteJob& job)
+{
+    if (!job.targetPath.empty() || job.sessionStartedAtEpochMillis == 0u) { return job.outputDir; }
+    // Named once per session: later matches may have other players but share the folder.
+    if (job.sessionStartedAtEpochMillis != this->folderSession_)
+    {
+        this->sessionFolder_ =
+            std::filesystem::path(FormatLocalTime(job.sessionStartedAtEpochMillis, "%Y")) /
+            Utf8ComponentToPath(BuildSessionFolderName(
+                job.sessionStartedAtEpochMillis, job.playerNames, MaxSessionFolderBytes(job.outputDir)));
+        this->folderSession_ = job.sessionStartedAtEpochMillis;
+    }
+    return job.outputDir / this->sessionFolder_;
 }
 
 bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)

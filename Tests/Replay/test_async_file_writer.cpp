@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <string>
@@ -562,6 +563,47 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     const std::string multiFit = std::string(21u, 'a') + "\xE3\x81\x82" + "zz";
     CHECK(BuildReplayFileStem(epochMs, makeNames(multiFit.c_str(), "", "", "")) ==
           "20231115-071320-" + std::string(21u, 'a') + "\xE3\x81\x82");
+
+    // Session folder names: full when they fit, names cut evenly when they don't (never inside
+    // a UTF-8 character), the date alone as a last resort, and no space or dot at the end.
+    {
+        const std::size_t noLimit = std::numeric_limits<std::size_t>::max();
+        const auto pair = makeNames("Alice", "Bob", "", "");
+        CHECK(BuildSessionFolderName(epochMs, pair, noLimit) == "20231115-071320-Alice-Bob");
+        CHECK(BuildSessionFolderName(epochMs, pair, 25u) == "20231115-071320-Alice-Bob");
+        CHECK(BuildSessionFolderName(epochMs, pair, 24u) == "20231115-071320-Alic-Bob");
+        CHECK(BuildSessionFolderName(epochMs, pair, 19u) == "20231115-071320-A-B");
+        CHECK(BuildSessionFolderName(epochMs, pair, 18u) == "20231115-071320");
+        CHECK(BuildSessionFolderName(epochMs, pair, 0u) == "20231115-071320");
+        CHECK(BuildSessionFolderName(epochMs, makeNames("Mr. X. .", "", "", ""), noLimit) ==
+              "20231115-071320-Mr. X");
+        CHECK(BuildSessionFolderName(
+                  epochMs, makeNames("\xE3\x81\x82\xE3\x81\x82", "", "", ""), 21u) ==
+              "20231115-071320-\xE3\x81\x82");
+    }
+
+    // With a session start, the file goes in <year>/<session>. The year is the session's, so
+    // a match played after midnight on New Year's Eve stays with the rest of its session.
+    {
+        TempDirGuard sessionDir("worker_session_folder");
+        const std::uint64_t newYearMs = 1704034800000ULL; // 2024-01-01 00:00:00 JST
+        AsyncFileWriter writer;
+        CHECK(writer.Start());
+        for (int i = 0; i < 2; ++i)
+        {
+            WriteJob job;
+            job.outputDir = sessionDir.path;
+            job.playerNames = makeNames(i == 0 ? "Alice" : "Bob", "", "", "");
+            job.sessionStartedAtEpochMillis = newYearMs - 60000u;
+            job.header.recordedAtEpochMillis = newYearMs - 30000u + static_cast<std::uint64_t>(i) * 60000u;
+            job.events = MakeValidStream(i);
+            CHECK(writer.Enqueue(std::move(job)));
+        }
+        writer.Shutdown(std::chrono::seconds(10));
+        const std::filesystem::path folder = sessionDir.path / "2023" / "20231231-235900-Alice";
+        CHECK(std::filesystem::exists(folder / "20231231-235930-Alice.rmgr"));
+        CHECK(std::filesystem::exists(folder / "20240101-000030-Bob.rmgr"));
+    }
 
     // 7. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes,
     // plus targetPath precedence over outputDir, plus the outputDir in warnings on reject/overflow.

@@ -113,6 +113,18 @@ If that name is already taken (e.g. two matches recorded within the same second)
 
 RMG-K writes files to a `Replays` folder: in portable mode, next to the program; otherwise in the user data folder (`$XDG_DATA_HOME/RMG/Replays` on Linux, defaulting to `~/.local/share/RMG/Replays`; `%APPDATA%\RMG\Replays` on Windows).
 
+Inside it, each session (from starting the game to closing it) has its own folder, in a folder for the year the session started:
+
+```
+Replays/
+  2026/
+    20261227-200000-Alice-Bob/
+      20261227-200130-Alice-Bob.rmgr
+      20261227-200512-Alice-Bob.rmgr
+```
+
+The session folder is named like a file, from the time the session started and the players of its first recorded match, and keeps that name if the players change. It is created when that match is written, so a session with no recorded match has none. On Windows the player names in the folder's name are shortened when a file with the longest possible name might not fit in the path length limit. As with file names, a reader must not depend on this layout.
+
 ### 3.4 Compression
 
 Everything after the 152-byte header is one zlib stream (RFC 1950), covering the entire event stream — `EventPayloads` through the final `MatchEnd`/`MatchResult`. It is not raw deflate (RFC 1951) or gzip (RFC 1952): decompress it with zlib's `uncompress`/`inflate` using the default window bits, or the equivalent in other languages (for example `zlib.decompress` in Python, `inflateSync` in Node.js). Compressed at the highest available level; this only costs CPU time once, at match end, not per frame, since the recorder buffers events in memory during the match rather than compressing incrementally.

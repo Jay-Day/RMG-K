@@ -131,6 +131,7 @@ struct SessionState
     CoreRomSettings romSettings{};
     bool loadedFromState = false;
     std::filesystem::path outputDir;
+    std::uint64_t startedAtEpochMillis = 0; // names the folder this session's files share
     std::array<std::array<char, 32>, 4> playerNamesScratch{};
     bool netplaySession = false;
     std::vector<CoreAppliedCheatCode> rawCheatsScratch;
@@ -315,6 +316,7 @@ void OnEmulationStart(
         s.romSettings = std::move(romSettings);
         s.netplaySession = netplaySession;
         s.outputDir = std::move(outputDir);
+        s.startedAtEpochMillis = NowEpochMillis();
         if (!s.recorder) { s.recorder = std::make_unique<smash64::RollbackRecorder>(); }
         // The writer outlives emulation sessions: matches queued when a session stops are
         // written in the background, and FlushPendingWrites() drains it at shutdown.
@@ -343,6 +345,7 @@ void OnEmulationStart(
                     }
                     WriteJob job;
                     job.outputDir = s.outputDir;
+                    job.sessionStartedAtEpochMillis = s.startedAtEpochMillis;
                     job.playerNames = match.playerNames;
                     job.header = std::move(match.header);
                     job.events = std::move(match.events);

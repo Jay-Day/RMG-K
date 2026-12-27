@@ -278,7 +278,7 @@ RmgrContents ReadRmgr(const std::filesystem::path& path)
 std::vector<RmgrContents> ReadAllRmgr(const std::filesystem::path& dir)
 {
     std::vector<RmgrContents> files;
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
     {
         if (entry.path().extension() == ".rmgr") { files.push_back(ReadRmgr(entry.path())); }
     }
@@ -291,7 +291,7 @@ std::vector<RmgrContents> ReadAllRmgr(const std::filesystem::path& dir)
 std::size_t CountRmgrFiles(const std::filesystem::path& dir)
 {
     std::size_t count = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
     {
         if (entry.path().extension() == ".rmgr") { ++count; }
     }
@@ -781,6 +781,58 @@ void TestStateLoadDropsMatchInProgress()
     }
 }
 
+// Every match of a session goes in Replays/<year>/<session>, whoever plays it; the next
+// session gets its own folder, and a session without a match gets none.
+void TestSessionFolders()
+{
+    using namespace rmgk::replay;
+
+    UseSmash64UsRom();
+    TempDirGuard dir("session_folders");
+    const auto playMatch = []() {
+        SetupMinimalVanillaNaMatch(0x16u, 1u);
+        OnFrameSlow();
+        SetupMinimalVanillaNaMatch(0x16u, 5u);
+        OnFrameSlow();
+        SetupMinimalVanillaNaMatch(0x18u, 0u);
+        OnFrameSlow();
+    };
+
+    SetPlayerNames("Alice");
+    OnEmulationStart(true, dir.path, true);
+    OnEmulationStop();
+    FlushWriter();
+    CHECK(std::filesystem::is_empty(dir.path));
+
+    OnEmulationStart(true, dir.path, true);
+    playMatch();
+    SetPlayerNames("Bob");
+    playMatch();
+    OnEmulationStop();
+    SetPlayerNames("Carol");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    OnEmulationStart(true, dir.path, true);
+    playMatch();
+    OnEmulationStop();
+    FlushWriter();
+
+    std::size_t aliceFolder = 0;
+    std::size_t carolFolder = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir.path))
+    {
+        if (entry.path().extension() != ".rmgr") { continue; }
+        const std::filesystem::path session = entry.path().parent_path();
+        CHECK(session.parent_path().parent_path() == dir.path);
+        const std::string name = session.filename().string();
+        CHECK(session.parent_path().filename().string() == name.substr(0, 4));
+        if (name.ends_with("-Alice")) { ++aliceFolder; }
+        if (name.ends_with("-Carol")) { ++carolFolder; }
+    }
+    CHECK(aliceFolder == 2u);
+    CHECK(carolFolder == 1u);
+    SetPlayerNames("Alice");
+}
+
 void TestRomPatches()
 {
     using namespace rmgk::replay;
@@ -1018,6 +1070,7 @@ int main()
     TestSaveSourceInSessionSettings();
     TestPluginEnvironmentInSessionSettings();
     TestStateLoadDropsMatchInProgress();
+    TestSessionFolders();
     TestRomPatches();
     TestRollbackLoadAndConfirmHooks();
     TestRollbackTimestamps();
