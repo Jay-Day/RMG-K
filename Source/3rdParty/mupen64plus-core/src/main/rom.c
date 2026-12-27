@@ -59,6 +59,7 @@ enum { DEFAULT_SI_DMA_DURATION = 0x900 };
 enum { DEFAULT_AI_DMA_MODIFIER = 100 };
 
 static romdatabase_entry* ini_search_by_md5(md5_byte_t* md5);
+static romdatabase_entry* ini_search_by_name(const char* name);
 
 static _romdatabase g_romdatabase;
 
@@ -188,7 +189,8 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
     /* Look up this ROM in the .ini file and fill in goodname, etc */
     if ((entry=ini_search_by_md5(digest)) != NULL ||
-        (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL)
+        (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL ||
+        (entry=ini_search_by_name(ROM_PARAMS.headername)) != NULL)
     {
         strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
         ROM_SETTINGS.goodname[255] = '\0';
@@ -678,6 +680,7 @@ void romdatabase_open(void)
         g_romdatabase.crc_lists[counter] = NULL;
     for(counter = 0; counter < 255; ++counter)
         g_romdatabase.md5_lists[counter] = NULL;
+    g_romdatabase.name_list = NULL;
     g_romdatabase.list = NULL;
 
     next_search = &g_romdatabase.list;
@@ -692,7 +695,11 @@ void romdatabase_open(void)
         case INI_SECTION:
         {
             md5_byte_t md5[16];
-            if (!parse_hex(l.name, md5, 16))
+            /* "[internal_name:HEADER NAME]" sections have no MD5, they're only found by internal name */
+            const int by_name = strncmp(l.name, "internal_name:", 14) == 0 && l.name[14] != '\0';
+            if (by_name)
+                memset(md5, 0, sizeof(md5));
+            else if (!parse_hex(l.name, md5, 16))
             {
                 DebugMessage(M64MSG_WARNING, "ROM Database: Invalid MD5 on line %i", lineno);
                 search = NULL;
@@ -706,6 +713,7 @@ void romdatabase_open(void)
             memset(search, 0, sizeof(romdatabase_search));
 
             search->entry.goodname = NULL;
+            search->entry.internalname = NULL;
             memcpy(search->entry.md5, md5, 16);
             search->entry.refmd5 = NULL;
             search->entry.crc1 = 0;
@@ -726,10 +734,24 @@ void romdatabase_open(void)
 
             search->next_entry = NULL;
             search->next_crc = NULL;
-            /* Index MD5s by first 8 bits. */
-            index = search->entry.md5[0];
-            search->next_md5 = g_romdatabase.md5_lists[index];
-            g_romdatabase.md5_lists[index] = search;
+            search->next_name = NULL;
+            if (by_name)
+            {
+                search->entry.internalname = strdup(l.name + 14);
+                if (search->entry.internalname)
+                {
+                    search->next_name = g_romdatabase.name_list;
+                    g_romdatabase.name_list = search;
+                    search->entry.set_flags |= ROMDATABASE_ENTRY_INTERNALNAME;
+                }
+            }
+            else
+            {
+                /* Index MD5s by first 8 bits. */
+                index = search->entry.md5[0];
+                search->next_md5 = g_romdatabase.md5_lists[index];
+                g_romdatabase.md5_lists[index] = search;
+            }
 
             break;
         }
@@ -953,6 +975,7 @@ void romdatabase_close(void)
             free(g_romdatabase.list->entry.goodname);
         if(g_romdatabase.list->entry.refmd5)
             free(g_romdatabase.list->entry.refmd5);
+        free(g_romdatabase.list->entry.internalname);
         free(g_romdatabase.list->entry.cheats);
         free(g_romdatabase.list);
         g_romdatabase.list = search;
@@ -977,6 +1000,28 @@ static romdatabase_entry* ini_search_by_md5(md5_byte_t* md5)
         return NULL;
 
     return &(search->entry);
+}
+
+static romdatabase_entry* ini_search_by_name(const char* name)
+{
+    romdatabase_search* search;
+    romdatabase_entry* found_entry = NULL;
+
+    if(!g_romdatabase.have_database || name == NULL || name[0] == '\0')
+        return NULL;
+
+    // like CRCs, names are ambiguous, so more than one match means no match
+    for (search = g_romdatabase.name_list; search != NULL; search = search->next_name)
+    {
+        if (strcmp(search->entry.internalname, name) == 0)
+        {
+            if (found_entry != NULL)
+                return NULL;
+            found_entry = &search->entry;
+        }
+    }
+
+    return found_entry;
 }
 
 romdatabase_entry* ini_search_by_crc(unsigned int crc1, unsigned int crc2)
