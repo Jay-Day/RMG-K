@@ -98,6 +98,13 @@ bool CoreIsPlaybackSeeking(void);
 void CoreStageSpectateKeyframe(const unsigned char* data, int len, int frame);
 void CoreClearSpectateKeyframe(void);
 
+// Per-session choice for .rmgr match recording in a Kaillera or online
+// rollback room, set by its "Record match replays" toggle. Other sessions
+// follow the "Enable for offline matches" setting instead. Recording also
+// needs the experimental match recordings setting. Defaults to true; reset it
+// to true when the room closes.
+void CoreSetReplayRecordingForSession(bool enabled);
+
 #ifdef CORE_INTERNAL
 // the core finished loading a state, or failed to; on the emulation thread
 void CoreEmulationStateLoaded(bool loaded);

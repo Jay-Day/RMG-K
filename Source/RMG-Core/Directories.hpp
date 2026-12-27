@@ -52,6 +52,10 @@ std::filesystem::path CoreGetDefaultSaveStateDirectory(void);
 // screenshots should be located
 std::filesystem::path CoreGetDefaultScreenshotDirectory(void);
 
+// returns the default directory where
+// .rmgr replay files are written
+std::filesystem::path CoreGetDefaultReplayDirectory(void);
+
 // returns the user config directory where
 // configuration files should be located
 std::filesystem::path CoreGetUserConfigDirectory(void);

@@ -595,6 +595,8 @@ enum class SettingsID
     RaphnetRaw_Player4AdapterPort,
     GUI_InputPlayerTypes,
     GCAInput_Paks,
+    Replay_MatchRecordingEnabled,
+    Replay_RecordOfflineMatches,
 
     Invalid
 };

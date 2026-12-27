@@ -461,6 +461,7 @@
     <ClInclude Include="..\..\src\main\main.h" />
     <ClInclude Include="..\..\src\main\netplay.h" />
     <ClInclude Include="..\..\src\main\rom.h" />
+    <ClInclude Include="..\..\src\main\save_source.h" />
     <ClInclude Include="..\..\src\main\savestates.h" />
     <ClInclude Include="..\..\src\main\screenshot.h" />
     <ClInclude Include="..\..\src\main\sdl_key_converter.h" />
