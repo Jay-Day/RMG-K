@@ -86,6 +86,7 @@ void FBSplit_NoteBufferRead();
 // a picture was taken from a buffer in this frame, or _framesBack frames ago
 void FBSplit_NoteMainRead(const FrameBuffer & _src, u32 _framesBack);
 int FBSplit_RunFrame();		// the session frame that runs, -1: no session
+u32 FBSplit_SwapsAt(int _frame);	// DisplayWindow::getBuffersSwapCount when that frame was shown, ~0: not known
 bool FBSplit_FullRerun();	// a re-run that draws into main buffers is going on
 u32 FBSplit_PictureSerial();	// changes with each shown frame and each re-run frame that draws
 // The frame to re-run from once more, or -1; the next re-run then draws. _oldest: the first frame that can still run
@@ -115,6 +116,10 @@ void FBSplit_MakeOwedDepthClear();
 // not read as a texture recently is skipped.
 void FBSplit_NoteTexRead(u32 _bufferAddress);
 
+
+// Before a list runs (_walked: FBSplit_WalkHidden has seen it): it may draw without setting its own colour and depth
+// image. They are the ones the last list set, also when that one was skipped
+void FBSplit_BeginList(bool _walked);
 
 // Early presentation. gDPFullSync of a shown list notes the colour image as finished. At a screen
 // update, FBSplit_EarlyOrigin returns the origin to show instead of VI_ORIGIN (the same offset into

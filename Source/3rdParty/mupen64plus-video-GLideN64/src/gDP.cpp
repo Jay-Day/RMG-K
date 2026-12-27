@@ -228,8 +228,11 @@ void gDPSetCombine( u32 muxs0, u32 muxs1 )
 
 void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 {
-	address = RSP_SegmentToPhysical( address );
+	gDPSetColorImageAt(format, size, width, RSP_SegmentToPhysical(address));
+}
 
+void gDPSetColorImageAt(u32 format, u32 size, u32 width, u32 address)
+{
 	gDP.colorImage.format = format;
 	gDP.colorImage.size = size;
 	gDP.colorImage.width = width;
@@ -281,7 +284,11 @@ void gDPSetTextureImage(u32 format, u32 size, u32 width, u32 address)
 
 void gDPSetDepthImage( u32 address )
 {
-	address = RSP_SegmentToPhysical( address );
+	gDPSetDepthImageAt(RSP_SegmentToPhysical(address));
+}
+
+void gDPSetDepthImageAt(u32 address)
+{
 	gDP.depthImageAddress = address;
 	FBSplit_OnDepthImage(address);
 	depthBufferList().saveBuffer(address);

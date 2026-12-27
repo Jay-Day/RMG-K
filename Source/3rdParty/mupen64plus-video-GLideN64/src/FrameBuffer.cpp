@@ -1372,6 +1372,13 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 	m_pCurrent->m_isPauseScreen = m_pCurrent->m_isOBScreen = false;
 	m_pCurrent->m_copied = false;
 	m_pCurrent->m_swapCount = wnd.getBuffersSwapCount();
+	const int frame = FBSplit_RunFrame();
+	if (frame != m_pCurrent->m_fbsUsedAt) {
+		const int since = frame - m_pCurrent->m_fbsUsedAt;
+		m_pCurrent->m_fbsUsedIn = since > 0 && since < 32 ? m_pCurrent->m_fbsUsedIn << since : 0;
+		m_pCurrent->m_fbsUsedAt = frame;
+	}
+	m_pCurrent->m_fbsUsedIn |= 1;
 }
 
 void FrameBufferList::copyAux()
@@ -1630,6 +1637,22 @@ void FrameBufferList::fbsRewindAside(int _frame)
 		}
 		it = next;
 	}
+}
+
+void FrameBufferList::fbsRewindUses(int _frame)
+{
+	for (FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (FrameBuffer & b : *pList) {
+			if (b.m_fbsUsedAt < _frame)
+				continue;
+			const u32 back = static_cast<u32>(b.m_fbsUsedAt - _frame) + 1;
+			b.m_fbsUsedIn = back < 32 ? b.m_fbsUsedIn >> back : 0;
+			b.m_fbsUsedAt = _frame - 1;
+			u32 n = 0;
+			while (n < 32 && (b.m_fbsUsedIn >> n & 1) == 0)
+				++n;
+			b.m_swapCount = n < 32 ? FBSplit_SwapsAt(b.m_fbsUsedAt - static_cast<int>(n)) : ~0U;
+		}
 }
 
 void FrameBufferList::fbsRemoveUnmade(u32 _id)

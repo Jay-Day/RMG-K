@@ -417,6 +417,7 @@ void RSP_ProcessDList()
 				++s_renderedDLists;
 		}
 		// the re-runs of this frame compare with what its lists do now
+		const bool walked = splitHidden || FBSplit_Recording();
 		if (!splitHidden && FBSplit_Recording()) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
@@ -425,6 +426,7 @@ void RSP_ProcessDList()
 		}
 		if (splitHidden)
 			FBSplit_BeginHiddenRun();
+		FBSplit_BeginList(walked);
 		FBLight_HiddenRun(s_skipHiddenRendering && !FBSplit_FullRerun());
 		if (FBSplit_LogOn())
 			FBSplit_LogList(splitHidden ? FBSplitList::HiddenRun :

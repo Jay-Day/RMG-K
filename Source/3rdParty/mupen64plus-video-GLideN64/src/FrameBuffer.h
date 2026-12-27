@@ -71,6 +71,9 @@ struct FrameBuffer
 	u32 m_originX = 0;
 	u32 m_originY = 0;
 	u32 m_swapCount = 0;
+	// split: the session frames that had it as the colour image: the last one, and bit n for the one n before (fbsRewindUses)
+	int m_fbsUsedAt = -1;
+	u32 m_fbsUsedIn = 0;
 	float m_scale = 0.0f;
 	bool m_copiedToRdram = false;
 	bool m_fingerprint = false;
@@ -286,6 +289,9 @@ public:
 	void fbsTrimAside(int _oldest);
 	// frame _frame runs again and draws: the buffers set aside since come back, for those made since in their place
 	void fbsRewindAside(int _frame);
+	// A re-run draws from _frame on: what the frames since used is not in use by the picture the game draws there
+	// (m_swapCount)
+	void fbsRewindUses(int _frame);
 	void fbsRemoveUnmade(u32 _id);	// a buffer that did not exist yet
 	// the main buffers drawn into in frame _frame or later do not hold what they held when it started
 	// (_stands: until they are drawn again, what they hold stays)
