@@ -855,7 +855,7 @@ void FrameBufferList::destroy() {
 	FBLight_Reset();
 	m_light.clear();
 	m_list.clear();
-	m_fbsHiddenKept.clear();
+	m_fbsAside.clear();
 	FBBc_Reset();       // RMG-K byte compare: no gone references or watched pages outlive the list
 	FBBc_Release();     // RMG-K byte compare: the core drops its pointer to the page filter
 	m_pCurrent = nullptr;
@@ -863,7 +863,7 @@ void FrameBufferList::destroy() {
 	m_overscan.destroy();
 }
 
-void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
+void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex, f32 _minY)
 {
 	gDP.colorImage.changed = TRUE;
 	gDP.colorImage.height = max(gDP.colorImage.height, static_cast<u32>(_maxY));
@@ -944,6 +944,8 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 					FBLock_ChipDrew(gDP.depthImageAddress, gDP.depthImageAddress + gDP.colorImage.width * 2 * rows - 1);
 			}
 		}
+		if (!m_fbsAside.empty())
+			_fbsNoteDrawnOver(_minY, _maxY);
 		FBSplit_NoteDraw();
 	}
 }
@@ -1028,7 +1030,7 @@ void FrameBufferList::fbsRerunFrom(int _frame)
 	// loading the state writes back the pages those frames had written before they drew, and a re-run that drops their
 	// draws writes them again: writes newer than the stamp, but older than the picture (the frame before: the state
 	// may hold its pages too)
-	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsHiddenKept })
+	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsAside })
 		for (FrameBuffer & b : *pList)
 			if (b.m_fbsFrame >= _frame - 1)
 				b.m_fbsPicStamp = 0;
@@ -1062,9 +1064,10 @@ FrameBuffer * FrameBufferList::findBuffer(u32 _startAddress)
 
 FrameBuffer * FrameBufferList::findById(u32 _id)
 {
-	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter)
-		if (iter->m_lmId == _id)
-			return &(*iter);
+	for (FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (FrameBuffer & b : *pList)
+			if (b.m_lmId == _id)
+				return &b;
 	return nullptr;
 }
 
@@ -1107,7 +1110,8 @@ void FrameBufferList::removeIntersections()
 			}
 			{
 				const auto next = std::next(iter);
-				iter = _fbsKeepHidden(iter) ? next : m_list.erase(iter);
+				iter = _fbsKeepHidden(iter) || _fbsSetAside(iter, m_pCurrent->m_startAddress, m_pCurrent->m_endAddress) ?
+					next : m_list.erase(iter);
 			}
 		} else if (m_pCurrent->m_startAddress <= iter->m_startAddress && m_pCurrent->m_endAddress >= iter->m_startAddress) { // {  [  }
 			if (isOverlapping(m_pCurrent, &(*iter))) {
@@ -1116,7 +1120,8 @@ void FrameBufferList::removeIntersections()
 			}
 			{
 				const auto next = std::next(iter);
-				iter = _fbsKeepHidden(iter) ? next : m_list.erase(iter);
+				iter = _fbsKeepHidden(iter) || _fbsSetAside(iter, m_pCurrent->m_startAddress, m_pCurrent->m_endAddress) ?
+					next : m_list.erase(iter);
 			}
 		}
 	} while (iter != m_list.begin());
@@ -1261,7 +1266,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				m_pCurrent->m_endAddress = _address - 1;
 				m_pCurrent = nullptr;
 			} else {
-				removeBuffer(m_pCurrent->m_startAddress);
+				_removeBuffer(m_pCurrent->m_startAddress, true);
 				m_pCurrent = nullptr;
 			}
 		} else if ((m_pCurrent->m_width != _width) ||
@@ -1271,7 +1276,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 					(m_pCurrent->m_size < _size && !(FBSplit_Active() && m_pCurrent->m_fbsAllocSize > G_IM_SIZ_8b)) ||
 					// (split mode: another scale is no reason, _fbsFit)
 					(m_pCurrent->m_scale != scaleX && !(FBSplit_Active() && config.video.multisampling == 0))) {
-			removeBuffer(m_pCurrent->m_startAddress);
+			_removeBuffer(m_pCurrent->m_startAddress, true);
 			m_pCurrent = nullptr;
 		} else {
 			_fbsFit(*m_pCurrent);
@@ -1303,12 +1308,15 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 			}
 		}
 	}
-	// RMG-K split mode: the main buffer a hidden run removed comes back (fbsHiddenRunEnd, FrameBuffer.h)
-	if (m_pCurrent == nullptr && !_cfb && !m_fbsHiddenKept.empty()) {
-		for (auto it = m_fbsHiddenKept.begin(); it != m_fbsHiddenKept.end(); ++it) {
-			if (it->m_startAddress == _address && it->m_width == _width && it->m_size == _size) {
-				m_list.splice(m_list.begin(), m_fbsHiddenKept, it);
+	// RMG-K split mode: the main buffer a hidden run removed comes back (fbsHiddenRunEnd, FrameBuffer.h), and so does
+	// one set aside whose memory still belongs to its picture
+	if (m_pCurrent == nullptr && !_cfb && !m_fbsAside.empty()) {
+		for (auto it = m_fbsAside.begin(); it != m_fbsAside.end(); ++it) {
+			if (it->m_startAddress == _address && it->m_width == _width && it->m_size == _size &&
+				(it->m_fbsHiddenKept || (it->m_fbsDrawnOver.empty() && FBBc_UnchangedPercent(&*it) == 100))) {
+				_fbsMoveBack(it, m_list.begin());
 				m_pCurrent = &m_list.front();
+				_fbsFit(*m_pCurrent);
 				m_pCurrent->m_resolved = false;
 				gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
 				break;
@@ -1321,6 +1329,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 		m_list.emplace_front();
 		FrameBuffer & buffer = m_list.front();
 		buffer.init(_address, _format, _size, _width, _cfb);
+		buffer.m_fbsMadeFrame = FBSplit_RunFrame();
 		m_pCurrent = &buffer;
 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
 		FBBc_Created(m_pCurrent);	// RMG-K byte compare: the reference, as the seed took RDRAM
@@ -1382,16 +1391,32 @@ void FrameBufferList::removeAux()
 
 void FrameBufferList::removeBuffer(u32 _address )
 {
+	_removeBuffer(_address, false);
+}
+
+// _setAside: another colour image starts in its memory (fbsFindAside)
+void FrameBufferList::_removeBuffer(u32 _address, bool _setAside)
+{
 	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter)
 		if (iter->m_startAddress == _address) {
 			if (&(*iter) == m_pCurrent) {
 				m_pCurrent = nullptr;
 				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 			}
-			if (!_fbsKeepHidden(iter))
+			if (!_fbsKeepHidden(iter) && !(_setAside && _fbsSetAside(iter)))
 				m_list.erase(iter);
 			return;
 		}
+}
+
+static void _unbindTextures(const FrameBuffer & _b);
+
+// RMG-K split mode: a buffer that may be set aside (fbsFindAside, FrameBuffer.h): a list drew its picture, and its
+// reference tells what is written over it
+static bool _canSetAside(const FrameBuffer & _b)
+{
+	return FBSplit_Active() && config.frameBufferEmulation.enable != 0 && config.video.multisampling == 0 && !_b.m_cfb &&
+		!_b.m_isDepthBuffer && _b.m_fbsLastDrawVi != 0 && FBBc_Has(&_b);
 }
 
 // RMG-K split mode: see fbsHiddenRunEnd (FrameBuffer.h). A main colour buffer a hidden run removes goes aside
@@ -1400,61 +1425,261 @@ bool FrameBufferList::_fbsKeepHidden(FrameBuffers::iterator _it)
 	if (!FBSplit_InHiddenRun() || _it->m_isDepthBuffer || _it->m_cfb ||
 		!FBSplit_IsMain(_it->m_startAddress, _it->m_width, _it->m_size))
 		return false;
-	if (&(*_it) == m_pCurrent)
-		m_pCurrent = nullptr;
-	if (&(*_it) == m_pCopy)
-		m_pCopy = nullptr;
-	m_fbsHiddenKept.splice(m_fbsHiddenKept.end(), m_list, _it);
+	_fbsMoveAside(_it);
+	m_fbsAside.back().m_fbsHiddenKept = true;
 	return true;
 }
 
 void FrameBufferList::fbsHiddenRunEnd()
 {
-	// the list ended: a kept buffer nothing took the place of goes back, the others go
-	while (!m_fbsHiddenKept.empty()) {
-		FrameBuffer & kept = m_fbsHiddenKept.front();
-		bool taken = false;
-		for (const FrameBuffer & b : m_list)
-			taken = taken || (b.m_startAddress <= kept.m_endAddress && b.m_endAddress >= kept.m_startAddress);
-		if (taken)
-			m_fbsHiddenKept.pop_front();
-		else
-			m_list.splice(m_list.end(), m_fbsHiddenKept, m_fbsHiddenKept.begin());
+	// the list ended: a kept buffer nothing took the place of goes back, the others stay aside or go
+	for (auto it = m_fbsAside.begin(); it != m_fbsAside.end();) {
+		const auto next = std::next(it);
+		if (it->m_fbsHiddenKept) {
+			it->m_fbsHiddenKept = false;
+			bool taken = false;
+			for (const FrameBuffer & b : m_list)
+				taken = taken || (b.m_startAddress <= it->m_endAddress && b.m_endAddress >= it->m_startAddress);
+			if (!taken)
+				_fbsMoveBack(it, m_list.end());
+			else if (!_canSetAside(*it))
+				_fbsDropAside(it);
+		}
+		it = next;
 	}
+}
+
+static void _logAside(const char * _what, const FrameBuffer & _b)
+{
+	if (!FBSplit_LogOn())
+		return;
+	char line[128];
+	const u32 start = _b.m_fbsDrawnOver.empty() ? 0 : _b.m_fbsDrawnOver.back().start;
+	const u32 end = _b.m_fbsDrawnOver.empty() ? 0 : _b.m_fbsDrawnOver.back().end;
+	std::snprintf(line, sizeof(line), "A %s buf=%06x-%06x w=%u over=%06x-%06x made=%d frame=%d", _what, _b.m_startAddress,
+		_b.m_endAddress, _b.m_width, start, end, _b.m_fbsMadeFrame, _b.m_fbsAsideFrame);
+	FBSplit_LogText(line);
+}
+
+void FrameBufferList::_fbsMoveAside(FrameBuffers::iterator _it)
+{
+	if (&(*_it) == m_pCurrent)
+		m_pCurrent = nullptr;
+	if (&(*_it) == m_pCopy)
+		m_pCopy = nullptr;
+	_it->m_fbsAside = true;
+	_it->m_fbsAsideFrame = FBSplit_RunFrame();
+	_it->m_fbsAsideShown = FBSplit_ShownVi();
+	m_fbsAside.splice(m_fbsAside.end(), m_list, _it);
+}
+
+void FrameBufferList::_fbsMoveBack(FrameBuffers::iterator _it, FrameBuffers::iterator _to)
+{
+	_logAside("back", *_it);
+	_it->m_fbsAside = _it->m_fbsHiddenKept = false;
+	_it->m_fbsAsideFrame = -1;
+	_it->m_fbsDrawnOver.clear();
+	_it->m_bcCheckStamp = 0;	// it was left out of the checks (FBBc_DiffAll)
+	m_list.splice(_to, m_fbsAside, _it);
+}
+
+FrameBufferList::FrameBuffers::iterator FrameBufferList::_fbsDropAside(FrameBuffers::iterator _it)
+{
+	_logAside("gone", *_it);
+	_unbindTextures(*_it);
+	gDP.changed |= CHANGED_TMEM;
+	return m_fbsAside.erase(_it);
+}
+
+void FrameBufferList::_fbsDropAllAside()
+{
+	while (!m_fbsAside.empty())
+		_fbsDropAside(m_fbsAside.begin());
+}
+
+static const size_t kAsideBuffers = 16;		// at most, between lists
+static const u64 kAsideBytes = 96U << 20;
+static const u32 kAsideUpdates = 16;		// shown screen updates one stays without being read
+
+// _start, _end: what was drawn over already
+bool FrameBufferList::_fbsSetAside(FrameBuffers::iterator _it, u32 _start, u32 _end)
+{
+	if (!_canSetAside(*_it))
+		return false;
+	// a list that takes the same memory again and again
+	if (m_fbsAside.size() >= 2 * kAsideBuffers)
+		_fbsDropAside(m_fbsAside.begin());
+	_fbsMoveAside(_it);
+	_fbsDrawnOver(m_fbsAside.back(), _start, _end);
+	_logAside("aside", m_fbsAside.back());
+	return true;
+}
+
+// [_start, _end] was drawn over in the frame that runs
+void FrameBufferList::_fbsDrawnOver(FrameBuffer & _b, u32 _start, u32 _end)
+{
+	_start = std::max(_start, _b.m_startAddress);
+	_end = std::min(_end, _b.m_endAddress);
+	if (_end < _start)
+		return;
+	auto & over = _b.m_fbsDrawnOver;
+	if (!over.empty()) {
+		if (over.back().start <= _start && over.back().end >= _end)
+			return;
+		_start = std::min(_start, over.back().start);
+		_end = std::max(_end, over.back().end);
+	}
+	const int frame = FBSplit_RunFrame();
+	while (!over.empty() && over.back().frame >= frame)
+		over.pop_back();
+	over.push_back({ frame, _start, _end });
+}
+
+// a draw into the colour image, one a re-run drops too: the rows it can reach, and those of the depth it writes
+void FrameBufferList::_fbsNoteDrawnOver(f32 _minY, f32 _maxY)
+{
+	const s32 top = static_cast<s32>(floorf(std::max(_minY, std::max(gDP.scissor.uly, 0.0f))));
+	const s32 bottom = static_cast<s32>(ceilf(std::min(_maxY, gDP.scissor.lry)));
+	if (bottom <= top)
+		return;
+	const auto note = [&](u32 _address, u32 _stride) {
+		for (FrameBuffer & b : m_fbsAside)
+			_fbsDrawnOver(b, _address + _stride * top, _address + _stride * bottom - 1);
+	};
+	const u32 stride = gDP.colorImage.width << gDP.colorImage.size >> 1;
+	if (stride != 0)
+		note(gDP.colorImage.address, stride);
+	if (gDP.otherMode.depthUpdate != 0 && gDP.otherMode.cycleType < G_CYC_COPY && gDP.depthImageAddress != 0 &&
+		gDP.depthImageAddress != gDP.colorImage.address && gDP.colorImage.width != 0)
+		note(gDP.depthImageAddress, gDP.colorImage.width * 2);
+}
+
+FrameBuffer * FrameBufferList::fbsFindAside(u32 _address, u32 _bytes)
+{
+	if (_bytes == 0 || !FBSplit_Active())
+		return nullptr;
+	const u32 end = _address + _bytes - 1;
+	for (auto it = m_fbsAside.rbegin(); it != m_fbsAside.rend(); ++it) {
+		if (it->m_startAddress > _address || it->m_endAddress < end || !FBBc_Has(&*it))
+			continue;
+		if (!it->m_fbsDrawnOver.empty() && it->m_fbsDrawnOver.back().start <= end && it->m_fbsDrawnOver.back().end >= _address)
+			continue;
+		it->m_fbsAsideShown = FBSplit_ShownVi();
+		return &*it;
+	}
+	return nullptr;
+}
+
+void FrameBufferList::fbsTrimAside(int _oldest)
+{
+	if (m_fbsAside.empty())
+		return;
+	const auto bytes = [](const FrameBuffer & _b) {
+		return _b.m_pTexture != nullptr ? static_cast<u64>(_b.m_pTexture->width) * _b.m_pTexture->height * 4 : 0; };
+	u64 total = 0;
+	for (const FrameBuffer & b : m_fbsAside)
+		total += bytes(b);
+	for (auto it = m_fbsAside.begin(); it != m_fbsAside.end();) {
+		const auto & over = it->m_fbsDrawnOver;
+		const bool whole = !over.empty() && over.back().start <= it->m_startAddress && over.back().end >= it->m_endAddress;
+		if (!FBSplit_Active() || m_fbsAside.size() > kAsideBuffers || total > kAsideBytes ||
+			FBSplit_ShownVi() - it->m_fbsAsideShown > kAsideUpdates ||
+			(whole && over.back().frame < _oldest && it->m_fbsAsideFrame < _oldest)) {
+			total -= bytes(*it);
+			it = _fbsDropAside(it);
+		} else
+			++it;
+	}
+}
+
+void FrameBufferList::fbsRewindAside(int _frame)
+{
+	const auto remove = [this](FrameBuffers & _list, FrameBuffers::iterator _it) {
+		_logAside("unmade", *_it);
+		if (&(*_it) == m_pCurrent) {
+			m_pCurrent = nullptr;
+			gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+		}
+		if (&(*_it) == m_pCopy)
+			m_pCopy = nullptr;
+		_it->m_bcRef.clear();	// it never was: its RDRAM is no picture's (FBBc_Gone)
+		_unbindTextures(*_it);
+		gDP.changed |= CHANGED_TMEM;
+		return _list.erase(_it);
+	};
+	for (auto it = m_fbsAside.begin(); it != m_fbsAside.end();) {
+		const auto next = std::next(it);
+		auto & over = it->m_fbsDrawnOver;
+		while (!over.empty() && over.back().frame >= _frame)
+			over.pop_back();
+		if (it->m_fbsMadeFrame >= _frame)
+			remove(m_fbsAside, it);
+		else if (it->m_fbsAsideFrame >= _frame) {
+			for (auto b = m_list.begin(); b != m_list.end();)
+				b = b->m_fbsMadeFrame >= _frame && b->m_startAddress <= it->m_endAddress && b->m_endAddress >= it->m_startAddress ?
+					remove(m_list, b) : std::next(b);
+			_fbsMoveBack(it, m_list.begin());
+		}
+		it = next;
+	}
+}
+
+void FrameBufferList::fbsRemoveUnmade(u32 _id)
+{
+	for (FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (auto it = pList->begin(); it != pList->end(); ++it) {
+			if (it->m_lmId != _id)
+				continue;
+			it->m_bcRef.clear();	// it never was: its RDRAM is no picture's (FBBc_Gone)
+			if (&(*it) == m_pCurrent) {
+				m_pCurrent = nullptr;
+				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+			}
+			_unbindTextures(*it);
+			gDP.changed |= CHANGED_TMEM;
+			pList->erase(it);
+			return;
+		}
 }
 
 void FrameBufferList::fbsNoteLost(int _frame, bool _stands)
 {
-	for (FrameBuffer & b : m_list)
-		if (b.m_fbsFrame >= _frame) {
-			b.m_fbsLost = true;
-			b.m_fbsStands = _stands;
-			b.m_fbsStandsFrame = b.m_fbsFrame;
-			b.m_fbsFrame = b.m_fbsKeptFrame = -1;
-		}
+	for (FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (FrameBuffer & b : *pList)
+			if (b.m_fbsFrame >= _frame) {
+				b.m_fbsLost = true;
+				b.m_fbsStands = _stands;
+				b.m_fbsStandsFrame = b.m_fbsFrame;
+				b.m_fbsFrame = b.m_fbsKeptFrame = -1;
+			}
 	depthBufferList().fbsForgetFrames(_frame);
 }
 
 void FrameBufferList::fbsTakeLost()
 {
-	for (FrameBuffer & b : m_list)
-		b.m_fbsLost = b.m_fbsStands = false;
+	for (FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (FrameBuffer & b : *pList)
+			b.m_fbsLost = b.m_fbsStands = false;
 }
 
 void FrameBufferList::fbsNewSession()
 {
 	fbsTakeLost();
-	for (FrameBuffers * list : { &m_list, &m_light })
-		for (FrameBuffer & b : *list)
-			b.m_fbsFrame = b.m_fbsStandsFrame = b.m_fbsKeptFrame = -1;
+	for (FrameBuffers * list : { &m_list, &m_light, &m_fbsAside })
+		for (FrameBuffer & b : *list) {
+			b.m_fbsFrame = b.m_fbsStandsFrame = b.m_fbsKeptFrame = b.m_fbsMadeFrame = b.m_fbsAsideFrame = -1;
+			if (!b.m_fbsDrawnOver.empty())
+				b.m_fbsDrawnOver = { { -1, b.m_fbsDrawnOver.back().start, b.m_fbsDrawnOver.back().end } };
+		}
 	depthBufferList().fbsForgetFrames(0);
 }
 
 bool FrameBufferList::fbsDrewMain(int _frame) const
 {
-	for (const FrameBuffer & b : m_list)
-		if (b.m_fbsFrame == _frame && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
-			return true;
+	for (const FrameBuffers * pList : { &m_list, &m_fbsAside })
+		for (const FrameBuffer & b : *pList)
+			if (b.m_fbsFrame == _frame && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
+				return true;
 	return false;
 }
 
@@ -1473,6 +1698,8 @@ static void _unbindTextures(const FrameBuffer & _b)
 
 void FrameBufferList::fbsSizeChanged()
 {
+	for (FrameBuffer & b : m_fbsAside)
+		b.m_fbsOldSize = true;
 	for (auto it = m_list.begin(); it != m_list.end();) {
 		FrameBuffer & b = *it++;
 		b.m_fbsOldSize = true;
@@ -1580,9 +1807,10 @@ void FrameBufferList::attachDepthBuffer()
 
 void FrameBufferList::clearDepthBuffer(DepthBuffer * _pDepthBuffer)
 {
-	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
-		if (iter->m_pDepthBuffer == _pDepthBuffer) {
-			iter->m_pDepthBuffer = nullptr;
+	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsAside }) {
+		for (FrameBuffer & b : *pList) {
+			if (b.m_pDepthBuffer == _pDepthBuffer)
+				b.m_pDepthBuffer = nullptr;
 		}
 	}
 }
@@ -2337,8 +2565,9 @@ bool FrameBufferList::lightEnter(u32 _address, u32 (& _pages)[64])
 		return !_b.m_isDepthBuffer && FBSplit_IsMain(_b.m_startAddress, _b.m_width, _b.m_size);
 	};
 	if (pNewest == nullptr || !isMain(*pNewest) || pNewest->m_cfb || pNewest->m_pTexture == nullptr ||
-		pNewest->m_pDepthBuffer == nullptr || pNewest->m_fbsLastDraw == 0 || !m_fbsHiddenKept.empty())
+		pNewest->m_pDepthBuffer == nullptr || pNewest->m_fbsLastDraw == 0 || FBSplit_InHiddenRun())
 		return false;
+	_fbsDropAllAside();
 	memset(_pages, 0, sizeof(_pages));
 	for (auto it = m_list.begin(); it != m_list.end();) {
 		const auto next = std::next(it);
@@ -2489,6 +2718,7 @@ u32 FrameBufferList::fbsRestoredVi = 0;
 void FrameBufferList::fbsHoldBuffers()
 {
 	fbsDropHeld();
+	_fbsDropAllAside();
 	// split and lock modes only: plain frame buffer emulation and FBE off make every buffer again, as upstream
 	// (plain FBE writes RDRAM, so what it keeps changes the game state)
 	if (!FBSplit_Active())

@@ -1418,6 +1418,7 @@ void _checkScans()
 void _startDrawing(int _frame)
 {
 	s_fullRerun = true;
+	frameBufferList().fbsRewindAside(_frame);
 	if (s_keepFrom >= 0) {
 		const int from = std::max(FBRewind_Restore(_frame), s_keepFrom);
 		if (s_log != nullptr)
@@ -3111,6 +3112,7 @@ u32 s_callSerial = 1;	// FBSplit_CallSerial
 void FBSplit_NewCall()
 {
 	++s_callSerial;
+	frameBufferList().fbsTrimAside(s_runFrame - kKeepFrames);
 }
 
 u32 FBSplit_CallSerial()
@@ -3212,6 +3214,11 @@ static bool _loadWritten(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes,
 bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
 {
 	return _loadWritten(_pBuffer, _address, _bytes, _pBuffer->m_fbsDrawnStamp, false);
+}
+
+bool FBSplit_AsideStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)
+{
+	return _pBuffer->m_fbsPicStamp != 0 && _loadWritten(_pBuffer, _address, _bytes, _pBuffer->m_fbsPicStamp, true);
 }
 
 bool FBSplit_IdleMainStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes)

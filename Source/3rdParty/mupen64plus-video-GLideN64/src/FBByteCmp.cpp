@@ -651,6 +651,9 @@ bool _drawable(const FrameBuffer * _b)
 {
 	if (_b->m_size < G_IM_SIZ_16b)
 		return false;
+	// Set aside (FrameBufferList::fbsFindAside): what is written there belongs to another picture
+	if (_b->m_fbsAside)
+		return false;
 	// A depth image: its RDRAM holds Z for the chip, and the CPU's writes there are not a picture the VI shows
 	// (Smash Remix writes 2 words of its depth image every list)
 	if (_b->m_isDepthBuffer)
@@ -765,6 +768,33 @@ void FBBc_Gone(FrameBuffer * _pBuffer)
 	_watchRebuild();
 }
 
+namespace {
+// a reference of a picture whose memory no buffer holds now: a gone buffer's, or one's set aside
+struct Left {
+	u32 start;
+	const std::vector<u8> * ref;
+	const std::vector<u32> * dma;
+	bool dmaAny;
+};
+
+// those that meet [_start, _stop)
+const std::vector<Left> & _left(u32 _start, u32 _stop)
+{
+	static std::vector<Left> s_left;
+	s_left.clear();
+	const auto add = [&](u32 _at, const std::vector<u8> & _ref, const std::vector<u32> & _dma, bool _dmaAny) {
+		if (!_ref.empty() && _at < _stop && _at + _ref.size() > _start)
+			s_left.push_back({ _at, &_ref, &_dma, _dmaAny });
+	};
+	for (const Gone & g : s_gone)
+		add(g.start, g.ref, g.dma, g.dmaAny);
+	for (const FrameBuffer * b : s_refs)
+		if (b->m_fbsAside)
+			add(b->m_startAddress, b->m_bcRef, b->m_bcDma, b->m_bcDmaAny);
+	return s_left;
+}
+} // namespace
+
 bool FBBc_Ghosts(u32 _start, u32 _bytes, u32 _psz, std::vector<u32> & _keep)
 {
 	_keep.clear();
@@ -772,23 +802,18 @@ bool FBBc_Ghosts(u32 _start, u32 _bytes, u32 _psz, std::vector<u32> & _keep)
 		return false;
 	FBBc_PullDma();
 	const u32 stop = _start + _bytes;
-	const Gone * meet[kGone];
-	u32 n = 0;
-	for (const Gone & g : s_gone)
-		if (!g.ref.empty() && g.start < stop && g.start + g.ref.size() > _start)
-			meet[n++] = &g;
-	if (n == 0)
+	const std::vector<Left> & meet = _left(_start, stop);
+	if (meet.empty())
 		return false;
 	for (u32 a = _start; a + _psz <= stop; a += _psz) {
 		const u8 * ram = _base(a >> 12) + a;
 		bool ghost = false;
-		for (u32 i = 0; i < n; ++i) {
-			const Gone & g = *meet[i];
-			if (a < g.start || a + _psz > g.start + g.ref.size())
+		for (const Left & g : meet) {
+			if (a < g.start || a + _psz > g.start + g.ref->size())
 				continue;
 			u32 w0, w1;
-			if (memcmp(g.ref.data() + (a - g.start), ram, _psz) == 0 &&
-				!(g.dmaAny && _words(g.start, g.ref.size(), a, _psz, w0, w1) && _bitsAny(g.dma, w0, w1))) {
+			if (memcmp(g.ref->data() + (a - g.start), ram, _psz) == 0 &&
+				!(g.dmaAny && _words(g.start, g.ref->size(), a, _psz, w0, w1) && _bitsAny(*g.dma, w0, w1))) {
 				ghost = true;
 				break;
 			}
@@ -806,12 +831,13 @@ bool FBBc_NoPicture(u32 _start, u32 _bytes)
 	FBBc_PullDma();
 	const u32 kPart = 1024;
 	u32 parts = 0, none = 0;
+	const std::vector<Left> & meet = _left(_start, _start + _bytes);
 	for (u32 a = _start; a + kPart <= _start + _bytes; a += kPart) {
 		++parts;
-		for (const Gone & g : s_gone) {
+		for (const Left & g : meet) {
 			u32 w0, w1;
-			if (a >= g.start && a + kPart <= g.start + g.ref.size() && !_differs(g.ref.data() + (a - g.start), a, kPart) &&
-				!(g.dmaAny && _words(g.start, g.ref.size(), a, kPart, w0, w1) && _bitsAny(g.dma, w0, w1))) {
+			if (a >= g.start && a + kPart <= g.start + g.ref->size() && !_differs(g.ref->data() + (a - g.start), a, kPart) &&
+				!(g.dmaAny && _words(g.start, g.ref->size(), a, kPart, w0, w1) && _bitsAny(*g.dma, w0, w1))) {
 				++none;
 				break;
 			}

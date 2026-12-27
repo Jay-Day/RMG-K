@@ -108,6 +108,15 @@ struct FrameBuffer
 	u32 m_fbsLastDrawShown = 0;	// FBSplit_ShownVi of the last draw, a dropped one included
 	bool m_fbsOldSize = false;	// the size of the screen changed since the last draw (fbsSizeChanged)
 	bool m_fbsDepthClear = false;	// split: the last draw filled it with the value of a depth clear
+	// split: set aside (FrameBufferList::m_fbsAside)
+	bool m_fbsAside = false;
+	bool m_fbsHiddenKept = false;	// by a hidden run: back at its end (fbsHiddenRunEnd)
+	int m_fbsMadeFrame = -1;		// the session frame it was made in
+	int m_fbsAsideFrame = -1;		// and set aside in
+	u32 m_fbsAsideShown = 0;		// FBSplit_ShownVi when it was set aside or last read since
+	// the bytes [start, end] of its memory drawn over since, as each frame that added some left them; the last one counts
+	struct DrawnOver { int frame; u32 start, end; };
+	std::vector<DrawnOver> m_fbsDrawnOver;
 	mutable u32 m_fbsStaleSerial = 0;
 	mutable u32 m_fbsStaleSince = 0;
 	mutable std::vector<u8> m_fbsStalePages;
@@ -232,7 +241,8 @@ public:
 	void renderBuffer(u32 _origin = 0);
 	// _fbTex (RMG-K split mode): 1 the draw samples a frame buffer texture, 0 it does not, -1 from the current tile,
 	// -2 a depth clear of the depth image used as colour image (no picture drawn: the kinds of draws stay)
-	void setBufferChanged(f32 _maxY, int _fbTex = -1);
+	// _minY (RMG-K split mode): the top of the draw, -1 the scissor's
+	void setBufferChanged(f32 _maxY, int _fbTex = -1, f32 _minY = -1.0f);
 	void clearBuffersChanged();
 	void setCurrentDrawBuffer() const;
 	void fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry);
@@ -266,6 +276,17 @@ public:
 	// draws Link into a 64-wide buffer at the main buffer's address) is kept aside and comes back when the list
 	// sets it as the colour image again, or at the list's end where nothing took its place.
 	void fbsHiddenRunEnd();
+	// RMG-K split mode: a picture stays readable until its memory is drawn over or written. A buffer that has to go as
+	// another colour image starts in its memory is set aside: texture loads still find what nothing drew over since
+	// (Vigilante 8: 2nd Offense shrinks its menu picture into the picture's own memory).
+	// The buffer set aside that holds all of [_address, _address + _bytes), or nullptr
+	FrameBuffer * fbsFindAside(u32 _address, u32 _bytes);
+	// between lists: those not read for a while go, and those drawn over as a whole before frame _oldest, which no
+	// rollback needs any more
+	void fbsTrimAside(int _oldest);
+	// frame _frame runs again and draws: the buffers set aside since come back, for those made since in their place
+	void fbsRewindAside(int _frame);
+	void fbsRemoveUnmade(u32 _id);	// a buffer that did not exist yet
 	// the main buffers drawn into in frame _frame or later do not hold what they held when it started
 	// (_stands: until they are drawn again, what they hold stays)
 	void fbsNoteLost(int _frame, bool _stands);
@@ -295,7 +316,15 @@ private:
 	FrameBufferList(const FrameBufferList &) = delete;
 
 	void removeIntersections();
+	void _removeBuffer(u32 _address, bool _setAside);
 	bool _fbsKeepHidden(std::list<FrameBuffer>::iterator _it);
+	bool _fbsSetAside(std::list<FrameBuffer>::iterator _it, u32 _start = 1, u32 _end = 0);
+	void _fbsMoveAside(std::list<FrameBuffer>::iterator _it);
+	void _fbsMoveBack(std::list<FrameBuffer>::iterator _it, std::list<FrameBuffer>::iterator _to);
+	std::list<FrameBuffer>::iterator _fbsDropAside(std::list<FrameBuffer>::iterator _it);
+	void _fbsDropAllAside();
+	void _fbsDrawnOver(FrameBuffer & _b, u32 _start, u32 _end);
+	void _fbsNoteDrawnOver(f32 _minY, f32 _maxY);
 	void _fbsFit(FrameBuffer & _buffer);
 
 	void _createScreenSizeBuffer();
@@ -335,7 +364,7 @@ private:
 
 	typedef std::list<FrameBuffer> FrameBuffers;
 	FrameBuffers m_list;
-	FrameBuffers m_fbsHiddenKept;	// RMG-K split mode: main buffers a hidden run removed (fbsHiddenRunEnd)
+	FrameBuffers m_fbsAside;	// RMG-K split mode: buffers set aside, the last one last (fbsFindAside, fbsHiddenRunEnd)
 	FrameBuffers m_light;	// RMG-K light path: the buffers set aside (lightEnter)
 	bool m_lightNew = false;	// the picture moved to another buffer and nothing is drawn yet
 	FrameBuffer * m_pCurrent;

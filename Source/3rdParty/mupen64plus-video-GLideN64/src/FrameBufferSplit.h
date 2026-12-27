@@ -177,6 +177,8 @@ bool FBSplit_StaleTexture(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes
 // use its picture is served: the CPU may write a few texels into it, and a page holds more than those. Judged by
 // m_fbsPicStamp; pages the buffer shares with other data don't count.
 bool FBSplit_IdleMainStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
+// The same for a buffer set aside (FrameBufferList::fbsFindAside), at any time
+bool FBSplit_AsideStale(const FrameBuffer * _pBuffer, u32 _address, u32 _bytes);
 // The buffer's pages (one byte each from its first page) anything wrote after _since, 1 = written;
 // nullptr when not known (no stamp, no answer, over 512 pages). Valid until the next call (FBSplit_CallSerial)
 const u8 * FBSplit_WrittenPages(const FrameBuffer * _pBuffer, u32 _since);

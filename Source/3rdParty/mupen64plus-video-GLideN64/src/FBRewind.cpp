@@ -257,11 +257,7 @@ int FBRewind_Restore(int _frame)
 		if (older || (p.pTexture != nullptr && p.frame < first)) {
 			// an older one is to follow, or not all of its frame are there
 		} else if (p.pTexture == nullptr) {
-			FrameBuffer * b = frameBufferList().findById(p.id);
-			if (b != nullptr) {
-				b->m_bcRef.clear();	// it never was: its RDRAM is no picture's (FBBc_Gone)
-				frameBufferList().removeBuffer(b->m_startAddress);
-			}
+			frameBufferList().fbsRemoveUnmade(p.id);
 		} else if (p.isDepth) {
 			DepthBuffer * d = depthBufferList().findBuffer(p.id);
 			if (d != nullptr && d->m_pDepthBufferTexture != nullptr && d->m_pDepthBufferTexture->width == p.pTexture->width &&

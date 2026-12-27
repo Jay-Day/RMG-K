@@ -543,7 +543,17 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLm
 	if (pBuffer == nullptr && FBSplit_Lock())
 		pBuffer = FBProv_Compose(_address, _bytes);
 	const bool lockCopy = pBuffer != nullptr;
+	const bool tile = gDP.loadTile->loadType == LOADTYPE_TILE && gDP.loadTile->lrs >= gDP.loadTile->uls &&
+		gDP.loadTile->lrt >= gDP.loadTile->ult;
+	const u32 rowBytes = tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes;
+	const u32 rows = tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1;
+	// RMG-K split mode: a picture another colour image starts in, where nothing drew over it yet (fbsFindAside); what
+	// was written there since is decided below
+	const u32 span = tile ? (rows - 1) * gDP.textureImage.bpl + rowBytes : _bytes;
 	if (!lockCopy)
+		pBuffer = fbList.fbsFindAside(_address, span);
+	const bool aside = !lockCopy && pBuffer != nullptr;
+	if (!lockCopy && !aside)
 		pBuffer = fbList.findBuffer(_address);
 	// RMG-K split frame buffer mode: which buffers are read as textures
 	if (pBuffer != nullptr && !lockCopy)
@@ -611,17 +621,18 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLm
 		// buffers the screen does not show: a main buffer can carry a stamp from before it was shown or from a window
 		// change's kept picture (Mario Tennis draws parts of its frame and reads them back). One the game has left has
 		// its own (FBSplit_IdleMainStale)
-		const bool savedCopy = FBSplit_SavedCopy(pBuffer, _address, _bytes);
+		// (not one set aside: its memory has another use by now)
+		const bool savedCopy = !aside && FBSplit_SavedCopy(pBuffer, _address, _bytes);
 		// RMG-K byte compare (FBByteCmp.h): any byte of the load that differs from the buffer's reference was
 		// written after the chip drew there, so RDRAM serves the load and the buffer stays for its other parts (in a
 		// shown list diff-then-draw has drawn such changes already; this decides rollback re-runs). A saved copy is
 		// served whatever the CPU wrote, and a same-bytes CPU write into a buffer that is not main is seen per page
 		// (the page stamps; Dr. Mario 64's 2P menu panels)
 		if (FBBc_On()) {
-			const bool tile = gDP.loadTile->loadType == LOADTYPE_TILE && gDP.loadTile->lrs >= gDP.loadTile->uls &&
-				gDP.loadTile->lrt >= gDP.loadTile->ult;
-			const u32 rowBytes = tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes;
-			const u32 rows = tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1;
+			if (aside && FBSplit_AsideStale(pBuffer, _address, span)) {
+				bRes = false;
+				break;
+			}
 			if (!savedCopy && FBBc_LoadChanged(pBuffer, _address, rowBytes, rows, tile ? gDP.textureImage.bpl : 0) ||
 				(!savedCopy && (FBSplit_IsMain(pBuffer->m_startAddress, pBuffer->m_width, pBuffer->m_size) ?
 				 FBSplit_IdleMainStale(pBuffer, _address, _bytes) :
@@ -1203,7 +1214,7 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 		if (gDP.fillColor.color == DepthClearColor) {
 			// RMG-K split mode: a rollback's re-run drops the draws that would fill the depth again
 			if (FBSplit_LeaveOutDepthClear()) {
-				frameBufferList().setBufferChanged(f32(lry), -2);
+				frameBufferList().setBufferChanged(f32(lry), -2, f32(uly));
 				gSP.tri_num += 2;
 				return;
 			}
@@ -1216,7 +1227,7 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 		}
 	} else if (gDP.fillColor.color == DepthClearColor && gDP.otherMode.cycleType == G_CYC_FILL) {
 		if (FBSplit_LeaveOutDepthClear()) {
-			frameBufferList().setBufferChanged(f32(lry));
+			frameBufferList().setBufferChanged(f32(lry), -1, f32(uly));
 			gSP.tri_num += 2;
 			return;
 		}
@@ -1250,7 +1261,7 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 	// RMG-K split mode: a depth clear through the depth image as colour image is no draw of a picture there
 	// (FBSplit_SavedCopy: Mickey's Speedway USA clears it every frame while its pause shows the copy it saved there)
 	frameBufferList().setBufferChanged(f32(lry),
-		depthBuffer != dbNone && gDP.depthImageAddress == gDP.colorImage.address ? -2 : -1);
+		depthBuffer != dbNone && gDP.depthImageAddress == gDP.colorImage.address ? -2 : -1, f32(uly));
 	if (depthBuffer != dbNone && !g_fbSplitDrop && frameBufferList().getCurrent() != nullptr)
 		frameBufferList().getCurrent()->m_fbsDepthClear = true;
 
@@ -1410,7 +1421,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	gSP.textureTile[0] = textureTileOrg[0];
 	gSP.textureTile[1] = textureTileOrg[1];
 
-	frameBufferList().setBufferChanged(lry, fbTex);
+	frameBufferList().setBufferChanged(lry, fbTex, uly);
 
 	if (flip)
 		DebugMsg( DEBUG_NORMAL, "gDPTextureRectangleFlip( %f, %f, %f, %f, %i, %f, %f, %f, %f);\n",
