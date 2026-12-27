@@ -8677,10 +8677,11 @@ void RollbackLobbyDialog::refreshStartButton()
     QStringList needGameOptions;
     QStringList needMoreGameOptions;
     int fewestGameOptions = CoreGameOptionsMaxOptions;
-    // With what the room's preset adds for the players seated (Teams at 4).
-    // Custom codes take places in the same list.
-    const int gameOptionCount = int(m_roomCustomCodes.size()) +
-        (iAmHost ? int(matchGameOptionIds(seated).size()) : int(m_roomGameOptions.size()));
+    // The room's list, where custom codes take places too, or what the match
+    // has on, if that's more: the room's preset can add options for the
+    // players seated (Teams at 4), which aren't in the list.
+    const int listed = int(m_roomCustomCodes.size() + m_roomGameOptions.size());
+    const int gameOptionCount = iAmHost ? std::max(listed, int(matchGameOptionIds(seated).size())) : listed;
     const QString gameOptionNames = m_roomGameOptions.isEmpty() ? tr("custom codes")
         : gameOptionsNames(m_currentRoomMd5, m_roomGameOptions, m_roomGameOptionsPreset);
     if (gameOptionCount > 0)
