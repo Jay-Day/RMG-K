@@ -283,10 +283,11 @@ EXPORT void CALL RmgkSetCameraSmooth(int mode)
 // RMG-K: whether frame buffer emulation is on in the user's settings for the
 // ROM that is open (the per-game custom settings included), 1 = on, 0 = off.
 // The temporary forcing for Smash 64's results transition is not counted
-// (see FrameBufferTransitions.cpp). Read by the .rmgr recorder.
+// (see FrameBufferTransitions.cpp), nor is the enhanced frame buffer, which
+// never writes to RDRAM. Read by the .rmgr recorder.
 EXPORT int CALL RmgkGetFrameBufferEmulation(void)
 {
-	return (config.frameBufferEmulation.enable != 0 && !FBTransitions_IsForced()) ? 1 : 0;
+	return (config.frameBufferEmulation.enable != 0 && !FBTransitions_IsForced() && !FBSplit_Private()) ? 1 : 0;
 }
 
 // RMG-K: on while a session has to stay in sync with other machines (netplay
