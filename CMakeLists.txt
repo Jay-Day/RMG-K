@@ -201,7 +201,7 @@ install(FILES ${SDL_GAMECONTROLLERDB} ${CMAKE_SOURCE_DIR}/Data/InputProfileDB.js
 if (SCRIPTING)
     file(GLOB SCRIPT_JS_FILES ${CMAKE_SOURCE_DIR}/Data/Scripts/*.js)
     install(FILES ${SCRIPT_JS_FILES}
-        DESTINATION ${DATA_INSTALL_PATH}/Scripts
+        DESTINATION ${DATA_INSTALL_PATH}/DefaultScripts
     )
 endif(SCRIPTING)
 if (INSTALL_CHEATS)
