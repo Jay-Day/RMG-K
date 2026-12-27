@@ -30,6 +30,7 @@
 #include "device/rcp/ri/ri_controller.h"
 #include "device/rdram/rdram.h"
 #include "main/main.h"
+#include "main/rom.h"
 #if defined(PROFILE)
 #include "main/profile.h"
 #endif
@@ -369,6 +370,10 @@ void do_SP_Task(struct rsp_core* sp)
 
     unprotect_framebuffers(&sp->dp->fb);
     uint32_t rsp_cycles = rsp.doRspCycles(sp->first_run) / 2;
+    /* The HLE plugin reports no time, so a task ends the moment it starts. Some
+     * games start tasks at a point where they can't take the interrupt yet. */
+    if (rsp_cycles == 0 && (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
+        rsp_cycles = ROM_PARAMS.rsptaskduration;
 
     if (sp->mi->regs[MI_INTR_REG] & MI_INTR_DP && !dp_bit_set)
     {

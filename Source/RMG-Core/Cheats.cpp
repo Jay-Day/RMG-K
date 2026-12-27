@@ -1112,7 +1112,7 @@ CORE_EXPORT bool CoreApplyCheats(void)
     return true;
 }
 
-CORE_EXPORT bool CoreClearCheats(void)
+CORE_EXPORT bool CoreClearCheats(bool keepNetplayCheats)
 {
     std::string error;
     m64p_error ret;
@@ -1139,7 +1139,10 @@ CORE_EXPORT bool CoreClearCheats(void)
     l_SharedCheatFile = {};
     l_UserCheatFile = {};
     l_LoadedCheats.clear();
-    l_NetplayCheats.clear();
+    if (!keepNetplayCheats)
+    {
+        l_NetplayCheats.clear();
+    }
     return true;
 }
 
