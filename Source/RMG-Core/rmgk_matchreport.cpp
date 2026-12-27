@@ -58,6 +58,7 @@ extern char recording_player_names[4][32];
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -674,12 +675,13 @@ bool rename_no_replace(const std::filesystem::path& from, const std::filesystem:
 #ifdef _WIN32
     return MoveFileW(from.wstring().c_str(), to.wstring().c_str()) != 0;
 #else
-    if (link(from.c_str(), to.c_str()) != 0)
+    if (link(from.c_str(), to.c_str()) == 0)
     {
-        return false;
+        unlink(from.c_str());
+        return true;
     }
-    unlink(from.c_str());
-    return true;
+    // exFAT and FAT have no hard links. The caller has looked for a file there.
+    return errno != EEXIST && rename(from.c_str(), to.c_str()) == 0;
 #endif
 }
 
