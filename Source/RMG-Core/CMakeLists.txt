@@ -39,6 +39,7 @@ set(RMG_CORE_SOURCES
     SaveState.cpp
     RollbackNetcode.cpp
     rmgk_gekko.cpp
+    rmgk_logwriter.cpp
     Callback.cpp
     Settings.cpp
     Archive.cpp

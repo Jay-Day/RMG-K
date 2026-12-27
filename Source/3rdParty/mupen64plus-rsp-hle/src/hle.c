@@ -106,8 +106,16 @@ void hle_init(struct hle_t* hle,
     hle->user_defined = user_defined;
 }
 
-void hle_execute(struct hle_t* hle)
+void hle_execute(struct hle_t* hle, int first_run)
 {
+    /* RMG-K: only a display list that waits for the CPU leaves its task running,
+     * and it is looked at thousands of times a frame. first_run is in the
+     * savestates as well. */
+    if (!first_run && hle->hle_gfx && is_task(hle) && *dmem_u32(hle, TASK_TYPE) == 1) {
+        send_dlist_to_gfx_plugin(hle);
+        return;
+    }
+
     /* RMG-K: detect the ucode on every task instead of caching it by task
      * address. Detection reads only save-state data; an address-keyed cache
      * depends on earlier tasks, so after a rollback load or on a late joiner

@@ -69,6 +69,7 @@ void DisplayWindow::swapBuffers()
 			gDP.otherMode.h = 0x0CFF;
 	}
 	++m_buffersSwapCount;
+	gfxContext.updatePendingCombinerPrograms();
 }
 
 void DisplayWindow::setCaptureScreen(const char * const _strDirectory)

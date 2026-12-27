@@ -424,7 +424,7 @@ EXPORT m64p_error CALL PluginGetVersion(m64p_plugin_type *PluginType, int *Plugi
 
 EXPORT unsigned int CALL DoRspCycles(unsigned int Cycles)
 {
-    hle_execute(&g_hle);
+    hle_execute(&g_hle, Cycles != 0);   /* the core passes 0 when a task goes on */
     return Cycles;
 }
 
