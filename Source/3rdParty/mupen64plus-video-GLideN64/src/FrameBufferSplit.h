@@ -72,6 +72,13 @@ void FBSplit_NoteUcode();		// a microcode became the current one
 // until the game's next one is due. _cpuWrote: the CPU wrote what the buffer shows
 bool FBSplit_KeepScreen(const FrameBuffer * _pBuffer, bool _cpuWrote);
 void FBSplit_NoteDropped(FrameBuffer * _pBuffer);	// a re-run left out draws into this main buffer
+// The VI origin lies in memory with no picture for this screen (_pOrigin: the buffer there): nothing is drawn there yet
+// but the value of a depth clear, or it has another width than the screen, as around a change of the screen's size. The
+// last picture stays, for a few screen updates at most: a game may also show a buffer of another width for good
+bool FBSplit_NoPictureYet(const FrameBuffer * _pOrigin);
+// A buffer from before a change of the screen's size: another picture (from the CPU) took its place, or the game shows
+// its memory all the same
+bool FBSplit_OutdatedPicture(const FrameBuffer * _pOrigin);
 bool FBLock_CopyAt(u32 _address, u32 * _start);	// a copy the CPU made that holds the address
 void FBSplit_ForgetKept();	// the frame buffers go: so do the pictures kept of them (FBRewind.h)
 // a draw into the current buffer sampled a frame buffer texture

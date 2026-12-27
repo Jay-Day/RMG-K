@@ -41,6 +41,9 @@ void VI_UpdateSize();
 // the origin changes, and a rollback re-run that crosses a size change can leave the origin as last seen while
 // the size registers went back and forth (buffers would be made at the old size's scale)
 bool VI_SizeRegsChanged();
+// RMG-K: the pixels in a line of the picture the registers show. For an interlaced one drawn whole, VI_WIDTH steps over
+// the lines of the other field too
+u32 VI_PictureWidth();
 void VI_UpdateScreen();
 u16 VI_GetMaxBufferHeight(u16 _width);
 

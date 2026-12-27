@@ -57,10 +57,27 @@ bool VI_SizeRegsChanged()
 	return memcmp(regs, VI.sizeRegs, sizeof(regs)) != 0;
 }
 
+// The lines of the picture from one line of a field to its next, as far as VI_WIDTH makes them
+static u32 _fieldStep()
+{
+	if ((*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) == 0)
+		return 1;
+	f32 fullWidth = 640.0f;
+	if ((*REG.VI_X_SCALE) % 512 == 0)
+		fullWidth *= _FIXED2FLOAT(_SHIFTR(*REG.VI_X_SCALE, 0, 12), 10);
+	if (fullWidth == 0.0f || *REG.VI_WIDTH <= fullWidth)
+		return 1;
+	return (u32)floorf(*REG.VI_WIDTH / fullWidth + 0.5f);
+}
+
+u32 VI_PictureWidth()
+{
+	return _SHIFTR(*REG.VI_WIDTH, 0, 12) / _fieldStep();
+}
+
 void VI_UpdateSize()
 {
 	_sizeRegs(VI.sizeRegs);
-	const f32 xScale = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 0, 12 ), 10 );
 //	f32 xOffset = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 16, 12 ), 10 );
 
 	const u32 vScale = _SHIFTR(*REG.VI_Y_SCALE, 0, 12);
@@ -86,14 +103,9 @@ void VI_UpdateSize()
 	VI.interlaced = (*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) != 0;
 
 	if (VI.interlaced) {
-		f32 fullWidth = 640.0f;
-		if ((*REG.VI_X_SCALE) % 512 == 0)
-			fullWidth *= xScale;
-		if (*REG.VI_WIDTH > fullWidth) {
-			const u32 scale = (u32)floorf(*REG.VI_WIDTH / fullWidth + 0.5f);
-			VI.width /= scale;
-			VI.real_height *= scale;
-		}
+		const u32 scale = _fieldStep();
+		VI.width /= scale;
+		VI.real_height *= scale;
 		if (VI.real_height % 2 == 1)
 			--VI.real_height;
 	} //else if (hEnd != 0 && *REG.VI_WIDTH != 0)
@@ -116,12 +128,15 @@ void VI_UpdateSize()
 	FrameBufferList & fbList = frameBufferList();
 	FrameBuffer * pBuffer = fbList.findBuffer(VI.lastOrigin & 0xffffff);
 	DepthBuffer * pDepthBuffer = pBuffer != nullptr ? pBuffer->m_pDepthBuffer : nullptr;
+	const bool sizeChanged = (interlacedPrev != VI.interlaced) || (VI.width > 0 && VI.width != VI.widthPrev);
 	if (config.frameBufferEmulation.enable &&
-		((interlacedPrev != VI.interlaced) ||
-		(VI.width > 0 && VI.width != VI.widthPrev) ||
+		(sizeChanged ||
 		(!VI.interlaced && pDepthBuffer != nullptr && pDepthBuffer->m_width != VI.width))) {
-		fbList.removeBuffers(VI.widthPrev);
-		fbList.removeBuffers(VI.width);
+		if (!FBSplit_Active() || config.video.multisampling != 0) {
+			fbList.removeBuffers(VI.widthPrev);
+			fbList.removeBuffers(VI.width);
+		} else if (sizeChanged)
+			fbList.fbsSizeChanged();
 		depthBufferList().destroy();
 		depthBufferList().init();
 	}
@@ -313,6 +328,11 @@ void VI_UpdateScreen()
 		FrameBuffer * pBuffer = frameBufferList().findBuffer(*REG.VI_ORIGIN & 0xffffff);
 		if (FBTransitions_KeepPicture(pBuffer != nullptr))
 			return;
+		// RMG-K split mode: a picture of the size the screen had before, and no new one comes: as without it
+		if (FBSplit_OutdatedPicture(pBuffer)) {
+			frameBufferList().removeBuffer(pBuffer->m_startAddress);
+			pBuffer = nullptr;
+		}
 		if (pBuffer == nullptr) {
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 		} else if (!FBInfo::fbInfo.isSupported() &&
@@ -355,6 +375,12 @@ void VI_UpdateScreen()
 			// RMG-K split mode: no buffer at the origin, but a picture a list
 			// just finished to show (FrameBufferSplit.h): no buffer from RDRAM
 			const u32 splitNoOrigin = pBuffer == nullptr && FBSplit_Active() ? FBSplit_EarlyNoOrigin() : 0;
+			// RMG-K split mode: no picture for this screen there yet: the last one stays
+			if (splitNoOrigin == 0 && FBSplit_NoPictureYet(pBuffer)) {
+				wnd.noteKeptScreen();
+				VI.lastOrigin = *REG.VI_ORIGIN;
+				return;
+			}
 			if (bCFB && splitNoOrigin == 0) {
 				if (pBuffer == nullptr || pBuffer->m_width != VI.width) {
 					if (!bVIUpdated) {

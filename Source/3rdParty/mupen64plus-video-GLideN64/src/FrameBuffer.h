@@ -40,9 +40,10 @@ struct FrameBuffer
 	const u8 * readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync);
 	void cleanUp();
 	// RMG-K window change (FrameBufferList::fbsHoldBuffers): the textures made when needed go before the
-	// rebuild frees them; fbsRescale makes the texture again at _scale with its picture
+	// rebuild frees them; fbsRescale makes the texture again at _scale, for at least _rows rows, with its picture
 	void fbsReleaseExtras();
-	void fbsRescale(float _scale);
+	void fbsRescale(float _scale, u32 _rows = 0);
+	float newScale() const;	// the scale a buffer made now gets
 	bool lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _rows, u32 _srcX, u32 _srcY, bool _flip, bool _alpha);
 	// lock images (see FrameBuffer.cpp)
 	bool lockImageInit(const FrameBuffer & _src, u32 _base);
@@ -105,6 +106,8 @@ struct FrameBuffer
 	// newer than it came after the picture. 0: not known until the next check (FBBc_DiffAll). FBSplit_IdleMainStale
 	u32 m_fbsPicStamp = 0;
 	u32 m_fbsLastDrawShown = 0;	// FBSplit_ShownVi of the last draw, a dropped one included
+	bool m_fbsOldSize = false;	// the size of the screen changed since the last draw (fbsSizeChanged)
+	bool m_fbsDepthClear = false;	// split: the last draw filled it with the value of a depth clear
 	mutable u32 m_fbsStaleSerial = 0;
 	mutable u32 m_fbsStaleSince = 0;
 	mutable std::vector<u8> m_fbsStalePages;
@@ -254,6 +257,10 @@ public:
 	void fbsHoldBuffers();
 	void fbsRestoreBuffers();
 	void fbsDropHeld();
+	// RMG-K split mode: the size of the screen changes. The buffers stay with their pictures, as a game can draw one
+	// just before the change and show or read it after (Vigilante 8: 2nd Offense's menus); each gets the new scale
+	// when the game draws into it again
+	void fbsSizeChanged();
 	// RMG-K split mode, hidden runs (rollback re-runs, FBSplit_BeginHiddenRun): their draws into main buffers are
 	// dropped, so a main buffer they would remove (another width or size at its address: Ocarina of Time's pause
 	// draws Link into a 64-wide buffer at the main buffer's address) is kept aside and comes back when the list
@@ -289,6 +296,7 @@ private:
 
 	void removeIntersections();
 	bool _fbsKeepHidden(std::list<FrameBuffer>::iterator _it);
+	void _fbsFit(FrameBuffer & _buffer);
 
 	void _createScreenSizeBuffer();
 	void _renderScreenSizeBuffer();

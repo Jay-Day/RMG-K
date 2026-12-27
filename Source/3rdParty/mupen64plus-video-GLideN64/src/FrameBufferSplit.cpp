@@ -100,7 +100,7 @@ u32 s_drawn[kDrawn] = {};
 u32 s_numDrawn = 0;
 u32 s_lastListFrame = 0, s_lastListVi = 0;
 
-// width: VI_WIDTH when last seen; shown: FBSplit_ShownVi then
+// width: VI_PictureWidth when last seen; shown: FBSplit_ShownVi then
 struct Origin { u32 address; u32 frame; u32 width; u32 shown; };
 const u32 kOrigins = 8;
 Origin s_origins[kOrigins] = {};
@@ -186,7 +186,7 @@ u32 s_walkSteps = 0, s_walkBranchSteps = 0;	// log: commands of the last hidden 
 // a colour image as wide as the screen's lines that the screen can show
 bool _screenSized(u32 _width, u32 _size)
 {
-	return _size >= G_IM_SIZ_16b && _width == _SHIFTR(*REG.VI_WIDTH, 0, 12);
+	return _size >= G_IM_SIZ_16b && _width == VI_PictureWidth();
 }
 
 int _kindOf(GBIFunc _f)
@@ -545,12 +545,24 @@ u32 FBSplit_Vi()
 	return s_vi;
 }
 
+// the pictures at two origins are the same one: the fields of an interlaced one start up to two lines apart
+static bool _samePicture(u32 _origin1, u32 _origin2)
+{
+	if (_origin1 == _origin2)
+		return true;
+	if ((*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) == 0 || _origin1 == 0 || _origin2 == 0)
+		return false;
+	const u32 stride = VI_PictureWidth() << ((*REG.VI_STATUS & VI_STATUS_TYPE_32) == VI_STATUS_TYPE_32 ? 2 : 1);
+	return std::max(_origin1, _origin2) - std::min(_origin1, _origin2) <= 2 * stride;
+}
+
 void FBSplit_NoteOrigin(u32 _origin)
 {
 	FBSplit_NewCall();	// every screen update starts here (VI.cpp)
 	_origin &= 0x00FFFFFF;
+	const u32 width = VI_PictureWidth();
 	if (!s_inHidden) {
-		s_originSwitched = _origin != s_lastOrigin;
+		s_originSwitched = !_samePicture(_origin, s_lastOrigin);
 		s_lastOrigin = _origin;
 		if (s_originSwitched) {
 			s_swapSteps[s_swapPos] = s_shownVi - s_lastSwap;
@@ -565,7 +577,7 @@ void FBSplit_NoteOrigin(u32 _origin)
 		if (s_origins[i].address == _origin) {
 			s_origins[i].frame = s_frame;
 			s_origins[i].shown = s_shownVi;
-			s_origins[i].width = _SHIFTR(*REG.VI_WIDTH, 0, 12);
+			s_origins[i].width = width;
 			return;
 		}
 	}
@@ -581,7 +593,7 @@ void FBSplit_NoteOrigin(u32 _origin)
 	s_origins[oldest].address = _origin;
 	s_origins[oldest].frame = s_frame;
 	s_origins[oldest].shown = s_shownVi;
-	s_origins[oldest].width = _SHIFTR(*REG.VI_WIDTH, 0, 12);
+	s_origins[oldest].width = width;
 }
 
 // a VI origin of the last _age shown screen updates lies in the first rows of this buffer
@@ -1661,6 +1673,53 @@ bool FBSplit_KeepScreen(const FrameBuffer * _pBuffer, bool _cpuWrote)
 	return keep;
 }
 
+namespace {
+const u32 kWaitUpdates = 3;		// screen updates the last picture stays (FBSplit_NoPictureYet)
+u32 s_waitLeft = kWaitUpdates;	// of them until a picture as wide as the screen is shown again
+const u32 kStoodUpdates = 30;	// a picture of another size drawn anew after so many: once more, the screen is to follow
+u32 s_waitDrawVi = 0;			// when that one was drawn last
+}
+
+bool FBSplit_OutdatedPicture(const FrameBuffer * _pOrigin)
+{
+	return FBSplit_Active() && _pOrigin != nullptr && _pOrigin->m_fbsOldSize && _pOrigin->m_width != VI.width &&
+		(s_waitLeft == 0 || (FBBc_Has(_pOrigin) && FBBc_UnchangedPercent(_pOrigin) < 75));
+}
+
+bool FBSplit_NoPictureYet(const FrameBuffer * _pOrigin)
+{
+	if (!FBSplit_Active() || s_inHidden)
+		return false;
+	// (the depth image the game just cleared there is no picture)
+	const bool depth = _pOrigin != nullptr && _pOrigin->m_isDepthBuffer && _pOrigin->m_fbsDepthClear;
+	if (_pOrigin != nullptr && _pOrigin->m_width == VI.width && !depth) {
+		s_waitLeft = kWaitUpdates;
+		return false;
+	}
+	if (_pOrigin != nullptr && !depth) {
+		if (_pOrigin->m_fbsLastDrawVi > s_waitDrawVi + kStoodUpdates)
+			s_waitLeft = std::max(s_waitLeft, 1U);
+		s_waitDrawVi = _pOrigin->m_fbsLastDrawVi;
+	}
+	if (s_waitLeft == 0)
+		return false;
+	if (_pOrigin != nullptr) {
+		// (made from RDRAM: the CPU's picture)
+		if (_pOrigin->m_fbsLastDrawVi == 0)
+			return false;
+	} else {
+		const u32 size = *REG.VI_STATUS & VI_STATUS_TYPE_32;
+		if (size < G_IM_SIZ_16b || !FBBc_NoPicture(*REG.VI_ORIGIN & 0xFFFFFF, VI.width * VI.real_height << size >> 1))
+			return false;
+	}
+	--s_waitLeft;
+	_screenKept();
+	if (s_log != nullptr)
+		std::fprintf(s_log, "O fr=%u vi=%u no picture yet, origin=%06x buf=%06x w=%u screen=%u\n", s_frame, s_vi, *REG.VI_ORIGIN & 0xFFFFFF,
+			_pOrigin != nullptr ? _pOrigin->m_startAddress : 0, _pOrigin != nullptr ? _pOrigin->m_width : 0, VI.width);
+	return true;
+}
+
 void FBSplit_NoteDropped(FrameBuffer * _pBuffer)
 {
 	if (s_runFrame >= 0 && _isMain(_pBuffer))
@@ -2201,7 +2260,7 @@ TaskCount * _taskSlotAtOrigin(u32 _viOrigin)
 		// no buffer at the screen origin, or one made a few rows into the one the lists drew (after a
 		// window change, the VI path makes one there): that buffer's cycle ends
 		const u32 stride = p != nullptr ? p->m_width << p->m_size >> 1 :
-			_SHIFTR(*REG.VI_WIDTH, 0, 12) << ((*REG.VI_STATUS & 3) == 3 ? 2 : 1);
+			VI_PictureWidth() << ((*REG.VI_STATUS & 3) == 3 ? 2 : 1);
 		for (u32 i = 0; i < kOrigins && c == nullptr; ++i)
 			if (s_taskCount[i].address != 0 && s_taskCount[i].tasks != 0 && s_taskCount[i].address <= origin &&
 				origin - s_taskCount[i].address < 16 * stride)
@@ -2485,7 +2544,7 @@ FrameBuffer * _newestFinished(u32 _maxAge, bool _noTexSource)
 {
 	if (s_any.address == 0 || s_any.readAfter || s_any.vi + _maxAge < s_vi)
 		return nullptr;
-	if (s_any.size < G_IM_SIZ_16b || s_any.width != _SHIFTR(*REG.VI_WIDTH, 0, 12))
+	if (s_any.size < G_IM_SIZ_16b || s_any.width != VI_PictureWidth())
 		return nullptr;
 	if (_noTexSource && _texReadRecently(s_any.address))
 		return nullptr;
@@ -2882,7 +2941,7 @@ bool FBSplit_TakeHoldScreen(const FrameBuffer ** _pNext)
 u32 FBSplit_NewestMain()
 {
 	// a picture drawn by several lists is shown only when whole, which the light path does not follow
-	const bool whole = s_tasksPerFrame == 1 && s_cand.address != 0 && !s_cand.readAfter && s_cand.width == _SHIFTR(*REG.VI_WIDTH, 0, 12) &&
+	const bool whole = s_tasksPerFrame == 1 && s_cand.address != 0 && !s_cand.readAfter && s_cand.width == VI_PictureWidth() &&
 		s_any.address == s_cand.address && _tasksComplete(s_cand.address);
 	return whole ? s_cand.address : 0;
 }

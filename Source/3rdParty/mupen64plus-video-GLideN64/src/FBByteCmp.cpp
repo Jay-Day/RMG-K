@@ -798,3 +798,24 @@ bool FBBc_Ghosts(u32 _start, u32 _bytes, u32 _psz, std::vector<u32> & _keep)
 	}
 	return true;
 }
+
+bool FBBc_NoPicture(u32 _start, u32 _bytes)
+{
+	if (!FBBc_On() || _bytes == 0 || _start + _bytes > RDRAMSize)
+		return false;
+	FBBc_PullDma();
+	const u32 kPart = 1024;
+	u32 parts = 0, none = 0;
+	for (u32 a = _start; a + kPart <= _start + _bytes; a += kPart) {
+		++parts;
+		for (const Gone & g : s_gone) {
+			u32 w0, w1;
+			if (a >= g.start && a + kPart <= g.start + g.ref.size() && !_differs(g.ref.data() + (a - g.start), a, kPart) &&
+				!(g.dmaAny && _words(g.start, g.ref.size(), a, kPart, w0, w1) && _bitsAny(g.dma, w0, w1))) {
+				++none;
+				break;
+			}
+		}
+	}
+	return parts != 0 && none * 16 >= parts * 15;
+}

@@ -1251,6 +1251,8 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 	// (FBSplit_SavedCopy: Mickey's Speedway USA clears it every frame while its pause shows the copy it saved there)
 	frameBufferList().setBufferChanged(f32(lry),
 		depthBuffer != dbNone && gDP.depthImageAddress == gDP.colorImage.address ? -2 : -1);
+	if (depthBuffer != dbNone && !g_fbSplitDrop && frameBufferList().getCurrent() != nullptr)
+		frameBufferList().getCurrent()->m_fbsDepthClear = true;
 
 	DebugMsg( DEBUG_NORMAL, "gDPFillRectangle #%i- #%i ( %i, %i, %i, %i );\n", gSP.tri_num, gSP.tri_num +1, ulx, uly, lrx, lry );
 	gSP.tri_num += 2;

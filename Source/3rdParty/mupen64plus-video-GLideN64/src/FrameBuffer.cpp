@@ -169,6 +169,15 @@ bool FrameBuffer::isAuxiliary() const
 	return m_width != VI.width || m_size < G_IM_SIZ_16b;
 }
 
+float FrameBuffer::newScale() const
+{
+	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM != 0)
+		return 1.0f;
+	if (config.frameBufferEmulation.nativeResFactor != 0 && config.frameBufferEmulation.enable != 0)
+		return static_cast<float>(config.frameBufferEmulation.nativeResFactor);
+	return std::max(dwnd().getScaleX(), 1.0f);
+}
+
 void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
 {
 	FBDrawn_Forget(this);
@@ -178,13 +187,7 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
 //	m_height = VI.height;
 	m_size = _size;
 	updateEndAddress();
-	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM != 0) {
-		m_scale = 1.0f;
-	} else if (config.frameBufferEmulation.nativeResFactor != 0 && config.frameBufferEmulation.enable != 0) {
-		m_scale = static_cast<float>(config.frameBufferEmulation.nativeResFactor);
-	} else {
-		m_scale = std::max(dwnd().getScaleX(), 1.0f);
-	}
+	m_scale = newScale();
 	m_cfb = _cfb;
 	m_cleared = false;
 	m_fingerprint = false;
@@ -881,6 +884,7 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 			m_pCurrent->m_height = max(m_pCurrent->m_height, gDP.colorImage.height);
 		m_pCurrent->m_cfb = false;
 		m_pCurrent->m_changed = true;
+		m_pCurrent->m_fbsOldSize = false;
 		m_pCurrent->m_copiedToRdram = false;
 		m_pCurrent->m_fbsLastDraw = FBSplit_Frame();
 		// (a re-run that draws leaves it: the picture belongs to the same screen update as before)
@@ -891,6 +895,7 @@ void FrameBufferList::setBufferChanged(f32 _maxY, int _fbTex)
 			FBSplit_NoteDropped(m_pCurrent);
 		else {
 			m_pCurrent->m_fbsFrame = FBSplit_RunFrame();
+			m_pCurrent->m_fbsDepthClear = false;	// (gDPFillRectangle sets it)
 			// (no check at the start of this list, as in a re-run that drops draws: not known)
 			m_pCurrent->m_fbsPicStamp = m_pCurrent->m_bcCheckSerial == FBSplit_CallSerial() ? m_pCurrent->m_bcCheckStamp : 0;
 		}
@@ -1264,10 +1269,12 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 					// colour holds a larger pixel size as well (as it holds a
 					// smaller one below)
 					(m_pCurrent->m_size < _size && !(FBSplit_Active() && m_pCurrent->m_fbsAllocSize > G_IM_SIZ_8b)) ||
-					(m_pCurrent->m_scale != scaleX)) {
+					// (split mode: another scale is no reason, _fbsFit)
+					(m_pCurrent->m_scale != scaleX && !(FBSplit_Active() && config.video.multisampling == 0))) {
 			removeBuffer(m_pCurrent->m_startAddress);
 			m_pCurrent = nullptr;
 		} else {
+			_fbsFit(*m_pCurrent);
 			m_pCurrent->m_resolved = false;
 			gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
 			if (m_pCurrent->m_size != _size) {
@@ -1449,6 +1456,50 @@ bool FrameBufferList::fbsDrewMain(int _frame) const
 		if (b.m_fbsFrame == _frame && FBSplit_IsMain(b.m_startAddress, b.m_width, b.m_size))
 			return true;
 	return false;
+}
+
+// a texture unit still current on a texture of the buffer (a tile drawn again without a new load) goes to the dummy
+// before the texture is freed
+static void _unbindTextures(const FrameBuffer & _b)
+{
+	TextureCache & cache = textureCache();
+	for (u32 t = 0; t < 2; ++t) {
+		const CachedTexture * p = cache.current[t];
+		if (p != nullptr && (p == _b.m_pTexture || p == _b.m_pDepthTexture || p == _b.m_pColorBufferTexture ||
+			p == _b.m_pResolveTexture || p == _b.m_pSubTexture || p == _b.m_pFrameBufferCopyTexture))
+			cache.activateDummyCurrent(t);
+	}
+}
+
+void FrameBufferList::fbsSizeChanged()
+{
+	for (auto it = m_list.begin(); it != m_list.end();) {
+		FrameBuffer & b = *it++;
+		b.m_fbsOldSize = true;
+		// a depth image holds no picture, and the depth buffer made next would take its size (Perfect Dark)
+		if (b.m_isDepthBuffer)
+			removeBuffer(b.m_startAddress);
+	}
+}
+
+// RMG-K split mode: the buffer becomes the colour image: the scale and the rows it would have if it was made now
+void FrameBufferList::_fbsFit(FrameBuffer & _buffer)
+{
+	if (!FBSplit_Active() || config.video.multisampling != 0 || _buffer.m_pTexture == nullptr ||
+		// a rollback's re-run does not draw into it: nothing to fit
+		(FBSplit_InHiddenRun() && FBSplit_IsMain(_buffer.m_startAddress, _buffer.m_width, _buffer.m_size)))
+		return;
+	const float scale = _buffer.newScale();
+	const u32 rows = VI_GetMaxBufferHeight(static_cast<u16>(_buffer.m_width));
+	if (_buffer.m_scale == scale && _buffer.m_pTexture->clampHeight >= rows)
+		return;
+	_unbindTextures(_buffer);
+	_buffer.fbsReleaseExtras();
+	_buffer.fbsRescale(scale, rows);
+	// the new texture was bound to unit 0
+	textureCache().activateDummyCurrent(0);
+	gSP.changed |= CHANGED_VIEWPORT;
+	gDP.changed |= CHANGED_TMEM | CHANGED_SCISSOR;
 }
 
 void FrameBufferList::removeBuffers(u32 _width)
@@ -2235,20 +2286,22 @@ void FrameBuffer::fbsReleaseExtras()
 	m_pDepthBuffer = nullptr;
 }
 
-void FrameBuffer::fbsRescale(float _scale)
+void FrameBuffer::fbsRescale(float _scale, u32 _rows)
 {
 	FBDrawn_Forget(this);
 	CachedTexture * pOld = m_pTexture;
-	if (pOld == nullptr || _scale == m_scale || pOld->width == 0 || pOld->height == 0)
+	if (pOld == nullptr || pOld->width == 0 || pOld->height == 0 || (_scale == m_scale && _rows <= pOld->clampHeight))
 		return;
 	// the size the texture was made for: its storage format (a 16-bit texture may hold an 8-bit image)
 	const u16 pixelSize = static_cast<u16>(pOld->size);
 	m_scale = _scale;
 	CachedTexture * pNew = textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
-	_initTexture(static_cast<u16>(pOld->clampWidth), static_cast<u16>(pOld->clampHeight), static_cast<u16>(pOld->format),
+	_initTexture(static_cast<u16>(pOld->clampWidth), static_cast<u16>(std::max<u32>(pOld->clampHeight, _rows)), static_cast<u16>(pOld->format),
 		static_cast<u16>(m_fbsAllocSize != 0 ? m_fbsAllocSize : pixelSize), pNew);
 	ObjectHandle fbo = gfxContext.createFramebuffer();
 	_setAndAttachTexture(fbo, pNew, 0, false);
+	if (pNew->clampHeight != pOld->clampHeight)
+		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
 	pNew->size = pixelSize;
 	GraphicsDrawer::BlitOrCopyRectParams blitParams;
 	blitParams.srcX0 = 0;
@@ -2260,7 +2313,7 @@ void FrameBuffer::fbsRescale(float _scale)
 	blitParams.dstX0 = 0;
 	blitParams.dstY0 = 0;
 	blitParams.dstX1 = pNew->width;
-	blitParams.dstY1 = pNew->height;
+	blitParams.dstY1 = static_cast<s32>(static_cast<f32>(pOld->clampHeight) * _scale);
 	blitParams.dstWidth = pNew->width;
 	blitParams.dstHeight = pNew->height;
 	blitParams.filter = textureParameters::FILTER_LINEAR;
@@ -2508,17 +2561,8 @@ void FrameBufferList::fbsRestoreBuffers()
 	textureCache().restoreHeldTextures();
 	if (s_fbsHeld.empty())
 		return;
-	// the scale a buffer made now gets (FrameBuffer::init)
-	for (FrameBuffer & b : s_fbsHeld) {
-		float scale;
-		if (b.isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM != 0)
-			scale = 1.0f;
-		else if (config.frameBufferEmulation.nativeResFactor != 0 && config.frameBufferEmulation.enable != 0)
-			scale = static_cast<float>(config.frameBufferEmulation.nativeResFactor);
-		else
-			scale = std::max(dwnd().getScaleX(), 1.0f);
-		b.fbsRescale(scale);
-	}
+	for (FrameBuffer & b : s_fbsHeld)
+		b.fbsRescale(b.newScale());
 	const u32 count = static_cast<u32>(s_fbsHeld.size());
 	m_list.splice(m_list.end(), s_fbsHeld);
 	// FBSplit_Vi counts up at the end of each screen update, this one included
@@ -3478,23 +3522,10 @@ FrameBuffer * FBLock_TileBufferById(u32 _id, bool _fromCopy)
 	return nullptr;
 }
 
-// a texture unit still current on a texture of one of these copies (a tile drawn again without a
-// new load) goes to the dummy before the textures are freed
 static void _lockUnbind(const std::list<FrameBuffer> & _list)
 {
-	if (_list.empty())
-		return;
-	TextureCache & cache = textureCache();
-	for (u32 t = 0; t < 2; ++t) {
-		for (const FrameBuffer & c : _list) {
-			const CachedTexture * p = cache.current[t];
-			if (p != nullptr && (p == c.m_pTexture || p == c.m_pDepthTexture || p == c.m_pColorBufferTexture ||
-				p == c.m_pResolveTexture || p == c.m_pSubTexture || p == c.m_pFrameBufferCopyTexture)) {
-				cache.activateDummyCurrent(t);
-				break;
-			}
-		}
-	}
+	for (const FrameBuffer & c : _list)
+		_unbindTextures(c);
 }
 
 void FBLock_ReapCopies()

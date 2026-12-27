@@ -66,5 +66,7 @@ void FBBc_Reset();
 // reference meets it (take it all); else _keep gets the raw addresses of the units whose bytes differ from
 // every gone reference there (equal bytes hold no picture: RDRAM never got the gone buffer's)
 bool FBBc_Ghosts(u32 _start, u32 _bytes, u32 _psz, std::vector<u32> & _keep);
+// nearly all of RDRAM [_start, _start + _bytes) is as it was when the chip drew over it, in buffers that are gone
+bool FBBc_NoPicture(u32 _start, u32 _bytes);
 
 #endif // FBBYTECMP_H
