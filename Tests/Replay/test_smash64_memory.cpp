@@ -67,7 +67,7 @@ void TestResolveRomVariant()
 {
     using namespace rmgk::replay::smash64;
 
-    CHECK(ResolveRomVariant("SmashRemix2.0.1") == RomVariant::Remix);
+    CHECK(ResolveRomVariant("SmashRemix2.0.1") == RomVariant::Remix201);
     CHECK(ResolveRomVariant("Super Smash Bros. (U) [!]") == RomVariant::VanillaNa);
     CHECK(ResolveRomVariant("Nintendo All-Star! Dairantou Smash Brothers (J) [!]") == RomVariant::VanillaJp);
     CHECK(ResolveRomVariant("19XX TE 1.6") == RomVariant::Te16Na);
@@ -77,7 +77,9 @@ void TestResolveRomVariant()
     // fallback in mupen64plus.ini to "19XXTEJ 1.1", so "19XXTEJ 1.6" is never produced.
     CHECK(ResolveRomVariant("") == RomVariant::Unknown);
     CHECK(ResolveRomVariant("Super Smash Bros. (USA)") == RomVariant::Unknown);
-    CHECK(ResolveRomVariant("SmashRemix2.0.0") == RomVariant::Unknown);
+    CHECK(ResolveRomVariant("SmashRemix2.0.0") == RomVariant::Remix200);
+    CHECK(ResolveRomVariant("SmashRemix1.5.2") == RomVariant::Remix152);
+    CHECK(ResolveRomVariant("SmashRemix2.0.1 +EXTRA (0.6.0)") == RomVariant::Unknown);
     CHECK(ResolveRomVariant("19XXTEJ 1.6") == RomVariant::Unknown);
     CHECK(ResolveRomVariant("Super Mario 64 (U) [!]") == RomVariant::Unknown);
 }
@@ -94,7 +96,7 @@ void TestWordSwapByteOrderAndGlobals()
 
     const auto v = ram.View();
     CHECK(ReadCurrentScreen(v, RomVariant::VanillaNa) == kVsBattleScreenId);
-    CHECK(ReadCurrentScreen(v, RomVariant::Remix) == kVsBattleScreenId);
+    CHECK(ReadCurrentScreen(v, RomVariant::Remix201) == kVsBattleScreenId);
     CHECK(ReadCurrentScreen(v, RomVariant::Te16Na) == kVsBattleScreenId);
     CHECK(ReadRngSeed(v, RomVariant::VanillaNa) == -123456789);
 

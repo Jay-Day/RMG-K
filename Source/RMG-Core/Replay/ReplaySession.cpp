@@ -46,8 +46,10 @@ struct SupportedRomEntry
 // Whitelisted N64-native big-endian (.z64) ROM MD5s verified against mupen64plus-core's
 // rom.c hashing. Restricting by MD5 prevents recording modified builds (such as +EXTRA)
 // that share a GoodName but shift RDRAM addresses. 19XXTE J is omitted until confirmed.
-constexpr std::array<SupportedRomEntry, 4> kSupportedRoms = {{
+constexpr std::array<SupportedRomEntry, 6> kSupportedRoms = {{
     {"2B2D6B295106C54216B7FC7A2F14346E", "SmashRemix2.0.1"},
+    {"43571020FA5DDB138BBD7F64A8C9C0D4", "SmashRemix2.0.0"},
+    {"18EC45DD6C723AAB1F2D6577C68164F2", "SmashRemix1.5.2"},
     {"F7C52568A31AADF26E14DC2B6416B2ED", "Super Smash Bros. (U) [!]"},
     {"66DB457B130D31A286A23D6E4DD9726E", "Nintendo All-Star! Dairantou Smash Brothers (J) [!]"},
     {"C963D69990F4D7755D83E052E8158330", "19XX TE 1.6"},

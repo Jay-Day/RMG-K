@@ -78,7 +78,7 @@ std::optional<SceneSnapshot> CaptureSceneSnapshot(
     SceneSnapshot snap;
     snap.sceneSeed = *seed;
     snap.sceneSeedPrev = prevCallbackSeed;
-    if (variant == RomVariant::Remix)
+    if (IsRemix(variant))
     {
         if (const auto fc = ReadGlobalFrameCounter(rdram, variant))
         {
@@ -177,14 +177,14 @@ bool WriteMatchPrelude(
                 "Replay: scene seed does not lead to the match's seed within 65535 draws, marking sceneSeedValid=0");
         }
     }
-    if (variant == RomVariant::Remix)
+    if (IsRemix(variant))
     {
         ms.legacyRemixToggles = ReadLegacyRemixToggles(rdram, variant);
         ms.extendedItemToggles = ReadExtendedItemToggles(rdram, variant);
     }
     if (!WriteMatchSettings(writer, ms)) { return false; }
 
-    if (variant == RomVariant::Remix)
+    if (IsRemix(variant))
     {
         // Prefer the 0x16 screen-switch snapshot (captureSource=0) when present and its
         // generation still matches sceneRemixBuf (docs/RMGR_SPEC.md §5.8). If no scene was

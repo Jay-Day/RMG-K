@@ -185,7 +185,7 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
     // Arm strict zero-allocation guard across BOTH CaptureSceneSnapshot and WriteMatchPrelude!
     rmgk::replay::test::SetAllocFailureCountdown(0, 1u);
 
-    const auto snap = CaptureSceneSnapshot(ram.View(), RomVariant::Remix, kPrevSeed, *sceneRemixBuf);
+    const auto snap = CaptureSceneSnapshot(ram.View(), RomVariant::Remix201, kPrevSeed, *sceneRemixBuf);
     CHECK(snap.has_value() && snap->hasRemixSettings && snap->remixGeneration == 1u);
     CHECK(snap && snap->sceneFrameCounter == 1599u);
 
@@ -193,7 +193,7 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
     // must still write the 0x16 snapshot value (0x04), NOT the mutated value (0x09)!
     ram.WordAt(0x8050CD54u) = 0x0909FFFFu;
     CHECK(WriteMatchPrelude(
-        writer, ram.View(), RomVariant::Remix, mi, ports, meta,
+        writer, ram.View(), RomVariant::Remix201, mi, ports, meta,
         snap ? &(*snap) : nullptr, *sceneRemixBuf, *fallbackRemixBuf));
 
     rmgk::replay::test::SetAllocFailureCountdown(-1);
@@ -284,7 +284,7 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
     meta.cheats = {};
     writer.Reset();
     CHECK(WriteMatchPrelude(
-        writer, ram.View(), RomVariant::Remix, mi, ports, meta, nullptr,
+        writer, ram.View(), RomVariant::Remix201, mi, ports, meta, nullptr,
         *sceneRemixBuf, *fallbackRemixBuf));
     const auto fbBytes = writer.CopyBytes();
     const auto fbEvents = ParseStream(fbBytes);
@@ -307,7 +307,7 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
     auto warn = [&](std::string_view msg) { warnings.emplace_back(msg); };
     writer.Reset();
     CHECK(WriteMatchPrelude(
-        writer, ram.View(), RomVariant::Remix, mi, ports, meta, &noRemixSnap,
+        writer, ram.View(), RomVariant::Remix201, mi, ports, meta, &noRemixSnap,
         *sceneRemixBuf, *fallbackRemixBuf, warn));
     CHECK(warnings.empty());
     const auto nrBytes = writer.CopyBytes();
@@ -326,12 +326,12 @@ void TestRemixPreludeAndRealSizeZeroAllocSave()
     warnings.clear();
     SceneSnapshot staleSnap = *snap; // generation 1
     ram.WordAt(0x8050CD54u) = 0x0707FFFFu;
-    const auto newerSnap = CaptureSceneSnapshot(ram.View(), RomVariant::Remix, kPrevSeed, *sceneRemixBuf, warn);
+    const auto newerSnap = CaptureSceneSnapshot(ram.View(), RomVariant::Remix201, kPrevSeed, *sceneRemixBuf, warn);
     CHECK(newerSnap.has_value() && newerSnap->remixGeneration == 2u && sceneRemixBuf->generation == 2u);
     ram.WordAt(0x8050CD54u) = 0x0505FFFFu; // live RDRAM value
     writer.Reset();
     CHECK(WriteMatchPrelude(
-        writer, ram.View(), RomVariant::Remix, mi, ports, meta, &staleSnap,
+        writer, ram.View(), RomVariant::Remix201, mi, ports, meta, &staleSnap,
         *sceneRemixBuf, *fallbackRemixBuf, warn));
     CHECK(warnings.size() == 1u); // generation mismatch warning
     const auto mmBytes = writer.CopyBytes();
@@ -452,14 +452,14 @@ void TestVanillaEmptySavesStaleBufferAndNulloptVsZeroScene()
     sceneRemixBuf->toggles[0] = 0x11111111u;
     sceneRemixBuf->cssPanel.fill(0x22222222u);
     sceneRemixBuf->modeGlobals.fill(0x33333333u);
-    const auto badSnap = CaptureSceneSnapshot(ram4.View(), RomVariant::Remix, s0, *sceneRemixBuf, warn);
+    const auto badSnap = CaptureSceneSnapshot(ram4.View(), RomVariant::Remix201, s0, *sceneRemixBuf, warn);
     CHECK(badSnap.has_value() && warnings.size() == 3u);
     CHECK(sceneRemixBuf->toggleCount == 0u);
     for (std::uint32_t v : sceneRemixBuf->cssPanel) { CHECK(v == 0u); }
     for (std::uint32_t v : sceneRemixBuf->modeGlobals) { CHECK(v == 0u); }
 
     CHECK(WriteMatchPrelude(
-        w, ram4.View(), RomVariant::Remix, mi, ports, meta,
+        w, ram4.View(), RomVariant::Remix201, mi, ports, meta,
         &(*badSnap), *sceneRemixBuf, *fallbackRemixBuf, warn));
     const auto b3 = w.CopyBytes();
     const auto e3 = ParseStream(b3);

@@ -17,12 +17,20 @@ namespace rmgk::replay::smash64
 enum class RomVariant : std::uint8_t
 {
     Unknown,
-    Remix,      // Smash Remix 2.0.1 ("SmashRemix2.0.1")
+    Remix201,   // Smash Remix 2.0.1 ("SmashRemix2.0.1")
+    Remix200,   // Smash Remix 2.0.0 ("SmashRemix2.0.0")
+    Remix152,   // Smash Remix 1.5.2 ("SmashRemix1.5.2")
     VanillaNa,  // Vanilla NTSC-U v1.0 ("Super Smash Bros. (U) [!]")
     Te16Na,     // 19XXTE 1.6 NA ("19XX TE 1.6")
     VanillaJp,  // Vanilla NTSC-J ("Nintendo All-Star! Dairantou Smash Brothers (J) [!]")
     Te16Jp,     // 19XXTE JP ("19XXTEJ 1.1"; 19XXTEJ 1.6 shares its CRC in mupen64plus.ini)
 };
+
+constexpr bool IsRemix(RomVariant variant) noexcept
+{
+    return variant == RomVariant::Remix201 || variant == RomVariant::Remix200 ||
+           variant == RomVariant::Remix152;
+}
 
 // SCKind id for VS battle (nSCKindVSBattle / Global.screen.VS_BATTLE, docs/RMGR_SPEC.md §5.1).
 constexpr std::uint8_t kVsBattleScreenId = 0x16;

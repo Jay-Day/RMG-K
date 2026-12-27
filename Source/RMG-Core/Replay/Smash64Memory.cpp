@@ -161,7 +161,9 @@ std::optional<std::uint32_t> ResolvePlayerStruct(
 
 RomVariant ResolveRomVariant(std::string_view goodName) noexcept
 {
-    if (goodName == "SmashRemix2.0.1") { return RomVariant::Remix; }
+    if (goodName == "SmashRemix2.0.1") { return RomVariant::Remix201; }
+    if (goodName == "SmashRemix2.0.0") { return RomVariant::Remix200; }
+    if (goodName == "SmashRemix1.5.2") { return RomVariant::Remix152; }
     if (goodName == "Super Smash Bros. (U) [!]") { return RomVariant::VanillaNa; }
     if (goodName == "Nintendo All-Star! Dairantou Smash Brothers (J) [!]") { return RomVariant::VanillaJp; }
     if (goodName == "19XX TE 1.6") { return RomVariant::Te16Na; }

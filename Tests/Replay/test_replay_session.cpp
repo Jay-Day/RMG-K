@@ -346,11 +346,15 @@ void TestMd5WhitelistAndRomGating()
 {
     using namespace rmgk::replay;
 
-    // 1. All 4 confirmed MD5s match (both uppercase and lowercase) and map to canonical GoodNames.
+    // 1. All 6 confirmed MD5s match (both uppercase and lowercase) and map to canonical GoodNames.
     CHECK(LookupSupportedRomGoodNameByMd5("2B2D6B295106C54216B7FC7A2F14346E") ==
           std::optional<std::string_view>("SmashRemix2.0.1"));
     CHECK(LookupSupportedRomGoodNameByMd5("2b2d6b295106c54216b7fc7a2f14346e") ==
           std::optional<std::string_view>("SmashRemix2.0.1"));
+    CHECK(LookupSupportedRomGoodNameByMd5("43571020FA5DDB138BBD7F64A8C9C0D4") ==
+          std::optional<std::string_view>("SmashRemix2.0.0"));
+    CHECK(LookupSupportedRomGoodNameByMd5("18EC45DD6C723AAB1F2D6577C68164F2") ==
+          std::optional<std::string_view>("SmashRemix1.5.2"));
     CHECK(LookupSupportedRomGoodNameByMd5("F7C52568A31AADF26E14DC2B6416B2ED") ==
           std::optional<std::string_view>("Super Smash Bros. (U) [!]"));
     CHECK(LookupSupportedRomGoodNameByMd5("66DB457B130D31A286A23D6E4DD9726E") ==

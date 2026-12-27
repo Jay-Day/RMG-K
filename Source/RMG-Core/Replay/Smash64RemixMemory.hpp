@@ -44,7 +44,7 @@ struct ToggleWalkResult
     std::size_t failedList = 0; // meaningful only when status != ToggleWalkStatus::Ok
 };
 
-// Reads Smash Remix's GameEnd.is_salty_runback flag (0x8048B174, docs/RMGR_SPEC.md §9).
+// Reads Smash Remix's GameEnd.is_salty_runback flag (docs/RMGR_SPEC.md §9).
 // Treat this as a level and edge-detect 0->1 transitions: its hold duration is unconfirmed
 // (it is zeroed in update_screen_'s _end branch), and back-to-back runbacks without a normal
 // match end in between are a known gap. Returns nullopt if variant is not Remix or OOB.
@@ -55,12 +55,14 @@ std::optional<bool> ReadSaltyRunbackActive(const RdramView& rdram, RomVariant va
 std::optional<std::uint32_t> ReadGlobalFrameCounter(
     const RdramView& rdram, RomVariant variant) noexcept;
 
-// Reads Smash Remix Item.EXTENDED_ENABLED_BITMASK (0x8044571C, high 32 bits of itemToggles).
+// Reads Smash Remix Item.EXTENDED_ENABLED_BITMASK (high 32 bits of itemToggles; 0 on
+// 1.5.2, which doesn't have it).
 // Returns nullopt if variant is not Remix or the address is out of range.
 std::optional<std::uint32_t> ReadExtendedItemToggles(
     const RdramView& rdram, RomVariant variant) noexcept;
 
-// Reads the 39 legacy MatchSettings toggle values (31 gameplay + 8 stage) in wire order (§5.1).
+// Reads the 39 legacy MatchSettings toggle values (31 gameplay + 8 stage) in wire order (§5.1);
+// one the version doesn't have reads as 0, and the values are the version's own.
 // Returns nullopt if variant is not Remix or any address is out of range.
 std::optional<std::array<std::uint8_t, kLegacyRemixToggleCount>> ReadLegacyRemixToggles(
     const RdramView& rdram, RomVariant variant) noexcept;
@@ -76,7 +78,8 @@ ToggleWalkResult ReadRemixTogglesList(
 std::optional<std::array<std::uint32_t, kRemixCssPanelElementCount>> ReadRemixCssPanelSettings(
     const RdramView& rdram, RomVariant variant) noexcept;
 
-// Reads the 22 scalar Remix mode/match globals in kind 2 wire order (§5.8, kind 2).
+// Reads the 22 scalar Remix mode/match globals in kind 2 wire order (§5.8, kind 2);
+// one the version doesn't have reads as 0.
 // StockMode byte tables (indices 6..13) are read as u8 and zero-extended to u32.
 // Returns nullopt if variant is not Remix or any address is out of range.
 std::optional<std::array<std::uint32_t, kRemixModeGlobalCount>> ReadRemixModeGlobals(

@@ -79,7 +79,7 @@ void TestControllerAndPauseWithWordSwap()
 
     const auto v = ram.View();
     CHECK(ReadPausingPort(v, RomVariant::VanillaNa) == 2u);
-    CHECK(ReadPausingPort(v, RomVariant::Remix) == 2u);
+    CHECK(ReadPausingPort(v, RomVariant::Remix201) == 2u);
 
     const auto ctl = ReadControllerDevice(v, RomVariant::VanillaNa, 1);
     CHECK(ctl.has_value());
