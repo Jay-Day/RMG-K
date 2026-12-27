@@ -485,7 +485,8 @@ static uint32_t voice_stage(struct hle_t* hle, musyx_t *musyx,
         /* otherwise process voices until a non null output_ptr is encountered */
         for (;;) {
             /* load voice samples (PCM16 or APDCM) */
-            int16_t samples[SAMPLE_BUFFER_SIZE];
+            /* the resample filter reads 4 samples, so up to 3 behind the buffer */
+            int16_t samples[SAMPLE_BUFFER_SIZE + 3] = { 0 };
             unsigned segbase;
             unsigned offset;
 
@@ -763,8 +764,10 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
             if ((position[j] >> 16) >= end)
                 position[j] += (int32_t)((uint32_t)(restart - end) << 16);
 
-            /* apply resample filter */
-            resampled[j] = dot4(samples + (position[j] >> 16), RESAMPLE_LUT + ((position[j] & 0xfc00) >> 8));
+            /* apply resample filter. A loop shorter than 8 steps runs out of the buffer,
+             * as each position goes back only once: stay inside it */
+            resampled[j] = dot4(samples + ((position[j] >> 16) & (SAMPLE_BUFFER_SIZE - 1)),
+                                RESAMPLE_LUT + ((position[j] & 0xfc00) >> 8));
             position[j] = clamp_s16_16((int64_t)position[j] + 8 * pitch_step);
         }
         v = vload(resampled);
