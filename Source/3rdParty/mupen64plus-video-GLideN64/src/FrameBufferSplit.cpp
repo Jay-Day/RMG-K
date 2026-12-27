@@ -3223,6 +3223,7 @@ void FBSplit_EndVi()
 		s_paceSwaps = 0;
 		++s_shownVi;
 		_taskKeep(s_shownVi);
+		frameBufferList().fbsLimit();
 	}
 }
 

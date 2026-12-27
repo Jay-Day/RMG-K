@@ -1338,6 +1338,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 		FrameBuffer & buffer = m_list.front();
 		buffer.init(_address, _format, _size, _width, _cfb);
 		buffer.m_fbsMadeFrame = FBSplit_RunFrame();
+		buffer.m_fbsUsedShown = FBSplit_ShownVi();
 		m_pCurrent = &buffer;
 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
 		FBBc_Created(m_pCurrent);	// RMG-K byte compare: the reference, as the seed took RDRAM
@@ -1484,7 +1485,7 @@ void FrameBufferList::_fbsMoveAside(FrameBuffers::iterator _it)
 		m_pCopy = nullptr;
 	_it->m_fbsAside = true;
 	_it->m_fbsAsideFrame = FBSplit_RunFrame();
-	_it->m_fbsAsideShown = FBSplit_ShownVi();
+	_it->m_fbsUsedShown = FBSplit_ShownVi();
 	m_fbsAside.splice(m_fbsAside.end(), m_list, _it);
 }
 
@@ -1512,9 +1513,10 @@ void FrameBufferList::_fbsDropAllAside()
 		_fbsDropAside(m_fbsAside.begin());
 }
 
-static const size_t kAsideBuffers = 16;		// at most, between lists
-static const u64 kAsideBytes = 96U << 20;
-static const u32 kAsideUpdates = 16;		// shown screen updates one stays without being read
+// At most, between lists; with very large pictures up to kAsideMost, for four of them
+static const size_t kAsideBuffers = 16;
+static const u64 kAsideBytes = 96U << 20, kAsideMost = 160U << 20;
+static const u32 kUnusedUpdates = 16;		// shown screen updates one stays without being read
 
 // _start, _end: what was drawn over already
 bool FrameBufferList::_fbsSetAside(FrameBuffers::iterator _it, u32 _start, u32 _end)
@@ -1579,7 +1581,6 @@ FrameBuffer * FrameBufferList::fbsFindAside(u32 _address, u32 _bytes)
 			continue;
 		if (!it->m_fbsDrawnOver.empty() && it->m_fbsDrawnOver.back().start <= end && it->m_fbsDrawnOver.back().end >= _address)
 			continue;
-		it->m_fbsAsideShown = FBSplit_ShownVi();
 		return &*it;
 	}
 	return nullptr;
@@ -1591,19 +1592,28 @@ void FrameBufferList::fbsTrimAside(int _oldest)
 		return;
 	const auto bytes = [](const FrameBuffer & _b) {
 		return _b.m_pTexture != nullptr ? static_cast<u64>(_b.m_pTexture->width) * _b.m_pTexture->height * 4 : 0; };
-	u64 total = 0;
-	for (const FrameBuffer & b : m_fbsAside)
-		total += bytes(b);
+	const u32 now = FBSplit_ShownVi();
+	u64 total = 0, largest = 0;
 	for (auto it = m_fbsAside.begin(); it != m_fbsAside.end();) {
 		const auto & over = it->m_fbsDrawnOver;
 		const bool whole = !over.empty() && over.back().start <= it->m_startAddress && over.back().end >= it->m_endAddress;
-		if (!FBSplit_Active() || m_fbsAside.size() > kAsideBuffers || total > kAsideBytes ||
-			FBSplit_ShownVi() - it->m_fbsAsideShown > kAsideUpdates ||
+		if (!FBSplit_Active() || now - it->m_fbsUsedShown > kUnusedUpdates ||
 			(whole && over.back().frame < _oldest && it->m_fbsAsideFrame < _oldest)) {
-			total -= bytes(*it);
 			it = _fbsDropAside(it);
-		} else
-			++it;
+			continue;
+		}
+		total += bytes(*it);
+		largest = std::max(largest, bytes(*it));
+		++it;
+	}
+	const u64 most = std::max(kAsideBytes, std::min(4 * largest, kAsideMost));
+	while (m_fbsAside.size() > kAsideBuffers || total > most) {
+		auto longest = m_fbsAside.begin();
+		for (auto it = m_fbsAside.begin(); it != m_fbsAside.end(); ++it)
+			if (now - it->m_fbsUsedShown > now - longest->m_fbsUsedShown)
+				longest = it;
+		total -= bytes(*longest);
+		_fbsDropAside(longest);
 	}
 }
 
@@ -1838,12 +1848,23 @@ void FrameBufferList::attachDepthBuffer()
 
 void FrameBufferList::clearDepthBuffer(DepthBuffer * _pDepthBuffer)
 {
-	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsAside }) {
+	Context::FrameBufferRenderTarget params;
+	params.attachment = bufferAttachment::DEPTH_ATTACHMENT;
+	params.bufferTarget = bufferTarget::DRAW_FRAMEBUFFER;
+	params.textureTarget = Context::DepthFramebufferTextures ? textureTarget::TEXTURE_2D : textureTarget::RENDERBUFFER;
+	bool detached = false;
+	for (FrameBuffers * pList : { &m_list, &m_light, &m_fbsAside })
 		for (FrameBuffer & b : *pList) {
-			if (b.m_pDepthBuffer == _pDepthBuffer)
-				b.m_pDepthBuffer = nullptr;
+			if (b.m_pDepthBuffer != _pDepthBuffer)
+				continue;
+			b.m_pDepthBuffer = nullptr;
+			// its memory is freed only once no framebuffer holds it
+			params.bufferHandle = b.m_FBO;
+			gfxContext.addFrameBufferRenderTarget(params);
+			detached = true;
 		}
-	}
+	if (detached)
+		setCurrentDrawBuffer();
 }
 
 void FrameBuffer_Init()
@@ -2313,6 +2334,7 @@ void FrameBufferList::renderBuffer(u32 _origin)
 		return;
 	pBuffer->m_isMainBuffer = true;
 	m_fbsLastShown = pBuffer->m_startAddress;
+	pBuffer->m_fbsUsedShown = FBSplit_ShownVi();
 	m_overscan.setInputBuffer(pBuffer);
 
 	DisplayWindow & wnd = dwnd();
@@ -3030,6 +3052,7 @@ bool FrameBuffer::lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _r
 	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
 	frameBufferList().setCurrentDrawBuffer();
 	_lockKeepBytes(*this);
+	m_fbsUsedShown = FBSplit_ShownVi();
 	return true;
 }
 
@@ -3593,8 +3616,10 @@ FrameBuffer * FBLock_FindCopy(u32 _address, u32 _bytes, u32 _imageBytes, u32 _im
 			if (_imageWidth != 0 && _imageWidth != it->m_width)
 				return nullptr;
 			const int served = _lockImageServe(*it, _address, n);
-			if (served > 0)
+			if (served > 0) {
+				it->m_fbsUsedShown = FBSplit_ShownVi();
 				return &*it;
+			}
 			if (served < 0)
 				s_lockDead.splice(s_lockDead.end(), s_lockCopies, it);
 			return nullptr;
@@ -3604,8 +3629,10 @@ FrameBuffer * FBLock_FindCopy(u32 _address, u32 _bytes, u32 _imageBytes, u32 _im
 			// texture is no such texture (the provenance composer places each texel by its bytes)
 			if (_imageWidth != 0 && _imageWidth != it->m_width && _bytes > _imageWidth * 2)
 				return nullptr;
-			if (_lockCopyCurrent(*it, _address, _bytes))
+			if (_lockCopyCurrent(*it, _address, _bytes)) {
+				it->m_fbsUsedShown = FBSplit_ShownVi();
 				return &*it;
+			}
 			// the game wrote other bytes there: the copy is gone for good (a later
 			// write of the same bytes must not bring an old picture back); its texture
 			// is freed when the next frame starts
@@ -3621,9 +3648,12 @@ FrameBuffer * FBLock_FindCopy(u32 _address, u32 _bytes, u32 _imageBytes, u32 _im
 FrameBuffer * FBLock_AdoptCopy(u32 _start, u32 _end)
 {
 	for (FrameBuffer & c : s_lockCopies)
-		if (!c.m_lockImage && c.m_startAddress == _start && c.m_endAddress == _end)
+		if (!c.m_lockImage && c.m_startAddress == _start && c.m_endAddress == _end) {
+			c.m_fbsUsedShown = FBSplit_ShownVi();
 			return &c;
+		}
 	s_lockCopies.emplace_back();
+	s_lockCopies.back().m_fbsUsedShown = FBSplit_ShownVi();
 	return &s_lockCopies.back();
 }
 
@@ -3675,6 +3705,7 @@ u32 FBLock_PlainCopiesIn(u32 _lo, u32 _hi, FrameBuffer ** _out, u32 _max)
 		if (c.m_lockImage || c.m_size != G_IM_SIZ_16b || c.m_width == 0 || c.m_height == 0 || c.m_pTexture == nullptr ||
 			c.m_startAddress >= _hi || c.m_endAddress < _lo)
 			continue;
+		c.m_fbsUsedShown = FBSplit_ShownVi();
 		_out[n++] = &c;
 	}
 	return n;
@@ -3809,6 +3840,53 @@ void FBLock_ReapCopies()
 		return;
 	_lockUnbind(s_lockDead);
 	s_lockDead.clear();
+}
+
+static const u64 kPictureBytes = 256U << 20;	// fbsLimit
+
+void FrameBufferList::fbsLimit()
+{
+	const auto bytes = [](const FrameBuffer & _b) {
+		u64 n = 0;
+		for (const CachedTexture * p : { _b.m_pTexture, _b.m_pResolveTexture, _b.m_pSubTexture, _b.m_pFrameBufferCopyTexture, _b.m_pDepthTexture })
+			n += p != nullptr ? static_cast<u64>(p->width) * p->height * 4 : 0;
+		return n;
+	};
+	const u32 now = FBSplit_ShownVi();
+	u64 total = 0;
+	for (const FrameBuffers * pList : { &m_list, &m_fbsAside, &s_lockCopies })
+		for (const FrameBuffer & b : *pList)
+			total += bytes(b);
+	while (FBSplit_Active() && total > kPictureBytes) {
+		FrameBuffers * pFrom = nullptr;
+		FrameBuffers::iterator oldest;
+		u32 most = kUnusedUpdates;
+		for (FrameBuffers * pList : { &m_list, &s_lockCopies })
+			for (auto it = pList->begin(); it != pList->end(); ++it) {
+				const u32 unused = std::min({ now - it->m_fbsUsedShown, now - it->m_fbsLastDrawShown, now - it->m_lockPartFrame });
+				if (unused > most && &*it != m_pCurrent && &*it != m_pCopy) {
+					pFrom = pList;
+					oldest = it;
+					most = unused;
+				}
+			}
+		if (pFrom == nullptr)
+			return;		// the game uses all of them
+		total -= bytes(*oldest);
+		if (FBSplit_LogOn()) {
+			char line[96];
+			std::snprintf(line, sizeof(line), "A limit buf=%06x-%06x w=%u unused=%u left=%u MB", oldest->m_startAddress, oldest->m_endAddress,
+				oldest->m_width, most, static_cast<u32>(total >> 20));
+			FBSplit_LogText(line);
+		}
+		if (pFrom == &s_lockCopies)
+			s_lockDead.splice(s_lockDead.end(), s_lockCopies, oldest);
+		else {
+			_unbindTextures(*oldest);
+			gDP.changed |= CHANGED_TMEM;
+			m_list.erase(oldest);
+		}
+	}
 }
 
 // A window change (the GL context stays, every buffer and cached texture is made again): the copies

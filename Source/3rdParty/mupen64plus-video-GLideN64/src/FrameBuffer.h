@@ -116,7 +116,6 @@ struct FrameBuffer
 	bool m_fbsHiddenKept = false;	// by a hidden run: back at its end (fbsHiddenRunEnd)
 	int m_fbsMadeFrame = -1;		// the session frame it was made in
 	int m_fbsAsideFrame = -1;		// and set aside in
-	u32 m_fbsAsideShown = 0;		// FBSplit_ShownVi when it was set aside or last read since
 	// the bytes [start, end] of its memory drawn over since, as each frame that added some left them; the last one counts
 	struct DrawnOver { int frame; u32 start, end; };
 	std::vector<DrawnOver> m_fbsDrawnOver;
@@ -126,6 +125,7 @@ struct FrameBuffer
 	mutable bool m_fbsStaleKnown = false;	// the query for m_fbsStalePages answered
 	// split: the VI (+1) a texture load last read the buffer (FBSplit_TexReadLately)
 	mutable u32 m_fbsTexReadVi = 0;
+	u32 m_fbsUsedShown = 0;		// split: FBSplit_ShownVi when last read or shown, made or set aside (fbsLimit)
 	// split: the shown draws of the last list that drew it (m_fbsKindSerial): those that sampled a frame buffer
 	// texture, and the others (fills, plain textures). Only the former: a saved copy of a picture the chip drew
 	// (Ocarina of Time's pause-menu Link: the preview copied by texture rectangles), which the CPU may filter
@@ -287,6 +287,10 @@ public:
 	// between lists: those not read for a while go, and those drawn over as a whole before frame _oldest, which no
 	// rollback needs any more
 	void fbsTrimAside(int _oldest);
+	// after a shown screen update: the pictures and their copies may hold so much graphics memory together. Past that,
+	// those the game has not drawn, read or shown for a while go, the longest unused first (Vigilante 8: 2nd Offense
+	// draws the cars of its menus at new addresses in each frame)
+	void fbsLimit();
 	// frame _frame runs again and draws: the buffers set aside since come back, for those made since in their place
 	void fbsRewindAside(int _frame);
 	// A re-run draws from _frame on: what the frames since used is not in use by the picture the game draws there

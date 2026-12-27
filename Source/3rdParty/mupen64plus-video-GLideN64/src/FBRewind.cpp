@@ -33,7 +33,7 @@ struct Picture {
 	int last = -1;							// the last frame that drew into it before
 	bool lost = false, fromClear = false;
 	u32 size = 0, height = 0, endAddress = 0;
-	u16 texFormat = 0, texSize = 0;
+	u16 texFormat = 0, texSize = 0, texHeight = 0;	// of the buffer's texture; pTexture may have fewer rows
 	size_t bytes = 0;						// of its textures
 	std::vector<u8> ref;					// the byte compare's reference (FBByteCmp.h)
 	std::vector<u32> dma;
@@ -50,15 +50,13 @@ struct Picture {
 
 std::list<Picture> s_kept;
 std::list<Picture> s_free;
-const size_t kMaxBytes = 256u << 20;
+const size_t kMaxBytes = 256u << 20, kMostBytes = 384u << 20;
+const size_t kPictures = 10;
+const int kFreeFrames = 60;		// a texture no picture needed for that long goes
 size_t s_maxBytes = kMaxBytes;	// less when the GPU ran out of memory
+bool s_noRoom = false;			// it did
 size_t s_bytes = 0;		// of both lists
 int s_gone = -1;		// the last frame with a picture there was no room for
-
-size_t _bytes(const CachedTexture * _p)
-{
-	return _p != nullptr ? static_cast<size_t>(_p->width) * _p->height * 4 : 0;
-}
 
 void _attach(ObjectHandle _fbo, BufferAttachmentParam _attachment, const CachedTexture * _pTexture)
 {
@@ -119,13 +117,15 @@ std::list<Picture>::iterator _release(std::list<Picture>::iterator _it)
 
 // An unused picture of this size, else a new one. When there is no room the oldest kept ones go, and frames up to
 // s_gone can't start from their own pictures any more; without any room there is none (nullptr).
-Picture * _take(const CachedTexture * _pSize, const FrameBuffer * _pUser, bool _depth, u32 _colorKind, int _frame)
+Picture * _take(u16 _width, u16 _height, const FrameBuffer * _pUser, bool _depth, u32 _colorKind, int _frame)
 {
-	const size_t bytes = _bytes(_pSize) * (_depth ? 2 : 1);
+	const size_t bytes = static_cast<size_t>(_width) * _height * (_depth ? 8 : 4);
+	if (!s_noRoom)
+		s_maxBytes = std::max(s_maxBytes, std::min(kPictures * bytes, kMostBytes));
 	while (true) {
 		for (auto it = s_free.begin(); it != s_free.end(); ++it) {
-			if (it->isDepth == _depth && it->colorKind == _colorKind && it->pTexture->width == _pSize->width &&
-				it->pTexture->height == _pSize->height) {
+			if (it->isDepth == _depth && it->colorKind == _colorKind && it->pTexture->width == _width &&
+				it->pTexture->height == _height) {
 				s_kept.splice(s_kept.end(), s_free, it);
 				return &s_kept.back();
 			}
@@ -159,11 +159,11 @@ Picture * _take(const CachedTexture * _pSize, const FrameBuffer * _pUser, bool _
 	if (_depth) {
 		p.pTexture = textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
 		DepthBuffer::_initDepthBufferTexture(_pUser, p.pTexture, false);
-		p.pBase = _newColor(_pSize->width, _pSize->height, true);
+		p.pBase = _newColor(_width, _height, true);
 		_attach(p.fbo, bufferAttachment::COLOR_ATTACHMENT0, p.pBase);
 		_attach(p.fbo, bufferAttachment::DEPTH_ATTACHMENT, p.pTexture);
 	} else {
-		p.pTexture = _newColor(_pSize->width, _pSize->height, _colorKind == 0);
+		p.pTexture = _newColor(_width, _height, _colorKind == 0);
 		_attach(p.fbo, bufferAttachment::COLOR_ATTACHMENT0, p.pTexture);
 	}
 	const bool complete = gfxContext.isFramebufferComplete(p.fbo);
@@ -173,6 +173,7 @@ Picture * _take(const CachedTexture * _pSize, const FrameBuffer * _pUser, bool _
 		// the GPU has no room for more than there is now
 		s_kept.pop_back();
 		s_maxBytes = s_bytes;
+		s_noRoom = true;
 		s_gone = _frame;
 	}
 	frameBufferList().setCurrentDrawBuffer();
@@ -187,6 +188,15 @@ bool _on()
 	return config.video.multisampling == 0 && Context::BlitFramebuffer;
 }
 
+// the rows of its texture that hold something: a buffer is made as high as the screen, but a small picture has a few
+u16 _rows(const FrameBuffer & _b)
+{
+	if (FBSplit_IsMain(_b.m_startAddress, _b.m_width, _b.m_size))
+		return _b.m_pTexture->height;
+	const float rows = ((_b.m_height + 15) & ~15U) * _b.m_scale;	// (a few sizes only, to use the textures again)
+	return rows < _b.m_pTexture->height ? static_cast<u16>(rows) : _b.m_pTexture->height;
+}
+
 } // namespace
 
 void FBRewind_Keep(FrameBuffer & _b, int _frame, bool _new)
@@ -199,7 +209,7 @@ void FBRewind_Keep(FrameBuffer & _b, int _frame, bool _new)
 		s_kept.back().frame = _frame;
 		return;
 	}
-	Picture * p = _take(_b.m_pTexture, nullptr, false, _b.m_fbsAllocSize > G_IM_SIZ_8b ? 1 : 0, _frame);
+	Picture * p = _take(_b.m_pTexture->width, _rows(_b), nullptr, false, _b.m_fbsAllocSize > G_IM_SIZ_8b ? 1 : 0, _frame);
 	if (p == nullptr)
 		return;
 	p->id = _b.m_lmId;
@@ -211,6 +221,7 @@ void FBRewind_Keep(FrameBuffer & _b, int _frame, bool _new)
 	p->endAddress = _b.m_endAddress;
 	p->texFormat = static_cast<u16>(_b.m_pTexture->format);
 	p->texSize = static_cast<u16>(_b.m_pTexture->size);
+	p->texHeight = _b.m_pTexture->height;
 	p->ref = _b.m_bcRef;
 	p->dma = _b.m_bcDma;
 	p->dmaAny = _b.m_bcDmaAny;
@@ -229,7 +240,7 @@ void FBRewind_KeepDepth(DepthBuffer & _d, const FrameBuffer & _user, int _frame,
 		_user.m_pTexture == nullptr || config.frameBufferEmulation.N64DepthCompare != Config::dcDisable ||
 		_d.m_pDepthBufferTexture->width != _user.m_pTexture->width || _d.m_pDepthBufferTexture->height != _user.m_pTexture->height)
 		return;
-	Picture * p = _take(_d.m_pDepthBufferTexture, &_user, true, 0, _frame);
+	Picture * p = _take(_d.m_pDepthBufferTexture->width, _d.m_pDepthBufferTexture->height, &_user, true, 0, _frame);
 	if (p == nullptr)
 		return;
 	p->id = _d.m_address;
@@ -275,7 +286,7 @@ int FBRewind_Restore(int _frame)
 		} else {
 			FrameBuffer * b = frameBufferList().findById(p.id);
 			if (b != nullptr && b->m_pTexture != nullptr && b->m_pTexture->width == p.pTexture->width &&
-				b->m_pTexture->height == p.pTexture->height) {
+				b->m_pTexture->height == p.texHeight) {
 				FBDrawn_Forget(b);
 				_blit(p.fbo, b->m_FBO, p.pTexture, blitMask::COLOR_BUFFER);
 				b->m_size = p.size;
@@ -305,6 +316,10 @@ void FBRewind_Trim(int _oldest)
 {
 	while (!s_kept.empty() && s_kept.front().frame < _oldest)
 		_release(s_kept.begin());
+	while (!s_free.empty() && s_free.front().frame < _oldest - kFreeFrames) {
+		s_bytes -= s_free.front().bytes;
+		s_free.pop_front();
+	}
 }
 
 void FBRewind_Clear()
@@ -313,5 +328,6 @@ void FBRewind_Clear()
 	s_free.clear();
 	s_bytes = 0;
 	s_maxBytes = kMaxBytes;
+	s_noRoom = false;
 	s_gone = -1;
 }

@@ -563,8 +563,10 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLm
 	if (!lockCopy && !aside)
 		pBuffer = fbList.findBuffer(_address);
 	// RMG-K split frame buffer mode: which buffers are read as textures
-	if (pBuffer != nullptr && !lockCopy)
+	if (pBuffer != nullptr && !lockCopy) {
 		FBSplit_NoteTexRead(pBuffer->m_startAddress);
+		pBuffer->m_fbsUsedShown = FBSplit_ShownVi();
+	}
 	bool bRes = pBuffer != nullptr && pBuffer->m_readable;
 	while (bRes && !lockCopy) {
 		if ((config.generalEmulation.hacks & hack_blurPauseScreen) != 0) {

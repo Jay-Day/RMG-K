@@ -80,9 +80,10 @@ private:
 	~DepthBufferList();
 
 	void _createScreenSizeBuffer(u32 _address);
+	void _removeOldest();
 
 	typedef std::list<DepthBuffer> DepthBuffers;
-	DepthBuffers m_list;
+	DepthBuffers m_list;	// the last used one first
 	DepthBuffer *m_pCurrent;
 	u16 * m_pzLUT;
 };
