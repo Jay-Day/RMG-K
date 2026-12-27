@@ -52,6 +52,7 @@ struct Match
     int localPlayer = 1;
     int localPlayers = 1; // on this PC
     int players = 0;      // everyone
+    int otherPcs = 0;     // the PCs the other players are on
     int localDelay = 0;
     int predictionWindow = 0;
 };

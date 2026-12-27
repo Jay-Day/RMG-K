@@ -51,7 +51,7 @@ struct Record
 
 struct Player
 {
-    int streak = 0, streakStart = -1, lastMachine = -1;
+    int streak = 0, streakStart = -1, firstMachine = -1, lastMachine = -1;
     int unchecked = 0;
     bool desync = false;
     int memoryChecks = 0, memoryFirst = -1, memoryLast = -1;
@@ -353,6 +353,7 @@ bool rmgk_statelog::on_difference(int port, int frame, unsigned int local, unsig
         player.streakStart = frame;
     }
     player.streak++;
+    player.firstMachine = player.firstMachine < 0 ? frame : player.firstMachine;
     player.lastMachine = frame;
     if (player.desync || player.streak < kDesyncChecks)
     {
@@ -361,6 +362,11 @@ bool rmgk_statelog::on_difference(int port, int frame, unsigned int local, unsig
     player.desync = true;
     rmgk_matchreport::event("desync", player_event(port, {player.streakStart}) + " " +
         rmgk_matchreport::clock_text());
+    // Right after a desync some checks can still be equal.
+    if (player.firstMachine < player.streakStart)
+    {
+        rmgk_matchreport::event("desync_first", player_event(port, {player.firstMachine}));
+    }
     const bool first = !l_AnyDesync;
     l_AnyDesync = true;
     return first;

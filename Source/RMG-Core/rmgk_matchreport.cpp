@@ -866,24 +866,26 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
     }
     const std::vector<long long> checks = Notes::numbers(notes.get("state_checks"));
     const bool ended = !notes.get("end").empty();
-    const long long remotes = std::atoll(notes.get("players").c_str()) - std::atoll(notes.get("local_players").c_str());
+    // A PC checks for all of its players at once.
+    const long long otherPcs = std::atoll(notes.get("other_pcs").c_str());
     if (!desync)
     {
         if (notes.get("states") == "0")
         {
             out << "Desyncs couldn't be checked.\n";
         }
-        else if (notes.get("session").empty() && !unchecked.empty() && static_cast<long long>(unchecked.size()) >= remotes)
+        else if (notes.get("session").empty() && !unchecked.empty() && static_cast<long long>(unchecked.size()) >= otherPcs)
         {
             out << "Desyncs weren't checked: no other player had match reports on.\n";
         }
-        else if (remotes <= 0 && !ended)
+        else if (otherPcs <= 0 && !ended)
         {
             out << "No desync noted.\n";
         }
         else
         {
-            out << "No desync" << (ended ? "" : " up to the last line written") << ".\n";
+            out << "No desync" << (unchecked.empty() ? "" : " with the players that were checked")
+                << (ended ? "" : " up to the last line written") << ".\n";
         }
     }
     for (std::string text : unchecked)
@@ -898,7 +900,13 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
         {
             out << "Memory differed from " << player_text(notes, n[0], n[1]) << " in " << n[4] << " checks, from frame " << n[2]
                 << " to " << n[3] << ": " << memory_kinds_text(n[5])
-                << ". This can be picture data or come from different plugins, and isn't counted as a desync by itself.\n";
+                << ". This can be picture data or come from different plugins or operating systems, and isn't counted as a "
+                   "desync by itself.\n";
+        }
+        else if (key == "desync_first" && n.size() >= 3)
+        {
+            out << "A shorter difference from " << player_text(notes, n[0], n[1]) << " came before that, first at frame " << n[2]
+                << ", " << match_time(n[2], hz) << " into the match. The desync may have begun there.\n";
         }
         else if (key == "desync_last" && n.size() >= 3)
         {
@@ -1418,6 +1426,7 @@ void rmgk_matchreport::begin(const Match& match)
     note("local_player", std::to_string(match.localPlayer));
     note("local_players", std::to_string(match.localPlayers));
     note("players", std::to_string(match.players));
+    note("other_pcs", std::to_string(match.otherPcs));
     note("input_delay", std::to_string(match.localDelay));
     note("prediction_window", std::to_string(match.predictionWindow));
     note("game", haveRom ? rom.GoodName : std::string());

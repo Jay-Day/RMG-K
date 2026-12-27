@@ -2384,9 +2384,24 @@ void log_desync_summary()
 // What report_waits has told the match report so far.
 std::array<long long, 4> g_ReportedWaitUs{}, g_ReportedSilentUs{};
 
+// Players on one PC have the same lobby identity or address.
+int count_remote_pcs(const LobbyRemotePeer* remotes, int numRemotes)
+{
+    int count = 0;
+    for (int i = 0; i < numRemotes; i++)
+    {
+        const auto samePc = [&](const LobbyRemotePeer& other) {
+            return other.userId == remotes[i].userId && other.ip == remotes[i].ip && other.port == remotes[i].port;
+        };
+        count += std::none_of(remotes, remotes + i, samePc) ? 1 : 0;
+    }
+    return count;
+}
+
 // A match that gets a report (see rmgk_matchreport.hpp) starts here, on every
 // way a netplay session can start.
-void report_match_started(bool direct, bool lateJoiner, int players, int localPlayers, int localDelay, int predictionWindow)
+void report_match_started(bool direct, bool lateJoiner, int players, int localPlayers, int otherPcs, int localDelay,
+    int predictionWindow)
 {
     if (!rmgk_matchreport::wanted())
     {
@@ -2405,6 +2420,7 @@ void report_match_started(bool direct, bool lateJoiner, int players, int localPl
     match.localPlayer = g_GekkoLocalPlayer;
     match.localPlayers = localPlayers;
     match.players = players;
+    match.otherPcs = otherPcs;
     match.localDelay = localDelay;
     match.predictionWindow = predictionWindow;
     rmgk_statelog::begin(rmgk_matchreport::states_file(match));
@@ -5773,7 +5789,7 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
         return false;
     }
     write_gekko_log("install_core_input_callback result=ok");
-    report_match_started(true, false, players, 1, clampedLocalDelay, clampedPredictionWindow);
+    report_match_started(true, false, players, 1, 1, clampedLocalDelay, clampedPredictionWindow);
     return true;
 #endif
 }
@@ -5928,7 +5944,8 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
             close_session();
             return false;
         }
-        report_match_started(false, true, numRemotes + numLocals, numLocals, clampedLocalDelay, clampedPredictionWindow);
+        report_match_started(false, true, numRemotes + numLocals, numLocals, count_remote_pcs(remotes, numRemotes),
+            clampedLocalDelay, clampedPredictionWindow);
         return true;
     }
 #endif
@@ -6067,7 +6084,8 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
         return false;
     }
     write_gekko_log("install_core_input_callback result=ok");
-    report_match_started(false, false, numRemotes + numLocals, numLocals, clampedLocalDelay, clampedPredictionWindow);
+    report_match_started(false, false, numRemotes + numLocals, numLocals, count_remote_pcs(remotes, numRemotes),
+        clampedLocalDelay, clampedPredictionWindow);
     return true;
 #endif
 }

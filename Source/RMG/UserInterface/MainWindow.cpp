@@ -7385,7 +7385,8 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
         } break;
         case CoreStateCallbackType::NetplayDesync:
         {
-            OnScreenDisplaySetMessage(tr("Desync with player %1. It's in your match report.").arg(value).toStdString());
+            // Not whose game went wrong: with three or more players the first one noticed may be right.
+            OnScreenDisplaySetMessage(tr("Desync: the players' games no longer match. It's in your match report.").toStdString());
         } break;
     }
 }
