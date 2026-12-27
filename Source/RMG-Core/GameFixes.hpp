@@ -22,6 +22,14 @@
 #include <string>
 #include <vector>
 
+// A fix's bit is its id, and it's stable: matches, replays (.krec) and match
+// recordings (.rmgr) name a fix by it. Once a fix is released, never change
+// the patches it makes and never reuse its bit. To change a fix, add a new one
+// under the next free bit and keep the old one, so that what was played with
+// it still plays the same; new matches then use only the new one. A fix may be
+// extended to ROMs it didn't cover before. (Game options have the same rule:
+// "Changing an option" in Data/GameOptions/README.md.)
+
 // Super Smash Bros. 64's VS character select screen looks up each player's
 // controller in the game's list of connected ones, reading until a -1. With
 // four controllers the list has no -1, so the search runs on through the

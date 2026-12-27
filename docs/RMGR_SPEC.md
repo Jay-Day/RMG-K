@@ -282,7 +282,7 @@ The patches of fix `0`, as ROM offset (`.z64` order) and the bytes written:
 | All recognized builds (§5) except vanilla JP | `0x9E715E6BE0CBA88C` | `0x13852C`: `8CA551A0`; `0x138544`: `10A0000C`; `0x138570`: `1485FFF9` |
 | Vanilla JP | `0xFEAC955EED3527F7` | `0x1393BC`: `8CA55190`; `0x1393D4`: `10A0000C`; `0x139400`: `1485FFF9` |
 
-A file with another `hash` for fix `0` was written by a version of RMG-K whose fix works differently; `clientName` (§3.2) says which version.
+A released fix keeps its number and its patches; a changed fix gets a new number. So a file with another `hash` for fix `0` on these builds was written by a version of RMG-K that broke that rule or was modified; `clientName` (§3.2) says which version.
 
 **Game options** are rule and convenience changes the host of a rollback room picks, such as `j-gameplay` or a stage list for Smash Remix 2.0.1. The patches themselves are not in the file: they come from RMG-K's option packs (`Data/GameOptions`), where a released id's patches never change. `hash` is the one RMG-K also carries in a match and in a `.krec`. Options are listed in the order the match carried them.
 
