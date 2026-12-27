@@ -59,6 +59,8 @@ extern char recording_player_names[4][32];
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -102,6 +104,11 @@ std::thread* l_Worker = nullptr;
 bool l_WorkerRunning = false;
 std::vector<std::FILE*> l_FinishedNotes;
 std::vector<std::filesystem::path> l_WorkDirectories;
+std::condition_variable l_WorkDone; // the worker has nothing left
+
+// How long closing RMG-K waits for reports. The next start makes the rest.
+constexpr auto kShutdownWait = std::chrono::seconds(3);
+std::atomic<bool> l_GiveUp{false};
 
 std::string now_text(const char* format)
 {
@@ -636,7 +643,8 @@ bool read_file(const std::filesystem::path& path, std::string& out)
     return true;
 }
 
-bool add_to_zip(zipFile zip, const std::string& name, const std::string& data)
+// masker: for a text file, else null.
+bool add_to_zip(zipFile zip, const std::string& name, const std::string& data, Masker* masker = nullptr)
 {
     zip_fileinfo info{};
     const std::time_t now = std::time(nullptr);
@@ -660,9 +668,16 @@ bool add_to_zip(zipFile zip, const std::string& name, const std::string& data)
     bool ok = true;
     for (size_t at = 0; ok && at < data.size();)
     {
-        const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(data.size() - at, 1u << 20));
-        ok = zipWriteInFileInZip(zip, data.data() + at, chunk) == ZIP_OK;
-        at += chunk;
+        size_t end = std::min<size_t>(data.size(), at + (1u << 20));
+        if (masker != nullptr)
+        {
+            // whole lines, so that no address is cut in two
+            end = std::min(data.size(), data.find('\n', end - 1));
+            end += end < data.size() ? 1 : 0;
+        }
+        const std::string part = masker != nullptr ? masker->mask(data.substr(at, end - at)) : data.substr(at, end - at);
+        ok = !l_GiveUp && zipWriteInFileInZip(zip, part.data(), static_cast<unsigned int>(part.size())) == ZIP_OK;
+        at = end;
     }
     return zipCloseFileInZip(zip) == ZIP_OK && ok;
 }
@@ -1191,9 +1206,9 @@ bool make_zip(const std::filesystem::path& directory, const std::string& prefix,
         }
         haveReplay = haveReplay || name == kReplayFile;
         list << name << ": " << data.size() << " bytes\n";
-        ok = add_to_zip(zip, name, is_text_file(file) ? masker.mask(data) : data) && ok;
+        ok = add_to_zip(zip, name, data, is_text_file(file) ? &masker : nullptr) && ok;
     }
-    ok = add_to_zip(zip, "report.txt", masker.mask(make_report_text(notes, list.str(), haveReplay))) && ok;
+    ok = add_to_zip(zip, "report.txt", make_report_text(notes, list.str(), haveReplay), &masker) && ok;
     ok = zipClose(zip, nullptr) == ZIP_OK && ok;
 
     std::string game = file_safe_game(notes.get("game"));
@@ -1229,6 +1244,10 @@ void make_zips(const std::filesystem::path& directory)
     std::sort(notes.begin(), notes.end());
     for (const std::filesystem::path& path : notes)
     {
+        if (l_GiveUp)
+        {
+            return;
+        }
         std::FILE* note = open_locked(path, "r+b");
         if (note == nullptr)
         {
@@ -1294,6 +1313,7 @@ void worker_thread()
         lock.lock();
     }
     l_WorkerRunning = false;
+    l_WorkDone.notify_all();
 }
 
 // note: a finished match's, or none.
@@ -1566,7 +1586,8 @@ CORE_EXPORT void CoreMatchReportShutdown(void)
     CoreMatchReportFinish();
     std::thread* worker = nullptr;
     {
-        std::lock_guard<std::mutex> lock(l_WorkMutex);
+        std::unique_lock<std::mutex> lock(l_WorkMutex);
+        l_GiveUp = !l_WorkDone.wait_for(lock, kShutdownWait, [] { return !l_WorkerRunning; });
         worker = l_Worker;
         l_Worker = nullptr;
     }
