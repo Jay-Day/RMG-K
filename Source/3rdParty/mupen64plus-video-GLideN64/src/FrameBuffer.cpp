@@ -1849,7 +1849,7 @@ void FrameBufferList::attachDepthBuffer()
 void FrameBufferList::clearDepthBuffer(DepthBuffer * _pDepthBuffer)
 {
 	Context::FrameBufferRenderTarget params;
-	params.attachment = bufferAttachment::DEPTH_ATTACHMENT;
+	params.attachment = gfxContext.getFramebufferTextureFormats().depthAttachment;
 	params.bufferTarget = bufferTarget::DRAW_FRAMEBUFFER;
 	params.textureTarget = Context::DepthFramebufferTextures ? textureTarget::TEXTURE_2D : textureTarget::RENDERBUFFER;
 	bool detached = false;

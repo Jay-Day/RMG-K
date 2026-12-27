@@ -243,7 +243,7 @@ bool DepthBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress)
 
 	PixelBufferBinder<PixelReadBuffer> binder(m_pbuf.get());
 	const FramebufferTextureFormats & fbTexFormats = gfxContext.getFramebufferTextureFormats();
-	m_pbuf->readPixels(x0, y0, width, height, fbTexFormats.depthFormat, fbTexFormats.depthType);
+	m_pbuf->readPixels(x0, y0, width, height, colorFormat::DEPTH, datatype::FLOAT);
 	u8 * pixelData = (u8*)m_pbuf->getDataRange(0, width * height * fbTexFormats.depthFormatBytes);
 	if (pixelData == nullptr)
 		return false;

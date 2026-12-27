@@ -20,6 +20,7 @@ namespace graphics {
 		ColorFormatParam depthFormat;
 		DatatypeParam depthType;
 		u32 depthFormatBytes;
+		BufferAttachmentParam depthAttachment;	// with stencil, if the format has it
 
 		InternalColorFormatParam depthImageInternalFormat;
 		ColorFormatParam depthImageFormat;

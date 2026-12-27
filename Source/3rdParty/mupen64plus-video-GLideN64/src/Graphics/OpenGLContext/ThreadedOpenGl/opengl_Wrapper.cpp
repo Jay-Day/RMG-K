@@ -201,6 +201,22 @@ namespace opengl {
 			ptrColorMask(red, green, blue, alpha);
 	}
 
+	void FunctionWrapper::wrStencilFunc(GLenum func, GLint ref, GLuint mask)
+	{
+		if (m_threaded_wrapper)
+			executeCommand(GlStencilFuncCommand::get(func, ref, mask));
+		else
+			ptrStencilFunc(func, ref, mask);
+	}
+
+	void FunctionWrapper::wrStencilOp(GLenum fail, GLenum zfail, GLenum zpass)
+	{
+		if (m_threaded_wrapper)
+			executeCommand(GlStencilOpCommand::get(fail, zfail, zpass));
+		else
+			ptrStencilOp(fail, zfail, zpass);
+	}
+
 	void FunctionWrapper::wrDisable(GLenum cap)
 	{
 		if (m_threaded_wrapper)

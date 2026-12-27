@@ -268,6 +268,7 @@ struct FramebufferTextureFormatsGLES2 : public graphics::FramebufferTextureForma
 
 		depthFormat = GL_DEPTH_COMPONENT;
 		depthType = GL_UNSIGNED_INT;
+		depthAttachment = GL_DEPTH_ATTACHMENT;
 
 		if (Utils::isExtensionSupported(_glinfo, "GL_OES_rgb8_rgba8")) {
 			colorInternalFormat = GL_RGBA;
@@ -328,6 +329,7 @@ struct FramebufferTextureFormatsGLES3 : public graphics::FramebufferTextureForma
 		depthFormat = GL_DEPTH_COMPONENT;
 		depthType = GL_UNSIGNED_INT;
 		depthFormatBytes = 4;
+		depthAttachment = GL_DEPTH_ATTACHMENT;
 
 		depthImageInternalFormat = GL_R32F;
 		depthImageFormat = GL_RED;
@@ -364,10 +366,11 @@ struct FramebufferTextureFormatsOpenGL : public graphics::FramebufferTextureForm
 		monochromeType = GL_UNSIGNED_BYTE;
 		monochromeFormatBytes = 1;
 
-		depthInternalFormat = GL_DEPTH_COMPONENT24;
-		depthFormat = GL_DEPTH_COMPONENT;
-		depthType = GL_FLOAT;
+		depthInternalFormat = GL_DEPTH24_STENCIL8;
+		depthFormat = GL_DEPTH_STENCIL;
+		depthType = GL_UNSIGNED_INT_24_8;
 		depthFormatBytes = 4;
+		depthAttachment = GL_DEPTH_STENCIL_ATTACHMENT;
 
 		depthImageInternalFormat = GL_R32F;
 		depthImageFormat = GL_RED;

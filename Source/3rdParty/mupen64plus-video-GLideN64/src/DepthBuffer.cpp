@@ -194,7 +194,7 @@ void DepthBuffer::_initDepthBufferRenderbuffer(FrameBuffer * _pBuffer)
 void DepthBuffer::setDepthAttachment(ObjectHandle _fbo, BufferTargetParam _target)
 {
 	Context::FrameBufferRenderTarget params;
-	params.attachment = bufferAttachment::DEPTH_ATTACHMENT;
+	params.attachment = gfxContext.getFramebufferTextureFormats().depthAttachment;
 	params.bufferHandle = _fbo;
 	params.bufferTarget = _target;
 	if (Context::DepthFramebufferTextures) {

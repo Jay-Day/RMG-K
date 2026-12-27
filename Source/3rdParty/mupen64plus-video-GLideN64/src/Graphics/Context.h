@@ -83,6 +83,10 @@ namespace graphics {
 
 		void setPolygonOffset(f32 _factor, f32 _units);
 
+		// with enable::STENCIL_TEST: draw only a mask, 1 where the depth test passes, else 0; then draw only where it is 0
+		void startStencilMask();
+		void useStencilMask();
+
 		/*---------------Texture-------------*/
 
 		ObjectHandle createTexture(Parameter _target);

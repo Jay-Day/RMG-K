@@ -258,6 +258,74 @@ private:
 	GLboolean m_alpha;
 };
 
+class GlStencilFuncCommand : public OpenGlCommand
+{
+public:
+	GlStencilFuncCommand() :
+		OpenGlCommand(false, false, "glStencilFunc")
+	{
+	}
+
+	static std::shared_ptr<OpenGlCommand> get(GLenum func, GLint ref, GLuint mask)
+	{
+		static int poolId = OpenGlCommandPool::get().getNextAvailablePool();
+		auto ptr = getFromPool<GlStencilFuncCommand>(poolId);
+		ptr->set(func, ref, mask);
+		return ptr;
+	}
+
+	void commandToExecute() override
+	{
+		ptrStencilFunc(m_func, m_ref, m_mask);
+	}
+
+private:
+	void set(GLenum func, GLint ref, GLuint mask)
+	{
+		m_func = func;
+		m_ref = ref;
+		m_mask = mask;
+	}
+
+	GLenum m_func;
+	GLint m_ref;
+	GLuint m_mask;
+};
+
+class GlStencilOpCommand : public OpenGlCommand
+{
+public:
+	GlStencilOpCommand() :
+		OpenGlCommand(false, false, "glStencilOp")
+	{
+	}
+
+	static std::shared_ptr<OpenGlCommand> get(GLenum fail, GLenum zfail, GLenum zpass)
+	{
+		static int poolId = OpenGlCommandPool::get().getNextAvailablePool();
+		auto ptr = getFromPool<GlStencilOpCommand>(poolId);
+		ptr->set(fail, zfail, zpass);
+		return ptr;
+	}
+
+	void commandToExecute() override
+	{
+		ptrStencilOp(m_fail, m_zfail, m_zpass);
+	}
+
+private:
+	void set(GLenum fail, GLenum zfail, GLenum zpass)
+	{
+		m_fail = fail;
+		m_zfail = zfail;
+		m_zpass = zpass;
+	}
+
+	GLenum m_fail;
+	GLenum m_zfail;
+	GLenum m_zpass;
+};
+
 class GlDepthMaskCommand : public OpenGlCommand
 {
 public:

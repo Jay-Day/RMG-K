@@ -28,6 +28,8 @@ namespace graphics {
 		virtual void clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha) = 0;
 		virtual void clearDepthBuffer() = 0;
 		virtual void setPolygonOffset(f32 _factor, f32 _units) = 0;
+		virtual void startStencilMask() = 0;
+		virtual void useStencilMask() = 0;
 		virtual ObjectHandle createTexture(Parameter _target) = 0;
 		virtual void deleteTexture(ObjectHandle _name) = 0;
 		virtual void init2DTexture(const Context::InitTextureParams & _params) = 0;

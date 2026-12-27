@@ -56,6 +56,10 @@ namespace opengl {
 
 		void setPolygonOffset(f32 _factor, f32 _units) override;
 
+		void startStencilMask() override;
+
+		void useStencilMask() override;
+
 		/*---------------Texture-------------*/
 
 		graphics::ObjectHandle createTexture(graphics::Parameter _target) override;

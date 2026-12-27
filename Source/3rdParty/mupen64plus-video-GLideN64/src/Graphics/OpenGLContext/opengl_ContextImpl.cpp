@@ -216,7 +216,8 @@ void ContextImpl::clearDepthBuffer()
 	enableScissor->enable(false);
 
 	depthMask->setDepthMask(true);
-	glClear(GL_DEPTH_BUFFER_BIT);
+	// (the stencil with it: they share their memory, and many cards are slower at clearing only one of them)
+	glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
 	enableScissor->enable(true);
 }
@@ -224,6 +225,20 @@ void ContextImpl::clearDepthBuffer()
 void ContextImpl::setPolygonOffset(f32 _factor, f32 _units)
 {
 	glPolygonOffset(_factor, _units);
+}
+
+void ContextImpl::startStencilMask()
+{
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	glStencilFunc(GL_ALWAYS, 1, 0xFF);
+	glStencilOp(GL_KEEP, GL_ZERO, GL_REPLACE);
+}
+
+void ContextImpl::useStencilMask()
+{
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glStencilFunc(GL_EQUAL, 0, 0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 }
 
 /*---------------Texture-------------*/

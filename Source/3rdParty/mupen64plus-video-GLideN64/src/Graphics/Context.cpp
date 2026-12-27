@@ -132,6 +132,16 @@ void Context::setPolygonOffset(f32 _factor, f32 _units)
 	m_impl->setPolygonOffset(_factor, _units);
 }
 
+void Context::startStencilMask()
+{
+	m_impl->startStencilMask();
+}
+
+void Context::useStencilMask()
+{
+	m_impl->useStencilMask();
+}
+
 ObjectHandle Context::createTexture(Parameter _target)
 {
 	return m_impl->createTexture(_target);

@@ -66,6 +66,8 @@ namespace opengl {
 		static void wrDepthFunc(GLenum func);
 		static void wrDepthMask(GLboolean flag);
 		static void wrColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+		static void wrStencilFunc(GLenum func, GLint ref, GLuint mask);
+		static void wrStencilOp(GLenum fail, GLenum zfail, GLenum zpass);
 		static void wrDisable(GLenum cap);
 		static void wrEnable(GLenum cap);
 		static void wrDisablei(GLenum target, GLuint index);
