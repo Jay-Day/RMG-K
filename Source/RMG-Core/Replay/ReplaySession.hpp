@@ -66,13 +66,18 @@ constexpr bool ShouldRecordSession(
 // game fixes that are on, and the game options of a lobby match.
 struct SessionRomPatches
 {
+    struct GameFix
+    {
+        std::uint32_t bit = 0; // one of the CoreGameFix* bits
+        std::uint64_t hash = 0;
+    };
     struct Option
     {
         std::string id;
         std::string param; // a stage list's share code, or empty
         std::uint64_t hash = 0;
     };
-    std::uint32_t gameFixes = 0;
+    std::vector<GameFix> gameFixes;
     std::vector<Option> options;
 };
 

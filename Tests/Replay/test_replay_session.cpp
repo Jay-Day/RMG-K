@@ -810,19 +810,21 @@ void TestRomPatches()
     };
 
     TempDirGuard patched("patched");
-    const auto files = record(patched.path, {1u, {{"stage-list", "STG-abc", 7u}, {"j-gameplay", "", 9u}}});
+    const auto files = record(patched.path, {{{1u, 0x42u}, {4u, 0x43u}}, {{"stage-list", "STG-abc", 7u}, {"j-gameplay", "", 9u}}});
     CHECK(files.size() == 1u);
     if (files.size() == 1u)
     {
         const auto events = patchEvents(files[0]);
-        CHECK(events.size() == 3u);
-        if (events.size() == 3u)
+        CHECK(events.size() == 4u);
+        if (events.size() == 4u)
         {
-            CHECK(events[0][1] == 1u && events[0][5] == 1u);
-            CHECK(events[1][1] == 2u && events[1][5] == 7u);
-            CHECK(std::memcmp(events[1].data() + 13u, "stage-list", 11u) == 0);
-            CHECK(std::memcmp(events[1].data() + 45u, "STG-abc", 8u) == 0);
-            CHECK(events[2][5] == 9u && std::memcmp(events[2].data() + 13u, "j-gameplay", 11u) == 0);
+            // Fixes are numbered by bit: 1 is fix 0, 4 is fix 2.
+            CHECK(events[0][1] == 1u && events[0][2] == 0u && events[0][5] == 0x42u);
+            CHECK(events[1][1] == 1u && events[1][2] == 2u && events[1][5] == 0x43u);
+            CHECK(events[2][1] == 2u && events[2][5] == 7u);
+            CHECK(std::memcmp(events[2].data() + 13u, "stage-list", 11u) == 0);
+            CHECK(std::memcmp(events[2].data() + 45u, "STG-abc", 8u) == 0);
+            CHECK(events[3][1] == 2u && events[3][5] == 9u && std::memcmp(events[3].data() + 13u, "j-gameplay", 11u) == 0);
         }
     }
 
@@ -835,7 +837,7 @@ void TestRomPatches()
     // A custom pack's option can change anything, so the session isn't recorded.
     TempDirGuard custom("custom_option");
     ClearLogs();
-    OnEmulationStart(true, custom.path, true, {0u, {{"custom-mine", "", 1u}}});
+    OnEmulationStart(true, custom.path, true, {{}, {{"custom-mine", "", 1u}}});
     CHECK(!IsReplayArmed());
     CHECK(SnapshotLogs().size() == 1u);
     OnEmulationStop();

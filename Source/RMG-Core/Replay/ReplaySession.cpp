@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -302,13 +303,14 @@ void OnEmulationStart(
         }
         s.romPatchViews.clear();
         s.romPatches = std::move(romPatches);
-        if (s.romPatches.gameFixes != 0u)
+        for (const SessionRomPatches::GameFix& fix : s.romPatches.gameFixes)
         {
-            s.romPatchViews.push_back({RomPatchKind::GameFixes, s.romPatches.gameFixes, {}, {}});
+            s.romPatchViews.push_back(
+                {RomPatchKind::GameFix, fix.hash, {}, {}, static_cast<std::uint8_t>(std::countr_zero(fix.bit))});
         }
         for (const SessionRomPatches::Option& option : s.romPatches.options)
         {
-            s.romPatchViews.push_back({RomPatchKind::GameOption, option.hash, option.id, option.param});
+            s.romPatchViews.push_back({RomPatchKind::GameOption, option.hash, option.id, option.param, 0u});
         }
         s.romSettings = std::move(romSettings);
         s.netplaySession = netplaySession;

@@ -270,26 +270,27 @@ void TestRomPatch()
     const std::string id(32u, 'i');
     const std::string param(256u, 'p');
     RmgrWriter w;
-    CHECK(w.WriteRomPatch({RomPatchKind::GameFixes, 1u, {}, {}}));
-    CHECK(w.WriteRomPatch({RomPatchKind::GameOption, 0x1122334455667788ull, id, param}));
+    CHECK(w.WriteRomPatch({RomPatchKind::GameFix, 0xA1B2C3D4E5F60718ull, {}, {}, 5u}));
+    CHECK(w.WriteRomPatch({RomPatchKind::GameOption, 0x1122334455667788ull, id, param, 0u}));
     const std::vector<std::uint8_t> bytes = w.CopyBytes();
     CHECK(bytes.size() == 2u * 301u);
     if (bytes.size() == 602u)
     {
-        CHECK(bytes[0] == 0x10u && bytes[1] == 1u && bytes[5] == 1u);
-        CHECK(std::all_of(bytes.begin() + 6, bytes.begin() + 301, [](std::uint8_t b) { return b == 0u; }));
-        CHECK(bytes[301] == 0x10u && bytes[302] == 2u);
-        CHECK(bytes[306] == 0x88u && bytes[313] == 0x11u); // u64, little-endian
+        CHECK(bytes[0] == 0x10u && bytes[1] == 1u && bytes[2] == 5u && bytes[3] == 0u && bytes[4] == 0u);
+        CHECK(bytes[5] == 0x18u && bytes[12] == 0xA1u); // u64, little-endian
+        CHECK(std::all_of(bytes.begin() + 13, bytes.begin() + 301, [](std::uint8_t b) { return b == 0u; }));
+        CHECK(bytes[301] == 0x10u && bytes[302] == 2u && bytes[303] == 0u);
+        CHECK(bytes[306] == 0x88u && bytes[313] == 0x11u);
         // ids and codes of the full length are kept whole
         CHECK(std::equal(id.begin(), id.end(), bytes.begin() + 314));
         CHECK(std::equal(param.begin(), param.end(), bytes.begin() + 346));
     }
 
     // One that doesn't fit is refused rather than cut.
-    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, id + "x", {}}));
+    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, id + "x", {}, 0u}));
     CHECK(w.Failed() && w.Size() == 602u);
     w.Reset();
-    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, "ok", param + "x"}));
+    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, "ok", param + "x", 0u}));
 }
 
 void TestSaveDataLiteralUnswizzleAndValidation()

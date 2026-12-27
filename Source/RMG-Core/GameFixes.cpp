@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 
 //
 // Local Variables
@@ -76,7 +77,7 @@ constexpr size_t kControllerScanWords = sizeof(kControllerScan) / sizeof(kContro
 // The fixes the next synced session plays with (CoreSetNetplayGameFixes).
 std::atomic<uint32_t> l_StagedFixes{0};
 // The fixes in the open ROM (CoreApplyGameFixes).
-uint32_t l_AppliedFixes = 0;
+std::vector<CoreAppliedGameFix> l_AppliedFixes;
 // Where the open ROM has room for each fix (CoreFindOpenRomGameFixes), and
 // whether it's a game that may have any.
 std::vector<CoreGameFix> l_OpenRomFixes;
@@ -372,7 +373,7 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size)
 
 void CoreApplyGameFixes(bool offline, bool synced)
 {
-    l_AppliedFixes = 0;
+    l_AppliedFixes.clear();
 
     uint32_t fixes = 0;
     if (offline)
@@ -390,6 +391,7 @@ void CoreApplyGameFixes(bool offline, bool synced)
     }
 
     uint32_t applied = 0;
+    std::map<uint32_t, std::vector<CoreGameOptionPatch>> appliedPatches;
     for (const CoreGameFix& fix : l_OpenRomFixes)
     {
         if ((fix.Id & fixes) == 0)
@@ -407,6 +409,8 @@ void CoreApplyGameFixes(bool offline, bool synced)
         if (ret == M64ERR_SUCCESS)
         {
             applied |= fix.Id;
+            std::vector<CoreGameOptionPatch>& all = appliedPatches[fix.Id];
+            all.insert(all.end(), fix.Patches.begin(), fix.Patches.end());
             CoreAddCallbackMessage(CoreDebugMessageType::Info,
                 "Game fix on: " + fix_name(fix.Id) + " (ROM " + hex(where) + ")");
         }
@@ -420,7 +424,10 @@ void CoreApplyGameFixes(bool offline, bool synced)
         }
     }
 
-    l_AppliedFixes = applied;
+    for (const auto& [id, patches] : appliedPatches)
+    {
+        l_AppliedFixes.push_back({ id, CoreHashGameOptionPatches(patches, 0) });
+    }
 
     for (uint32_t bit = 1; bit != 0 && bit <= fixes; bit <<= 1)
     {
@@ -433,7 +440,7 @@ void CoreApplyGameFixes(bool offline, bool synced)
     }
 }
 
-uint32_t CoreGetAppliedGameFixes(void)
+std::vector<CoreAppliedGameFix> CoreGetAppliedGameFixes(void)
 {
     return l_AppliedFixes;
 }

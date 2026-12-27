@@ -96,8 +96,17 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size);
 // where the ROM still has the code it expects. Logs each fix it applies.
 void CoreApplyGameFixes(bool offline, bool synced);
 
-// The fixes the last CoreApplyGameFixes put in the open ROM.
-uint32_t CoreGetAppliedGameFixes(void);
+struct CoreAppliedGameFix
+{
+    // one of the CoreGameFix* bits
+    uint32_t Id = 0;
+    // CoreHashGameOptionPatches of the patches it made, in every copy of the
+    // code it fixes
+    uint64_t Hash = 0;
+};
+
+// The fixes the last CoreApplyGameFixes put in the open ROM, by Id.
+std::vector<CoreAppliedGameFix> CoreGetAppliedGameFixes(void);
 #endif // CORE_INTERNAL
 
 #endif // CORE_GAMEFIXES_HPP

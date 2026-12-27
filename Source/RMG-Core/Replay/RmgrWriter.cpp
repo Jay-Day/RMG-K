@@ -249,8 +249,9 @@ bool RmgrWriter::WriteRomPatch(const RomPatchView& patch) noexcept
     std::array<std::uint8_t, kRomPatchPayloadSize> buf{};
     ByteWriter w(buf.data(), buf.size());
     w.WriteU8(static_cast<std::uint8_t>(patch.kind));
-    for (int i = 0; i < 3; ++i) { w.WriteU8(0u); }
-    w.WriteU64(patch.value);
+    w.WriteU8(patch.fixNumber);
+    for (int i = 0; i < 2; ++i) { w.WriteU8(0u); }
+    w.WriteU64(patch.hash);
     w.WriteFixedUtf8Field(kRomPatchIdSize, patch.id);
     w.WriteFixedUtf8Field(kRomPatchParamSize, patch.param);
     assert(w.Ok() && w.Written() == kRomPatchPayloadSize);

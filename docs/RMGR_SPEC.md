@@ -260,19 +260,31 @@ Payload size: **300 bytes.**
 
 | Offset | Size | Type | Field | Notes |
 | --: | --: | --- | --- | --- |
-| 0x00 | 1 | `u8` | `kind` | `1` game fixes, `2` game option. Other values are reserved: the ROM was changed in a way this reader doesn't know. |
-| 0x01 | 3 | `u8[3]` | `reserved` | Always zero. |
-| 0x04 | 8 | `u64` | `value` | `kind` `1`: the bit set of fixes applied, below. `kind` `2`: the hash of the option's patches. |
+| 0x00 | 1 | `u8` | `kind` | `1` game fix, `2` game option. Other values are reserved: the ROM was changed in a way this reader doesn't know. |
+| 0x01 | 1 | `u8` | `fixNumber` | `kind` `1`: which fix, below. `0` for `kind` `2`. |
+| 0x02 | 2 | `u8[2]` | `reserved` | Always zero. |
+| 0x04 | 8 | `u64` | `hash` | Hash of the patches as they were applied, below. |
 | 0x0C | 32 | UTF-8 | `id` | `kind` `2`: the option's id, for example `j-gameplay`. NUL-padded; a 32-byte id has no terminator. All zeros for `kind` `1`. |
 | 0x2C | 256 | UTF-8 | `param` | `kind` `2`: what the host picked, for an option that takes a choice (a stage list's share code). NUL-padded, all zeros if there is none. All zeros for `kind` `1`. |
 
-**Game fixes** are small patches for bugs that make a game run differently from PC to PC. RMG-K has them on by default, offline too, so most files have this event. At most one `kind` `1` event is written, and only when a fix was applied.
+**`hash`** is the 64-bit FNV-1a hash (offset basis `0xCBF29CE484222325`, prime `0x100000001B3`) over the patches, sorted by ROM offset. For each patch it covers the offset (`u32` little-endian, counting bytes in `.z64` order), the length (`u32` little-endian), and the bytes written. For a game option that uses extra RAM, the amount follows at the end (`u32` little-endian). A replayer must make the patches itself and refuse to replay if the hash differs.
 
-| Bit | Fix |
+**Game fixes** are small patches for bugs that make a game run differently from PC to PC. RMG-K has them on by default, offline too, so most files have this event. One event is written per fix, and only if it was applied.
+
+| `fixNumber` | Fix |
 | --: | --- |
 | 0 | Smash 64's VS character select screen stops its controller search at the controller count, instead of reading past the end of the list. No effect during a match. |
 
-**Game options** are rule and convenience changes the host of a rollback room picks, such as `j-gameplay` or a stage list for Smash Remix 2.0.1. The patches themselves are not in the file: they come from RMG-K's option packs (`Data/GameOptions`), where a released id's patches never change. `value` is the 64-bit FNV-1a hash that RMG-K also carries in a match and in a `.krec`: a replayer must make the patches from its own pack and refuse to replay if the hash differs. Options are listed in the order the match carried them.
+The patches of fix `0`, as ROM offset (`.z64` order) and the bytes written:
+
+| Builds | `hash` | Patches |
+| --- | --- | --- |
+| All recognized builds (§5) except vanilla JP | `0x9E715E6BE0CBA88C` | `0x13852C`: `8CA551A0`; `0x138544`: `10A0000C`; `0x138570`: `1485FFF9` |
+| Vanilla JP | `0xFEAC955EED3527F7` | `0x1393BC`: `8CA55190`; `0x1393D4`: `10A0000C`; `0x139400`: `1485FFF9` |
+
+A file with another `hash` for fix `0` was written by a version of RMG-K whose fix works differently; `clientName` (§3.2) says which version.
+
+**Game options** are rule and convenience changes the host of a rollback room picks, such as `j-gameplay` or a stage list for Smash Remix 2.0.1. The patches themselves are not in the file: they come from RMG-K's option packs (`Data/GameOptions`), where a released id's patches never change. `hash` is the one RMG-K also carries in a match and in a `.krec`. Options are listed in the order the match carried them.
 
 - **Not patched:** the file declares code `0x10` and has no events.
 - **Unknown:** a file that doesn't declare code `0x10` predates this event.

@@ -1942,7 +1942,10 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         // Only synced Kaillera and online rollback sessions carry player names.
         const bool replayNetplaySession = syncedNetplay;
         rmgk::replay::SessionRomPatches replayRomPatches;
-        replayRomPatches.gameFixes = CoreGetAppliedGameFixes();
+        for (const CoreAppliedGameFix& fix : CoreGetAppliedGameFixes())
+        {
+            replayRomPatches.gameFixes.push_back({fix.Id, fix.Hash});
+        }
         if (gameOptionsSession)
         {
             for (const CoreNetplayGameOption& option : CoreGetNetplayGameOptions().Options)

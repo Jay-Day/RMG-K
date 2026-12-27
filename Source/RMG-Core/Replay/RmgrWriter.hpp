@@ -151,17 +151,18 @@ struct CheatCodeData
 // What kind of change to the ROM a RomPatch event names (docs/RMGR_SPEC.md §4.7).
 enum class RomPatchKind : std::uint8_t
 {
-    GameFixes  = 1, // value = bit set of RMG-K's game fixes
-    GameOption = 2, // value = hash of the option's patches, with its id and param
+    GameFix    = 1, // fixNumber says which
+    GameOption = 2, // id and param say which
 };
 
 // Non-owning view of one change made to the ROM before the game booted.
 struct RomPatchView
 {
-    RomPatchKind kind = RomPatchKind::GameFixes;
-    std::uint64_t value = 0;
+    RomPatchKind kind = RomPatchKind::GameFix;
+    std::uint64_t hash = 0; // of the patches it made
     std::string_view id;
     std::string_view param;
+    std::uint8_t fixNumber = 0;
 };
 
 // Raw save bytes in mupen64plus-core's in-memory layout (SRAM/FlashRAM are
