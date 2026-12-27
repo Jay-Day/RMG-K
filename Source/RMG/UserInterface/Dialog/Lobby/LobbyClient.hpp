@@ -19,6 +19,7 @@
 #include <QSet>
 #include <QFutureWatcher>
 
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
@@ -29,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class QWebSocket;
 class QUdpSocket;
@@ -495,6 +497,12 @@ public:
     enum class ManifestCheck { Accepted, NotAccepted, Unreadable };
     static ManifestCheck checkManifest(const QByteArray& manifest, const QString& romFile,
                                        const QSet<QString>& accepted);
+    // The cheats and game options in a manifest, to ask about what's custom.
+    static bool readManifestContent(const QByteArray& manifest, std::vector<CoreCheat>& cheats,
+                                    CoreNetplayGameOptions& gameOptions);
+    // The host's manifest, when the last syncPrematchManifest refused it for
+    // content this player hasn't accepted. Empty otherwise.
+    const QByteArray& refusedManifest() const { return m_refusedManifest; }
 
     // --- Late join (the lobby's MATCH_ADMIT_* hand-off) ---
     // Controller ports the match MATCH_BEGIN started emulates; 0 when it
@@ -882,6 +890,7 @@ private:
     uint32_t m_prematchGameFixes = 0;
     bool m_prematchLeaveOutCustomCodes = false;
     QSet<QString> m_acceptedContent;
+    QByteArray m_refusedManifest;
     int m_matchSeats = 0;
     QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 

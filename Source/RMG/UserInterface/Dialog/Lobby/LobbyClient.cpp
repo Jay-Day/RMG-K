@@ -4048,6 +4048,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
     // one per PC: the seats of several players on a PC share its connection
     const QList<LobbyMatchPeer> peers = connectionPeers(seats);
     m_prematchManifest.clear();
+    m_refusedManifest.clear();
     m_prematchLatePaks.clear();
     error.clear();
     if (m_selfUserId == 0 || localSlot < 1)
@@ -4366,6 +4367,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             if (checkManifest(QByteArray::fromStdString(manifest), romFile, m_acceptedContent) ==
                 ManifestCheck::NotAccepted)
             {
+                m_refusedManifest = QByteArray::fromStdString(manifest);
                 // Told at once, the host doesn't wait for an ack.
                 const QByteArray refusal = buildPrematchPacket(
                     ANCHOR_OP_PREMATCH_NOT_ACCEPTED, m_selfUserId, manifestHash);
@@ -5700,6 +5702,17 @@ LobbyClient::ManifestCheck LobbyClient::checkManifest(const QByteArray& manifest
         return ManifestCheck::Unreadable;
     return CustomContent::isAccepted(romFile, settings.cheats, settings.gameOptions, accepted)
         ? ManifestCheck::Accepted : ManifestCheck::NotAccepted;
+}
+
+bool LobbyClient::readManifestContent(const QByteArray& manifest, std::vector<CoreCheat>& cheats,
+                                      CoreNetplayGameOptions& gameOptions)
+{
+    PrematchSettings settings;
+    if (!readPrematchManifest(manifest.toStdString(), settings))
+        return false;
+    cheats = std::move(settings.cheats);
+    gameOptions = std::move(settings.gameOptions);
+    return true;
 }
 
 void LobbyClient::sendBroadcastData(quint64 matchId, const QByteArray& chunk, int liveFrame)

@@ -4335,6 +4335,7 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         m_quickMatchActive = false;
         // Room numbers start over when the server does.
         m_acceptedContent.clear();
+        m_sentContent.clear();
         m_watchRequests.clear();
         // The client dropped its side of a ping check with the connection.
         m_pingCheck = PendingPingCheck{};
@@ -8436,6 +8437,14 @@ QList<CustomContent::Item> RollbackLobbyDialog::contentToAccept(quint64 roomId) 
         items = CustomContent::customItems(room.romMd5, romPathForMatch(room), room.gameOptions,
                                            room.gameOptionsPreset.id, room.customCodes);
     }
+    for (const CustomContent::Item& sent : m_sentContent.value(roomId))
+    {
+        const bool known = std::any_of(items.cbegin(), items.cend(), [&sent](const CustomContent::Item& item) {
+            return item.Key == sent.Key;
+        });
+        if (!known)
+            items.append(sent);
+    }
     const QSet<QString> accepted = m_acceptedContent.value(roomId);
     const bool all = std::all_of(items.cbegin(), items.cend(), [&accepted](const CustomContent::Item& item) {
         return accepted.contains(item.Key);
@@ -8583,6 +8592,15 @@ void RollbackLobbyDialog::askAboutRoomContent()
     }
     if (!askAboutContent(ContentUse::InRoom, m_currentRoomId))
         refreshContentRequest();
+}
+
+void RollbackLobbyDialog::noteSentContent(quint64 roomId, const QString& romMd5, const QString& romFile,
+                                          const QByteArray& manifest)
+{
+    std::vector<CoreCheat> cheats;
+    CoreNetplayGameOptions gameOptions;
+    if (LobbyClient::readManifestContent(manifest, cheats, gameOptions))
+        m_sentContent[roomId] = CustomContent::sentItems(romMd5, romFile, cheats, gameOptions);
 }
 
 void RollbackLobbyDialog::onSavedGameSettingsChanged()
@@ -11256,8 +11274,13 @@ void RollbackLobbyDialog::onSpectateBegan(quint64 matchId, const QByteArray& man
 {
     if (watchingStream(matchId) && checkSpectateManifest(matchId, manifest) == LobbyClient::ManifestCheck::NotAccepted)
     {
+        // Asked about now, and watched with a yes.
+        const LobbyClient::LobbyRoomSummary room = m_watchRequests.value(matchId);
+        const bool newWindow = m_viewerHost->has(matchId);
+        noteSentContent(room.id, room.romMd5, romPathForMatch(room), manifest);
         m_client->stopSpectate(matchId);
         onSpectateFailed(matchId, QStringLiteral("content_not_accepted"));
+        askAboutContent(newWindow ? ContentUse::WatchInWindow : ContentUse::Watch, room.id);
         return;
     }
     if (m_viewerHost->has(matchId))
@@ -11371,7 +11394,9 @@ void RollbackLobbyDialog::onSpectateFailed(quint64 matchId, const QString& reaso
     QString human = spectateReasonText(reason, &known);
     if (!known)
         human = tr("Couldn't watch: %1").arg(reason);
-    QMessageBox::information(this, tr("Live Replay"), human);
+    // The question about it comes next (onSpectateBegan).
+    if (reason != QLatin1String("content_not_accepted"))
+        QMessageBox::information(this, tr("Live Replay"), human);
     emit spectateStreamClosed(reason);
     refreshWatchTracker();
     onRoomListChanged();
@@ -12036,8 +12061,16 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
                                         localRomFile, m_currentRoomMd5, prematchError))
     {
         abortMatchStart(prematchError.isEmpty() ? tr("Pre-match sync failed.") : prematchError);
+        if (!m_client->refusedManifest().isEmpty())
+        {
+            noteSentContent(m_currentRoomId, m_currentRoomMd5, localRomFile, m_client->refusedManifest());
+            askAboutRoomContent();
+        }
         return;
     }
+    // The match has none of what's still being asked about.
+    if (m_sentContent.remove(m_currentRoomId))
+        refreshContentRequest();
     appendChatSystemLine(CHANNEL_ROOM, tr("Pre-match sync complete."));
     // What each port has plugged in for this match (every PC emulates the
     // same), when a port has a pak.
@@ -12617,7 +12650,9 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     if (LobbyClient::checkManifest(m_lateJoin.manifest, localRomPathForMd5(m_currentRoomMd5),
                                    m_acceptedContent.value(m_currentRoomId)) == LobbyClient::ManifestCheck::NotAccepted)
     {
+        noteSentContent(m_currentRoomId, m_currentRoomMd5, localRomPathForMd5(m_currentRoomMd5), m_lateJoin.manifest);
         abortLateJoin(QStringLiteral("content_not_accepted"), true);
+        askAboutRoomContent();
         return;
     }
     m_lateJoin.staged = true;

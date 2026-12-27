@@ -294,6 +294,18 @@ QList<CustomContent::Item> CustomContent::customItems(const QString& romMd5, con
     return items;
 }
 
+QList<CustomContent::Item> CustomContent::sentItems(const QString& romMd5, const QString& romFile,
+                                                    const std::vector<CoreCheat>& cheats,
+                                                    const CoreNetplayGameOptions& gameOptions)
+{
+    QList<LobbyClient::LobbyGameOption> options;
+    for (const CoreNetplayGameOption& option : gameOptions.Options)
+        options.append({ QString::fromStdString(option.Id), QString::fromStdString(option.Label),
+                         QString::fromStdString(option.Param) });
+    const QList<Code> codes = customCodes(romFile, cheats);
+    return customItems(romMd5, romFile, options, QString(), codeEntries(codes, int(codes.size()), false));
+}
+
 void CustomContent::measurePatches(const QString& romMd5, const QString& romFile, QList<Item>& items)
 {
     for (Item& item : items)

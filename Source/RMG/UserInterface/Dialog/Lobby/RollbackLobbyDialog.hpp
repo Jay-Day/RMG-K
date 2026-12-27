@@ -1470,6 +1470,11 @@ private:
     void continueAfterContent(ContentUse use, quint64 roomId, const std::optional<QString>& password);
     // In a room, not playing: asks about what this player hasn't accepted.
     void askAboutRoomContent();
+    // A match was refused for custom content the room didn't show: the host's
+    // own files have it as shipped, this PC's don't. It's asked about with the
+    // rest from then on.
+    void noteSentContent(quint64 roomId, const QString& romMd5, const QString& romFile, const QByteArray& manifest);
+    QHash<quint64, QList<CustomContent::Item>> m_sentContent;
     // The custom codes and patches this player accepted, by room
     // (CustomContent keys).
     QHash<quint64, QSet<QString>> m_acceptedContent;

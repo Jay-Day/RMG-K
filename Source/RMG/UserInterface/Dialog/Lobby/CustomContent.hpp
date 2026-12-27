@@ -82,6 +82,9 @@ struct Item
 QList<Item> customItems(const QString& romMd5, const QString& romFile,
                         const QList<LobbyClient::LobbyGameOption>& options, const QString& presetId,
                         const QList<LobbyClient::LobbyGameOption>& codes);
+// The same for what the host sent for a match.
+QList<Item> sentItems(const QString& romMd5, const QString& romFile, const std::vector<CoreCheat>& cheats,
+                      const CoreNetplayGameOptions& gameOptions);
 // Fills in the size of the patches this PC has a file for. Reads the ROM.
 void measurePatches(const QString& romMd5, const QString& romFile, QList<Item>& items);
 
