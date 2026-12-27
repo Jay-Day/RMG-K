@@ -1181,6 +1181,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 
 	DisplayWindow & wnd = dwnd();
 	bool bPrevIsDepth = false;
+	const FrameBuffer * pPrevious = m_pCurrent;
 
 	if (m_pCurrent != nullptr) {
 		if (m_pCurrent->m_startAddress != _address)
@@ -1261,6 +1262,13 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
 				m_pCurrent->m_originY = addrOffset / stride;
 				gSP.changed |= CHANGED_VIEWPORT;
 				gDP.changed |= CHANGED_SCISSOR;
+				if (m_pCurrent != pPrevious) {
+					// RMG-K: draws would go on into the last colour image
+					m_pCurrent->m_resolved = false;
+					m_pCurrent->m_copied = false;
+					gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
+					FBSplit_BeforeDraws(m_pCurrent);
+				}
 				return;
 			} else if (isOverlappingBuffer(m_pCurrent)) {
 				m_pCurrent->m_endAddress = _address - 1;
