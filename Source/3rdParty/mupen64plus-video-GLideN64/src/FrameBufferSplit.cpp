@@ -2035,7 +2035,8 @@ void FBSplit_OnColorImage(u32 _address, u32 _width, u32 _size)
 namespace {
 // Early presentation: the colour image at the last full sync of a shown list,
 // and per main buffer the sequence number of its last finish.
-struct Finished { u32 address, width, size, seq, vi; bool readAfter; int frame; bool gone; };
+// whole: seq of the last one that made a whole picture there (_tasksComplete)
+struct Finished { u32 address, width, size, seq, vi; bool readAfter; int frame; bool gone; u32 whole; };
 Finished s_cand = {};
 // the last finished colour image of any kind, for an origin no list drew into
 Finished s_any = {};
@@ -2051,14 +2052,20 @@ u32 s_finishSeq = 0;
 Finished s_finished[kOrigins] = {};
 
 // Tasks per frame (picture only). A game may draw one frame with several lists. Per main buffer, the lists that
-// drew into it are counted until the VI points at it: one cycle. Early presentation takes a buffer only once its
-// count reached s_tasksPerFrame. That is raised at once by a longer cycle; after kTaskLowCycles shorter ones in a
-// row it is lowered to the largest count that two of the last kTaskCycles cycles reached.
+// drew into it are counted until the VI points at it: one cycle. A list may be the first to see the VI there: a fast
+// game draws its next picture into the buffer on the screen, and that is the next cycle. When a second screen update
+// finds the buffer on the screen drawn into, the game draws nowhere else: every update ends a cycle.
+// Early presentation takes a buffer only once its count reached s_tasksPerFrame. That is raised at once by a longer
+// cycle; after kTaskLowCycles shorter ones in a row it is lowered to the largest count that two of the last
+// kTaskCycles cycles reached.
 // Lists before a break are no part of the picture after it (a game that stops may leave some in a buffer it never
 // shows): the buffer's count starts again. The lists of one picture come within an update of each other. If a game
 // takes longer, its picture is only shown later, at the VI origin. When nothing at all was drawn for that long, a new
 // picture starts with the most lists one of the last cycles took, whatever was added up before the break.
-struct TaskCount { u32 address, tasks, vi; };	// vi: the shown screen update of the last list
+// A game with three buffers may pass over a picture when the next one is ready as well. The VI never points at it: its
+// cycle ends when lists come back to the buffer after they drew into two others.
+// vi: the shown screen update of the last list; run: numbers the lists, one number for those in a row into one buffer
+struct TaskCount { u32 address, tasks, vi, run; };
 TaskCount s_taskCount[kOrigins] = {};
 const u32 kTaskBreakVis = 4;	// shown screen updates from one list to the next
 // the same for whole pictures in buffers the VI has not shown (a new scene's): no cycle ends there and they raise
@@ -2072,6 +2079,9 @@ const u32 kTaskCycles = 12;
 u32 s_taskCycles[kTaskCycles] = {};	// the counts of the last cycles, a ring
 u32 s_taskCyclePos = 0;
 u32 s_taskCycleVi = 0;
+u32 s_taskOrigin = 0;		// the VI origin when a cycle ended last
+bool s_taskHere = false;	// lists drew into the buffer there since the last screen update
+u32 s_taskHereVis = 0;		// screen updates that found it so
 
 // A game that stops swapping may draw its frame again and again into the same buffer. Those lists add up in one
 // cycle, but no frame takes that many: when a cycle ends after much longer without a swap than the one before,
@@ -2131,10 +2141,10 @@ struct TaskSnap {
 	TaskCount countsNew[kTaskNew];
 	TaskStall stall;
 	FinishSteps steps;
-	u32 tasksPerFrame, lowCycles, cyclePos, cycles[kTaskCycles];
+	u32 tasksPerFrame, lowCycles, cyclePos, cycles[kTaskCycles], origin, hereVis;
 };
 TaskSnap s_taskSnaps[kTaskSnaps] = {};
-struct TaskEvent { u32 address; bool frameEnd, main; };
+struct TaskEvent { u32 address, origin; bool frameEnd, main; };
 const u32 kTaskEvents = 256;
 struct TaskRerun {
 	bool active = false;
@@ -2293,9 +2303,22 @@ void _finishStep(u32 _address, u32 _vi)
 	f.wait = f.uneven.count() >= (f.wait ? kUnevenOff : kUnevenOn);
 }
 
+void _taskCycleCount(u32 _tasks);
+
 // a list more in a main buffer, at the shown screen update _vi: a longer cycle raises the count at once
 void _taskList(TaskCount & _count, u32 _vi)
 {
+	u32 newest = 0, others = 0;
+	for (const TaskCount & c : s_taskCount) {
+		newest = std::max(newest, c.run);
+		others += c.run > _count.run ? 1 : 0;
+	}
+	if (others >= 2 && _count.tasks != 0) {
+		_taskCycleCount(_count.tasks);
+		_count.tasks = 0;
+	}
+	if (others != 0 || newest == 0)
+		_count.run = newest + 1;
 	const u32 last = s_taskStall.listVi;
 	_stallList(_count.address, _vi, s_tasksPerFrame);
 	if (_vi - last >= kTaskBreakVis) {
@@ -2345,20 +2368,54 @@ void _taskCycleCount(u32 _tasks)
 	}
 }
 
-// once per screen update: the buffer at the VI origin ends its cycle
+// the cycle of the buffer at the VI origin ends, at the shown screen update _vi
+void _taskEnd(u32 _viOrigin, u32 _vi)
+{
+	TaskCount * c = _taskSlotAtOrigin(_viOrigin);
+	if (c == nullptr || c->tasks == 0)
+		return;
+	const u32 tasks = c->tasks;
+	c->tasks = 0;
+	_stallEnd(_vi);
+	_taskCycleCount(tasks);
+}
+
+// the VI went to another buffer
+void _taskSwap(u32 _viOrigin, u32 _vi)
+{
+	if (_samePicture(_viOrigin & 0xFFFFFF, s_taskOrigin))
+		return;
+	s_taskOrigin = _viOrigin & 0xFFFFFF;
+	s_taskHere = false;
+	s_taskHereVis = 0;
+	_taskEnd(_viOrigin, _vi);
+}
+
+// a list drew into the main buffer at _address while the VI was at _viOrigin
+void _taskMainList(u32 _address, u32 _viOrigin, u32 _vi)
+{
+	_taskSwap(_viOrigin, _vi);
+	TaskCount * c = _taskSlot(_address, true);
+	s_taskHere = s_taskHere || c == _taskSlotAtOrigin(_viOrigin);
+	_taskList(*c, _vi);
+}
+
+void _taskUpdate(u32 _viOrigin, u32 _vi)
+{
+	_taskSwap(_viOrigin, _vi);
+	if (s_taskHere && ++s_taskHereVis >= 2)
+		_taskEnd(_viOrigin, _vi);
+	s_taskHere = false;
+}
+
+// once per screen update
 void _taskCycle(u32 _viOrigin)
 {
 	_taskRerunApply();
 	if (s_taskCycleVi == s_vi)
 		return;
 	s_taskCycleVi = s_vi;
-	TaskCount * c = _taskSlotAtOrigin(_viOrigin);
-	if (c == nullptr || c->tasks == 0)
-		return;
-	const u32 tasks = c->tasks;
-	c->tasks = 0;
-	_stallEnd(s_shownVi);
-	_taskCycleCount(tasks);
+	_taskUpdate(_viOrigin, s_shownVi);
 }
 
 
@@ -2371,7 +2428,7 @@ void _taskRerunEvent(u32 _address, bool _frameEnd, bool _main = true)
 		r.lost = true;
 		return;
 	}
-	r.events[r.numEvents++] = { _address, _frameEnd, _main };
+	r.events[r.numEvents++] = { _address, *REG.VI_ORIGIN & 0xFFFFFF, _frameEnd, _main };
 }
 
 // keeps the counts as they are after the shown screen update _vi
@@ -2388,6 +2445,8 @@ void _taskKeep(u32 _vi)
 	sn.lowCycles = s_taskLowCycles;
 	sn.cyclePos = s_taskCyclePos;
 	std::memcpy(sn.cycles, s_taskCycles, sizeof(s_taskCycles));
+	sn.origin = s_taskOrigin;
+	sn.hereVis = s_taskHereVis;
 }
 
 // the first shown work after a run of hidden frames: rewind the counts to the frame the rollback loaded and
@@ -2415,20 +2474,17 @@ void _taskRerunApply()
 	s_taskLowCycles = sn.lowCycles;
 	s_taskCyclePos = sn.cyclePos;
 	std::memcpy(s_taskCycles, sn.cycles, sizeof(s_taskCycles));
+	s_taskOrigin = sn.origin;
+	s_taskHereVis = sn.hereVis;
+	s_taskHere = false;
 	u32 vi = at;
 	for (u32 i = 0; i < r.numEvents; ++i) {
 		const TaskEvent & e = r.events[i];
 		if (e.frameEnd) {
-			TaskCount * c = _taskSlotAtOrigin(e.address);
-			if (c != nullptr && c->tasks != 0) {
-				const u32 tasks = c->tasks;
-				c->tasks = 0;
-				_stallEnd(vi);
-				_taskCycleCount(tasks);
-			}
+			_taskUpdate(e.origin, vi);
 			_taskKeep(++vi);
 		} else if (e.main)
-			_taskList(*_taskSlot(e.address, true), vi);
+			_taskMainList(e.address, e.origin, vi);
 		else
 			_taskNewList(e.address, vi);
 	}
@@ -2456,7 +2512,7 @@ static void _taskHiddenFrame(bool _start)
 		}
 	} else if (r.active) {
 		++r.frames;
-		_taskRerunEvent(*REG.VI_ORIGIN, true);
+		_taskRerunEvent(0, true);
 	}
 }
 
@@ -2657,9 +2713,9 @@ void FBSplit_NoteFullSync()
 		return;
 	}
 	_taskRerunApply();
+	const u32 origin = *REG.VI_ORIGIN & 0xFFFFFF;
 	if (FBSplit_Active()) {
 		// catch-up (s_unpaced): the game swapped twice with no screen update between, or lists are skipped
-		const u32 origin = *REG.VI_ORIGIN & 0xFFFFFF;
 		if (origin != s_paceOrigin) {
 			s_paceOrigin = origin;
 			++s_paceSwaps;
@@ -2680,8 +2736,13 @@ void FBSplit_NoteFullSync()
 		return;
 	}
 	s_cand = { address, gDP.colorImage.width, gDP.colorImage.size, ++s_finishSeq, s_vi, false, s_runFrame, false };
-	TaskCount * tc = _taskSlot(address, true);
-	_taskList(*tc, s_shownVi);
+	_taskMainList(address, origin, s_shownVi);
+	if (_tasksComplete(address))
+		s_cand.whole = s_cand.seq;
+	else
+		for (const Finished & f : s_finished)
+			if (f.address == address)
+				s_cand.whole = f.whole;
 	_setFinished(s_cand);
 }
 
@@ -2748,8 +2809,9 @@ u32 _noStepBack(u32 _early, u32 _viOrigin)
 }
 
 // The newest finished picture is only part of a frame: the newest whole one before it that is newer than the
-// origin's (_originSeq), as the origin of its buffer, or 0
-u32 _newestWhole(u32 _viOrigin, const FrameBuffer * _pOrigin, u32 _originSeq)
+// origin's (_originSeq), as the origin of its buffer, or 0. _fresh: only one finished since the last screen update or
+// in the one before
+u32 _newestWhole(u32 _viOrigin, const FrameBuffer * _pOrigin, u32 _originSeq, bool _fresh = false)
 {
 	const Finished * pBest = nullptr;
 	const FrameBuffer * pBuffer = nullptr;
@@ -2758,6 +2820,8 @@ u32 _newestWhole(u32 _viOrigin, const FrameBuffer * _pOrigin, u32 _originSeq)
 			continue;
 		// drawn before the origin's, by lists that were not noted
 		if (_originSeq == 0 && _pOrigin->m_fbsLastDrawVi >= f.vi)
+			continue;
+		if (_fresh && f.vi + 1 < s_vi)
 			continue;
 		// only a wrong guess drew it
 		if (f.frame >= 0 && f.frame < s_runFrame && s_runFrame - f.frame < kMainFrames && s_ranFrames[f.frame % kMainFrames] != f.frame)
@@ -2813,8 +2877,12 @@ u32 _earlyOrigin(u32 _viOrigin, const FrameBuffer * _pOrigin)
 	}
 	if (s_cand.address == 0)
 		return no('n');
-	if (s_cand.address == _pOrigin->m_startAddress)
-		return no('s');		// the origin is the newest
+	if (s_cand.address == _pOrigin->m_startAddress) {
+		// the origin is the newest, but the game may draw its next picture there already
+		const u32 whole = s_cand.whole != 0 && s_cand.whole != s_cand.seq ? _newestWhole(_viOrigin, _pOrigin, s_cand.whole, true) : 0;
+		s_earlyWhy = whole != 0 ? 'W' : 's';
+		return whole;
+	}
 	if (_guessGone(_pOrigin))
 		return no('g');
 	const u32 originSeq = _finishedSeq(_pOrigin->m_startAddress);

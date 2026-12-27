@@ -2247,10 +2247,14 @@ void FrameBufferList::renderBuffer(u32 _origin)
 	u32 viHStartReg = *REG.VI_H_START;
 	// a game can set the line width to 0 while it changes the video mode: no picture either
 	if (!m_rdpUpdate.update(rdpRes) || rdpRes.vi_width == 0) {
-		// RMG-K split mode: the VI shows no picture (video off), but a list finished a newer
-		// picture than the origin's (early presentation chose it, _origin): show it with the
-		// last VI geometry that had a picture, as frame buffer emulation off would.
-		if (_origin != 0 && (FBSplit_Active() || g_fbLight) && m_fbsLastRdp.valid) {
+		// RMG-K split mode: the VI shows no picture (video off), but since then a list finished
+		// one (early presentation chose it, _origin): show it with the last VI geometry that had
+		// a picture, as frame buffer emulation off would. One from before the video went off
+		// goes with it.
+		const FrameBuffer * pNew = _origin != 0 && (FBSplit_Active() || g_fbLight) && m_fbsLastRdp.valid ?
+			findBuffer(_origin) : nullptr;
+		if (pNew != nullptr && (g_fbLight || (pNew->m_fbsFrame >= 0 && m_fbsLastRdp.frame >= 0 ?
+			pNew->m_fbsFrame > m_fbsLastRdp.frame : pNew->m_fbsLastDrawVi > m_fbsLastRdp.vi))) {
 			rdpRes = m_fbsLastRdp.res;
 			viXScaleReg = m_fbsLastRdp.xScale;
 			viHStartReg = m_fbsLastRdp.hStart;
@@ -2266,6 +2270,8 @@ void FrameBufferList::renderBuffer(u32 _origin)
 		m_fbsLastRdp.res = rdpRes;
 		m_fbsLastRdp.xScale = viXScaleReg;
 		m_fbsLastRdp.hStart = viHStartReg;
+		m_fbsLastRdp.vi = FBSplit_Vi();
+		m_fbsLastRdp.frame = FBSplit_RunFrame();
 		m_fbsLastRdp.valid = true;
 	}
 

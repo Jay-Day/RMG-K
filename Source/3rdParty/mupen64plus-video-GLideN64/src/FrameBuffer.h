@@ -411,6 +411,8 @@ private:
 	struct {
 		RdpUpdateResult res;
 		u32 xScale = 0, hStart = 0;
+		u32 vi = 0;		// that screen update, and its session frame (-1: none)
+		int frame = -1;
 		bool valid = false;
 	} m_fbsLastRdp;
 	u32 m_fbsLastShown = 0;	// split: start of the buffer the last present showed
