@@ -5680,6 +5680,11 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // The answer to a pending swap or add went with the connection.
     m_reseatRequested = false;
     m_admitRequestedUserId = 0;
+    // Read again for the next room, which can be on a server that takes them.
+    m_roomCustomCodes.clear();
+    m_hostCodes.clear();
+    m_hostCodesMd5.clear();
+    m_sentCustomCodes.clear();
     endSeatDrag(QPoint(), false);
     if (m_gameSettingsDialog)
         m_gameSettingsDialog->reject();
