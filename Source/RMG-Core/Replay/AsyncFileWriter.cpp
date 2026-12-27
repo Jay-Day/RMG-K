@@ -133,6 +133,9 @@ bool CompressJobStream(const WriteJob& job, std::vector<std::uint8_t>& compresse
 
 // Cap each player name at 24 bytes to keep filenames short.
 constexpr std::size_t kMaxPlayerNameBytes = 24u;
+// How much of the file's id goes in its name. These bytes are all random (UUIDv4 fixes
+// bits only in bytes 6 and 8).
+constexpr std::size_t kFileNameIdBytes = 4u;
 
 std::string SanitizePlayerName(const std::array<char, 32>& raw, std::size_t maxBytes)
 {
@@ -205,7 +208,9 @@ std::size_t MaxSessionFolderBytes([[maybe_unused]] const std::filesystem::path& 
 #ifdef _WIN32
     constexpr std::size_t kMaxPathChars = 259u;
     constexpr std::size_t kYearChars = 5u;                                        // a separator and the year
-    constexpr std::size_t kMaxStemChars = 15u + 4u * (1u + kMaxPlayerNameBytes); // see BuildStem
+    // See BuildReplayFileStem.
+    constexpr std::size_t kMaxStemChars =
+        15u + 4u * (1u + kMaxPlayerNameBytes) + 1u + 2u * kFileNameIdBytes;
     constexpr std::size_t kMaxTempSuffixChars = 24u;                              // ".<pid>-<count>.tmp"
     constexpr std::size_t kSeparators = 2u;                                       // around the folder
     const std::size_t used = outputDir.native().size() + kYearChars + kSeparators +
@@ -251,7 +256,8 @@ std::filesystem::path DescribeJobTarget(const WriteJob& job) noexcept
     try
     {
         std::filesystem::path name =
-            Utf8ComponentToPath(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
+            Utf8ComponentToPath(BuildReplayFileStem(
+                job.header.recordedAtEpochMillis, job.playerNames, job.header.fileId));
         name += ".rmgr";
         return job.outputDir / name;
     }
@@ -261,9 +267,18 @@ std::filesystem::path DescribeJobTarget(const WriteJob& job) noexcept
 
 std::string BuildReplayFileStem(
     std::uint64_t recordedAtEpochMillis,
-    const std::array<std::array<char, 32>, 4>& playerNames)
+    const std::array<std::array<char, 32>, 4>& playerNames,
+    const std::array<std::uint8_t, kFileIdSize>& fileId)
 {
-    return BuildStem(recordedAtEpochMillis, playerNames, kMaxPlayerNameBytes);
+    std::string stem = BuildStem(recordedAtEpochMillis, playerNames, kMaxPlayerNameBytes);
+    stem += '-';
+    for (std::size_t i = 0; i < kFileNameIdBytes; ++i)
+    {
+        constexpr char kHex[] = "0123456789abcdef";
+        stem += kHex[fileId[i] >> 4];
+        stem += kHex[fileId[i] & 0x0Fu];
+    }
+    return stem;
 }
 
 std::string BuildSessionFolderName(
@@ -510,7 +525,8 @@ bool AsyncFileWriter::WriteJobToDisk(const WriteJob& job)
     const std::filesystem::path stem =
         !job.targetPath.empty()
             ? job.targetPath.stem()
-            : Utf8ComponentToPath(BuildReplayFileStem(job.header.recordedAtEpochMillis, job.playerNames));
+            : Utf8ComponentToPath(BuildReplayFileStem(
+                job.header.recordedAtEpochMillis, job.playerNames, job.header.fileId));
     const std::filesystem::path ext =
         !job.targetPath.empty() ? job.targetPath.extension() : std::filesystem::path(".rmgr");
     std::filesystem::path fileName = stem;

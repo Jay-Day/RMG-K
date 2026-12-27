@@ -595,7 +595,7 @@ void TestAbortedMatchReadsRdramAfterStop()
         g_MockRdramLive = true;
         CHECK(!IsReplayArmed());
         FlushWriter();
-        // Same-second recordings get "-2" suffixes, so both runs land in the same directory.
+        // Each file name has its own id, so both runs land in the same directory.
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
@@ -824,6 +824,11 @@ void TestSessionFolders()
         const std::filesystem::path session = entry.path().parent_path();
         CHECK(session.parent_path().parent_path() == dir.path);
         const std::string name = session.filename().string();
+        // The name carries the start of the id in the file's header.
+        const auto id = ReadRmgr(entry.path()).fileId;
+        char idText[10]{};
+        std::snprintf(idText, sizeof(idText), "-%02x%02x%02x%02x", id[0], id[1], id[2], id[3]);
+        CHECK(entry.path().stem().string().ends_with(idText));
         CHECK(session.parent_path().filename().string() == name.substr(0, 4));
         if (name.ends_with("-Alice")) { ++aliceFolder; }
         if (name.ends_with("-Carol")) { ++carolFolder; }

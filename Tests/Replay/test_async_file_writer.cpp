@@ -518,11 +518,24 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     ScopedTz tzGuard("JST-9");
     const std::uint64_t epochMs = 1700000000123ULL;
 
+    // Every stem ends in the first 8 hex digits of the file's id.
+    std::array<std::uint8_t, kFileIdSize> fileId{0x3Fu, 0x9Au, 0x0Cu, 0x71u, 0xFFu};
+    CHECK(BuildReplayFileStem(epochMs, makeNames("Alice", "Bob", "", ""), fileId) ==
+          "20231115-071320-Alice-Bob-3f9a0c71");
+    CHECK(BuildReplayFileStem(epochMs, makeNames("", "", "", ""), fileId) ==
+          "20231115-071320-3f9a0c71");
+    // The stem without its id, for the checks of the rest below.
+    const auto nameStem = [&](const std::array<std::array<char, 32>, 4>& names) {
+        const std::string stem = BuildReplayFileStem(epochMs, names, fileId);
+        CHECK(stem.ends_with("-3f9a0c71"));
+        return stem.substr(0, stem.size() - 9u);
+    };
+
     // 1. Empty names -> literal local-time date only.
-    CHECK(BuildReplayFileStem(epochMs, makeNames("", "", "", "")) == "20231115-071320");
+    CHECK(nameStem(makeNames("", "", "", "")) == "20231115-071320");
 
     // 2. Normal 2P names.
-    CHECK(BuildReplayFileStem(epochMs, makeNames("Alice", "Bob", "", "")) ==
+    CHECK(nameStem(makeNames("Alice", "Bob", "", "")) ==
           "20231115-071320-Alice-Bob");
 
     // 3. Sparse ports + illegal filename chars replaced with '_' + 24-byte cap.
@@ -531,7 +544,7 @@ void TestWorkerFileNamingAndCollisionSuffixes()
         "",
         "123456789012345678901234EXTRA",
         "P4");
-    CHECK(BuildReplayFileStem(epochMs, tricky) ==
+    CHECK(nameStem(tricky) ==
           "20231115-071320-A_B_C_D_E_F_G_H_I_J-123456789012345678901234-P4");
 
     // Names of 31 and 32 bytes (a full field has no terminator) are both capped at 24 bytes.
@@ -540,28 +553,28 @@ void TestWorkerFileNamingAndCollisionSuffixes()
         full[0].fill('a');
         full[1].fill('b');
         full[1][31] = '\0';
-        CHECK(BuildReplayFileStem(epochMs, full) ==
+        CHECK(nameStem(full) ==
               "20231115-071320-" + std::string(24u, 'a') + "-" + std::string(24u, 'b'));
     }
 
     // 4. Control characters 0x01-0x1F sanitized to '_'.
-    CHECK(BuildReplayFileStem(epochMs, makeNames("A\x01\t\n\x1F" "B", "", "", "")) ==
+    CHECK(nameStem(makeNames("A\x01\t\n\x1F" "B", "", "", "")) ==
           "20231115-071320-A____B");
 
     // 5. Invalid UTF-8 bytes preserved verbatim.
-    CHECK(BuildReplayFileStem(epochMs, makeNames("\xFF\xFE" "raw", "", "", "")) ==
+    CHECK(nameStem(makeNames("\xFF\xFE" "raw", "", "", "")) ==
           std::string("20231115-071320-\xFF\xFE" "raw"));
 
     // 6. The 24-byte cap never splits a multi-byte UTF-8 character: a character that would
     // straddle byte 24 is dropped whole, one that ends exactly at byte 24 is kept.
     const std::string multiCut = std::string(23u, 'a') + "\xE3\x81\x82"; // 23 'a' + 3-byte Hiragana 'a'
-    CHECK(BuildReplayFileStem(epochMs, makeNames(multiCut.c_str(), "", "", "")) ==
+    CHECK(nameStem(makeNames(multiCut.c_str(), "", "", "")) ==
           "20231115-071320-" + std::string(23u, 'a'));
     const std::string multiCut2 = std::string(22u, 'a') + "\xE3\x81\x82";
-    CHECK(BuildReplayFileStem(epochMs, makeNames(multiCut2.c_str(), "", "", "")) ==
+    CHECK(nameStem(makeNames(multiCut2.c_str(), "", "", "")) ==
           "20231115-071320-" + std::string(22u, 'a'));
     const std::string multiFit = std::string(21u, 'a') + "\xE3\x81\x82" + "zz";
-    CHECK(BuildReplayFileStem(epochMs, makeNames(multiFit.c_str(), "", "", "")) ==
+    CHECK(nameStem(makeNames(multiFit.c_str(), "", "", "")) ==
           "20231115-071320-" + std::string(21u, 'a') + "\xE3\x81\x82");
 
     // Session folder names: full when they fit, names cut evenly when they don't (never inside
@@ -601,8 +614,8 @@ void TestWorkerFileNamingAndCollisionSuffixes()
         }
         writer.Shutdown(std::chrono::seconds(10));
         const std::filesystem::path folder = sessionDir.path / "2023" / "20231231-235900-Alice";
-        CHECK(std::filesystem::exists(folder / "20231231-235930-Alice.rmgr"));
-        CHECK(std::filesystem::exists(folder / "20240101-000030-Bob.rmgr"));
+        CHECK(std::filesystem::exists(folder / "20231231-235930-Alice-00000000.rmgr"));
+        CHECK(std::filesystem::exists(folder / "20240101-000030-Bob-00000000.rmgr"));
     }
 
     // 7. End-to-end worker resolution from outputDir + playerNames with "-2", "-3" collision suffixes,
@@ -610,7 +623,7 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     TempDirGuard dir("worker_naming");
     TempDirGuard targetDir("worker_target");
     const auto names = makeNames("Isai", "Boom", "", "");
-    const std::string expectedStem = "20231115-071320-Isai-Boom";
+    const std::string expectedStem = "20231115-071320-Isai-Boom-00000000";
     {
         AsyncFileWriter writer;
         CHECK(writer.Start());
@@ -654,7 +667,7 @@ void TestWorkerFileNamingAndCollisionSuffixes()
     CHECK(std::filesystem::exists(targetDir.path / "explicit_override.rmgr"));
     CHECK(!std::filesystem::exists(dir.path / "explicit_override.rmgr"));
     {
-        const std::string utf8Name = "20231115-071320-\xE3\x82\xBD\xE3\x83\x8B\xE3\x83\x83\xE3\x82\xAF.rmgr";
+        const std::string utf8Name = "20231115-071320-\xE3\x82\xBD\xE3\x83\x8B\xE3\x83\x83\xE3\x82\xAF-00000000.rmgr";
         const std::u8string u8(reinterpret_cast<const char8_t*>(utf8Name.data()), utf8Name.size());
         CHECK(std::filesystem::exists(dir.path / std::filesystem::path(u8)));
     }

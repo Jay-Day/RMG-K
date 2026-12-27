@@ -19,17 +19,19 @@
 
 namespace rmgk::replay
 {
-// Builds the ".rmgr" filename stem ("YYYYMMDD-HHMMSS[-Player1...]") in local time,
+// Builds the ".rmgr" filename stem ("YYYYMMDD-HHMMSS[-Player1...]-<id>") in local time,
 // capping each player name at 24 bytes and replacing filename-illegal
-// characters and ASCII control bytes (0x01-0x1F) with '_'.
+// characters and ASCII control bytes (0x01-0x1F) with '_'. <id> is the first 8 hex digits
+// of fileId, so files stay unique when recordings from several people are put together.
 // Invoked on AsyncFileWriter's worker thread so filename formatting never touches the
 // emulation thread.
 std::string BuildReplayFileStem(
     std::uint64_t recordedAtEpochMillis,
-    const std::array<std::array<char, 32>, 4>& playerNames);
+    const std::array<std::array<char, 32>, 4>& playerNames,
+    const std::array<std::uint8_t, kFileIdSize>& fileId);
 
-// Builds the name of the folder that holds one session's recordings: the same form as a file's
-// stem, from the time the session started. When it would be longer than maxBytes, the player
+// Builds the name of the folder that holds one session's recordings: a file's stem without
+// the id, from the time the session started. When it would be longer than maxBytes, the player
 // names are cut evenly until it fits, down to the date and time alone. Never ends in a space
 // or a dot, which Windows doesn't allow in a folder name.
 std::string BuildSessionFolderName(
