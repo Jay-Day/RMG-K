@@ -113,6 +113,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QElapsedTimer>
+#include <QWindow>
 #include <algorithm>
 #include <array>
 #include <cmath>

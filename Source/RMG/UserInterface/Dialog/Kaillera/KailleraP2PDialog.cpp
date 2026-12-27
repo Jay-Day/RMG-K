@@ -48,6 +48,7 @@ namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 #include <QSizePolicy>
 #include <QStyleOption>
 #include <QWidgetAction>
+#include <QWindow>
 
 #include <algorithm>
 #include <cstring>

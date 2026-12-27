@@ -44,6 +44,7 @@
 #include <QMouseEvent>
 #include <QProxyStyle>
 #include <QStyle>
+#include <QWindow>
 
 namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 
