@@ -1142,7 +1142,8 @@ bool make_zip(const std::filesystem::path& directory, const std::string& prefix,
     Notes notes;
     notes.add(read_note(note));
     std::string data;
-    if (read_file(logDirectory / from_utf8(prefix + "_" + kEventsFile), data))
+    const bool haveEvents = read_file(logDirectory / from_utf8(prefix + "_" + kEventsFile), data);
+    if (haveEvents)
     {
         notes.add(data);
     }
@@ -1174,17 +1175,18 @@ bool make_zip(const std::filesystem::path& directory, const std::string& prefix,
     {
         const std::string name = to_utf8(file.filename()).substr(prefix.size() + 1);
         const bool netplayLog = name.rfind("gekko_", 0) == 0;
-        if (name == kStatesFile || name == kReplayFile || name == kEventsFile || (netplayLog && notes.get("keep_log") != "1"))
+        const bool events = name == kEventsFile; // all of it is in report.txt
+        if (events ? !haveEvents : !read_file(file, data))
+        {
+            list << name << ": couldn't be read, so it stays in the Logs folder\n";
+            continue;
+        }
+        if (events || name == kStatesFile || name == kReplayFile || (netplayLog && notes.get("keep_log") != "1"))
         {
             rawFiles.push_back(file);
         }
-        if (name == kEventsFile)
+        if (events)
         {
-            continue; // all of it is in report.txt
-        }
-        if (!read_file(file, data))
-        {
-            list << name << ": couldn't be read\n";
             continue;
         }
         haveReplay = haveReplay || name == kReplayFile;

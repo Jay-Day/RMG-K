@@ -23,6 +23,8 @@ void create(const std::filesystem::path& path, bool text = true);
 // Appends to the file, opening it first if it isn't open.
 void append(const std::filesystem::path& path, std::string data, bool text = true);
 void close(const std::filesystem::path& path);
+// Closes the file and deletes it.
+void discard(const std::filesystem::path& path);
 // Returns once everything queued before is written, except for files that
 // can't be opened. The file at path is tried again for about two seconds.
 void flush(const std::filesystem::path& path = {});

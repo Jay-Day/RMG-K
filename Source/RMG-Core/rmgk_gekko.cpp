@@ -337,6 +337,7 @@ bool g_GekkoLogEnabled = false;
 // stays tiny during smooth play.
 bool g_GekkoStallLogEnabled = false;
 bool g_GekkoLogForReportOnly = false; // neither log is on by itself
+bool g_GekkoLogInReport = false;      // the match has started, and its report takes the log
 bool g_GekkoStallReported = false;
 std::chrono::steady_clock::time_point g_GekkoStallBeginTime;
 std::chrono::steady_clock::time_point g_GekkoStallLastSnapshotTime;
@@ -1845,6 +1846,7 @@ void reset_gekko_log()
         (stallEnv != nullptr && std::strcmp(stallEnv, "0") != 0);
     // A match report has the stall lines too, but doesn't leave a log behind.
     g_GekkoLogForReportOnly = !g_GekkoLogEnabled && !g_GekkoStallLogEnabled;
+    g_GekkoLogInReport = false;
     g_GekkoStallLogEnabled = g_GekkoStallLogEnabled || rmgk_matchreport::wanted();
     const char* frameTimeEnv = std::getenv("RMGK_FRAMETIME_LOG");
     g_FrameTime = FrameTimeLog{};
@@ -1914,7 +1916,15 @@ void close_gekko_log()
     std::lock_guard<std::mutex> lock(g_GekkoLogMutex);
     if (!g_GekkoLogFile.empty())
     {
-        rmgk_logwriter::close(g_GekkoLogFile);
+        // Without a match there's no report, and nothing else would take the log.
+        if (g_GekkoLogForReportOnly && !g_GekkoLogInReport)
+        {
+            rmgk_logwriter::discard(g_GekkoLogFile);
+        }
+        else
+        {
+            rmgk_logwriter::close(g_GekkoLogFile);
+        }
         g_GekkoLogFile.clear();
     }
 }
@@ -2426,7 +2436,8 @@ void report_match_started(bool direct, bool lateJoiner, int players, int localPl
     rmgk_statelog::begin(rmgk_matchreport::states_file(match));
     match.states = rmgk_statelog::active();
     rmgk_matchreport::begin(match);
-    if (!rmgk_matchreport::running())
+    g_GekkoLogInReport = rmgk_matchreport::running();
+    if (!g_GekkoLogInReport)
     {
         rmgk_statelog::end();
     }

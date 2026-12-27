@@ -1945,17 +1945,18 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     }
 
 #ifdef NETPLAY
-    if (netplay && netplay_ret)
+    if (netplay && (address.rfind("GEKKO|", 0) == 0 || address.rfind("LOBBY|", 0) == 0))
+    {
+        // also what a failed start left open
+        rmgk_gekko::close_session();
+    }
+    else if (netplay && netplay_ret)
     {
         // Check if we used Kaillera or legacy netplay
         if (address == "KAILLERA")
         {
             // Don't shutdown Kaillera here - keep connection alive for restart
             // Kaillera will be shutdown when user leaves the server dialog
-        }
-        else if (address.rfind("GEKKO|", 0) == 0 || address.rfind("LOBBY|", 0) == 0)
-        {
-            rmgk_gekko::close_session();
         }
         else
         {

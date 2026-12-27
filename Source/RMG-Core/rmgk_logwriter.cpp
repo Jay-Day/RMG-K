@@ -36,7 +36,8 @@ enum class Action
 {
     Create,
     Append,
-    Close
+    Close,
+    Discard
 };
 
 struct Job
@@ -76,6 +77,13 @@ bool run_job(const Job& job, std::map<std::filesystem::path, std::ofstream>& fil
     if (job.action == Action::Close)
     {
         files.erase(job.path);
+        return true;
+    }
+    if (job.action == Action::Discard)
+    {
+        files.erase(job.path);
+        std::error_code error;
+        std::filesystem::remove(job.path, error);
         return true;
     }
     std::ofstream& file = files[job.path];
@@ -177,8 +185,8 @@ void queue(Action action, const std::filesystem::path& path, std::string data, b
         }
         w.bytes += data.size();
         wake = w.bytes >= kWakeBytes;
-        if (action == Action::Append && !w.jobs.empty() && w.jobs.back().action != Action::Close &&
-            w.jobs.back().path == path)
+        if (action == Action::Append && !w.jobs.empty() && w.jobs.back().path == path &&
+            (w.jobs.back().action == Action::Create || w.jobs.back().action == Action::Append))
         {
             w.jobs.back().data += data;
         }
@@ -208,6 +216,11 @@ void rmgk_logwriter::append(const std::filesystem::path& path, std::string data,
 void rmgk_logwriter::close(const std::filesystem::path& path)
 {
     queue(Action::Close, path, std::string(), true);
+}
+
+void rmgk_logwriter::discard(const std::filesystem::path& path)
+{
+    queue(Action::Discard, path, std::string(), true);
 }
 
 void rmgk_logwriter::flush(const std::filesystem::path& path)
