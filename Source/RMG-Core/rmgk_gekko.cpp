@@ -740,6 +740,7 @@ struct FrameTimeLog
     int hitchLines = 0;
 };
 FrameTimeLog g_FrameTime; // emulation thread
+bool g_PicturesTimed = true;
 
 long long frametime_thread_cpu_us()
 {
@@ -1154,15 +1155,22 @@ void frametime_tick(std::chrono::steady_clock::time_point now)
     }
     const auto ms = [](long long us) { return static_cast<double>(us) / 1000.0; };
     std::ostringstream stream;
-    stream << std::fixed << std::setprecision(1) << "frametime frame=" << log.frame
-           << " wall_ms=" << ms(wallUs) << " presents=" << (b.presents - a.presents)
-           << " real_frames=" << (b.realFrames - a.realFrames) << " int_ms=" << ms(log.intervalMinUs) << '/'
-           << ms(log.intervalCount > 0 ? log.intervalSumUs / log.intervalCount : 0) << '/' << ms(p95Us) << '/'
-           << ms(log.intervalMaxUs) << " over20=" << log.over20 << " over50=" << log.over50
-           << " thread_cpu_ms=" << ms(threadCpu - log.secondThreadCpuUs)
+    stream << std::fixed << std::setprecision(1) << "frametime frame=" << log.frame << " wall_ms=" << ms(wallUs);
+    if (g_PicturesTimed)
+        stream << " presents=" << (b.presents - a.presents);
+    else
+        stream << " presents=not_measured";
+    stream << " real_frames=" << (b.realFrames - a.realFrames);
+    if (g_PicturesTimed)
+        stream << " int_ms=" << ms(log.intervalMinUs) << '/'
+               << ms(log.intervalCount > 0 ? log.intervalSumUs / log.intervalCount : 0) << '/' << ms(p95Us) << '/'
+               << ms(log.intervalMaxUs) << " over20=" << log.over20 << " over50=" << log.over50;
+    stream << " thread_cpu_ms=" << ms(threadCpu - log.secondThreadCpuUs)
            << " process_cpu_ms=" << ms(processCpu - log.secondProcessCpuUs)
-           << " sleep_ms=" << ms(b.sleepUs - a.sleepUs) << " remote_wait_ms=" << ms(b.remoteWaitUs - a.remoteWaitUs)
-           << " swap_ms=" << ms(b.swapUs - a.swapUs) << " resim_ms=" << ms(b.resimUs - a.resimUs)
+           << " sleep_ms=" << ms(b.sleepUs - a.sleepUs) << " remote_wait_ms=" << ms(b.remoteWaitUs - a.remoteWaitUs);
+    if (g_PicturesTimed)
+        stream << " swap_ms=" << ms(b.swapUs - a.swapUs);
+    stream << " resim_ms=" << ms(b.resimUs - a.resimUs)
            << " resim_frames=" << (b.resimFrames - a.resimFrames) << " loads=" << (b.loads - a.loads);
     append_ping(stream);
     write_frametime_log(stream.str());
@@ -6899,6 +6907,13 @@ CORE_EXPORT void rmgk_gekko::pace_after_present()
             g_RmgkPacingTraceRows[g_RmgkPacingTraceActiveRow].afterPresentWaitUs = waited;
     }
     swap_block_present(waited);
+#endif
+}
+
+CORE_EXPORT void rmgk_gekko::set_pictures_timed(bool timed)
+{
+#ifdef RMGK_HAVE_GEKKONET
+    g_PicturesTimed = timed;
 #endif
 }
 

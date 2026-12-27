@@ -215,6 +215,7 @@ static m64p_error VidExt_InitWithRenderMode(m64p_render_mode RenderMode)
 {
     l_RenderMode = RenderMode;
     l_RenderThread = QThread::currentThread();
+    rmgk_gekko::set_pictures_timed(RenderMode == M64P_RENDER_OPENGL);
 
     if (RenderMode == M64P_RENDER_OPENGL)
     {

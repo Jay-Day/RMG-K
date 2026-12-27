@@ -7111,6 +7111,7 @@ void MainWindow::on_VidExt_ToggleFS(bool fullscreen)
             this->removeActions();
         }
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_Core_DebugCallback(QList<CoreCallbackMessage> messages)
