@@ -434,7 +434,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->rollbackEnableLocalTestingCheckBox = new QCheckBox(tr("Use rollback engine for local play"), diagnosticsPage);
     this->rollbackMatchReportsCheckBox = new QCheckBox(tr("Save match reports"), diagnosticsPage);
     this->rollbackMatchReportsCheckBox->setToolTip(
-        tr("Saves one zip per netplay match to send to the developers: logs, the replay, your settings and PC details. "
+        tr("Saves one zip per netplay match to send to the developers: logs, the replay with the save it starts from, your settings and PC details. "
            "IP addresses are hidden, player names aren't. For desyncs, every player needs it on."));
     auto* matchReportsButton = new QPushButton(tr("Open Folder"), diagnosticsPage);
     matchReportsButton->setToolTip(tr("The newest 50 reports are kept."));

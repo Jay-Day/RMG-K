@@ -284,6 +284,15 @@ std::string power_text()
 // Settings
 //
 
+// Folders can have the player's name in them, so a path keeps only its last part.
+std::string without_folders(const std::string& line)
+{
+    const size_t value = line.find_first_not_of(" \"", line.find('=') + 1);
+    const size_t slash = line.find_last_of("/\\");
+    return value == std::string::npos || slash == std::string::npos || slash < value
+        ? line : line.substr(0, value) + line.substr(slash + 1);
+}
+
 // The settings of these sections, one "section: key = value" line each.
 // Paths, input and network settings are left out.
 void list_settings(const std::filesystem::path& path, const std::vector<std::pair<std::string, std::string>>& sections,
@@ -318,7 +327,7 @@ void list_settings(const std::filesystem::path& path, const std::vector<std::pai
         {
             continue;
         }
-        out.push_back(section + ": " + line);
+        out.push_back(section + ": " + without_folders(line));
     }
 }
 
