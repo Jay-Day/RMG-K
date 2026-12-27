@@ -1207,6 +1207,10 @@ QWidget* KailleraServerBrowserDialog::createGameRoomWidget()
     connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
         CoreSetReplayRecordingForSession(checked);
     });
+    // The feature can be turned on or off in Settings while this is open.
+    connect(qApp, &QGuiApplication::focusWindowChanged, m_rmgrRecordCheck, [this]() {
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    });
     rightVBox->addWidget(m_rmgrRecordCheck);
 
     m_fpsLabel = new QLabel("<span style='color:" + LobbyTheme::tokens().muted.name() + ";'>Rate</span> <span style='font-weight:600;'>0 fps / 0 pps</span>", rightWidget);
@@ -2501,7 +2505,9 @@ void KailleraServerBrowserDialog::onGameStarted(QString game, int player, int nu
     }
     OnScreenDisplaySetKailleraPortLabels(numPlayers, playerNames);
 
-    // The .rmgr choice is read when the game starts.
+    // The .rmgr choice is read when the game starts. Another netplay dialog may have
+    // reset the shared one since this room opened.
+    CoreSetReplayRecordingForSession(m_rmgrRecordCheck->isChecked());
     m_rmgrRecordCheck->setEnabled(false);
 }
 

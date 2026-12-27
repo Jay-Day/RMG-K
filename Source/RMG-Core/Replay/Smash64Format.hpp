@@ -48,7 +48,7 @@ enum class Smash64EventCode : std::uint8_t
     RemixSettings     = 0x0F,
 };
 
-// Extension table passed to RmgrWriter::WriteEventPayloads for every smash64 fv6 file (§5.0).
+// Extension table passed to RmgrWriter::WriteEventPayloads for every smash64 fv7 file (§5.0).
 inline constexpr std::array<EventPayloadEntry, 8> kSmash64EventPayloads = {{
     {static_cast<std::uint8_t>(Smash64EventCode::StateFrame), kStateFramePayloadSize},
     {static_cast<std::uint8_t>(Smash64EventCode::ItemUpdate), kItemUpdatePayloadSize},

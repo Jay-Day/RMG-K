@@ -326,7 +326,12 @@ RmgrContents RecordOfflineMatch(
 {
     using namespace rmgk::replay;
     OnEmulationStart(true, dir, netplaySession);
-    if (loadedFromState) { MarkLoadedFromState(); }
+    if (loadedFromState)
+    {
+        OnStateLoaded(true);
+        SetupMinimalVanillaNaMatch(0x10u, 0u); // the state is of a menu, before the match
+        OnFrameSlow();
+    }
     SetupMinimalVanillaNaMatch(0x16u, 1u);
     OnFrameSlow();
     SetupMinimalVanillaNaMatch(0x16u, 5u);
@@ -417,7 +422,7 @@ void TestMd5WhitelistAndRomGating()
     // 7. Per-frame hooks and lifecycle hooks on a disarmed session do nothing and do not crash.
     OnRollbackSessionStart();
     OnRollbackSessionReset(true);
-    MarkLoadedFromState();
+    OnStateLoaded(true);
     OnRollbackFrameFast(0);
     OnRollbackLoadFast(0);
     OnRollbackConfirmedFast(0);
@@ -503,7 +508,6 @@ void TestRollbackContractsAndEndToEndWrite()
     ClearLogs();
     OnEmulationStart(true, lazyDir.path, true);
     CHECK(IsReplayArmed());
-    MarkLoadedFromState();
     SetupMinimalVanillaNaMatch(0x16u, 1u);
     OnRollbackFrameFast(0);
     OnRollbackFrameFast(1);
@@ -683,6 +687,156 @@ void TestSaveSourceInSessionSettings()
     }
 }
 
+// A match is recorded from its start or not at all.
+void TestStateLoadDropsMatchInProgress()
+{
+    using namespace rmgk::replay;
+
+    UseSmash64UsRom();
+    SetPlayerNames("Alice");
+    const auto frame = [](std::uint8_t screen, std::uint8_t status) {
+        SetupMinimalVanillaNaMatch(screen, status);
+        OnFrameSlow();
+    };
+
+    // 1. A savestate loaded mid-match, into the same or another match: neither half is
+    // written, the next match is, and its save memory is still the player's own.
+    {
+        TempDirGuard dir("state_load");
+        OnEmulationStart(true, dir.path, true);
+        frame(0x16u, 1u);
+        frame(0x16u, 1u);
+        SetupMinimalVanillaNaMatch(0x16u, 1u);
+        OnStateLoaded(false);
+        frame(0x16u, 1u);
+        frame(0x16u, 5u);
+        frame(0x18u, 0u);
+        frame(0x16u, 0u);
+        frame(0x16u, 1u);
+        frame(0x16u, 1u);
+        frame(0x16u, 5u);
+        OnEmulationStop();
+        FlushWriter();
+        const auto files = ReadAllRmgr(dir.path);
+        CHECK(files.size() == 1u);
+        if (files.size() == 1u && files[0].HasMatchTail())
+        {
+            CHECK(files[0].EndReason() == 1u && files[0].FinalFrame() == 1);
+            CHECK(files[0].SessionSetting(files[0].MatchStartPayload("Alice"), 0x0Fu) == 0u);
+        }
+    }
+
+    // 2. A match that had already ended when the state was loaded keeps its file.
+    {
+        TempDirGuard dir("state_load_after");
+        OnEmulationStart(true, dir.path, true);
+        OnRollbackSessionStart();
+        SetupMinimalVanillaNaMatch(0x16u, 1u);
+        OnRollbackFrameFast(0);
+        SetupMinimalVanillaNaMatch(0x16u, 5u);
+        OnRollbackFrameFast(1);
+        OnStateLoaded(true);
+        OnEmulationStop();
+        FlushWriter();
+        CHECK(CountRmgrFiles(dir.path) == 1u);
+    }
+
+    // 3. A late joiner: the state arrives mid-match, then a rollback session starts. The match
+    // they joined has no file, through a rollback too; the next one does.
+    {
+        TempDirGuard dir("late_join");
+        ClearLogs();
+        OnEmulationStart(true, dir.path, true);
+        SetupMinimalVanillaNaMatch(0x16u, 1u);
+        OnStateLoaded(true);
+        OnRollbackSessionStart();
+        const auto rollbackFrame = [](int n, std::uint8_t screen, std::uint8_t status) {
+            SetupMinimalVanillaNaMatch(screen, status);
+            OnRollbackFrameFast(n);
+        };
+        rollbackFrame(0, 0x16u, 1u);
+        rollbackFrame(1, 0x16u, 1u);
+        OnRollbackLoadFast(0);
+        rollbackFrame(1, 0x16u, 1u);
+        rollbackFrame(2, 0x16u, 5u);
+        rollbackFrame(3, 0x18u, 0u);
+        rollbackFrame(4, 0x16u, 0u);
+        rollbackFrame(5, 0x16u, 1u);
+        rollbackFrame(6, 0x16u, 5u);
+        OnRollbackConfirmedFast(6);
+        CHECK(CountWarningsContaining("BeginRollbackMode") == 0);
+        OnEmulationStop();
+        FlushWriter();
+        const auto files = ReadAllRmgr(dir.path);
+        CHECK(files.size() == 1u);
+        if (files.size() == 1u && files[0].HasMatchTail())
+        {
+            CHECK(files[0].FinalFrame() == 0);
+            CHECK(files[0].SessionSetting(files[0].MatchStartPayload("Alice"), 0x0Fu) == 3u);
+        }
+    }
+}
+
+void TestRomPatches()
+{
+    using namespace rmgk::replay;
+
+    UseSmash64UsRom();
+    SetPlayerNames("Alice");
+    const auto record = [](const std::filesystem::path& path, SessionRomPatches patches) {
+        OnEmulationStart(true, path, true, std::move(patches));
+        SetupMinimalVanillaNaMatch(0x16u, 1u);
+        OnFrameSlow();
+        SetupMinimalVanillaNaMatch(0x16u, 5u);
+        OnFrameSlow();
+        OnEmulationStop();
+        FlushWriter();
+        return ReadAllRmgr(path);
+    };
+    // MatchStart (133) and SessionSettings (82) come first; these sessions have no cheats or save.
+    const auto patchEvents = [](const RmgrContents& file) {
+        const std::size_t at = file.MatchStartPayload("Alice") - 1u + 133u + 82u;
+        std::vector<std::vector<std::uint8_t>> out;
+        for (std::size_t i = at; i + 301u <= file.events.size() && file.events[i] == 0x10u; i += 301u)
+        {
+            out.emplace_back(file.events.begin() + static_cast<std::ptrdiff_t>(i),
+                             file.events.begin() + static_cast<std::ptrdiff_t>(i + 301u));
+        }
+        return out;
+    };
+
+    TempDirGuard patched("patched");
+    const auto files = record(patched.path, {1u, {{"stage-list", "STG-abc", 7u}, {"j-gameplay", "", 9u}}});
+    CHECK(files.size() == 1u);
+    if (files.size() == 1u)
+    {
+        const auto events = patchEvents(files[0]);
+        CHECK(events.size() == 3u);
+        if (events.size() == 3u)
+        {
+            CHECK(events[0][1] == 1u && events[0][5] == 1u);
+            CHECK(events[1][1] == 2u && events[1][5] == 7u);
+            CHECK(std::memcmp(events[1].data() + 13u, "stage-list", 11u) == 0);
+            CHECK(std::memcmp(events[1].data() + 45u, "STG-abc", 8u) == 0);
+            CHECK(events[2][5] == 9u && std::memcmp(events[2].data() + 13u, "j-gameplay", 11u) == 0);
+        }
+    }
+
+    // The next session's ROM is unpatched, and nothing carries over.
+    TempDirGuard plain("unpatched");
+    const auto plainFiles = record(plain.path, {});
+    CHECK(plainFiles.size() == 1u);
+    if (plainFiles.size() == 1u) { CHECK(patchEvents(plainFiles[0]).empty()); }
+
+    // A custom pack's option can change anything, so the session isn't recorded.
+    TempDirGuard custom("custom_option");
+    ClearLogs();
+    OnEmulationStart(true, custom.path, true, {0u, {{"custom-mine", "", 1u}}});
+    CHECK(!IsReplayArmed());
+    CHECK(SnapshotLogs().size() == 1u);
+    OnEmulationStop();
+}
+
 void TestRollbackLoadAndConfirmHooks()
 {
     using namespace rmgk::replay;
@@ -857,6 +1011,8 @@ int main()
     TestAbortedMatchReadsRdramAfterStop();
     TestSaveSourceInSessionSettings();
     TestPluginEnvironmentInSessionSettings();
+    TestStateLoadDropsMatchInProgress();
+    TestRomPatches();
     TestRollbackLoadAndConfirmHooks();
     TestRollbackTimestamps();
 

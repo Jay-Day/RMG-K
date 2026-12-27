@@ -36,13 +36,14 @@ void RmgrWriter::Reset() noexcept
 
 bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept
 {
-    static constexpr std::array<EventPayloadEntry, 6> kCoreEntries = {{
+    static constexpr std::array<EventPayloadEntry, 7> kCoreEntries = {{
         {static_cast<std::uint8_t>(CoreEventCode::MatchStart), kMatchStartPayloadSize},
         {static_cast<std::uint8_t>(CoreEventCode::InputFrame), kInputFramePayloadSize},
         {static_cast<std::uint8_t>(CoreEventCode::MatchEnd), kMatchEndPayloadSize},
         {static_cast<std::uint8_t>(CoreEventCode::SessionSettings), kSessionSettingsPayloadSize},
         {static_cast<std::uint8_t>(CoreEventCode::CheatCode), kCheatCodePayloadSize},
         {static_cast<std::uint8_t>(CoreEventCode::SaveData), kSaveDataPayloadSize},
+        {static_cast<std::uint8_t>(CoreEventCode::RomPatch), kRomPatchPayloadSize},
     }};
     if (this->buffer_.Failed()) { return false; }
     if (this->eventPayloadsWritten_)
@@ -51,9 +52,9 @@ bool RmgrWriter::WriteEventPayloads(std::span<const EventPayloadEntry> extension
         return false;
     }
 
-    // Because 0x01 (EventPayloads) plus the 6 core codes are pre-marked in seen[256],
-    // at most 256 - 7 = 249 unique extension codes can pass this loop, guaranteeing
-    // 6 + extensionEntries.size() <= 255 fits in the uint8_t count field (§5.0).
+    // Because 0x01 (EventPayloads) plus the 7 core codes are pre-marked in seen[256],
+    // at most 256 - 8 = 248 unique extension codes can pass this loop, guaranteeing
+    // 7 + extensionEntries.size() <= 255 fits in the uint8_t count field (§5.0).
     static_assert(kCoreEntries.size() + (256u - 1u - kCoreEntries.size()) == 255u);
     std::array<bool, 256> seen{};
     seen[static_cast<std::uint8_t>(CoreEventCode::EventPayloads)] = true;
@@ -235,6 +236,26 @@ bool RmgrWriter::WriteCheatCode(const CheatCodeData& data) noexcept
     assert(w.Ok() && w.Written() == kCheatCodePayloadSize);
     return this->WriteRawEvent(
         static_cast<std::uint8_t>(CoreEventCode::CheatCode), buf.data(), buf.size());
+}
+
+bool RmgrWriter::WriteRomPatch(const RomPatchView& patch) noexcept
+{
+    if (this->buffer_.Failed()) { return false; }
+    if (patch.id.size() > kRomPatchIdSize || patch.param.size() > kRomPatchParamSize)
+    {
+        this->buffer_.MarkFailed();
+        return false;
+    }
+    std::array<std::uint8_t, kRomPatchPayloadSize> buf{};
+    ByteWriter w(buf.data(), buf.size());
+    w.WriteU8(static_cast<std::uint8_t>(patch.kind));
+    for (int i = 0; i < 3; ++i) { w.WriteU8(0u); }
+    w.WriteU64(patch.value);
+    w.WriteFixedUtf8Field(kRomPatchIdSize, patch.id);
+    w.WriteFixedUtf8Field(kRomPatchParamSize, patch.param);
+    assert(w.Ok() && w.Written() == kRomPatchPayloadSize);
+    return this->WriteRawEvent(
+        static_cast<std::uint8_t>(CoreEventCode::RomPatch), buf.data(), buf.size());
 }
 
 bool RmgrWriter::WriteSaveData(const RawSaveKind& save, std::int32_t frame) noexcept

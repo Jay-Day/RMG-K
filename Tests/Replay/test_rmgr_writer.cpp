@@ -1,6 +1,7 @@
 #include "Replay/RmgrWriter.hpp"
 #include "Replay/TestAllocFail.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -95,19 +96,20 @@ void TestCoreEventsAndPayloads()
 
     const std::vector<std::uint8_t> stream = writer.CopyBytes();
 
-    // EventPayloads: 1 (code) + 1 (count=8) + 8*3 = 26 bytes.
+    // EventPayloads: 1 (code) + 1 (count=9) + 9*3 = 29 bytes.
     std::size_t off = 0;
     CHECK(stream[off] == static_cast<std::uint8_t>(CoreEventCode::EventPayloads));
-    CHECK(stream[off + 1] == 8u);
+    CHECK(stream[off + 1] == 9u);
     CHECK(stream[off + 2] == 0x02u && ReadLe16(stream.data() + off + 3) == 132u);
     CHECK(stream[off + 5] == 0x03u && ReadLe16(stream.data() + off + 6) == 9u);
     CHECK(stream[off + 8] == 0x05u && ReadLe16(stream.data() + off + 9) == 5u);
     CHECK(stream[off + 11] == 0x0Au && ReadLe16(stream.data() + off + 12) == 81u);
     CHECK(stream[off + 14] == 0x0Bu && ReadLe16(stream.data() + off + 15) == 14u);
     CHECK(stream[off + 17] == 0x0Eu && ReadLe16(stream.data() + off + 18) == 272u);
-    CHECK(stream[off + 20] == 0x04u && ReadLe16(stream.data() + off + 21) == 62u);
-    CHECK(stream[off + 23] == 0x08u && ReadLe16(stream.data() + off + 24) == 99u);
-    off += 26u;
+    CHECK(stream[off + 20] == 0x10u && ReadLe16(stream.data() + off + 21) == 300u);
+    CHECK(stream[off + 23] == 0x04u && ReadLe16(stream.data() + off + 24) == 62u);
+    CHECK(stream[off + 26] == 0x08u && ReadLe16(stream.data() + off + 27) == 99u);
+    off += 29u;
 
     // MatchStart (1 + 132)
     CHECK(stream[off] == 0x02u);
@@ -214,19 +216,19 @@ void TestValidationErrors()
 {
     using namespace rmgk::replay;
 
-    // 1. Maximum 249 distinct non-core codes (count == 255) succeeds.
+    // 1. Maximum 248 distinct non-core codes (count == 255) succeeds.
     std::vector<EventPayloadEntry> maxExt;
     for (int code = 0; code <= 255; ++code)
     {
         const auto c = static_cast<std::uint8_t>(code);
         if (c == 0x01u || c == 0x02u || c == 0x03u || c == 0x05u ||
-            c == 0x0Au || c == 0x0Bu || c == 0x0Eu)
+            c == 0x0Au || c == 0x0Bu || c == 0x0Eu || c == 0x10u)
         {
             continue;
         }
         maxExt.push_back({c, 4u});
     }
-    CHECK(maxExt.size() == 249u);
+    CHECK(maxExt.size() == 248u);
     RmgrWriter wMax;
     CHECK(wMax.WriteEventPayloads(maxExt));
     const auto maxBytes = wMax.CopyBytes();
@@ -259,6 +261,35 @@ void TestValidationErrors()
     CHECK(!wPort.WriteInputFrame(badInput));
     CHECK(wPort.Failed());
     CHECK(wPort.CopyBytes().empty());
+}
+
+void TestRomPatch()
+{
+    using namespace rmgk::replay;
+
+    const std::string id(32u, 'i');
+    const std::string param(256u, 'p');
+    RmgrWriter w;
+    CHECK(w.WriteRomPatch({RomPatchKind::GameFixes, 1u, {}, {}}));
+    CHECK(w.WriteRomPatch({RomPatchKind::GameOption, 0x1122334455667788ull, id, param}));
+    const std::vector<std::uint8_t> bytes = w.CopyBytes();
+    CHECK(bytes.size() == 2u * 301u);
+    if (bytes.size() == 602u)
+    {
+        CHECK(bytes[0] == 0x10u && bytes[1] == 1u && bytes[5] == 1u);
+        CHECK(std::all_of(bytes.begin() + 6, bytes.begin() + 301, [](std::uint8_t b) { return b == 0u; }));
+        CHECK(bytes[301] == 0x10u && bytes[302] == 2u);
+        CHECK(bytes[306] == 0x88u && bytes[313] == 0x11u); // u64, little-endian
+        // ids and codes of the full length are kept whole
+        CHECK(std::equal(id.begin(), id.end(), bytes.begin() + 314));
+        CHECK(std::equal(param.begin(), param.end(), bytes.begin() + 346));
+    }
+
+    // One that doesn't fit is refused rather than cut.
+    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, id + "x", {}}));
+    CHECK(w.Failed() && w.Size() == 602u);
+    w.Reset();
+    CHECK(!w.WriteRomPatch({RomPatchKind::GameOption, 0u, "ok", param + "x"}));
 }
 
 void TestSaveDataLiteralUnswizzleAndValidation()
@@ -550,6 +581,7 @@ int main()
     TestCoreEventsAndPayloads();
     TestPluginIdAndFbMapping();
     TestValidationErrors();
+    TestRomPatch();
     TestSaveDataLiteralUnswizzleAndValidation();
     TestBadAllocRollbacks();
     TestDetachAndHasMatchEnd();

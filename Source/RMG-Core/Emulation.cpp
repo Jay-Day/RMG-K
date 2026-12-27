@@ -1151,7 +1151,9 @@ void CoreEmulationStateLoaded(bool loaded)
 {
     if (loaded)
     {
-        rmgk::replay::MarkLoadedFromState();
+        // Savestate files don't have the cartridge's save memory in them. (A late
+        // joiner's state does, and rmgk_gekko reports it.)
+        rmgk::replay::OnStateLoaded(false);
     }
 
     if (!s_ReplayJoinStateLoading)
@@ -1939,7 +1941,17 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         // Only synced Kaillera and online rollback sessions carry player names.
         const bool replayNetplaySession = syncedNetplay;
-        rmgk::replay::OnEmulationStart(recordReplay, std::move(replayDirectory), replayNetplaySession);
+        rmgk::replay::SessionRomPatches replayRomPatches;
+        replayRomPatches.gameFixes = CoreGetAppliedGameFixes();
+        if (gameOptionsSession)
+        {
+            for (const CoreNetplayGameOption& option : CoreGetNetplayGameOptions().Options)
+            {
+                replayRomPatches.options.push_back({option.Id, option.Param, option.Hash});
+            }
+        }
+        rmgk::replay::OnEmulationStart(recordReplay, std::move(replayDirectory), replayNetplaySession,
+            std::move(replayRomPatches));
 
         if (rollbackExecute)
         {

@@ -4425,7 +4425,7 @@ int run_join_hold()
         CoreSetError("Couldn't load the game state from the host. Your ROM or RMG-K version may differ from theirs.");
         return 0;
     }
-    rmgk::replay::MarkLoadedFromState();
+    rmgk::replay::OnStateLoaded(true);
     {
         std::ostringstream stream;
         stream << "joiner loaded state len=" << state.size();

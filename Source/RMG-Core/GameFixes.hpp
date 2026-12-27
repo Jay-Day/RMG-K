@@ -95,6 +95,9 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size);
 // setting's; synced: the staged ones; other netplay: none), each one only
 // where the ROM still has the code it expects. Logs each fix it applies.
 void CoreApplyGameFixes(bool offline, bool synced);
+
+// The fixes the last CoreApplyGameFixes put in the open ROM.
+uint32_t CoreGetAppliedGameFixes(void);
 #endif // CORE_INTERNAL
 
 #endif // CORE_GAMEFIXES_HPP

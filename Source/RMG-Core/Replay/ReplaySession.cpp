@@ -33,6 +33,8 @@ namespace rmgk::replay
 namespace
 {
 constexpr std::size_t kFrameTimestampSlots = 64u;
+// What every option id from a pack in the user's config folder starts with (GameOptions.hpp).
+constexpr std::string_view kCustomOptionPrefix = "custom-";
 constexpr std::array<std::size_t, 3> kMaxSaveBytes = {2048u, 32768u, 131072u};
 
 struct SupportedRomEntry
@@ -133,6 +135,9 @@ struct SessionState
     std::uint64_t appliedCheatsGen = 0;
     CoreNetplaySaveData saveScratch{};
     std::array<RawSaveView, 3> saveViewsScratch{};
+    SessionRomPatches romPatches;
+    // Views into romPatches, built once when the session starts.
+    std::vector<RomPatchView> romPatchViews;
     // Deterministic canonical timestamp per rollback frame so re-simulation across a match
     // open keeps recordedAtEpochMillis (and the output filename) identical.
     struct FrameTimestamp { int frame = -1; std::uint64_t epochMillis = 0; };
@@ -237,6 +242,7 @@ struct SessionState
             view.saveDataAvailable = true;
             view.saveData = this->saveViewsScratch;
         }
+        view.romPatches = this->romPatchViews;
         return view;
     }
 };
@@ -254,7 +260,8 @@ std::optional<std::string_view> LookupSupportedRomGoodNameByMd5(std::string_view
 }
 
 void OnEmulationStart(
-    bool enabled, std::filesystem::path outputDir, bool netplaySession) noexcept
+    bool enabled, std::filesystem::path outputDir, bool netplaySession,
+    SessionRomPatches romPatches) noexcept
 {
     g_ReplayArmed.store(false, std::memory_order_relaxed);
     SessionState& s = Session();
@@ -280,6 +287,26 @@ void OnEmulationStart(
                 "Replay: recording is unavailable for this ROM (" + romSettings.GoodName +
                     ", MD5 " + romSettings.MD5 + ")");
             return;
+        }
+        for (const SessionRomPatches::Option& option : romPatches.options)
+        {
+            if (option.id.starts_with(kCustomOptionPrefix))
+            {
+                CoreAddCallbackMessage(
+                    CoreDebugMessageType::Info,
+                    "Replay: recording is unavailable with a custom game option (" + option.id + ")");
+                return;
+            }
+        }
+        s.romPatchViews.clear();
+        s.romPatches = std::move(romPatches);
+        if (s.romPatches.gameFixes != 0u)
+        {
+            s.romPatchViews.push_back({RomPatchKind::GameFixes, s.romPatches.gameFixes, {}, {}});
+        }
+        for (const SessionRomPatches::Option& option : s.romPatches.options)
+        {
+            s.romPatchViews.push_back({RomPatchKind::GameOption, option.hash, option.id, option.param});
         }
         s.romSettings = std::move(romSettings);
         s.netplaySession = netplaySession;
@@ -401,12 +428,13 @@ void OnRollbackSessionReset(bool continueRollback) noexcept
     s.ResetFrameTimestamps();
 }
 
-void MarkLoadedFromState() noexcept
+void OnStateLoaded(bool replacedSaveMemory) noexcept
 {
     if (!IsReplayArmed()) { return; }
     SessionState& s = Session();
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.loadedFromState = true;
+    if (replacedSaveMemory) { s.loadedFromState = true; }
+    if (s.recorder) { s.recorder->OnStateLoaded(s.LiveRdram()); }
 }
 
 void FlushPendingWrites(std::chrono::milliseconds timeout) noexcept

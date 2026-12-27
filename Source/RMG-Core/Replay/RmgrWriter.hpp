@@ -32,11 +32,14 @@ inline constexpr std::uint16_t kMatchEndPayloadSize = 5;
 inline constexpr std::uint16_t kSessionSettingsPayloadSize = 81;
 inline constexpr std::uint16_t kCheatCodePayloadSize = 14;
 inline constexpr std::uint16_t kSaveDataPayloadSize = 272;
+inline constexpr std::size_t kRomPatchIdSize = 32;
+inline constexpr std::size_t kRomPatchParamSize = 256;
+inline constexpr std::uint16_t kRomPatchPayloadSize = 300;
 
 static_assert(kSaveDataHeaderSize + kSaveDataChunkSize == kSaveDataPayloadSize,
               "SaveData header + chunk sizes must equal kSaveDataPayloadSize");
 
-// Core event codes present in every .rmgr v6 file (docs/RMGR_SPEC.md §§4, 5.0).
+// Core event codes present in every .rmgr v7 file (docs/RMGR_SPEC.md §§4, 5.0).
 enum class CoreEventCode : std::uint8_t
 {
     EventPayloads   = 0x01,
@@ -46,6 +49,7 @@ enum class CoreEventCode : std::uint8_t
     SessionSettings = 0x0A,
     CheatCode       = 0x0B,
     SaveData        = 0x0E,
+    RomPatch        = 0x10,
 };
 
 // Port slot occupancy written into MatchStart (§4.1).
@@ -144,6 +148,22 @@ struct CheatCodeData
     std::uint32_t value = 0;
 };
 
+// What kind of change to the ROM a RomPatch event names (docs/RMGR_SPEC.md §4.7).
+enum class RomPatchKind : std::uint8_t
+{
+    GameFixes  = 1, // value = bit set of RMG-K's game fixes
+    GameOption = 2, // value = hash of the option's patches, with its id and param
+};
+
+// Non-owning view of one change made to the ROM before the game booted.
+struct RomPatchView
+{
+    RomPatchKind kind = RomPatchKind::GameFixes;
+    std::uint64_t value = 0;
+    std::string_view id;
+    std::string_view param;
+};
+
 // Raw save bytes in mupen64plus-core's in-memory layout (SRAM/FlashRAM are
 // word-swizzled on little-endian hosts and unswizzled automatically by kind).
 struct RawSaveKind
@@ -159,7 +179,7 @@ struct RawSaveView
     std::span<const std::uint8_t> bytes;
 };
 
-// Serializes container v6 core events into an EventBuffer.
+// Serializes container v7 core events into an EventBuffer.
 // All write methods are noexcept: on allocation or validation failure, the
 // current event is rolled back atomically and Failed() remains true until Reset().
 class RmgrWriter
@@ -188,7 +208,7 @@ class RmgrWriter
     // Detach() empties the slabs, so callers re-reserve one slab after Detach(), not on match open.
     bool ReserveSlabs(std::size_t slabCount) noexcept { return this->buffer_.ReserveSlabs(slabCount); }
 
-    // Writes the mandatory EventPayloads (0x01) table once: 6 core events plus validated family extensions.
+    // Writes the mandatory EventPayloads (0x01) table once: 7 core events plus validated family extensions.
     bool WriteEventPayloads(std::span<const EventPayloadEntry> extensionEntries) noexcept;
 
     // Writes a MatchStart (0x02) event (view overload performs zero heap allocations).
@@ -210,6 +230,10 @@ class RmgrWriter
     // Writes SaveData (0x0E) chunks in cartridge byte order for one save kind.
     bool WriteSaveData(const RawSaveKind& save, std::int32_t frame = 0) noexcept;
     bool WriteSaveDataView(RawSaveView save, std::int32_t frame = 0) noexcept;
+
+    // Writes a RomPatch (0x10) event; fails if id or param doesn't fit, since a cut one
+    // would name another option or stage list.
+    bool WriteRomPatch(const RomPatchView& patch) noexcept;
 
     // Writes one game-family extension event previously declared via WriteEventPayloads.
     // Fails atomically if EventPayloads was not written, code is undeclared/core, or size mismatches.

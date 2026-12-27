@@ -64,9 +64,9 @@ std::size_t InitSmash64Writer(rmgk::replay::RmgrWriter& writer)
 {
     writer.Reset();
     CHECK(writer.WriteEventPayloads(rmgk::replay::smash64::kSmash64EventPayloads));
-    // 2-byte header (0x01, count=14) + 14 * 3-byte entries = 44 bytes.
+    // 2-byte header (0x01, count=15) + 15 * 3-byte entries = 47 bytes.
     const std::size_t len = writer.CopyBytes().size();
-    CHECK(len == 44u);
+    CHECK(len == 47u);
     return len;
 }
 

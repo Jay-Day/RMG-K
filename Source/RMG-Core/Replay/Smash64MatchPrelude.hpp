@@ -64,6 +64,8 @@ struct MatchOpenMetadataView
     std::span<const AppliedCheatView> cheats;
     bool saveDataAvailable = false;
     std::span<const RawSaveView> saveData;
+    // The changes made to the ROM before it booted; empty for an unmodified one.
+    std::span<const RomPatchView> romPatches;
 };
 
 // Captures sceneSeed, Remix Global.frame_counter, and RemixSettings into caller-owned
@@ -74,7 +76,7 @@ std::optional<SceneSnapshot> CaptureSceneSnapshot(
     PendingRemixSettings& sceneRemixOut, const WarningCallback& warn = {}) noexcept;
 
 // Writes the match opening prelude: EventPayloads, MatchStart, SessionSettings, CheatCode,
-// SaveData, MatchSettings, and on Remix RemixSettings kinds 0/1/2 (captureSource 0 from
+// SaveData, RomPatch, MatchSettings, and on Remix RemixSettings kinds 0/1/2 (captureSource 0 from
 // sceneRemixBuf when generation matches, or 1 live fallback into fallbackRemixBuf).
 // No allocation on the steady-state path besides amortized 256 KiB slab growth; warning
 // callbacks may allocate.

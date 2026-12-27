@@ -120,7 +120,7 @@ void TestRmgrWriterSizeAndPatch()
     RmgrWriter w;
     CHECK(w.WriteEventPayloads(kSmash64EventPayloads));
     const std::size_t afterPayloads = w.Size();
-    CHECK(afterPayloads == 44u);
+    CHECK(afterPayloads == 47u);
 
     CHECK(WriteRngSeed(w, 0, 12345));
     CHECK(w.Size() == afterPayloads + 9u);

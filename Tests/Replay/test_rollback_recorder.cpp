@@ -264,6 +264,53 @@ void TestRollbackAcrossGoAndPauseAndZeroAlloc()
     AssertMatchesByteIdentical(got, expected);
 }
 
+// Someone joins, or ports are swapped: the players already in the match start a new session
+// in the middle of it, which counts its frames from 0 again and can roll back to its frame 0.
+void TestSessionRestartMidMatchKeepsRecording()
+{
+    using namespace rmgk::replay::smash64;
+
+    std::vector<FrameSpec> canonical = {{.screen = 0x10u, .status = 0u, .epochMs = 100}};
+    for (int f = 1; f <= 12; ++f)
+    {
+        const auto status = static_cast<std::uint8_t>(f < 3 ? 0u : (f < 12 ? 1u : 5u));
+        canonical.push_back({.status = status, .rngSeed = f, .buttons = static_cast<std::uint16_t>(f),
+                             .epochMs = 100u + 16u * static_cast<std::uint64_t>(f)});
+    }
+    const auto expected = RunLinear(canonical);
+    CHECK(expected.size() == 1u);
+
+    FakeRdram ram;
+    auto rb = std::make_unique<RollbackRecorder>(1024u);
+    std::vector<FinishedMatch> got;
+    rb->StartSession(
+        {true, "Super Smash Bros. (U) [!]", "test-client"}, {},
+        [&](FinishedMatch m) { got.push_back(std::move(m)); });
+    rb->BeginRollbackMode();
+    const auto run = [&](std::size_t from, std::size_t to, std::size_t sessionStart, bool wrongInput) {
+        for (std::size_t f = from; f <= to; ++f)
+        {
+            FrameSpec spec = canonical[f];
+            if (wrongInput) { spec.buttons = 0xBEEFu; }
+            ApplyFrame(ram, spec);
+            rb->OnRollbackFrame(static_cast<int>(f - sessionStart), ram.View(), spec.epochMs);
+        }
+    };
+
+    run(0, 6, 0, false);
+    rb->OnRollbackConfirmed(6);
+    rb->OnRollbackSessionReset();
+    rb->BeginRollbackMode();
+    run(7, 7, 7, false);
+    run(8, 10, 7, true);
+    rb->OnRollbackLoad(0, ram.View());
+    run(8, 12, 7, false);
+    CHECK(got.empty());
+    rb->OnRollbackConfirmed(5);
+    CHECK(rb->MissingCheckpointCount() == 0u);
+    AssertMatchesByteIdentical(got, expected);
+}
+
 void TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc()
 {
     using namespace rmgk::replay::smash64;
@@ -1095,6 +1142,7 @@ void TestSurvivingMutantsAndWarningDedup()
 int main()
 {
     TestRollbackAcrossGoAndPauseAndZeroAlloc();
+    TestSessionRestartMidMatchKeepsRecording();
     TestRollbackAcrossMatchEndAndMatchOpenZeroAlloc();
     TestRollbackAcrossSceneCaptureGenerationFallback();
     TestMissingCheckpointRingWraparoundAndRecovery();

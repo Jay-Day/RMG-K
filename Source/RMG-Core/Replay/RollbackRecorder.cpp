@@ -273,6 +273,25 @@ void RollbackRecorder::OnRollbackConfirmed(int confirmedFrame) noexcept
     }
 }
 
+void RollbackRecorder::OnStateLoaded(const RdramView& rdram) noexcept
+{
+    if (this->recorder_.CurrentPhase() == Smash64Recorder::Phase::Idle) { return; }
+
+    // Matches that ended before the load are complete; checkpoints of the old timeline aren't
+    // usable after it.
+    const bool rollback = this->IsRollbackModeActive();
+    this->OnRollbackSessionReset();
+    this->recorder_.InvalidateCurrentMatch(rdram);
+
+    // The next frame must not read as a switch from the old timeline's screen, or a match that
+    // was already running would get a scene seed from the middle of it.
+    Smash64Recorder::State state = this->recorder_.SnapshotState();
+    state.prevScreen = -1;
+    this->recorder_.RestoreStateOnly(state);
+
+    if (rollback) { this->BeginRollbackMode(); }
+}
+
 void RollbackRecorder::OnRollbackSessionReset() noexcept
 {
     // Deliver all unconfirmed pending matches as-is in finalize (A-then-B) order without

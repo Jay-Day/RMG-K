@@ -46,6 +46,10 @@ class RollbackRecorder
     void OnRollbackLoad(int loadFrame, const RdramView& rdram) noexcept;
     void OnRollbackConfirmed(int confirmedFrame) noexcept;
     void OnRollbackSessionReset() noexcept;
+    // The game's memory was replaced by a state from outside this timeline (a savestate, or
+    // the state a late joiner starts from). Drops the match being recorded, and a match the
+    // state is in the middle of isn't recorded either: a file always starts where its match does.
+    void OnStateLoaded(const RdramView& rdram) noexcept;
     void StopSession(const RdramView& rdram) noexcept;
 
     Smash64Recorder::Phase CurrentPhase() const noexcept { return this->recorder_.CurrentPhase(); }

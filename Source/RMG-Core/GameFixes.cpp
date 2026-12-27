@@ -75,6 +75,8 @@ constexpr size_t kControllerScanWords = sizeof(kControllerScan) / sizeof(kContro
 
 // The fixes the next synced session plays with (CoreSetNetplayGameFixes).
 std::atomic<uint32_t> l_StagedFixes{0};
+// The fixes in the open ROM (CoreApplyGameFixes).
+uint32_t l_AppliedFixes = 0;
 // Where the open ROM has room for each fix (CoreFindOpenRomGameFixes), and
 // whether it's a game that may have any.
 std::vector<CoreGameFix> l_OpenRomFixes;
@@ -370,6 +372,8 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size)
 
 void CoreApplyGameFixes(bool offline, bool synced)
 {
+    l_AppliedFixes = 0;
+
     uint32_t fixes = 0;
     if (offline)
     {
@@ -416,6 +420,8 @@ void CoreApplyGameFixes(bool offline, bool synced)
         }
     }
 
+    l_AppliedFixes = applied;
+
     for (uint32_t bit = 1; bit != 0 && bit <= fixes; bit <<= 1)
     {
         if ((fixes & bit) != 0 && (applied & bit) == 0 &&
@@ -425,4 +431,9 @@ void CoreApplyGameFixes(bool offline, bool synced)
                 "Game fix not applied: " + fix_name(bit) + ", the game's code for it isn't in this ROM");
         }
     }
+}
+
+uint32_t CoreGetAppliedGameFixes(void)
+{
+    return l_AppliedFixes;
 }

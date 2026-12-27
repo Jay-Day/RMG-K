@@ -150,6 +150,11 @@ bool WriteMatchPrelude(
         }
     }
 
+    for (const RomPatchView& patch : meta.romPatches)
+    {
+        if (!writer.WriteRomPatch(patch)) { return false; }
+    }
+
     MatchSettingsInput ms;
     ms.matchInfo = matchInfo;
     ms.ports = ports;

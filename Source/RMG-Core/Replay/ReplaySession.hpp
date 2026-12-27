@@ -6,8 +6,11 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace rmgk::replay
 {
@@ -59,18 +62,38 @@ constexpr bool ShouldRecordSession(
     return featureEnabled && sessionEnabled && !watchingRecording;
 }
 
+// The changes RMG-K made to the ROM for this session, after it was identified by MD5: the
+// game fixes that are on, and the game options of a lobby match.
+struct SessionRomPatches
+{
+    struct Option
+    {
+        std::string id;
+        std::string param; // a stage list's share code, or empty
+        std::uint64_t hash = 0;
+    };
+    std::uint32_t gameFixes = 0;
+    std::vector<Option> options;
+};
+
 // Session lifecycle hooks called from Emulation.cpp, Callback.cpp, and rmgk_gekko.cpp.
 // outputDir is where .rmgr files are written; the caller passes an absolute path so the
 // writer never depends on the working directory. netplaySession is true for Kaillera and
 // online rollback sessions; only those carry player names, offline sessions record zeroed ones.
+// A session with an option from a custom pack isn't recorded: its patches can be anything,
+// so nothing says the game's memory still is where the recorder reads it.
 void OnEmulationStart(
-    bool enabled, std::filesystem::path outputDir, bool netplaySession = false) noexcept;
+    bool enabled, std::filesystem::path outputDir, bool netplaySession = false,
+    SessionRomPatches romPatches = {}) noexcept;
 void OnEmulationStop() noexcept;
 void OnRollbackSessionStart() noexcept;
 // Flushes unconfirmed rollback matches on session reset. Pass continueRollback = true
 // when another rollback session will immediately keep recording so spare slabs are refilled.
 void OnRollbackSessionReset(bool continueRollback) noexcept;
-void MarkLoadedFromState() noexcept;
+// A savestate, or the state a late joiner starts from, replaced the game's memory. Rollback's
+// own loads go to OnRollbackLoadFast instead. replacedSaveMemory is true when the state had the
+// cartridge's save memory in it: rollback states do, savestate files don't.
+void OnStateLoaded(bool replacedSaveMemory) noexcept;
 // Writes out everything still queued and stops the background writer. Waits at most timeout
 // (plus a short grace period) so a stalled disk cannot hang application shutdown.
 void FlushPendingWrites(std::chrono::milliseconds timeout) noexcept;
