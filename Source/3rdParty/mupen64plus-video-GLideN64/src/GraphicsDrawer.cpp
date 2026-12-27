@@ -1653,8 +1653,11 @@ void GraphicsDrawer::correctTexturedRectParams(TexturedRectParams & _params)
 		}
 	}
 	else if (config.graphics2D.correctTexrectCoords == Config::tcForce) {
-		_params.lrx += 0.25f;
-		_params.lry += 0.25f;
+		// (a rectangle that ends on a whole pixel leaves no line)
+		if (_params.lrx != ceilf(_params.lrx))
+			_params.lrx += 0.25f;
+		if (_params.lry != ceilf(_params.lry))
+			_params.lry += 0.25f;
 	}
 
 	m_texrectParams = _params;

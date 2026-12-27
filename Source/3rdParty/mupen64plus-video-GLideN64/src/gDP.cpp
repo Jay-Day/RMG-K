@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include "GLideN64.h"
@@ -1338,14 +1339,151 @@ static bool _readsNextTexel()
 	return texels == 1U << G_CCMUX_TEXEL1;
 }
 
+// At a higher resolution than the console's, the texture filter also reads the texel after the last one the rectangle
+// reads there. Some games make the tile a texel larger than what they load (Mario Party 2's Lights Out). TMEM holds
+// something else then, which shows as a line at the end of the rectangle. In that direction the coordinates end where
+// the console's do. _uls ... _lrt: the first and last coordinates read there
+static
+void _limitToLoadedTexels(const gDPTile & _tile, f32 _uls, f32 _ult, f32 _lrs, f32 _lrt)
+{
+	if (gDP.otherMode.cycleType == G_CYC_COPY || gDP.otherMode.textureFilter == G_TF_POINT ||
+		_tile.textureMode != TEXTUREMODE_NORMAL || _tile.line == 0)
+		return;
+
+	auto missing = [](f32 _last, u32 _ul, u32 _lr, u32 _shift, u32 _mask, u32 _clamp, u32 _loaded) -> bool {
+		if (_shift > 10)
+			_last *= static_cast<f32>(1U << (16U - _shift));
+		else if (_shift > 0)
+			_last /= static_cast<f32>(1U << _shift);
+		const s32 next = static_cast<s32>(floorf(_last)) + 1 - static_cast<s32>(_ul);
+		if (next <= 0 || static_cast<u32>(next) != _loaded)
+			return false;
+		if ((_clamp != 0 || _mask == 0) && next > static_cast<s32>(_lr) - static_cast<s32>(_ul))
+			return false;		// the tile ends before it
+		return _mask == 0 || static_cast<u32>(next) < (1U << _mask);
+	};
+
+	// 32 bit texels: half of each in either half of TMEM
+	const bool wide = _tile.size == G_IM_SIZ_32b;
+	const gDPLoadTileInfo & info = gDP.loadInfo[_tile.tmem & (gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF)];
+	const u32 columns = (_tile.line << 4) >> (wide ? static_cast<u32>(G_IM_SIZ_16b) : _tile.size);
+	const u32 rows = (wide ? info.bytes >> 1 : info.bytes) / (_tile.line << 3);
+	const bool s = missing(_lrs, _tile.uls, _tile.lrs, _tile.shifts, _tile.masks, _tile.clamps, columns);
+	const bool t = missing(_lrt, _tile.ult, _tile.lrt, _tile.shiftt, _tile.maskt, _tile.clampt, rows);
+	if (!s && !t)
+		return;
+	const f32 noLimit = 65536.0f;
+	gDP.m_texCoordBounds.valid = true;
+	gDP.m_texCoordBounds.uls = s ? _uls : -noLimit;
+	gDP.m_texCoordBounds.lrs = s ? _lrs : noLimit;
+	gDP.m_texCoordBounds.ult = t ? _ult : -noLimit;
+	gDP.m_texCoordBounds.lrt = t ? _lrt : noLimit;
+}
+
+// The RDP draws every pixel that a rectangle touches, so many games end the pieces of a picture a quarter of a pixel
+// early. At higher resolutions a line stayed open there. A piece that starts on a whole pixel also ends on one. Only a
+// scaled picture that ends with its texture keeps its exact size.
+static
+f32 _pieceEnd(f32 _ul, f32 _lr, f32 _st, f32 _step, f32 _tileUl, f32 _tileLr, u32 _clamp, u32 _mask)
+{
+	const f32 end = ceilf(_lr);
+	if (end == _lr || _ul != floorf(_ul))
+		return _lr;
+	const f32 from = _st + (_lr - _ul) * _step - _tileUl;
+	const f32 to = _st + (end - _ul) * _step - _tileUl;
+	if (fabsf(_step) != 1.0f && (_clamp != 0 || _mask == 0) && (to < 0.0f || to > _tileLr - _tileUl + 1.0f))
+		return _lr;
+	if (_mask != 0) {
+		// (not into the next repeat)
+		const f32 size = static_cast<f32>(1U << _mask);
+		if (_step > 0.0f ? ceilf(to / size) > ceilf(from / size) : floorf(to / size) < floorf(from / size))
+			return _lr;
+	}
+	return end;
+}
+
+// Pieces of a translucent picture often share a column or a row of pixels, where the earlier one ends inside the pixel. The
+// console blends both there. But it also keeps how much of the pixel is covered, and its video output filters such a line
+// out again (Mario Party 3's Ridiculous Relay). Here the later piece starts where the earlier one ends.
+class TranslucentPieces
+{
+public:
+	void clear() { m_num = 0; }
+
+	void add(f32 & _ulx, f32 & _uly, f32 _lrx, f32 _lry, bool _partX, bool _partY, s16 & _s, s16 & _t, f32 _dsdx, f32 _dtdy, const gDPTile & _tile)
+	{
+		// (coverage that wraps around is what leaves the pixel partly covered)
+		if (gDP.otherMode.AAEnable == 0 || gDP.otherMode.forceBlender == 0 || gDP.otherMode.imageRead == 0 ||
+			gDP.otherMode.cvgDest != 1)
+			return;
+		const gDPLoadTileInfo & info = gDP.loadInfo[_tile.tmem & (gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF)];
+		const f32 s = _FIXED2FLOAT(_s, 5), t = _FIXED2FLOAT(_t, 5);
+		const Piece now = { _ulx, _uly, _lrx, _lry, s, t, _dsdx, _dtdy, _partX, _partY, gDP.colorImage.address, info.texAddress,
+			gDP.otherMode.h, gDP.otherMode.l, gDP.combine.mux };
+		const f32 width = static_cast<f32>((static_cast<u32>(info.texWidth) << info.size) >> _tile.size);
+		for (u32 i = 0; i < std::min(m_num, static_cast<u32>(m_pieces.size())); ++i) {
+			const Piece & p = m_pieces[(m_num - 1 - i) % m_pieces.size()];
+			if (p.image != now.image || p.texture != now.texture || p.modeH != now.modeH || p.modeL != now.modeL ||
+				p.mux != now.mux || p.dsdx != _dsdx || p.dtdy != _dtdy)
+				continue;
+			if (p.partX && p.uly == now.uly && p.lry == now.lry && p.ulx < _ulx && _ulx < p.lrx && p.lrx - _ulx <= 1.0f && p.lrx < _lrx &&
+				fabsf(p.t - t) < 0.5f && _goesOn(p.s + (_ulx - p.ulx) * _dsdx, s, width)) {
+				_s = static_cast<s16>(_s + static_cast<s32>((p.lrx - _ulx) * _dsdx * 32.0f));
+				_ulx = p.lrx;
+				break;
+			}
+			if (p.partY && p.ulx == now.ulx && p.lrx == now.lrx && p.uly < _uly && _uly < p.lry && p.lry - _uly <= 1.0f && p.lry < _lry &&
+				fabsf(p.s - s) < 0.5f && _goesOn(p.t + (_uly - p.uly) * _dtdy, t, 0.0f)) {
+				_t = static_cast<s16>(_t + static_cast<s32>((p.lry - _uly) * _dtdy * 32.0f));
+				_uly = p.lry;
+				break;
+			}
+		}
+		m_pieces[m_num++ % m_pieces.size()] = now;
+	}
+
+private:
+	struct Piece {
+		f32 ulx, uly, lrx, lry, s, t, dsdx, dtdy;
+		bool partX, partY;	// ends inside a pixel on the console
+		u32 image, texture, modeH, modeL;
+		u64 mux;
+	};
+
+	// the same texel, or the first one of a picture that starts again
+	static bool _goesOn(f32 _there, f32 _st, f32 _width)
+	{
+		return fabsf(_there - _st) < 0.5f || (_width > 0.0f && fabsf(_st) < 0.5f && fabsf(_there + 1.0f - _width) < 0.5f);
+	}
+
+	std::array<Piece, 64> m_pieces;
+	u32 m_num = 0;
+};
+
+static TranslucentPieces s_translucentPieces;
+
 void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s16 t, f32 dsdx, f32 dtdy , bool flip)
 {
 	if (gDP.otherMode.cycleType == G_CYC_COPY) {
 		dsdx /= 4.0f;
 		lrx += 1.0f;
 		lry += 1.0f;
-	} else if (lry - uly < 1.0f) {
-		lry = ceil(lry);
+	} else {
+		if (lry - uly < 1.0f)
+			lry = ceil(lry);
+		const f32 endX = lrx, endY = lry;
+		const gDPTile & piece = gDP.tiles[tile];
+		const f32 scaleS = calcShiftScaleS(piece), scaleT = calcShiftScaleT(piece);
+		auto endS = [&](f32 _ul, f32 _lr) {
+			return _pieceEnd(_ul, _lr, _FIXED2FLOAT(s, 5) * scaleS, dsdx * scaleS, piece.fuls, piece.flrs, piece.clamps, piece.masks);
+		};
+		auto endT = [&](f32 _ul, f32 _lr) {
+			return _pieceEnd(_ul, _lr, _FIXED2FLOAT(t, 5) * scaleT, dtdy * scaleT, piece.fult, piece.flrt, piece.clampt, piece.maskt);
+		};
+		lrx = flip ? endT(ulx, lrx) : endS(ulx, lrx);
+		lry = flip ? endS(uly, lry) : endT(uly, lry);
+		if (!flip)
+			s_translucentPieces.add(ulx, uly, lrx, lry, endX != ceilf(endX), endY != ceilf(endY), s, t, dsdx, dtdy, piece);
 	}
 
 	gDPTile *textureTileOrg[2];
@@ -1394,7 +1532,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	gDP.lastTexRectInfo.dsdx = !flip ? dsdx : dtdy;
 	gDP.lastTexRectInfo.dtdy = !flip ? dtdy : dsdx;
 
-	if (config.graphics2D.enableTexCoordBounds != 0) {
+	{
 		f32 S = _FIXED2FLOAT(!flip ? s : t, 5);
 		f32 T = _FIXED2FLOAT(!flip ? t : s, 5);
 		f32 DSDX = !flip ? dsdx : dtdy;
@@ -1404,11 +1542,14 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 		f32 ult = T + (ceilf(uly) - uly) * DTDY;
 		f32 lrt = T + (ceilf(lry) - uly - 1.0f) * DTDY;
 
-		gDP.m_texCoordBounds.valid = true;
-		gDP.m_texCoordBounds.uls = fmin(uls, lrs);
-		gDP.m_texCoordBounds.ult = fmin(ult, lrt);
-		gDP.m_texCoordBounds.lrs = fmax(uls, lrs);
-		gDP.m_texCoordBounds.lrt = fmax(ult, lrt);
+		if (config.graphics2D.enableTexCoordBounds != 0) {
+			gDP.m_texCoordBounds.valid = true;
+			gDP.m_texCoordBounds.uls = fmin(uls, lrs);
+			gDP.m_texCoordBounds.ult = fmin(ult, lrt);
+			gDP.m_texCoordBounds.lrs = fmax(uls, lrs);
+			gDP.m_texCoordBounds.lrt = fmax(ult, lrt);
+		} else if (!flip)
+			_limitToLoadedTexels(gDP.tiles[tile], fmin(uls, lrs), fmin(ult, lrt), fmax(uls, lrs), fmax(ult, lrt));
 	}
 
 	GraphicsDrawer & drawer = dwnd().getDrawer();
@@ -1423,6 +1564,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	FBLoadMap_DstFetchEnd(static_cast<u32>(tile), false);
 	if (dstFetch1)
 		FBLoadMap_DstFetchEnd(static_cast<u32>((tile + 1) & 7), true);
+	gDP.m_texCoordBounds.valid = false;	// (still set if it was not drawn: the next draw is not to take it)
 
 	// RMG-K split mode: whether the rectangle sampled a frame buffer texture (its own tile, not the restored one)
 	const int fbTex = gDP.otherMode.cycleType != G_CYC_FILL && gSP.textureTile[0] != nullptr &&
@@ -1443,6 +1585,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 
 void gDPFullSync()
 {
+	s_translucentPieces.clear();
 	enum
 	{
 		DPC_STATUS_XBUS_DMEM_DMA = 0x001,	// Bit  0: xbus_dmem_dma
