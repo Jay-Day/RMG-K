@@ -137,10 +137,11 @@ QList<CustomContent::Code> CustomContent::customCodes(const QString& romFile, co
 void CustomContent::removeCustomCodes(const QString& romFile, std::vector<CoreCheat>& cheats)
 {
     const QSet<QByteArray> shipped = shippedCodes(romFile);
-    std::erase_if(cheats, [&shipped](const CoreCheat& cheat) {
+    const auto isCustom = [&shipped](const CoreCheat& cheat) {
         const QByteArray bytes = codeBytes(cheat);
         return !bytes.isEmpty() && !shipped.contains(bytes);
-    });
+    };
+    cheats.erase(std::remove_if(cheats.begin(), cheats.end(), isCustom), cheats.end());
 }
 
 QString CustomContent::patchKey(const QString& optionId, const QString& param)
