@@ -849,6 +849,52 @@ std::string memory_kinds_text(long long kinds)
     return text;
 }
 
+// Differences from one player that were too short for a desync.
+struct ShortDifferences
+{
+    long long epoch = 0, port = 0;
+    int count = 0;
+    long long first = 0, last = 0;
+    std::string seen;
+    bool open = false; // the match ended with the last one
+};
+
+// Leaves out players there was a desync with: that has its own lines.
+std::vector<ShortDifferences> short_differences(const Notes& notes)
+{
+    std::vector<ShortDifferences> all;
+    for (const auto& [key, value] : notes.lines)
+    {
+        const std::vector<long long> n = Notes::numbers(value);
+        if ((key != "difference" && key != "difference_over" && key != "desync") || n.size() < 3)
+        {
+            continue;
+        }
+        auto it = std::find_if(all.begin(), all.end(),
+            [&n](const ShortDifferences& other) { return other.epoch == n[0] && other.port == n[1]; });
+        if (key == "difference")
+        {
+            if (it == all.end())
+            {
+                it = all.insert(all.end(), ShortDifferences{n[0], n[1], 0, n[2]});
+            }
+            it->count++;
+            it->last = n[2];
+            it->seen = word_at(value, 3);
+            it->open = true;
+        }
+        else if (it != all.end() && key == "difference_over")
+        {
+            it->open = false;
+        }
+        else if (it != all.end())
+        {
+            all.erase(it);
+        }
+    }
+    return all;
+}
+
 std::string make_report_text(const Notes& notes, const std::string& fileList, bool haveReplay)
 {
     const double hz = std::atof(notes.get("frame_rate").c_str());
@@ -858,22 +904,35 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
     // What happened, in plain words
     out << "RESULT\n";
     bool desync = false;
-    for (const auto& [key, value] : notes.lines)
+    const auto writeDesync = [&](const char* what, long long epoch, long long port, long long frame, const std::string& seen,
+                                 const char* more)
     {
-        const std::vector<long long> n = Notes::numbers(value);
-        if (key != "desync" || n.size() < 3)
-        {
-            continue;
-        }
         desync = true;
-        out << "Desync with " << player_text(notes, n[0], n[1]) << " from frame " << n[2] << ", "
-            << match_time(n[2], hz) << " into the match, seen at " << word_at(value, 3) << ".";
-        const std::string since = session_start(notes, n[0]);
+        out << what << " with " << player_text(notes, epoch, port) << " from frame " << frame << ", "
+            << match_time(frame, hz) << " into the match, seen at " << seen << "." << more;
+        const std::string since = session_start(notes, epoch);
         if (!since.empty())
         {
             out << " Frame and time count from the late join or port swap at " << since << ".";
         }
         out << "\n";
+    };
+    for (const auto& [key, value] : notes.lines)
+    {
+        const std::vector<long long> n = Notes::numbers(value);
+        if (key == "desync" && n.size() >= 3)
+        {
+            writeDesync("Desync", n[0], n[1], n[2], word_at(value, 3), "");
+        }
+    }
+    const std::vector<ShortDifferences> differences = short_differences(notes);
+    for (const ShortDifferences& difference : differences)
+    {
+        if (difference.open)
+        {
+            writeDesync("Possible desync", difference.epoch, difference.port, difference.last, difference.seen,
+                " The match ended before it was clear whether the difference stays.");
+        }
     }
     std::vector<std::string> unchecked;
     for (const auto& [key, value] : notes.lines)
@@ -916,6 +975,17 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
     {
         text[0] = 'P';
         out << text << " had match reports off, so there was no desync check with them.\n";
+    }
+    for (const ShortDifferences& difference : differences)
+    {
+        const int healed = difference.count - (difference.open ? 1 : 0);
+        if (healed > 0)
+        {
+            out << "Differed from " << player_text(notes, difference.epoch, difference.port) << " for a moment"
+                << (healed == 1 ? " at frame " : ", " + std::to_string(healed) + " times, first at frame ") << difference.first
+                << ", " << match_time(difference.first, hz)
+                << " into the match. It was the same again afterwards, so this isn't counted as a desync.\n";
+        }
     }
     for (const auto& [key, value] : notes.lines)
     {

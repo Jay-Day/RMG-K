@@ -39,6 +39,8 @@ void on_confirmed(int frame);
 // GekkoNet saw different checksums for a frame. player: the remote's port.
 // True the first time in the match that this is a desync.
 bool on_difference(int player, int frame, unsigned int local, unsigned int remote);
+// Two different checksums are equal in the parts where a difference means a desync.
+bool only_memory(unsigned int local, unsigned int remote);
 } // namespace rmgk_statelog
 
 #endif // RMGK_STATELOG_HPP

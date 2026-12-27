@@ -2337,6 +2337,12 @@ void log_session_events()
             {
                 continue;
             }
+            // Not a desync by itself, and the match report counts them.
+            if (rmgk_statelog::active() &&
+                rmgk_statelog::only_memory(event->data.desynced.local_checksum, event->data.desynced.remote_checksum))
+            {
+                continue;
+            }
             ++g_GekkoDesyncEvents;
         }
         // Only desyncs go to the stall log too, the first kDesyncLogLines of them.

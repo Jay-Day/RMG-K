@@ -38,6 +38,8 @@ constexpr int kMemoryKinds = 4;
 constexpr int kDefaultEvery = 10;
 // So many checks in a row with a difference in the machine part are a desync.
 constexpr int kDesyncChecks = 3;
+// So long after a difference, the checks that follow it have been compared.
+constexpr int kSettledFrames = 120;
 // So many frames without the other player's checksum: they don't check.
 constexpr int kUncheckedFrames = 3;
 constexpr size_t kMaxPending = 64;
@@ -52,6 +54,7 @@ struct Record
 struct Player
 {
     int streak = 0, streakStart = -1, firstMachine = -1, lastMachine = -1;
+    bool open = false; // the report has the row's start, and not yet its end
     int unchecked = 0;
     bool desync = false;
     int memoryChecks = 0, memoryFirst = -1, memoryLast = -1;
@@ -177,6 +180,16 @@ std::string player_event(int player, std::initializer_list<int> values)
         text += " " + std::to_string(value);
     }
     return text;
+}
+
+// The checks after a row of differences too short for a desync were equal.
+void end_row(int port, Player& player)
+{
+    if (player.open)
+    {
+        player.open = false;
+        rmgk_matchreport::event("difference_over", player_event(port, {player.streakStart}));
+    }
 }
 
 // A port belongs to one player for a session, so its counters do too.
@@ -315,6 +328,18 @@ void rmgk_statelog::on_confirmed(int frame)
         }
         l_Pending.erase(it);
     }
+    for (size_t i = 0; l_Active && frame != INT_MAX && i < l_Players.size(); i++)
+    {
+        if (l_Players[i].open && frame - l_Players[i].lastMachine > kSettledFrames)
+        {
+            end_row(static_cast<int>(i) + 1, l_Players[i]);
+        }
+    }
+}
+
+bool rmgk_statelog::only_memory(unsigned int local, unsigned int remote)
+{
+    return (local >> 16) == (remote >> 16);
 }
 
 bool rmgk_statelog::on_difference(int port, int frame, unsigned int local, unsigned int remote)
@@ -332,7 +357,7 @@ bool rmgk_statelog::on_difference(int port, int frame, unsigned int local, unsig
         }
         return false;
     }
-    if ((local >> 16) == (remote >> 16))
+    if (only_memory(local, remote))
     {
         if (player.memoryChecks++ == 0)
         {
@@ -349,17 +374,29 @@ bool rmgk_statelog::on_difference(int port, int frame, unsigned int local, unsig
     // Equal checksums are not reported, so a gap ends the row.
     if (player.streak == 0 || frame != player.lastMachine + l_Every)
     {
+        end_row(port, player);
         player.streak = 0;
         player.streakStart = frame;
     }
     player.streak++;
     player.firstMachine = player.firstMachine < 0 ? frame : player.firstMachine;
     player.lastMachine = frame;
-    if (player.desync || player.streak < kDesyncChecks)
+    if (player.desync)
     {
         return false;
     }
+    if (player.streak < kDesyncChecks)
+    {
+        // Noted at once: the match can end or crash before the row is long enough.
+        if (player.streak == 1)
+        {
+            player.open = true;
+            rmgk_matchreport::event("difference", player_event(port, {frame}) + " " + rmgk_matchreport::clock_text());
+        }
+        return false;
+    }
     player.desync = true;
+    player.open = false;
     rmgk_matchreport::event("desync", player_event(port, {player.streakStart}) + " " +
         rmgk_matchreport::clock_text());
     // Right after a desync some checks can still be equal.
