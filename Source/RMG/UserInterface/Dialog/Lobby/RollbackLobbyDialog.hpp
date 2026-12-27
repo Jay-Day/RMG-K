@@ -1176,6 +1176,8 @@ private:
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
     // A late joiner's replay starts from the frame they join.
     QCheckBox* m_recordCheck  = nullptr;
+    // The same for .rmgr match recordings; shown only while that feature is on.
+    QCheckBox* m_rmgrRecordCheck = nullptr;
 
     // Host-only room option: the next match can take players mid-game.
     // Hidden on servers without the option.

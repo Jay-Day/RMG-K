@@ -153,6 +153,11 @@ void FBTransitions_Update()
 		_rebuildBuffers();
 }
 
+bool FBTransitions_IsForced()
+{
+	return s_forced;
+}
+
 void FBTransitions_Reset()
 {
 	if (s_forced && FBSplit_Enabled()) {

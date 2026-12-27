@@ -113,6 +113,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QElapsedTimer>
+#include <QWindow>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1107,6 +1108,8 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
 
 RollbackLobbyDialog::~RollbackLobbyDialog()
 {
+    CoreSetReplayRecordingForSession(true);
+
     // A drag holds the cursor shape app-wide.
     endSeatDrag(QPoint(), false);
 
@@ -1915,7 +1918,7 @@ void RollbackLobbyDialog::buildInRoomView()
 
     // Per-player local saving, independent of the host's Live Replay choice.
     // Editable before the match and initialized from the cap-aware default.
-    m_recordCheck = makeRuleBox(tr("Save replay"), "RecordBox");
+    m_recordCheck = makeRuleBox(tr("Record session"), "RecordBox");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
     m_recordCheck->setChecked(recordingDefault);
@@ -1924,6 +1927,19 @@ void RollbackLobbyDialog::buildInRoomView()
         n02_kaillera_recording_enabled = checked;
     });
     panelLay->addWidget(m_recordCheck);
+
+    // The same for .rmgr match recordings, while that feature is on.
+    m_rmgrRecordCheck = makeRuleBox(tr("Record match replays"), "RmgrRecordBox");
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    // The feature can be turned on or off in Settings while this is open.
+    connect(qApp, &QGuiApplication::focusWindowChanged, m_rmgrRecordCheck, [this]() {
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    });
+    panelLay->addWidget(m_rmgrRecordCheck);
 
     // Broadcast replay bytes to the server without requiring a local file.
     m_broadcastCheck = makeRuleBox(tr("Allow spectators"), "LiveReplayBox");
@@ -5668,6 +5684,16 @@ void RollbackLobbyDialog::clearServerRoomSnapshot()
     // None of this state owns gameplay transport. Once the lobby connection is
     // gone, retaining it can only display a room/roster that may no longer exist
     // (the server keeps rooms in memory and loses them across a restart).
+    // A dropped connection skips onRoomLeft, so release the per-room .rmgr choice here,
+    // except from a match that is running or about to: it goes on without the lobby.
+    if (!matchTransportInProgress())
+        CoreSetReplayRecordingForSession(true);
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    }
     m_canReorderSeats = false;
     m_matchPorts = 0;
     // The answer to a pending swap or add went with the connection.
@@ -5952,6 +5978,15 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     m_roomLateJoinEnabled = false;
     if (m_recordCheck)
         m_recordCheck->setChecked(recordingDefault);
+    // Every room starts with .rmgr recording on, and the box follows the
+    // current setting.
+    if (m_rmgrRecordCheck)
+    {
+        const QSignalBlocker rmgrBlocker(m_rmgrRecordCheck);
+        m_rmgrRecordCheck->setChecked(true);
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    }
+    CoreSetReplayRecordingForSession(true);
 
     // Being in a room is mutually exclusive with searching. A successful Quick
     // Match drops us straight into an auto-created room without the server ever
@@ -6861,7 +6896,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             m_announcedWaitingSelf = false;
         }
         m_outOfMatchUsers = outOfMatch;
-        // Waiting outside the game unlocks Save replay (and joining locks it).
+        // Waiting outside the game unlocks Record session (and joining locks it).
         updateRecordingControls();
     }
 
@@ -6993,6 +7028,8 @@ void RollbackLobbyDialog::updateRecordingControls()
         m_outOfMatchUsers.contains(m_client->selfUserId()) && !matchTransportInProgress();
     const bool recordEditable = editable || waitingOutsideGame;
 
+    if (m_rmgrRecordCheck)
+        m_rmgrRecordCheck->setEnabled(recordEditable);
     m_recordCheck->setEnabled(recordEditable);
     if (!recordEditable)
     {
@@ -9402,6 +9439,9 @@ void RollbackLobbyDialog::endLiveRollbackSettings()
 
 void RollbackLobbyDialog::onRoomLeft(const QString& reason)
 {
+    // Offline play must not inherit this room's .rmgr choice.
+    CoreSetReplayRecordingForSession(true);
+
     // Closed for sitting idle: what was closed, read before the room's state
     // goes. Its warning and this PC's reports end with the room.
     const IdleClosed idleClosed = reason == QLatin1String("idle") ? idleClosedKind() : IdleClosed::None;
@@ -11574,6 +11614,10 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     {
         n02_kaillera_recording_enabled = m_recordCheck->isChecked();
     }
+    if (m_rmgrRecordCheck)
+    {
+        CoreSetReplayRecordingForSession(m_rmgrRecordCheck->isChecked());
+    }
     // (A late joiner never gets here; launchAsLateJoiner does the same.)
 
     // Who plays where. The match emulates every seat it was sized for, or up
@@ -12322,11 +12366,14 @@ void RollbackLobbyDialog::launchAsLateJoiner()
         return;
     }
 
-    // This room's "Save replay" switch decides whether the joiner's replay is
+    // This room's "Record session" switch decides whether the joiner's replay is
     // saved, as onMatchBegin does for those who start the match. It starts
     // from the state the joiner joins with (see onMatchAdmitBlob).
     if (m_recordCheck)
         n02_kaillera_recording_enabled = m_recordCheck->isChecked();
+    // The match they join isn't in a .rmgr, but later ones in the session are.
+    if (m_rmgrRecordCheck)
+        CoreSetReplayRecordingForSession(m_rmgrRecordCheck->isChecked());
 
     // The same session description a MATCH_BEGIN produces, plus the seat
     // count and the session this join opens.
@@ -12363,7 +12410,7 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     CoreSettingsSetValue(SettingsID::Rollback_PacingMode, m_currentRoomPacing);
     rmgk_gekko::clear_external_socket();
     refreshStartButton();
-    // Save replay locks now, as it does when a match starts.
+    // Record session locks now, as it does when a match starts.
     updateRecordingControls();
 
     emit overlayCenterMessage(tr("Joining the game..."));

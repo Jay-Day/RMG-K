@@ -48,6 +48,7 @@ namespace LobbyTheme = UserInterface::Dialog::LobbyTheme;
 #include <QSizePolicy>
 #include <QStyleOption>
 #include <QWidgetAction>
+#include <QWindow>
 
 #include <algorithm>
 #include <cstring>
@@ -774,6 +775,7 @@ KailleraP2PDialog::KailleraP2PDialog(bool isHost, const QString& gameName,
 
 KailleraP2PDialog::~KailleraP2PDialog()
 {
+    CoreSetReplayRecordingForSession(true);
     cleanupSessionForClose();
 }
 
@@ -1222,6 +1224,18 @@ void KailleraP2PDialog::setupUI()
         n02_kaillera_recording_enabled = checked;
     });
     hostLayout->addWidget(m_recordCheck);
+
+    m_rmgrRecordCheck = new QCheckBox("Record match replays", m_hostGroup);
+    m_rmgrRecordCheck->setChecked(true);
+    m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    connect(m_rmgrRecordCheck, &QCheckBox::toggled, this, [](bool checked) {
+        CoreSetReplayRecordingForSession(checked);
+    });
+    // The feature can be turned on or off in Settings while this is open.
+    connect(qApp, &QGuiApplication::focusWindowChanged, m_rmgrRecordCheck, [this]() {
+        m_rmgrRecordCheck->setVisible(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    });
+    hostLayout->addWidget(m_rmgrRecordCheck);
 
     const int formLabelWidth = std::max(
         m_frameDelayLabel->sizeHint().width(),
@@ -2414,6 +2428,10 @@ void KailleraP2PDialog::applyGameLayerUI()
     // row down for the duration of an active game.
     const bool inGame = (rollback && m_rollbackGameActive) || n02::isGameRunning();
 
+    // Likewise the .rmgr choice is read when the game starts.
+    if (m_rmgrRecordCheck != nullptr)
+        m_rmgrRecordCheck->setEnabled(!inGame);
+
     if (m_frameDelayRow != nullptr)
     {
         m_frameDelayRow->setVisible(true);
@@ -3054,6 +3072,10 @@ void KailleraP2PDialog::onChatReceived(QString nick, QString message)
 
 void KailleraP2PDialog::onGameStarted(QString game, int player, int maxPlayers)
 {
+    // Another netplay dialog may have reset the shared .rmgr choice since this one opened.
+    if (m_rmgrRecordCheck != nullptr)
+        CoreSetReplayRecordingForSession(m_rmgrRecordCheck->isChecked());
+
     if (isRollbackMode())
     {
         if (m_rollbackGameActive)

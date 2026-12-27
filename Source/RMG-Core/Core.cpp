@@ -17,6 +17,7 @@
 #include "Plugins.hpp"
 #include "Error.hpp"
 #include "Core.hpp"
+#include "Replay/ReplaySession.hpp"
 #include "rmgk_logwriter.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
@@ -236,6 +237,7 @@ CORE_EXPORT bool CoreUserFilesReadOnly(void)
 
 CORE_EXPORT void CoreShutdown(void)
 {
+    rmgk::replay::FlushPendingWrites(std::chrono::seconds(4));
     rmgk_logwriter::flush();
 
     CorePluginsShutdown();
