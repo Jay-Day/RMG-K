@@ -677,6 +677,9 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 	if (gSP.changed & CHANGED_VIEWPORT)
 		_updateViewport();
 
+	if (_drawingState == DrawingState::Triangle || _drawingState == DrawingState::ScreenSpaceTriangle)
+		textureCache().setCutOut(gDPIsCutOutTriangle());
+
 	if ((gSP.changed & CHANGED_TEXTURE) ||
 		(gDP.changed & (CHANGED_TILE | CHANGED_TMEM)) ||
 		cmbInfo.isChanged() ||

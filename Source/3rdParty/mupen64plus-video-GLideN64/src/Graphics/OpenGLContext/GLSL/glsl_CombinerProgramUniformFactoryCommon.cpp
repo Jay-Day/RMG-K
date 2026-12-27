@@ -449,9 +449,9 @@ public:
 			} else {
 				uEnableAlphaTest.set(0, _force);
 			}
-		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0) {
+		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 || gDP.m_cutOutAlpha > 0.0f) {
 			uEnableAlphaTest.set(1, _force);
-			uAlphaTestValue.set(gDP.blendColor.a, _force);
+			uAlphaTestValue.set(gDP.m_cutOutAlpha > 0.0f ? gDP.m_cutOutAlpha : gDP.blendColor.a, _force);
 			uAlphaCvgSel.set(gDP.otherMode.alphaCvgSel, _force);
 		} else {
 			uEnableAlphaTest.set(0, _force);

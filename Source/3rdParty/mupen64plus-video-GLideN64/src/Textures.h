@@ -73,6 +73,8 @@ struct TextureCache
 	void activateDummyCurrent(u32 _t) { activateDummy(_t); current[_t] = m_pDummy; }
 	void activateMSDummy(u32 _t);
 	void update(u32 _t);
+	// is what is drawn next a cut-out (gDPTextureRectangle, gDPIsCutOutTriangle)?
+	void setCutOut(bool _cutOut);
 	void toggleDumpTex();
 	// RMG-K split and lock modes: the t coordinates the texture rectangle being drawn can reach ([_t0, _t1] before the
 	// tile shift, the shader's offsets included); cleared after the draw
@@ -129,6 +131,7 @@ private:
 	u32 m_hits, m_misses;
 	s32 m_curUnpackAlignment;
 	bool m_toggleDumpTex;
+	bool m_cutOut = false;
 	std::vector<u32> m_tempTextureHolder;
 	struct RectSpan { bool valid; f32 t0, t1; } m_rectSpan = { false, 0.0f, 0.0f };
 	bool m_rectRowsBound = false;

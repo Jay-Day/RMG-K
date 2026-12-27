@@ -1417,6 +1417,55 @@ void doubleTexture(T* pTex, u32 width, u32 height)
 	}
 }
 
+// At the edge of a cut-out the filter also mixes in transparent texels: they take the colour of the texels next to them
+template<typename T>
+static
+void _colorTransparentTexels(T * _texels, s32 _width, s32 _height, const u32 (&_shifts)[4], u32 _maxColor, u32 _maxAlpha)
+{
+	for (s32 y = 0; y < _height; ++y) {
+		for (s32 x = 0; x < _width; ++x) {
+			T & texel = _texels[y * _width + x];
+			if (((texel >> _shifts[3]) & _maxAlpha) != 0)
+				continue;
+			u32 sum[4] = { 0, 0, 0, 0 };
+			for (s32 ny = std::max(y - 1, 0); ny <= std::min(y + 1, _height - 1); ++ny) {
+				for (s32 nx = std::max(x - 1, 0); nx <= std::min(x + 1, _width - 1); ++nx) {
+					const u32 next = _texels[ny * _width + nx];
+					const u32 alpha = (next >> _shifts[3]) & _maxAlpha;
+					for (u32 i = 0; i < 3; ++i)
+						sum[i] += ((next >> _shifts[i]) & _maxColor) * alpha;
+					sum[3] += alpha;
+				}
+			}
+			if (sum[3] == 0)
+				continue;
+			u32 color = 0;
+			for (u32 i = 0; i < 3; ++i)
+				color |= ((sum[i] + sum[3] / 2) / sum[3]) << _shifts[i];
+			texel = static_cast<T>(color);
+		}
+	}
+}
+
+static
+void _colorTransparentTexels(u32 * _data, u32 _width, u32 _height, Parameter _format)
+{
+	if (_format == internalcolorFormat::RGBA8)
+		_colorTransparentTexels(_data, _width, _height, { 0, 8, 16, 24 }, 255, 255);
+	else if (_format == internalcolorFormat::RGBA4)
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 12, 8, 4, 0 }, 15, 15);
+	else if (_format == internalcolorFormat::RGB5_A1)
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 11, 6, 1, 0 }, 31, 1);
+}
+
+void TextureCache::setCutOut(bool _cutOut)
+{
+	// a cut-out has another texture than the same tile drawn in another way
+	if (m_cutOut != _cutOut)
+		gDP.changed |= CHANGED_TILE;
+	m_cutOut = _cutOut;
+}
+
 void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
 {
 	u64 ricecrc = 0;
@@ -1531,6 +1580,9 @@ void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
 					N64FormatSize(_pTexture->format, _pTexture->size),
 					ricecrc);
 		}
+
+		if (m_cutOut && _tile == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat);
 
 		bool bLoaded = false;
 		bool needEnhance = (config.textureFilter.txEnhancementMode | config.textureFilter.txFilterMode) != 0 &&
@@ -1777,6 +1829,9 @@ void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 					N64FormatSize(_pTexture->format, _pTexture->size),
 					ricecrc);
 		}
+
+		if (m_cutOut && _tile == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat);
 
 		bool bLoaded = false;
 		bool needEnhance = (config.textureFilter.txEnhancementMode | config.textureFilter.txFilterMode) != 0 &&
@@ -2435,7 +2490,8 @@ void TextureCache::update(u32 _t)
 		(pTile->size   << 12)	|
 		(pTile->format << 14)	|
 		(gDP.otherMode.textureLUT << 17) |
-		(texLevel << 19);
+		(texLevel << 19)	|
+		(m_cutOut && _t == 0 ? 1U << 31 : 0U);
 	params.width = sizes.width;
 	params.height = sizes.height;
 
@@ -2526,6 +2582,8 @@ void TextureCache::update(u32 _t)
 		pCurrent->offsetT = -static_cast<f32>(rows[0]);
 		pCurrent->max_level = 0;
 		pCurrent->textureBytes = (w * h) << (subFormat == internalcolorFormat::RGBA8 ? 2 : 1);
+		if (m_cutOut && _t == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), w, h, subFormat);
 		if (w % 2 != 0 && subFormat != internalcolorFormat::RGBA8 && m_curUnpackAlignment > 1)
 			gfxContext.setTextureUnpackAlignment(2);
 		Context::InitTextureParams texParams;

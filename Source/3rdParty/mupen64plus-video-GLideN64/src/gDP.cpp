@@ -1380,6 +1380,106 @@ void _limitToLoadedTexels(const gDPTile & _tile, f32 _uls, f32 _ult, f32 _lrs, f
 	gDP.m_texCoordBounds.lrt = t ? _lrt : noLimit;
 }
 
+// Is the alpha of a pixel 0 where that of the texel is?
+static
+bool _hasTexelAlpha()
+{
+	const gDPCombine & c = gDP.combine;
+	auto input = [](u32 _v, bool _combined) { return _v == G_ACMUX_0 || _v == G_ACMUX_TEXEL0 || (_v == G_ACMUX_COMBINED && _combined); };
+	auto stage = [&](u32 _a, u32 _b, u32 _m, u32 _d, bool _combined) {
+		return input(_d, _combined) && (_m == G_ACMUX_0 || _m == G_ACMUX_TEXEL0 || _a == _b ||
+			(input(_a, _combined) && input(_b, _combined)));
+	};
+	const bool first = stage(c.saA0, c.sbA0, c.mA0, c.aA0, false);
+	return gDP.otherMode.cycleType == G_CYC_2CYCLE ? stage(c.saA1, c.sbA1, c.mA1, c.aA1, first) : first;
+}
+
+// At the edge of a cut-out the console multiplies the coverage of a pixel by its alpha. If the coverage is stored, the video
+// output lets what is around the pixel show through by that, so the colour of the texels without alpha is hardly ever seen
+// there. Here such a pixel is drawn or not, and the colour showed as an outline (Mario Party 1's Tipsy Tourney). With the
+// blender forced on, the pixel counts as fully covered, and the outline belongs to the picture (Pokemon Snap)
+static
+bool _weakensEdges()
+{
+	return gDP.otherMode.cvgXAlpha != 0 &&
+		(gDP.otherMode.cvgDest == 1 || (gDP.otherMode.cvgDest == 0 && gDP.otherMode.forceBlender == 0));
+}
+
+// Triangles with a cut-out texture
+bool gDPIsCutOutTriangle()
+{
+	return _weakensEdges() && gDP.otherMode.cycleType <= G_CYC_2CYCLE &&
+		gDP.otherMode.textureFilter != G_TF_POINT && gSP.textureTile[0]->textureMode == TEXTUREMODE_NORMAL && _hasTexelAlpha();
+}
+
+// Does a rectangle read whole texels only on the console? _uls, _ult: the first coordinates read
+static
+bool _readsWholeTexels(const gDPTile & _tile, f32 _uls, f32 _ult, f32 _dsdx, f32 _dtdy)
+{
+	auto whole = [](f32 _v) { return floorf(_v) == _v; };
+	return whole(_uls) && whole(_ult) && whole(_tile.fuls) && whole(_tile.fult) && whole(_dsdx) && whole(_dtdy) &&
+		_tile.shifts == 0 && _tile.shiftt == 0;
+}
+
+// Does the rectangle leave out the texels without alpha, and is their colour never seen on the console, as it reads whole
+// texels only? At a higher resolution the texture filter mixes it in, which shows as an outline (Mario Party 2's Bumper
+// Balloon Cars)
+static
+bool _isCutOut(const gDPTile & _tile, bool _wholeTexels)
+{
+	if (gDP.otherMode.cycleType > G_CYC_2CYCLE || gDP.otherMode.textureFilter == G_TF_POINT ||
+		_tile.textureMode != TEXTUREMODE_NORMAL || !_hasTexelAlpha())
+		return false;
+
+	if (_weakensEdges())
+		return true;
+	if (!_wholeTexels)
+		return false;
+
+	// is a pixel without alpha left out?
+	if (gDP.otherMode.cvgXAlpha != 0)
+		return true;
+	if (gDP.otherMode.alphaCvgSel != 0)
+		return false;
+	if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 && gDP.blendColor.a > 0.0f)
+		return true;
+	// color * alpha + memory * (1 - alpha)
+	if (gDP.otherMode.forceBlender == 0)
+		return false;
+	return gDP.otherMode.cycleType == G_CYC_2CYCLE ?
+		gDP.otherMode.c2_m1a == 0 && gDP.otherMode.c2_m1b == 0 && gDP.otherMode.c2_m2a == 1 && gDP.otherMode.c2_m2b == 0 :
+		gDP.otherMode.c1_m1a == 0 && gDP.otherMode.c1_m1b == 0 && gDP.otherMode.c1_m2a == 1 && gDP.otherMode.c1_m2b == 0;
+}
+
+// The alpha below which a pixel of a cut-out is left out, 0: as the game says. A texture with one bit of alpha has its edges
+// halfway between two texels then. With the game's own limit, often near 0, everything gets half a texel thicker
+static
+f32 _cutOutAlpha(const gDPTile & _tile)
+{
+	const bool oneBit = gDP.otherMode.textureLUT == G_TT_RGBA16 ? _tile.size <= G_IM_SIZ_8b :
+		gDP.otherMode.textureLUT == G_TT_NONE && ((_tile.format == G_IM_FMT_RGBA && _tile.size == G_IM_SIZ_16b) ||
+			(_tile.format == G_IM_FMT_IA && _tile.size == G_IM_SIZ_4b));
+	const bool threshold = (gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0;
+	if (!oneBit || (!threshold && gDP.otherMode.cvgXAlpha == 0))
+		return 0.0f;
+
+	// the alpha of a visible texel
+	bool known = true;
+	auto input = [&known](u32 _v, bool _factor) {
+		switch (_v) {
+		case G_ACMUX_TEXEL0:		return 1.0f;
+		case G_ACMUX_PRIMITIVE:		return gDP.primColor.a;
+		case G_ACMUX_ENVIRONMENT:	return gDP.envColor.a;
+		case G_ACMUX_0:				return 0.0f;
+		}
+		known = known && _v == G_ACMUX_1 && !_factor;
+		return 1.0f;
+	};
+	const gDPCombine & c = gDP.combine;
+	const f32 alpha = (input(c.saA0, false) - input(c.sbA0, false)) * input(c.mA0, true) + input(c.aA0, false);
+	return known && alpha >= (threshold ? gDP.blendColor.a : 0.125f) ? alpha * 0.5f : 0.0f;
+}
+
 // The RDP draws every pixel that a rectangle touches, so many games end the pieces of a picture a quarter of a pixel
 // early. At higher resolutions a line stayed open there. A piece that starts on a whole pixel also ends on one. Only a
 // scaled picture that ends with its texture keeps its exact size.
@@ -1550,6 +1650,12 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 			gDP.m_texCoordBounds.lrt = fmax(ult, lrt);
 		} else if (!flip)
 			_limitToLoadedTexels(gDP.tiles[tile], fmin(uls, lrs), fmin(ult, lrt), fmax(uls, lrs), fmax(ult, lrt));
+
+		const bool wholeTexels = _readsWholeTexels(gDP.tiles[tile], uls, ult, DSDX, DTDY);
+		const bool cutOut = _isCutOut(gDP.tiles[tile], wholeTexels);
+		textureCache().setCutOut(cutOut);
+		const bool shrunk = fabsf(DSDX) > 1.0f || fabsf(DTDY) > 1.0f;
+		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile]) : 0.0f;
 	}
 
 	GraphicsDrawer & drawer = dwnd().getDrawer();
@@ -1565,6 +1671,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	if (dstFetch1)
 		FBLoadMap_DstFetchEnd(static_cast<u32>((tile + 1) & 7), true);
 	gDP.m_texCoordBounds.valid = false;	// (still set if it was not drawn: the next draw is not to take it)
+	gDP.m_cutOutAlpha = 0.0f;
 
 	// RMG-K split mode: whether the rectangle sampled a frame buffer texture (its own tile, not the restored one)
 	const int fbTex = gDP.otherMode.cycleType != G_CYC_FILL && gSP.textureTile[0] != nullptr &&
