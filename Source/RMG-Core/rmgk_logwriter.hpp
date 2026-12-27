@@ -23,9 +23,9 @@ void create(const std::filesystem::path& path, bool text = true);
 // Appends to the file, opening it first if it isn't open.
 void append(const std::filesystem::path& path, std::string data, bool text = true);
 void close(const std::filesystem::path& path);
-// Returns once everything queued before is written, or after about two
-// seconds when a file can't be opened.
-void flush();
+// Returns once everything queued before is written, except for files that
+// can't be opened. The file at path is tried again for about two seconds.
+void flush(const std::filesystem::path& path = {});
 } // namespace rmgk_logwriter
 
 #endif // RMGK_LOGWRITER_HPP

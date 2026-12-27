@@ -373,7 +373,7 @@ static void close_recording() {
             closedPath.swap(recording_file_path);
         }
         // The file is complete before anything lists, plays or deletes it.
-        recording_file_writer.flush();
+        recording_file_writer.flush(closedPath);
         if (recording_file_from_join_state &&
             recording_frame_count.load(std::memory_order_relaxed) == 0) {
             std::error_code removeError;

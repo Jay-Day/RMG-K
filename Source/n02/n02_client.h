@@ -246,12 +246,12 @@ bool activateMode(int mode);
 void setRecordsDirectory(const std::string& recordsDirectory);
 
 // How the local replay file is written. append and close only queue the work;
-// flush returns once everything queued is in the files. Set once, before any
+// flush returns once everything queued for path is in the file. Set once, before any
 // capture; without it no replay is saved.
 struct RecordingFileWriter {
     void (*append)(const std::filesystem::path& path, std::string bytes) = nullptr;
     void (*close)(const std::filesystem::path& path) = nullptr;
-    void (*flush)() = nullptr;
+    void (*flush)(const std::filesystem::path& path) = nullptr;
 };
 void setRecordingFileWriter(const RecordingFileWriter& writer);
 
