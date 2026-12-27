@@ -29,11 +29,6 @@ const QString kPatchPrefix = QStringLiteral("patch:");
 // The lobby server takes labels of up to 48 characters.
 constexpr int kMaxNameLength = 48;
 
-QString text(const char* source)
-{
-    return QCoreApplication::translate("UserInterface::Dialog::CustomContent", source);
-}
-
 // "gs-<lines>-<hash>" or "gs-more-<count>-<hash>".
 QRegularExpressionMatch matchCodeEntry(const QString& id)
 {
@@ -246,14 +241,16 @@ QList<CustomContent::Item> CustomContent::customItems(const QString& romMd5, con
             if (match.capturedLength(1) > 0)
             {
                 item.More = count;
-                item.Name = (count == 1 ? text("%1 more code") : text("%1 more codes")).arg(count);
+                item.Name = (count == 1
+                    ? QCoreApplication::translate("UserInterface::Dialog::CustomContent", "%1 more code")
+                    : QCoreApplication::translate("UserInterface::Dialog::CustomContent", "%1 more codes")).arg(count);
             }
             else
             {
                 item.Lines = count;
                 item.Name = cleanName(code.label, kMaxNameLength);
                 if (item.Name.isEmpty())
-                    item.Name = text("Code without a name");
+                    item.Name = QCoreApplication::translate("UserInterface::Dialog::CustomContent", "Code without a name");
             }
             items.append(item);
         }
