@@ -11,6 +11,7 @@
 #include "ConvertStringEncoding.hpp"
 #include "Emulation.hpp"
 #include "Screenshot.hpp"
+#include "Emulation.hpp"
 #include "Callback.hpp"
 #include "Library.hpp"
 #include "Plugins.hpp"
@@ -80,12 +81,16 @@ void CoreStateCallback(void*, m64p_core_param param, int value)
     }
     else if (param == M64CORE_STATE_LOADCOMPLETE)
     {
-        CoreOnStateLoadComplete(value != 0);
         if (value != 0)
         {
             // 0: it failed, and the game goes on as it was
             CoreSmashVolumesReset();
         }
+    }
+
+    if (param == M64CORE_STATE_LOADCOMPLETE)
+    {
+        CoreEmulationStateLoaded(value != 0);
     }
 
     if (!l_SetupCallbacks)

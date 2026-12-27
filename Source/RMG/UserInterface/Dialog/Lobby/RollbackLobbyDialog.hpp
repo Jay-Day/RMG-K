@@ -46,13 +46,13 @@ class QTextEdit;
 class QLineEdit;
 class QVBoxLayout;
 class QHBoxLayout;
-class QGridLayout;
 class QPushButton;
 class QSplitter;
 class QStackedWidget;
 class QTabBar;
 class QComboBox;
 class QButtonGroup;
+class QCheckBox;
 
 namespace UserInterface
 {
@@ -64,7 +64,9 @@ namespace Dialog
 class CartridgeTile;
 class ChatTabBar;
 class ChatView;
+class ChipToggle;
 class CountryFlag;
+class DelayControl;
 class DropPanel;
 class ElidedLabel;
 class FrameStepper;
@@ -86,8 +88,12 @@ class PanelLayout;
 class PortCard;
 class PrivateChats;
 class RoomsColumn;
+struct BrowseGameSettings;
+struct GameSettingsCatalog;
 class RoomPopout;
 class RoomWindow;
+class RoomActionBar;
+class RoomSummary;
 class SignalBars;
 class Spinner;
 class StatusTag;
@@ -122,6 +128,7 @@ public:
     // so the lobby server stays in sync with the actual game lifecycle.
     void notifyEmulationStarted();
     void notifyEmulationFinished();
+    void refreshViewerOverlays();
 
     // Sends a room-channel chat message — used by the in-game chat overlay so
     // typed messages reach the room while a match is running.
@@ -180,8 +187,7 @@ signals:
     // They have closed when this returns.
     void inputSettingsRequested(int player);
 
-    // Back to Game in the room: MainWindow brings the running game's window
-    // to the front.
+    // Bring the game forward on match start and when Back to Game is clicked.
     void gameWindowRequested();
 
     // Non-modal in-game warning: lobby-backed services (including chat) are
@@ -270,7 +276,8 @@ private slots:
                            const QList<LobbyClient::LobbyMatchPeer>& peers);
     void onMatchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
                           int frame, bool ok, const QString& reason);
-    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw,
+                          const QByteArray& zlib);
     void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
     void onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
                             int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
@@ -319,6 +326,8 @@ private slots:
     void setSeatLinkStatus(quint64 userId, const QString& text, LobbyTheme::Role role);
     void onPingMeasured(quint64 userId, int rttMs);
     void onPingMeasurementExpired(quint64 userId);
+    // Everyone's predicted ping may have changed (LobbyClient::pingPredictionsChanged).
+    void onPingPredictionsChanged();
     // A join's ping check (see onRoomJoinRequested) is over.
     void onPingCheckFinished(quint64 roomId, int pingMs, bool measured);
 
@@ -327,7 +336,8 @@ private:
     QWidget* buildLobbyView();
     QWidget* buildMarquee();
     QWidget* buildPlayBar();
-    QWidget* buildBrowseView();
+    LobbyButton* makeDropButton(QWidget* parent);
+    LobbyCard* buildBrowseView();
     void buildInRoomView();
     QWidget* buildChatColumn();
     QWidget* buildPlayersColumn();
@@ -386,7 +396,7 @@ private:
     // The menu on any player's name, everywhere a name appears.
     void showPlayerMenu(quint64 userId, const QPoint& globalPos);
     // The same, with the window it and its dialogs belong to.
-    void showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos);
+    void showPlayerMenuOn(QWidget* owner, quint64 userId, const QPoint& globalPos, QWidget* opener = nullptr);
     void showPlayerMenuForName(const QString& name, const QPoint& globalPos);
     quint64 userIdForName(const QString& name) const;
     void connectChatView(ChatView* view);
@@ -504,24 +514,30 @@ private:
     QString chatMessageHtml(const QString& time, quint64 userId, const QString& who, const QString& bodyHtml,
                             bool fromAdmin, bool mine = false, bool fromPlayer = false) const;
     void    refreshChatInput();
+    QWidget* makeCompose(QWidget* parent, QLineEdit** input);
+    void refreshCompose(QLineEdit* input, StatusTag* as, int tab, bool connected);
+    QString chatTitle(int tab) const;
+    void syncChatPanels(const QMap<int, QList<int>>& groups, int returnedTab);
+    void createChatPanel(const QList<int>& group, int selected);
+    void selectPanelTab(int tab);
+    void returnChatTab(int tab);
+    void splitChat(int tab, bool beside);
+    int visibleChatTabs() const;
+    QWidget* chatCardFor(int tab) const;
     // A channel's message box (Lobby, Room or Spectators): what it says, and
     // whether it takes a message.
     void    refreshChannelCompose(QLineEdit* input, int tab, bool connected);
     void    setChatUnread(int tab, int count);
     void    setRoomChatVisible(bool visible);
 
-    // Split chat (see the section in the .cpp): a second pane, under the tabs
-    // or beside them, holding one channel, with its own message box.
+    // Separated tabs live in the same splitter tree as the other lobby panels.
     void    setChatTabAvailable(int tab, bool available);
-    void    setChatSplit(bool on, bool beside = false);
     // The fixed tabs, in the order they were last dragged into.
     void    restoreChatTabOrder();
-    // Turns the divider the way the split is, where the player left it.
-    void    restoreChatDivider();
     void    refreshChatSplit();
     void    refreshChatSplitButtons();
     // The tab the focused message box sends to, and whether a tab's lines are
-    // on screen (selected, or in the second pane).
+    // on screen (selected, or in its own panel).
     int     activeChatTab() const;
     bool    chatTabShown(int tab) const;
     ChatView* chatViewFor(int tab) const;
@@ -535,7 +551,8 @@ private:
     // a new player takes a seat while we're in the room. No-ops the flash if the
     // lobby is already the active window (Qt handles that).
     void    notifyPlayerJoined();
-    // Browse the lobby while keeping your seat, or return to the room.
+    // Browse the lobby while keeping your seat, or return to the room. With
+    // the room in a panel of its own, it's never away: returning shows where.
     void    switchToRoomsView();
     void    switchToInRoomView();
     bool    roomWindowOpen() const;
@@ -606,6 +623,7 @@ private:
     bool watchingStream(quint64 matchId) const;
     // The match this PC plays in, or holds a seat in the room of: never watched.
     bool isOwnMatch(const LobbyClient::LobbyRoomSummary& room) const;
+    void refreshRoomWatchButton();
     // The local ROM for a match's game, by MD5, else by name.
     QString romPathForMatch(const LobbyClient::LobbyRoomSummary& room) const;
 
@@ -628,6 +646,12 @@ private:
     void setSpectatorChatVisible(bool visible);
     // Opens and closes the spectators' chat for this client as a player.
     void refreshPlayerSpectatorChat();
+    // The lobby let its players read spectator chat, or stopped (LobbyClient::
+    // spectatorChatSupportedChanged).
+    void onSpectatorChatSharingChanged();
+    // The Spectators tab shows this player's own match, whose chat the lobby
+    // keeps from its players: only who's watching.
+    bool ownSpectatorChatOff() const;
     void refreshSpectatorTab();
     // The strip over the Spectators tab: how many watch the stream it shows,
     // Show chat, and Over the game for a player's own match.
@@ -651,11 +675,14 @@ private:
         int      iceMaxAttempts = 20;
         bool     inMatch   = false;          // plays in the room's running match
     };
-    void refreshRoomListButton();
-    // Spaces the room's page for its size and look: one column when it's narrow.
-    void arrangeRoomPage();
+    // The save data row's buttons: only their icons while the room is narrow.
+    void fitSaveDataButtons();
+    void setRoomDelayValue(int frames);
     void buildSeatRow(SeatRow& row, int slotIdx, QWidget* parent);
     void renderSeatEmpty(SeatRow& row);
+    // Your delay's controls onto your own seat, and the mark on the other
+    // seats on this PC that share it. After the seats change.
+    void placeDelayControl();
     void renderSeatFilled(SeatRow& row, const QString& username, bool isHost,
                           bool isSelf, int pingMs, int frameDelay, bool canKick,
                           const QString& connectionType);
@@ -694,8 +721,8 @@ private:
     // both onRoomStateChanged (seats change) and onPingMeasured (ping lands),
     // since pings arrive asynchronously after seats populate.
     void refreshStartButton();
-    // The match's status: in the top bar's ticket while the room is the lobby's
-    // page, in the room's banner while it's popped out.
+    // The match's status: in the app header's ticket, and over the seats of
+    // a popped-out room.
     struct MatchStatus
     {
         QString title;
@@ -708,16 +735,60 @@ private:
     // then. Runs from refreshStartButton, when the room's page changes or pops
     // out, and every second for the clock.
     void refreshMatchBanner();
+
+    // The lobby closing matches nobody plays and rooms nobody uses
+    // (LobbyClient::idleCloseSupported; RollbackLobbyIdle.cpp). While this
+    // PC plays a match, it says when its controllers were played; the
+    // lobby's warnings show over the game, in the room and over the open
+    // rooms, and what it closed stays over the open rooms until dismissed.
+    struct IdleNotice
+    {
+        LobbyCard*   card      = nullptr;
+        IconBadge*   badge     = nullptr;
+        QLabel*      title     = nullptr;
+        QLabel*      text      = nullptr;
+        LobbyButton* stillHere = nullptr; // a waiting room's "I'm still here"
+        IconButton*  dismiss   = nullptr; // what was closed, gone when read
+    };
+    // What the lobby closed for sitting idle: a match nobody played, a match
+    // that reached its time limit, a match it's one of the two for (this PC
+    // never got the warning that says which), or a waiting room.
+    enum class IdleClosed { None, Match, MatchTime, MatchUnknown, Room };
+    IdleNotice makeIdleNotice(QWidget* parent);
+    // This PC plays match matchId from now on: reports start with one.
+    void startIdleReports(quint64 matchId);
+    void stopIdleReports();
+    void onIdleTick();
+    // inputChanges: rmgk_gekko::local_input_changes() now.
+    void idleTick(std::uint64_t inputChanges);
+    void onIdleWarning(const QString& scope, const QString& rule, quint64 roomId, quint64 matchId, int secondsLeft);
+    void onIdleWarningCleared(const QString& scope, quint64 roomId, quint64 matchId);
+    void clearIdleWarning();
+    // The lobby closed the room (ROOM_LEFT "idle"): what it said it would
+    // close, else what was going on in the room. Call before the room's state
+    // is reset.
+    IdleClosed idleClosedKind() const;
+    void showIdleClosed(IdleClosed kind);
+    void refreshIdleNotices();
     // The stage height at which the room just fits without scrolling, or 0
     // while it's popped out. With no room joined, for one with four seats.
     int roomFitHeight();
     void updateRecordingControls();
+    // The line under the room's name: its game settings, then the session's
+    // switches that are on. Hidden when there's nothing to name.
+    void refreshRoomSummary();
 
     // Join limits (host-only room option): the highest ping to the host a
     // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
-    // without it.
+    // without it; each limit also while the lobby doesn't allow it
+    // (LobbyClient::joinLimitsAllowedChanged).
     void updateJoinLimitControls();
     void updateRoomSizeControls();
+    // Room name (host-only, in any state, like the join limits): shown on
+    // servers whose ROOM_STATE says "renamable". commitRoomName sends an edit
+    // when it's finished, not per keystroke.
+    void updateRoomNameControls();
+    void commitRoomName();
 
     // Save data (host-only room option): the match starts from a save the
     // host picked, the game saves to memory, and any player can keep a copy.
@@ -731,6 +802,13 @@ private:
     void onSaveDataTick();
     // Match over: take the last agreed save and offer to keep it.
     void finishMatchSave();
+    // Host, between matches: Keep updated is on for a file that holds where
+    // the last match left off, so the next match starts from that file, as
+    // if it had been picked with "Keep this save file updated".
+    void followKeptFile();
+    // Host: Keep updated changed for the picked file, so the pick and the next
+    // room made for the game say the same.
+    void rememberKeepUpdated();
     void saveMatchSaveAs();
     bool writeMatchSave(const QString& file, QString* error = nullptr);
 
@@ -739,7 +817,7 @@ private:
     // Settings list or one by one in its Custom view. Hidden on servers
     // without them, in quick match, and for games without a pack.
     void updateGameOptionControls();
-    void onGameSettingsPicked(int index);
+    bool onGameSettingsPicked(int index);
     void openGameSettings();
     // Host: makes these options the room's, with the preset they make up (a
     // pack's, else one of the host's saved sets, savedHint first), after
@@ -764,6 +842,12 @@ private:
     // Host: a saved set was made, renamed or deleted; a room using one hears
     // its new name, or that it's custom now.
     void onSavedGameSettingsChanged();
+    // The lobby's rulesets changed (LobbyClient::gameRulesetsChanged): the
+    // Game settings lists, Create Room's and a Game Settings view that's open
+    // offer the new set and name rooms by it. No room's settings change: a
+    // room on one that's gone keeps its options, and its host's list shows
+    // them as custom.
+    void onGameRulesetsChanged();
     // Host: the server didn't take the saved set's name it was sent (its
     // moderation filter), so the options go again as custom.
     void onGameOptionsResyncTimeout();
@@ -783,12 +867,14 @@ private:
     // for when it doesn't). label: what the room shows for it.
     CoreNetplaySaveData hostStartingSave(QString* label = nullptr) const;
     // Host: tells the room again when what it shows isn't what the next match
-    // starts from: game settings or seats changed whether it needs a blank
-    // save, or a match moved the pick on.
+    // starts from, by its bytes or its name: game settings or seats changed
+    // whether it needs a blank save, or a match moved the pick on.
     void syncHostSaveChoice();
     // An option's name in this client's language when its own pack for the
     // game knows the id, else the host's label. Tips add the pack's description.
     QStringList gameOptionLabels(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options) const;
+    BrowseGameSettings browseGameSettings(const LobbyClient::LobbyRoomSummary& room,
+                                          const GameSettingsCatalog& catalog) const;
     QString gameOptionsTip(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
                            const LobbyClient::LobbyGameOption& preset) const;
     // The preset a set of options makes up, in this client's language when its
@@ -822,12 +908,7 @@ private:
     // ── Top bar ──
     LobbyBand* m_marquee   = nullptr;
     QLabel*  m_brandLabel  = nullptr;
-    QWidget* m_marqueeTop  = nullptr;     // the top bar's first row
-    QBoxLayout* m_marqueeLayout = nullptr;
-    QHBoxLayout* m_launcherArea = nullptr;
-    QWidget* m_launcherRow = nullptr;     // the launcher's own row, in a narrow window
-    bool     m_launcherFitQueued = false;
-    void     fitLauncher();
+    QHBoxLayout* m_headerArea = nullptr;
     QPushButton* m_userChip = nullptr;
     UserAvatar*  m_userAvatar = nullptr;
     QLabel*      m_userName = nullptr;
@@ -854,6 +935,7 @@ private:
     QTreeWidget* m_selfRow = nullptr;
     void buildLocalRoster();
     void refreshLocalRoster();
+    void refreshRosterAdd();
     void openRosterEditor();
     void showRosterEditor();
     void closeRosterEditor();
@@ -865,6 +947,11 @@ private:
     void onQuickMatchRefused(const QString& reason);
     void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
     int nextFreeController() const;
+    // The editor's list again, on that controller, or the next free one (-1).
+    void refreshRosterController(int current);
+    QSet<int> localControllersInUse(quint64 exceptUserId) const;
+    // Under the editor's controller: what it reads, or why it can't play.
+    void showRosterControllerNote();
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
     QWidget*     m_rosterBox      = nullptr;
@@ -873,6 +960,7 @@ private:
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
+    QLabel*      m_rosterControllerNote = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet
@@ -910,10 +998,10 @@ private:
     QFrame*      m_spectatorListRule = nullptr;   // between the list and the chat
     bool         m_spectatorListOpen = true;      // kept between sessions
     void refreshSpectatorList(const QList<quint64>& viewerIds, int viewerCount);
-    ChatTabBar*  m_chatTabs      = nullptr; // Lobby | Room | Spectators | a tab per private conversation
+    ChatTabBar*  m_chatTabs      = nullptr; // Global | Room | Spectators | a tab per private conversation
     QStackedWidget* m_chatStack  = nullptr; // one view per tab, at its tab's id
     QLineEdit*   m_chatTopInput  = nullptr; // sends to the selected tab
-    QLineEdit*   m_chatInput     = nullptr; // the message box in use: the tabs' or the split pane's
+    QLineEdit*   m_chatInput     = nullptr; // the message box in use, in any chat panel
     QWidget*     m_chatCard      = nullptr;
     StatusTag*   m_composeAs     = nullptr; // who on this PC a private reply is from
     // Room only shows while seated, Spectators only while watching. Private
@@ -930,18 +1018,24 @@ private:
     int          m_mentionJumpTab = -1; // the tab the jump button scrolls
     // Split chat.
     bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
-    bool         m_chatSplitOn    = false; // the player wants it
-    bool         m_chatSplitBeside = false; // side by side, else stacked
-    int          m_chatSplitTab   = -1;    // the channel in the second pane, -1 while not split
-    QSplitter*   m_chatSplit      = nullptr;
-    QWidget*     m_chatSplitPane  = nullptr;
-    ChatTabBar*  m_chatSplitTabs  = nullptr; // one tab: the second pane's channel
-    QVBoxLayout* m_chatSplitPage  = nullptr; // where its page goes
-    QWidget*     m_chatSplitCompose = nullptr;
-    QLineEdit*   m_chatSplitInput = nullptr;
+    bool         m_pendingChatSplit = false; // split when another tab becomes available
+    bool         m_pendingChatBeside = false;
     QWidget*     m_chatTopCompose = nullptr;
-    IconButton*  m_chatSplitButtons[2] = {}; // stacked, side by side
-    QWidget*     m_chatStandIn[kChatTabCount] = {}; // holds a moved page's place in the stack
+    struct ChatPanel
+    {
+        LobbyCard* card = nullptr;
+        ChatTabBar* tabs = nullptr;
+        QWidget* page = nullptr;
+        QWidget* body = nullptr;
+        QLineEdit* input = nullptr;
+        StatusTag* as = nullptr;
+    };
+    QHash<int, ChatPanel> m_chatPanels;
+    bool m_groupingIncomingChat = false;
+    QHash<int, QString> m_chatDrafts;
+    int m_topDraftTab = -1;
+    IconButton*  m_chatSplitButton = nullptr;
+    IconButton*  m_cancelChatSplit = nullptr;
     PrivateChats* m_privateChats = nullptr;
     quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
     quint64      m_lastPmRemote  = 0; // ...and theirs
@@ -993,36 +1087,58 @@ private:
 
     // ── The stage: the browser and room pages ──
     QWidget*     m_stage      = nullptr;
-    QWidget*     m_browsePage      = nullptr;
+    LobbyCard*   m_browsePage = nullptr;
+    RoomActionBar* m_roomActions = nullptr;
+    QWidget*     m_roomCommands = nullptr;
+    void applyRoomPanelStyle();
+    void fitRoomActions();
+    // The room's chat, in the room beside its seats (PanelLayout decides
+    // where): its card, put there or taken out by PanelLayout's rebuild.
+    QPointer<QWidget> m_roomChatHosted;
+    void hostRoomChat(QWidget* card, int side);
+    bool roomChatInRoom() const;
+    // Where the room's chat can go, from its header or its tab.
+    void addRoomChatPlaces(LobbyMenu& menu);
+    void moveRoomChat(const QString& place);
+    QString roomChatPlace() const;
     RoomWindow*  m_roomWindow = nullptr;
     bool         m_roomPageRequested = true;
     RoomPopout*  m_roomPopout = nullptr; // the room's own window, once it has popped out
+    // The room over the room lists, or in a panel of its own beside them
+    // (PanelLayout decides where, and calls placeRoom on each rebuild). The
+    // panel shows only while there's a room in it, in the lobby window.
+    QWidget*     m_roomPanelHost = nullptr;
+    bool         m_roomApart = false;
+    void placeRoom(bool apart);
+    // over or panel: from the room's title bar (its button and its menu).
+    void addRoomPlaces(LobbyMenu& menu);
+    void moveRoom(const QString& place);
+    QString roomPlace() const;
 
     // ── Cards or Docked (setDockedLayout): what changes between them ──
     bool         m_docked = false;
-    QWidget*     m_dockRule = nullptr;        // under the top bar, docked
     LobbyCard*   m_playersCard = nullptr;
-    QLayout*     m_roomPageLayout = nullptr;  // the room window's body
-    LobbyCard*   m_roomRosterCard = nullptr;
-    LobbyCard*   m_roomSettingsCard = nullptr;
-    LobbyCard*   m_roomActionsCard = nullptr;
     void applyDockedLayout();
     QString      m_renameUsername;          // reconnect under this once disconnected
     bool         m_rejoining = false;       // reconnect under the same name once disconnected
     QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
-    // ── The launcher, in the top bar: one size whatever it's showing ──
+    // ── The launcher in the app header: a game to play, or the ticket for a
+    //    search, a stream being watched or the room this PC is in ──
     QWidget*        m_playBar      = nullptr;
     QStackedWidget* m_playBarStack = nullptr; // game picker / ticket
     QWidget*        m_ticketPage   = nullptr;
-    QWidget*        m_ticketIdentity = nullptr;
+    QString         m_ticketTitleText;
+    void fitBrowseActions();
     bool            m_ticketValueWanted[2] = {};
     void refreshTicketFit();
     CartridgeTile*  m_pickerTile   = nullptr;
     ElidedLabel*    m_pickerName   = nullptr;
+    // The badge and words, as wide as they are; then a rule, then the numbers.
+    QWidget*        m_ticketIdentity = nullptr;
+    QWidget*        m_ticketDivider  = nullptr;
     IconBadge*      m_ticketBadge  = nullptr;
     LedDot*         m_ticketLed    = nullptr;
-    bool            m_matchInTopBar = false;
     Spinner*        m_ticketSpinner = nullptr;
     QLabel*         m_ticketTitle  = nullptr;
     ElidedLabel*    m_ticketSub    = nullptr;
@@ -1030,45 +1146,63 @@ private:
     QLabel*         m_ticketValues[2] = {};
     QLabel*         m_ticketCaptions[2] = {};
     LobbyButton*    m_ticketAction = nullptr;
+    LobbyButton*    m_browseRoomsBtn = nullptr;
     LobbyButton*    m_ticketLeave  = nullptr;
+    LobbyButton*    m_ticketDrop   = nullptr;
 
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
-    IconButton*  m_roomListButton = nullptr; // card view, or list view
+    RoomSummary* m_roomSummary   = nullptr;   // the rules that are on, under the name
     IconButton*  m_roomSettingsButton = nullptr;
-    DropPanel*   m_roomSettingsPanel  = nullptr; // prediction and join limits
+    // Game settings, the session's switches, prediction, seats and join limits.
+    DropPanel*   m_roomSettingsPanel  = nullptr;
 
-    // Delay is locally editable for every player; prediction is room-wide and
-    // host-editable. Both stay editable during this client's own match.
-    FrameStepper* m_delayStepper      = nullptr;
-    ToggleSwitch* m_delayAutoCheck    = nullptr;
-    QLabel*       m_delaySuggestion   = nullptr;
+    // Delay is locally editable for every player, on their own port;
+    // prediction is room-wide and host-editable. Both stay editable during
+    // this client's own match.
+    DelayControl* m_delayControl      = nullptr;
+    FrameStepper* m_delayStepper      = nullptr;   // m_delayControl's
+    ChipToggle*   m_delayAutoCheck    = nullptr;   // m_delayControl's
     FrameStepper* m_predictionStepper = nullptr;
     QLabel*       m_roomSettingsHint  = nullptr;
     IconLabel*    m_roomSettingsLock  = nullptr;
+    // In the room settings, while a match is on: why the switches are greyed out.
+    QLabel*       m_sessionLockNote   = nullptr;
     bool       m_suppressSettingsSignal = false;  // guard against ROOM_STATE → setChecked echo
 
     // Per-player local toggle: when checked, this client writes a .krec of the
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
-    ToggleSwitch* m_recordCheck  = nullptr;
-    ToggleSwitch* m_rmgrRecordCheck = nullptr;
-    // The player's own choice. While they wait to join a running game, the
-    // switch shows off and this keeps what to restore.
-    bool          m_recordLocallyChoice = false;
+    // A late joiner's replay starts from the frame they join.
+    QCheckBox* m_recordCheck  = nullptr;
+    // The same for .rmgr match recordings; shown only while that feature is on.
+    QCheckBox* m_rmgrRecordCheck = nullptr;
 
-    // Host-only room option: the next match can take players mid-game. Those
-    // who join it mid-game don't record it (see updateRecordingControls).
+    // Host-only room option: the next match can take players mid-game.
     // Hidden on servers without the option.
-    ToggleSwitch* m_lateJoinCheck = nullptr;
+    QCheckBox* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
+    // The label's row, with the ping list; Wired only is on the row under
+    // it, or in the list's place while the lobby allows no ping limit.
+    QHBoxLayout*  m_joinLimitsRow   = nullptr;
+    QWidget*      m_wiredOnlyRow    = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
-    ToggleSwitch* m_wiredOnlyCheck  = nullptr;
+    QCheckBox*    m_wiredOnlyCheck  = nullptr;
     bool          m_roomHasJoinLimits = false;
     int           m_roomMaxPing = 0;
     bool          m_roomWiredOnly = false;
+
+    // The room's name, editable by the host. Hidden on servers that can't
+    // rename rooms. Shown while it's sent, a new name gives way to the
+    // room's at the server's next room state (a refusal sends one at once),
+    // or after a few seconds without one.
+    QWidget*      m_roomNameBox     = nullptr;
+    QLineEdit*    m_roomNameEdit    = nullptr;
+    QTimer*       m_roomNameResync  = nullptr;
+    QString       m_sentRoomName;
+    bool          m_roomRenamable   = false;
 
     // Host-only, while the room waits: how many seats it has. Hidden on
     // servers that can't change it, and in quick match and challenge rooms.
@@ -1081,16 +1215,17 @@ private:
 
     // Host-only room option: the next match starts from the host's pick of
     // save data instead of a blank save. Hidden on servers without it.
-    ToggleSwitch* m_saveDataCheck     = nullptr;
+    QCheckBox*    m_saveDataCheck     = nullptr;
+    // Under it: why it's off while the game settings need a blank save.
+    QLabel*       m_saveDataLockNote  = nullptr;
+    // At the room's foot, over the action bar.
     QWidget*      m_saveDataRow       = nullptr;
-    QFrame*       m_saveDataRule      = nullptr;
-    QHBoxLayout*  m_saveDataControls  = nullptr;
     QLabel*       m_saveDataNote      = nullptr;   // which save, and how the match's stands
     LobbyButton*  m_saveDataChangeBtn = nullptr;   // host, waiting room
     LobbyButton*  m_saveDataSaveAsBtn = nullptr;   // everyone, from match start
     ToggleSwitch* m_saveDataKeepCheck = nullptr;   // keep the Save As file updated
 
-    // Host-only room option: game settings, under the session switches. The
+    // Host-only room option: game settings, first in the room settings. The
     // list holds Default, the packs' presets, the host's saved sets and, while
     // the room has one, its custom set; the button opens the options one by
     // one (Customize for the host, View for everyone else).
@@ -1104,24 +1239,19 @@ private:
     // The change last sent, while its ROOM_STATE hasn't come: a saved set's
     // or saved stage list's name that doesn't come back was refused. Refused
     // names go without a name for the rest of the session.
-    QStringList          m_sentGameOptions;
-    QMap<QString, QString> m_sentGameOptionLists;
+    QList<LobbyClient::LobbyGameOption> m_sentGameOptions;
     LobbyClient::LobbyGameOption m_sentGameOptionsPreset;
     // The saved stage lists' names in it (label by option id).
     QMap<QString, QString> m_sentSavedListNames;
     QSet<QString>        m_refusedSavedNames;
     // Holds back a pick from the list until the host stops on one.
     QTimer*              m_gameSettingsPick = nullptr;
-    QBoxLayout*          m_settingsColumns = nullptr;
-    QBoxLayout*          m_delayLine = nullptr;
-    QWidget*             m_settingsSeparator = nullptr;
-    QLabel*              m_sessionLabel = nullptr;
 
     // When checked, the room host streams replay bytes so others can spectate,
     // independently of whether a local .krec file is saved. On the emulation thread,
     // bytes are staged into m_broadcastBuf (under m_broadcastMutex) by the n02 sink
     // and drained to the WebSocket by m_broadcastDrainTimer on the UI thread.
-    ToggleSwitch* m_broadcastCheck    = nullptr;
+    QCheckBox*    m_broadcastCheck    = nullptr;
     QTimer*    m_broadcastDrainTimer  = nullptr;
     QMutex     m_broadcastMutex;
     QByteArray m_broadcastBuf;
@@ -1197,25 +1327,47 @@ private:
 
     // In-room action bar
     LobbyButton* m_startBtn      = nullptr;
+    LobbyButton* m_roomWatchBtn  = nullptr;
     LobbyButton* m_dropBtn       = nullptr;
+    LobbyButton* m_backToGameBtn = nullptr;
     LobbyButton* m_leaveBtn      = nullptr;
     Spinner*     m_whySpinner    = nullptr;
     IconBadge*   m_whyBadge      = nullptr;
     ElidedLabel* m_whyTitle      = nullptr;
     LobbyButton* m_lagStatsBtn   = nullptr;
 
-    // The banner over the seats while the room's match runs, so the start
-    // can't be missed: what's on, how long this client's game has been
-    // running, and the way back to it.
+    // The match status and clock above the seats.
     LobbyCard*   m_matchBanner   = nullptr;
     LedDot*      m_matchLed      = nullptr;
     ElidedLabel* m_matchTitle    = nullptr;
     ElidedLabel* m_matchClock    = nullptr;
     ElidedLabel* m_matchSub      = nullptr;
-    LobbyButton* m_backToGameBtn = nullptr;
     // When this client's game started (notifyEmulationStarted). The clock
     // only shows while m_emulationActive, so an old value is never read.
     qint64       m_matchClockStartMs = 0;
+
+    // Idle close (see makeIdleNotice). Times are steady-clock milliseconds.
+    IdleNotice m_idleRoomNotice;   // over the seats
+    IdleNotice m_idleBrowseNotice; // over the open rooms
+    struct IdleWarning
+    {
+        QString scope;          // "match" or "room"; empty: none
+        QString rule;           // "matchIdle", "roomIdle" or "matchMax"
+        quint64 roomId = 0;
+        quint64 matchId = 0;    // scope "match"
+        qint64 deadlineMs = 0;  // when the lobby closes it
+        qint64 answeredMs = 0;  // this PC's input went off after it (hidden); 0: not yet
+        qint64 stillHereMs = 0; // "I'm still here" sent, waiting to hear back
+        // Input puts it off: not a match's time limit.
+        bool answerable() const { return rule != QLatin1String("matchMax"); }
+    };
+    IdleWarning m_idleWarning;
+    QTimer* m_idleTimer = nullptr;
+    quint64 m_idleMatchId = 0;             // the match this PC reports input for
+    std::uint64_t m_idleInputReported = 0; // rmgk_gekko::local_input_changes() then
+    qint64 m_idleReportedMs = 0;           // ...and when
+    QString m_idleOverlayText;             // what the game's screen says
+    IdleClosed m_idleClosed = IdleClosed::None;
 
     // Trades lag numbers with the other players during a match, for /lagstat
     // and the Lag Stats window.
@@ -1248,6 +1400,19 @@ private:
     QString  m_lastRoomName;
     QString  m_serverUrl;
     quint64  m_currentRoomId = 0;
+    bool aloneInRoom() const;
+    struct RoomSwitch
+    {
+        quint64 roomId = 0;
+        QString password;
+    };
+    RoomSwitch m_roomSwitch;
+    // Gives up a switch whose ROOM_LEAVE gets no answer, or whose game doesn't
+    // close: every other join waits for it.
+    QTimer* m_roomSwitchTimeout = nullptr;
+    void finishRoomSwitch();
+    void onRoomSwitchTimeout();
+    void tryJoinRoom(quint64 roomId, const std::optional<QString>& password);
 
     // A join waiting on its ping check: the room takes players within a ping,
     // and there's no measurement to its host yet. roomId 0 when none.
@@ -1273,8 +1438,10 @@ private:
     int      challengePingMs(const LobbyClient::Challenge& challenge, bool outgoing, bool* estimate) const;
     // Repaints what shows this user's ping outside the room's seats.
     void     refreshPingViews(quint64 userId);
+    void     refreshSpectatorRow(quint64 userId);
 
     QString m_currentRoomGame;
+    QString m_currentRoomName; // as the host named it, for the app header
     QString m_currentRoomMd5;
     QString m_currentRoomRegion;
     QString m_currentRoomState;
@@ -1327,6 +1494,7 @@ private:
         bool stateSent = false;                   // host
         bool cutReported = false;                 // player
         QByteArray manifest;                      // joiner: held until the open game closes
+        bool staged = false;                      // joiner: the match's settings are applied
         bool launched = false;                    // joiner
         bool readySent = false;                   // joiner
         qint64 readyMs = 0;                       // joiner, host: when it was ready
@@ -1386,6 +1554,7 @@ private:
     QStringList m_roomSaveDataKinds;
     int m_roomSaveDataBytes = 0;
     QString m_roomSaveDataHash;
+    QString m_sentSaveDataLabel;       // host: the name last sent for it
     // Seated members whose client can play with save data.
     QSet<quint64> m_saveDataCapableUsers;
     // Host: what the next match starts from.
@@ -1407,6 +1576,9 @@ private:
     bool m_matchSaveActive = false;    // a match with save data is running
     bool m_matchSaveChanged = false;   // the game wrote it this match
     qint64 m_matchSaveChangedMs = 0;
+    // That match started from the host's current pick: not from a blank save
+    // the game settings needed, and nothing else was picked since.
+    bool m_matchSaveFromPick = false;
     QString m_keepCopyFile;            // the Save As file kept updated
     bool m_keepCopyEnabled = false;
     bool m_keepCopyFromPick = false;   // the file is the starting save the host picked
@@ -1415,6 +1587,8 @@ private:
     // progress would be replaced with a fresh start's (the next match on the
     // host's pick again, or on a blank save for the game settings).
     std::optional<CoreNetplaySaveData> m_keepCopyHolds;
+    // It holds a save of that match, or the one the match started from.
+    bool m_keepCopyOfMatch = false;
     bool m_keepCopyThisMatch = false;
     qint64 m_keepCopyWrittenMs = 0;
     QTimer* m_saveDataTimer = nullptr;
@@ -1451,6 +1625,8 @@ private:
     bool connectedToLateJoiner() const;
     void finishLateJoin(bool resumed);
     void abortLateJoin(const QString& reason, bool tellOthers);
+    void clearMatchSettings();
+    bool m_clearSettingsOnClose = false; // after a failed late join whose game was starting
     void refreshAdmitButtons();
     bool          m_roomSeatsSeen = false;
 

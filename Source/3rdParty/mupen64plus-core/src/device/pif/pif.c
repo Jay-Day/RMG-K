@@ -45,6 +45,7 @@
 #include "main/netplay.h"
 #include "main/main.h"
 #include "main/pif_sync_callback.h"
+#include "main/session_controllers.h"
 #include "osal/files.h"
 
 #define __STDC_FORMAT_MACROS
@@ -349,8 +350,12 @@ static void rollback_sync_input(struct pif* pif)
     if (l_rollback_stats_enabled)
         l_rollback_stats.sync_count++;
 
-    for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
-        rollback_force_controller_present(&pif->channels[k]);
+    /* The session's own controllers answer every command alike everywhere:
+     * only their buttons and stick come from the session. */
+    if (!session_controllers_active()) {
+        for (k = 0; k < (size_t)l_rollback_input_players && k < PIF_CHANNELS_COUNT; ++k) {
+            rollback_force_controller_present(&pif->channels[k]);
+        }
     }
 
     if (l_rollback_input_valid) {
@@ -462,7 +467,7 @@ void disable_pif_channel(struct pif_channel* channel)
     channel->rx_buf = NULL;
 }
 
-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size)
+static size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size)
 {
     size_t command_size;
 
@@ -545,6 +550,87 @@ void reset_pif(struct pif* pif, unsigned int reset_type)
     pif->ram[0x3f] = 0x00;
 }
 
+/* Results of channel resets go here, not to PIF RAM. */
+static uint8_t l_dummy_reset_buffer[PIF_CHANNELS_COUNT][6];
+
+static void setup_channel_reset(struct pif* pif, size_t k)
+{
+    /* setup reset command Tx=1, Rx=3, cmd=0xff */
+    l_dummy_reset_buffer[k][0] = 0x01;
+    l_dummy_reset_buffer[k][1] = 0x03;
+    l_dummy_reset_buffer[k][2] = 0xff;
+
+    setup_pif_channel(&pif->channels[k], l_dummy_reset_buffer[k],
+        sizeof(l_dummy_reset_buffer[k]));
+}
+
+/* Channel layout in savestates: 6 bits per channel, and both top bits set when
+ * there is any (very old savestates have a 0 or 1 in its place). */
+#define PIF_LAYOUT_PRESENT UINT32_C(0xc0000000)
+enum { PIF_LAYOUT_BITS = 6, PIF_LAYOUT_RESET = 0x3f };
+
+uint32_t save_pif_channels(const struct pif* pif, int8_t offsets[PIF_CHANNELS_COUNT])
+{
+    uint32_t layout = 0;
+    size_t k;
+
+    for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
+        const struct pif_channel* channel = &pif->channels[k];
+        uint32_t value = 0;
+
+        offsets[k] = -1;
+        if (channel->tx == l_dummy_reset_buffer[k]) {
+            value = PIF_LAYOUT_RESET;
+        }
+        else if (channel->tx != NULL) {
+            const size_t offset = (size_t)(channel->tx - pif->ram);
+            const size_t tx = (size_t)(channel->rx_buf - channel->tx_buf);
+
+            offsets[k] = (int8_t)offset;
+            /* what setup_pif_channel would make of PIF RAM now */
+            if ((channel->tx[0] & 0x3f) != tx
+                || offset + 2 + tx + (channel->rx[0] & 0x3f) > PIF_RAM_SIZE) {
+                value = (uint32_t)tx;
+            }
+        }
+        layout |= value << (k * PIF_LAYOUT_BITS);
+    }
+
+    return layout != 0 ? (layout | PIF_LAYOUT_PRESENT) : 0;
+}
+
+void load_pif_channels(struct pif* pif, const int8_t offsets[PIF_CHANNELS_COUNT], uint32_t layout)
+{
+    size_t k;
+
+    if ((layout & PIF_LAYOUT_PRESENT) != PIF_LAYOUT_PRESENT) {
+        layout = 0;
+    }
+
+    for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
+        struct pif_channel* channel = &pif->channels[k];
+        const size_t tx = (layout >> (k * PIF_LAYOUT_BITS)) & 0x3f;
+        const int offset = offsets[k];
+
+        if (tx == PIF_LAYOUT_RESET) {
+            setup_channel_reset(pif, k);
+        }
+        else if (offset < 0 || offset >= PIF_RAM_SIZE
+            || (tx != 0 && offset + 2 + tx > PIF_RAM_SIZE)) {
+            disable_pif_channel(channel);
+        }
+        else if (tx != 0) {
+            channel->tx = pif->ram + offset;
+            channel->rx = channel->tx + 1;
+            channel->tx_buf = channel->tx + 2;
+            channel->rx_buf = channel->tx_buf + tx;
+        }
+        else {
+            setup_pif_channel(channel, pif->ram + offset, PIF_RAM_SIZE - offset);
+        }
+    }
+}
+
 void setup_channels_format(struct pif* pif)
 {
     size_t i = 0;
@@ -569,19 +655,9 @@ void setup_channels_format(struct pif* pif)
             }
             break;
 
-        case 0xfd: /* channel reset - send reset command and discard the results */ {
-            static uint8_t dummy_reset_buffer[PIF_CHANNELS_COUNT][6];
-
-            /* setup reset command Tx=1, Rx=3, cmd=0xff */
-            dummy_reset_buffer[k][0] = 0x01;
-            dummy_reset_buffer[k][1] = 0x03;
-            dummy_reset_buffer[k][2] = 0xff;
-
-            setup_pif_channel(&pif->channels[k], dummy_reset_buffer[k],
-                sizeof(dummy_reset_buffer[k]));
-            ++k;
+        case 0xfd: /* channel reset - send reset command and discard the results */
+            setup_channel_reset(pif, k++);
             ++i;
-            }
             break;
 
         default: /* setup channel */
@@ -747,9 +823,23 @@ void update_pif_ram(struct pif* pif)
 {
     size_t k;
     int skipped_raw_pif_channel = 0;
+    const int session_controllers = session_controllers_active();
 
     /* perform PIF/Channel communications */
     for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
+        /* A netplay session's controllers (session_controllers.c): the core
+         * answers its ports itself and the rest read as absent, the same on
+         * every machine, live or replayed. The input plugin isn't asked. */
+        if (session_controllers && k < NUM_CONTROLLER) {
+            if (k >= (size_t)session_controllers_ports()) {
+                rollback_force_controller_absent(&pif->channels[k]);
+                continue;
+            }
+            rollback_log_pif_channel("session-before", k, &pif->channels[k]);
+            process_channel(&pif->channels[k]);
+            rollback_log_pif_channel("session-after", k, &pif->channels[k]);
+            continue;
+        }
         if (rollback_should_skip_raw_pif_channel(k)) {
             skipped_raw_pif_channel = 1;
             rollback_log_pif_channel("skip-before", k, &pif->channels[k]);
@@ -757,7 +847,7 @@ void update_pif_ram(struct pif* pif)
             rollback_log_pif_channel("skip-after", k, &pif->channels[k]);
             continue;
         }
-        if (rollback_should_force_absent_channel(k)) {
+        if (rollback_should_force_absent_channel(k) || pif_sync_port_is_absent(k)) {
             if (Controls[k].RawData) {
                 skipped_raw_pif_channel = 1;
             }
@@ -778,7 +868,7 @@ void update_pif_ram(struct pif* pif)
     }
 
     /* Zilmar-Spec plugin expect a call with control_id = -1 when RAM processing is done */
-    if (input.readController && !skipped_raw_pif_channel) {
+    if (input.readController && !skipped_raw_pif_channel && !session_controllers) {
         input.readController(-1, NULL);
     }
 

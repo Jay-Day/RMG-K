@@ -57,7 +57,6 @@ struct ai_controller
 {
     uint32_t regs[AI_REGS_COUNT];
     struct ai_dma fifo[AI_DMA_FIFO_SIZE];
-    unsigned int samples_format_changed;
     uint32_t last_read;
     uint32_t delayed_carry;
     float dma_modifier;
@@ -68,6 +67,9 @@ struct ai_controller
 
     void* aout;
     const struct audio_out_backend_interface* iaout;
+    /* sample rate the audio plugin was told last, 0 before the first one.
+     * Not emulated state: it is in no savestate. */
+    unsigned int plugin_frequency;
 };
 
 static osal_inline uint32_t ai_reg(uint32_t address)

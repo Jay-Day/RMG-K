@@ -1,5 +1,7 @@
 #include "KrecParser.hpp"
 
+#include "n02_client.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -217,6 +219,8 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             outData.header.playerNames[static_cast<size_t>(i)] =
                 readCStringField(buffer.data() + 272 + i * 32, 32);
         }
+        // the flags byte, the last of the appName field (n02_client.h)
+        outData.sessionControllers = (buffer[131] & 0x02) != 0;
     }
 
     int numPlayers = outData.header.numPlayers;
@@ -234,10 +238,17 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
 
     const uint8_t* scan = buffer.data() + headerSize;
     const uint8_t* end = buffer.data() + buffer.size();
+    // Still ahead of the first input, chat line, port change and late
+    // joiner's state: the only place the app's playback reads that state.
+    bool leadRecords = true;
 
     while (scan + 1 < end)
     {
         const uint8_t type = *scan++;
+        if (type == 0x12 || type == 0x14 || type == 0x08)
+        {
+            leadRecords = false;
+        }
 
         if (type == 0x12)
         {
@@ -286,6 +297,13 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
 
             // a late joiner's record sets n02::KREC_PORT_JOINED in the player number
             constexpr int32_t kPortJoined = 0x100;
+            // and one that moves the paks n02::KREC_PAK_MAP
+            constexpr int32_t kPakMap = 0x10000;
+            if ((playerNumber & kPakMap) != 0)
+            {
+                outData.pakMaps.push_back({outData.totalInputFrames, (playerNumber >> 8) & 0xff, playerNumber & 0xff});
+                continue;
+            }
             KrecPortChange change;
             change.record = outData.totalInputFrames;
             change.slot = playerNumber & ~kPortJoined;
@@ -308,8 +326,27 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             scan += std::min(line.message.size() + 1, static_cast<size_t>(end - scan));
             outData.chat.push_back(std::move(line));
         }
-        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x19)
+        else if (type == 0x16 || type == 0x17 || type == 0x18 || type == 0x19 || type == 0x1C)
         {
+            uint32_t length = 0;
+            if (scan + 4 > end)
+            {
+                break;
+            }
+            memcpy(&length, scan, sizeof(uint32_t));
+            scan += 4;
+            if (static_cast<size_t>(end - scan) < length)
+            {
+                return fail(errorMessage, "The recording file is damaged");
+            }
+            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions
+                : type == 0x18 ? outData.romSettings : type == 0x19 ? outData.gameFixes : outData.cheats)
+                .assign(reinterpret_cast<const char*>(scan), length);
+            scan += length;
+        }
+        else if (type == n02::KREC_CONTROLLERS_RECORD)
+        {
+            // the match's controllers, after the records above
             uint32_t length = 0;
             if (scan + 4 > end)
             {
@@ -321,16 +358,46 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
             {
                 break;
             }
-            (type == 0x16 ? outData.saveData : type == 0x17 ? outData.gameOptions
-                : type == 0x18 ? outData.romSettings : outData.gameFixes)
-                .assign(reinterpret_cast<const char*>(scan), length);
+            outData.controllers.assign(reinterpret_cast<const char*>(scan), length);
+            outData.sessionControllers = true;
             scan += length;
+        }
+        else if (type == n02::KREC_JOIN_STATE_RECORD && leadRecords)
+        {
+            // Playing the inputs without the state they follow would replay a
+            // different game, so a damaged one fails the whole file. One
+            // anywhere else (a second one, or one after the inputs began)
+            // ends the replay there, as it ends the app's playback.
+            leadRecords = false;
+            uint32_t length = 0;
+            uint32_t stateSize = 0;
+            if (scan + 4 > end)
+            {
+                return fail(errorMessage, "The replay's game state is damaged");
+            }
+            memcpy(&length, scan, sizeof(uint32_t));
+            scan += 4;
+            if (static_cast<size_t>(end - scan) < length)
+            {
+                return fail(errorMessage, "The replay's game state is damaged");
+            }
+            outData.joinState.assign(reinterpret_cast<const char*>(scan), length);
+            scan += length;
+            if (!n02::krecJoinStateSize(outData.joinState, stateSize))
+            {
+                return fail(errorMessage, "The replay's game state is damaged");
+            }
         }
         else
         {
             break;
         }
     }
+
+    // As n02::playbackKnowsRomSettings(): KREC_HEADER_FLAG_ROM_SETTINGS in the
+    // header's flags byte.
+    outData.lobbyMatch = !outData.romSettings.empty() ||
+        (isKrc1 && (buffer[131] & 0x01) != 0);
 
     if (outData.totalInputFrames <= 0)
     {

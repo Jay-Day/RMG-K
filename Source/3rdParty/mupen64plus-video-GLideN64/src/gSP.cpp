@@ -147,6 +147,7 @@ void gSPLoadUcodeEx( u32 uc_start, u32 uc_dstart, u16 uc_dsize )
 	GBI.loadMicrocode(uc_start, uc_dstart, uc_dsize);
 	RSP.uc_start = uc_start;
 	RSP.uc_dstart = uc_dstart;
+	RSP.uc_dsize = uc_dsize;
 
 	DebugMsg(DEBUG_NORMAL, "gSPLoadUcodeEx type: %d\n", GBI.getMicrocodeType());
 }
@@ -1641,6 +1642,7 @@ void gSPPopMatrix( u32 param )
 void gSPSegment( s32 seg, s32 base )
 {
 	gSP.segment[seg] = base;
+	RSP.segmentsSet |= 1u << (seg & 0x0F);
 
 	DebugMsg(DEBUG_NORMAL, "gSPSegment( %s, 0x%08X );\n", SegmentText[seg], base );
 }
@@ -1651,6 +1653,7 @@ void gSPRelSegment(s32 seg, s32 base)
 	const s32 offset = base & 0x00FFFFFF;
 	const s32 rel = (base >> 24) & 0xf;
 	gSP.segment[seg] = offset + gSP.segment[rel];
+	RSP.segmentsSet |= 1u << (seg & 0x0F);
 
 	DebugMsg(DEBUG_NORMAL, "gSPRelSegment( %s, 0x%08X ) -> rel=0x%08X;\n", SegmentText[seg], base, gSP.segment[seg]);
 }

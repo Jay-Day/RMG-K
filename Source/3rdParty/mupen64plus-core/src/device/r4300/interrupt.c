@@ -93,6 +93,7 @@ struct rollback_interrupt_stats
 static struct rollback_interrupt_stats l_RollbackInterruptStats;
 static int l_RollbackInterruptStatsEnabled = 0;
 static int l_RollbackInputActive = 0;
+static int l_RollbackMatchTiming = 0;
 
 static uint64_t rollback_interrupt_now_us(void)
 {
@@ -266,6 +267,11 @@ void interrupt_set_rollback_input_active(int active)
     l_RollbackInputActive = active != 0;
 }
 
+EXPORT void CALL set_rollback_match_timing(int enabled)
+{
+    l_RollbackMatchTiming = enabled != 0;
+}
+
 unsigned int add_random_interrupt_time(struct r4300_core* r4300)
 {
     if (r4300->randomize_interrupt) {
@@ -279,8 +285,9 @@ unsigned int add_random_interrupt_time(struct r4300_core* r4300)
     }
 
     /* Rollback peers need identical timing, but a zero PI/SI offset can leave
-     * Bomberman 64 waiting forever during its startup polling sequence. */
-    return l_RollbackInputActive ? 1 : 0;
+     * Bomberman 64 waiting forever during its startup polling sequence. A
+     * match's replay needs the match's timing. */
+    return (l_RollbackInputActive || l_RollbackMatchTiming) ? 1 : 0;
 }
 
 void add_interrupt_event(struct cp0* cp0, int type, unsigned int delay)
@@ -480,8 +487,16 @@ void load_eventqueue_infos(struct cp0* cp0, const char *buf, size_t size)
         len += 8;
     }
 
-    remove_event(&cp0->q, SPECIAL_INT);
-    add_interrupt_event_count(cp0, SPECIAL_INT, ((cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000)));
+    /* Keep SPECIAL_INT where the save put it when its count is already
+     * right. Re-adding it always would move it behind a COMPARE_INT with the
+     * same count, so every load could change which event fires first. */
+    const unsigned int special = (cp0_regs[CP0_COUNT_REG] & UINT32_C(0x80000000)) ^ UINT32_C(0x80000000);
+    const unsigned int* saved_special = get_event(&cp0->q, SPECIAL_INT);
+    if (saved_special == NULL || *saved_special != special)
+    {
+        remove_event(&cp0->q, SPECIAL_INT);
+        add_interrupt_event_count(cp0, SPECIAL_INT, special);
+    }
 }
 
 void init_interrupt(struct cp0* cp0)

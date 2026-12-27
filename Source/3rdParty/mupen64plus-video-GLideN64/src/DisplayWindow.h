@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <mutex>
 #include "Types.h"
 #include "GraphicsDrawer.h"
 
@@ -19,7 +21,8 @@ public:
 	void closeWindow();
 	void setWindowSize(u32 _width, u32 _height);
 	void setCaptureScreen(const char * const _strDirectory);
-	void setToggleFullscreen() { m_bToggleFullscreen = true; }
+	// UI thread (the core's ChangeWindow): one request per toggle; changeWindow takes all of them at a VI (their parity)
+	void setToggleFullscreen() { m_toggleRequests.fetch_add(1, std::memory_order_release); }
 	void readScreen(void **_pDest, long *_pWidth, long *_pHeight);
 	void readScreen2(void * _dest, int * _width, int * _height, int _front);
 	u32 maxMSAALevel() const;
@@ -37,7 +40,14 @@ public:
 	u32 getHeightOffset() const { return m_heightOffset; }
 	bool isFullscreen() const { return m_bFullscreen; }
 	bool isAdjustScreen() const { return m_bAdjustScreen; }
-	bool isResizeWindow() const { return m_bResizeWindow; }
+	// emulation thread; true while a resize or restart waits for the next VI (a size equal to the current one is
+	// taken up here, so it skips no lists)
+	bool isResizeWindow()
+	{
+		if (!m_bResizeWindow.load(std::memory_order_acquire))
+			return false;
+		return _settlePendingResize();
+	}
 
 	GraphicsDrawer & getDrawer() { return m_drawer; }
 
@@ -49,9 +59,20 @@ protected:
 	void _setBufferSize();
 
 	bool m_bCaptureScreen = false;
-	bool m_bToggleFullscreen = false;
-	bool m_bResizeWindow = false;
-	bool m_bRestart = false;
+	// RMG-K: fullscreen toggles asked and not yet applied. changeWindow takes the requests before it applies the
+	// toggle, so one asked meanwhile is applied at the next VI
+	std::atomic<u32> m_toggleRequests{ 0 };
+	// RMG-K: the frontend reports sizes (setWindowSize) and the settings dialog asks for a restart (restart) on the
+	// UI thread, while resizeWindow applies them on the emulation thread. The request is written under
+	// m_resizeMutex, and m_bResizeWindow is set and cleared only under it, so a size that arrives while a resize
+	// is being applied waits for the next VI instead of being dropped; the per-VI and per-list check is one load.
+	std::atomic<bool> m_bResizeWindow{ false };
+	std::mutex m_resizeMutex;
+	bool m_pendingSize = false;		// under m_resizeMutex
+	bool m_pendingRestart = false;	// under m_resizeMutex
+	u32 m_pendingWidth = 0;			// under m_resizeMutex
+	u32 m_pendingHeight = 0;		// under m_resizeMutex
+	bool m_bRestart = false;		// emulation thread only
 	bool m_bFullscreen = false;
 	bool m_bAdjustScreen = false;
 
@@ -62,7 +83,7 @@ protected:
 	u32 m_screenWidth = 0;
 	u32 m_screenHeight = 0;
 	u32 m_screenRefresh = 0;
-	u32 m_resizeWidth = 0;
+	u32 m_resizeWidth = 0;		// emulation thread: the size _resizeWindow applies (0 x 0: keep the size)
 	u32 m_resizeHeight = 0;
 	u32 m_maxMsaa = 0;
 	u32 m_maxAnisotropy = 0;
@@ -74,6 +95,8 @@ protected:
 
 private:
 	GraphicsDrawer m_drawer;
+
+	bool _settlePendingResize();
 
 	virtual bool _start() = 0;
 	virtual void _stop() = 0;

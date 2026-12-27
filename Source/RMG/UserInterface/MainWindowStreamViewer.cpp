@@ -17,6 +17,7 @@
 
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Emulation.hpp>
+#include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Volume.hpp>
 
 #include <QAction>
@@ -194,6 +195,13 @@ void MainWindow::connectStreamViewer(void)
                                 : appearance == int(AppTheme::Appearance::Light) ? AppTheme::Appearance::Light
                                                                                  : AppTheme::Appearance::System,
                                 false);
+    });
+    connect(client, &StreamViewerClient::overlaysRequested, this, [](bool enabled, bool labels, bool viewers) {
+        // Keep this process's in-memory settings current for video initialization too.
+        CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayEnabled, enabled);
+        CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayKailleraPortLabels, labels);
+        CoreSettingsSetValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus, viewers);
+        OnScreenDisplayLoadOverlayVisibility();
     });
     // The main window quit or crashed: nothing feeds this window any more.
     connect(client, &StreamViewerClient::lost, this, [this]() { this->closeStreamViewer(); });

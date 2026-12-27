@@ -23,6 +23,8 @@ struct VIInfo
 	u32 width, widthPrev, height, real_height;
 	f32 rwidth, rheight;
 	u32 lastOrigin;
+	// RMG-K: the size registers VI_UpdateSize last read (VI_SizeRegsChanged)
+	u32 sizeRegs[5] = {};
 	bool interlaced;
 	bool PAL;
 
@@ -35,6 +37,10 @@ struct VIInfo
 extern VIInfo VI;
 
 void VI_UpdateSize();
+// RMG-K: the registers VI_UpdateSize reads changed since it last did. The size is otherwise taken up only when
+// the origin changes, and a rollback re-run that crosses a size change can leave the origin as last seen while
+// the size registers went back and forth (buffers would be made at the old size's scale)
+bool VI_SizeRegsChanged();
 void VI_UpdateScreen();
 u16 VI_GetMaxBufferHeight(u16 _width);
 

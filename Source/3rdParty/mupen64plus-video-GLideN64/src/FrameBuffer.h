@@ -239,6 +239,7 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
 
 void FrameBuffer_Init();
 void FrameBuffer_Destroy();
+void FrameBuffer_SetSyncCopies(bool _on);
 void FrameBuffer_CopyToRDRAM( u32 _address , bool _sync );
 void FrameBuffer_CopyChunkToRDRAM(u32 _address);
 void FrameBuffer_CopyFromRDRAM(u32 address, bool bUseAlpha);

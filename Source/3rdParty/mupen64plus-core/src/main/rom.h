@@ -59,6 +59,7 @@ typedef struct _rom_params
    char *cheats;
    m64p_system_type systemtype;
    char headername[21];  /* ROM Name as in the header, removing trailing whitespace */
+   unsigned int rsptaskduration; /* see romdatabase_entry */
 } rom_params;
 
 extern m64p_rom_header   ROM_HEADER;
@@ -109,6 +110,7 @@ enum
 typedef struct
 {
    char* goodname;
+   char* internalname; /* ROM header name, used for lookup after MD5 and CRC */
    md5_byte_t md5[16];
    md5_byte_t* refmd5;
    char *cheats;
@@ -125,6 +127,7 @@ typedef struct
    unsigned char biopak; /* 0 - No, 1 - Yes boolean for biopak support. */
    unsigned int sidmaduration;
    unsigned int aidmamodifier;
+   unsigned int rsptaskduration; /* Counts an RSP task takes when the RSP plugin reports none */
    uint32_t set_flags;
 } romdatabase_entry;
 
@@ -143,6 +146,8 @@ typedef struct
 #define ROMDATABASE_ENTRY_BIOPAK        BIT(11)
 #define ROMDATABASE_ENTRY_SIDMADURATION BIT(12)
 #define ROMDATABASE_ENTRY_AIDMAMODIFIER BIT(13)
+#define ROMDATABASE_ENTRY_INTERNALNAME  BIT(14)
+#define ROMDATABASE_ENTRY_RSPTASKDURATION BIT(15)
 
 typedef struct _romdatabase_search
 {
@@ -150,6 +155,7 @@ typedef struct _romdatabase_search
     struct _romdatabase_search* next_entry;
     struct _romdatabase_search* next_crc;
     struct _romdatabase_search* next_md5;
+    struct _romdatabase_search* next_name;
 } romdatabase_search;
 
 typedef struct
@@ -157,6 +163,7 @@ typedef struct
     int have_database;
     romdatabase_search* crc_lists[256];
     romdatabase_search* md5_lists[256];
+    romdatabase_search* name_list;
     romdatabase_search* list;
 } _romdatabase;
 

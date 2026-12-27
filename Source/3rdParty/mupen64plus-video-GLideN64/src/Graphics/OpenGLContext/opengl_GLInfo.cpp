@@ -230,6 +230,14 @@ void GLInfo::init() {
 		coverage = maxVertexAttribs >= 10;
 	}
 
+	parallelShaderCompile = !isGLES2 && IS_GL_FUNCTION_VALID(MaxShaderCompilerThreadsKHR) &&
+		(Utils::isExtensionSupported(*this, "GL_KHR_parallel_shader_compile") ||
+		 Utils::isExtensionSupported(*this, "GL_ARB_parallel_shader_compile"));
+	if (parallelShaderCompile) {
+		// Some drivers compile in the calling thread until this is set. The largest value leaves the number to the driver.
+		glMaxShaderCompilerThreadsKHR(0xFFFFFFFFU);
+	}
+
 #ifdef EGL
 	if (isGLESX)
 	{

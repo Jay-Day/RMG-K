@@ -20,13 +20,18 @@
 #endif
 
 #include "LobbyClient.hpp"
+#include "LobbyLastMile.hpp"
+#include "LobbyPingPrediction.hpp"
+#include "LobbyRegions.hpp"
 
 #include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/Compression.hpp>
+#include <RMG-Core/Core.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/LobbyIce.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/RomSettings.hpp>
@@ -183,6 +188,9 @@ namespace
     constexpr quint8 ANCHOR_OP_PREMATCH_MANIFEST = 0x06;
     constexpr quint8 ANCHOR_OP_PREMATCH_ACK      = 0x07;
     constexpr quint8 ANCHOR_OP_PREMATCH_FRAGMENT = 0x08;
+    // peer → host before the manifest: the pak of each seat the peer plays
+    // (u8 count, then u8 slot + u8 CoreNetplayPak each)
+    constexpr quint8 ANCHOR_OP_PREMATCH_SEAT_PAKS = 0x09;
 
     // Burst size for NAT punch-through. Defends against single-packet loss
     // and brief mapping-creation latency on consumer routers — NOT against
@@ -244,6 +252,30 @@ namespace
 
     // Unanswered heartbeats are forgotten after this.
     constexpr qint64 HEARTBEAT_ACK_TIMEOUT_MS = 60'000;
+
+    // PING_REPORT: at most one per peer this often, with the lowest of the
+    // first few samples after it (or of those in by the wait's end), each
+    // within the range the lobby takes.
+    constexpr qint64 PING_REPORT_INTERVAL_MS = 10 * 60'000;
+    constexpr int PING_REPORT_SAMPLES = 3;
+    constexpr qint64 PING_REPORT_WAIT_MS = 10'000;
+    constexpr int PING_REPORT_MIN_MS = 1;
+    constexpr int PING_REPORT_MAX_MS = 2'000;
+
+    // PING_TABLE: what a cell may look like, and how many are taken.
+    constexpr int PING_TABLE_MAX_CELLS = 20'000;
+    constexpr int PING_TABLE_MAX_BUCKET_CHARS = 64;
+
+    // Predictions follow this PC's round trip to the lobby once it moves this far.
+    constexpr int PREDICTION_SERVER_RTT_STEP_MS = 5;
+
+    // Remembered pings are written this long after the first change.
+    constexpr int PING_MEMORY_SAVE_DELAY_MS = 60'000;
+
+    QString pingMemoryPath()
+    {
+        return QString::fromStdU16String((CoreGetUserDataDirectory() / "LobbyPings.json").u16string());
+    }
 
     // Round trips and expiry use a clock that never jumps.
     qint64 monotonicMs()
@@ -419,6 +451,7 @@ namespace
     constexpr uint32_t PREMATCH_SECTION_GAME_OPTIONS = 1u << 2;
     constexpr uint32_t PREMATCH_SECTION_ROM_SETTINGS = 1u << 3;
     constexpr uint32_t PREMATCH_SECTION_GAME_FIXES   = 1u << 4;
+    constexpr uint32_t PREMATCH_SECTION_CONTROLLERS  = 1u << 5;
 
     // saveData is the host's starting save, or null to start blank. It rides
     // compressed in its own section, which clients before save data refuse;
@@ -429,8 +462,8 @@ namespace
     // same way when they differ from the ROM database's; without the section
     // every client runs on the database's, whatever its own are. Clients
     // before the section refuse a manifest that has it. The game fixes the
-    // match is played with ride last, and only when there are any; a client
-    // before them refuses a manifest that has them.
+    // match is played with ride after those, and only when there are any; a
+    // client before them refuses a manifest that has them.
     bool buildPrematchManifest(const QString& romFile, const CoreNetplaySaveData* saveData,
                                const CoreNetplayGameOptions& gameOptions, uint32_t gameFixes,
                                std::string& manifest, uint64_t& manifestHash, size_t& cheatCount)
@@ -440,7 +473,8 @@ namespace
         std::string saveSection;
         std::string gameOptionsSection;
 
-        if (!CoreGetEnabledNetplayCheats(romFile.toStdU32String(), cheats) || !CoreSerializeNetplayCheats(cheats, cheatManifest))
+        if (!CoreGetEnabledNetplayCheats(romFile.toStdU32String(), cheats) || !CoreCheckNetplayCheats(cheats) ||
+            !CoreSerializeNetplayCheats(cheats, cheatManifest))
             return false;
         if (saveData != nullptr)
         {
@@ -495,6 +529,28 @@ namespace
         return true;
     }
 
+    // Adds the match's controllers and their paks (NetplayControllers.hpp) to
+    // a manifest buildPrematchManifest made, as its last section: the highest
+    // bit goes last. A host sends them in every match, with no pak for a seat
+    // its PC didn't tell in time; clients before them refuse such a manifest.
+    // Without the section every client plays on its own input plugin's, as
+    // between such clients.
+    void appendPrematchControllers(std::string& manifest, uint64_t& manifestHash,
+                                   const CoreNetplayControllers& controllers)
+    {
+        size_t offset = 12;
+        uint32_t sectionMask = 0;
+        if (!readPrematchU32(manifest, offset, sectionMask))
+            return;
+        sectionMask |= PREMATCH_SECTION_CONTROLLERS;
+        for (int i = 0; i < 4; ++i)
+            manifest[12 + i] = static_cast<char>((sectionMask >> (i * 8)) & 0xff);
+        const std::string section = CoreSerializeNetplayControllers(controllers);
+        appendPrematchU32(manifest, static_cast<uint32_t>(section.size()));
+        manifest.append(section);
+        manifestHash = prematchHashBytes(manifest);
+    }
+
     // romMd5 is the ROM about to boot: game options, which come as ids, get
     // their patches from this client's pack for it here, so one it can't
     // resolve refuses the manifest (CoreGetError says why). Without it they
@@ -516,7 +572,8 @@ namespace
             !readPrematchU32(manifest, offset, sectionMask) ||
             version != 1 ||
             (sectionMask & ~(PREMATCH_SECTION_CHEATS | PREMATCH_SECTION_SAVE_DATA | PREMATCH_SECTION_GAME_OPTIONS |
-                             PREMATCH_SECTION_ROM_SETTINGS | PREMATCH_SECTION_GAME_FIXES)) != 0 ||
+                             PREMATCH_SECTION_ROM_SETTINGS | PREMATCH_SECTION_GAME_FIXES |
+                             PREMATCH_SECTION_CONTROLLERS)) != 0 ||
             !readPrematchU32(manifest, offset, cheatManifestLen) ||
             offset + cheatManifestLen > manifest.size())
         {
@@ -584,12 +641,31 @@ namespace
             if (!CoreDeserializeNetplayGameFixes(section, gameFixes))
                 return false;
         }
+        // And the match's controllers: each client's own input plugin's
+        // without the section, as from a host before them.
+        std::optional<CoreNetplayControllers> controllers;
+        if ((sectionMask & PREMATCH_SECTION_CONTROLLERS) != 0)
+        {
+            uint32_t controllersLen = 0;
+            if (!readPrematchU32(manifest, offset, controllersLen) || controllersLen > manifest.size() - offset)
+                return false;
+            const std::string section(manifest.data() + offset, controllersLen);
+            offset += controllersLen;
+            CoreNetplayControllers parsed;
+            if (!CoreDeserializeNetplayControllers(section, parsed))
+                return false;
+            controllers = parsed;
+        }
         if (offset != manifest.size())
             return false;
 
         cheatCount = cheats.size();
         if (!CoreSetNetplayCheats(cheats))
             return false;
+        if (controllers)
+            CoreSetNetplayControllers(*controllers);
+        else
+            CoreClearNetplayControllers();
         CoreSetNetplaySaveData(saveData);
         CoreSetNetplayGameOptions(gameOptions);
         CoreSetNetplayRomSettings(romSettings);
@@ -620,6 +696,49 @@ namespace
         std::memcpy(&senderBE, packet.constData() + 5, sizeof(senderBE));
         senderUserId = qFromBigEndian(senderBE);
         return readPrematchU64(packet, 13, manifestHash);
+    }
+
+    // A seat of the match and the pak it brings.
+    struct PrematchSeatPak
+    {
+        int slot = 0;
+        CoreNetplayPak pak = CoreNetplayPak::None;
+    };
+
+    QByteArray buildSeatPaksPacket(quint64 senderUserId, const QList<PrematchSeatPak>& paks)
+    {
+        std::string payload(1, static_cast<char>(paks.size()));
+        for (const PrematchSeatPak& seat : paks)
+        {
+            payload.push_back(static_cast<char>(seat.slot));
+            payload.push_back(static_cast<char>(seat.pak));
+        }
+        return buildPrematchPacket(ANCHOR_OP_PREMATCH_SEAT_PAKS, senderUserId, 0, payload);
+    }
+
+    bool readSeatPaksPacket(const QByteArray& packet, quint64& senderUserId, QList<PrematchSeatPak>& paks)
+    {
+        constexpr int kPayloadOffset = 4 + 1 + 8 + 8;
+        uint64_t unusedHash = 0;
+        paks.clear();
+        if (packet.size() < kPayloadOffset + 1 || std::memcmp(packet.constData(), ANCHOR_MAGIC, 4) != 0 ||
+            static_cast<quint8>(packet.at(4)) != ANCHOR_OP_PREMATCH_SEAT_PAKS ||
+            !readPrematchSenderAndHash(packet, senderUserId, unusedHash))
+            return false;
+        const int count = static_cast<quint8>(packet.at(kPayloadOffset));
+        if (count > 4 || packet.size() != kPayloadOffset + 1 + count * 2)
+            return false;
+        for (int i = 0; i < count; ++i)
+        {
+            PrematchSeatPak seat;
+            seat.slot = static_cast<quint8>(packet.at(kPayloadOffset + 1 + i * 2));
+            const quint8 pak = static_cast<quint8>(packet.at(kPayloadOffset + 2 + i * 2));
+            if (pak > static_cast<quint8>(CoreNetplayPak::Rumble))
+                return false;
+            seat.pak = static_cast<CoreNetplayPak>(pak);
+            paks.append(seat);
+        }
+        return true;
     }
 
     // Manifest bytes per fragment datagram, after its 29-byte header.
@@ -689,11 +808,158 @@ namespace
 
         return QString();
     }
+
+    // GAME_RULESETS limits: past these the lobby is sending something else.
+    constexpr int kMaxGameRulesets = 64;
+    constexpr int kMaxHiddenPresets = 64;
+    constexpr int kMaxRulesetLanguages = 16;
+    constexpr int kMaxRulesetLabel = 48;
+    constexpr int kMaxRulesetDescription = 500;
+
+    bool isRulesetId(const QJsonValue& value)
+    {
+        static const QRegularExpression pattern(QStringLiteral("^[a-z0-9-]{1,32}$"));
+        return value.isString() && pattern.match(value.toString()).hasMatch();
+    }
+
+    bool isPackId(const QJsonValue& value)
+    {
+        static const QRegularExpression pattern(QStringLiteral("^[a-z0-9._-]{1,64}$"));
+        return value.isString() && pattern.match(value.toString()).hasMatch();
+    }
+
+    // Text shown as it is: no control or direction characters, nor line
+    // breaks unless lines, at most max characters.
+    bool isRulesetText(const QJsonValue& value, int max, bool lines = false)
+    {
+        if (!value.isString())
+            return false;
+        const QString text = value.toString();
+        const QList<uint> points = text.toUcs4();
+        if (text.trimmed().isEmpty() || text.trimmed() != text || points.size() > max)
+            return false;
+        for (const uint c : points)
+        {
+            if ((c < 0x20 && !(lines && c == '\n')) || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 ||
+                (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfffd)
+                return false;
+        }
+        return true;
+    }
+
+    // An entry's "translations" as the packs have them, { "ja": { "label",
+    // "description" } }, without what isn't text of that shape.
+    QJsonObject cleanRulesetTranslations(const QJsonValue& value)
+    {
+        static const QRegularExpression language(QStringLiteral("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})?$"));
+        QJsonObject out;
+        const QJsonObject in = value.toObject();
+        for (auto it = in.begin(); it != in.end() && out.size() < kMaxRulesetLanguages; ++it)
+        {
+            if (!language.match(it.key()).hasMatch())
+                continue;
+            const QJsonObject text = it.value().toObject();
+            QJsonObject kept;
+            if (isRulesetText(text.value("label"), kMaxRulesetLabel))
+                kept["label"] = text.value("label");
+            if (isRulesetText(text.value("description"), kMaxRulesetDescription, true))
+                kept["description"] = text.value("description");
+            if (!kept.isEmpty())
+                out[it.key()] = kept;
+        }
+        return out;
+    }
+
+    // A list of option ids, 1 to CoreGameOptionsMaxOptions of them.
+    bool isRulesetOptionList(const QJsonValue& value)
+    {
+        const QJsonArray list = value.toArray();
+        if (!value.isArray() || list.isEmpty() || list.size() > CoreGameOptionsMaxOptions)
+            return false;
+        return std::all_of(list.begin(), list.end(), [](const QJsonValue& id) { return isRulesetId(id); });
+    }
+
+    // One of GAME_RULESETS' rulesets with only the members a ruleset has, or
+    // why it can't be one. Text that isn't fit to show is dropped, the
+    // ruleset kept; anything that would change what it turns on refuses it.
+    QJsonObject cleanRuleset(const QJsonValue& value, QString& why)
+    {
+        const QJsonObject in = value.toObject();
+        const QString id = in.value("id").toString();
+        QJsonObject out;
+        if (!isRulesetId(in.value("id")) || id.startsWith(QLatin1String("custom-")) || id.startsWith(QLatin1String("user-")))
+            why = QStringLiteral("no valid id");
+        else if (!isPackId(in.value("game")))
+            why = QStringLiteral("no valid game");
+        else if (!isRulesetText(in.value("label"), kMaxRulesetLabel))
+            why = QStringLiteral("no valid label");
+        else if (!isRulesetOptionList(in.value("options")))
+            why = QStringLiteral("no valid options");
+        if (!why.isEmpty())
+            return {};
+        out["id"] = id;
+        out["game"] = in.value("game");
+        out["label"] = in.value("label");
+        out["options"] = in.value("options");
+        if (isRulesetText(in.value("description"), kMaxRulesetDescription, true))
+            out["description"] = in.value("description");
+        if (const QJsonObject text = cleanRulesetTranslations(in.value("translations")); !text.isEmpty())
+            out["translations"] = text;
+
+        // option id -> one of its preset lists, or a share code.
+        if (in.contains("stageLists"))
+        {
+            static const QRegularExpression list(QStringLiteral("^[A-Za-z0-9-]{1,256}$"));
+            const QJsonObject lists = in.value("stageLists").toObject();
+            bool ok = in.value("stageLists").isObject() && lists.size() <= CoreGameOptionsMaxOptions;
+            for (auto it = lists.begin(); ok && it != lists.end(); ++it)
+                ok = isRulesetId(QJsonValue(it.key())) && it.value().isString() &&
+                     list.match(it.value().toString()).hasMatch();
+            if (!ok)
+            {
+                why = QStringLiteral("bad stageLists");
+                return {};
+            }
+            out["stageLists"] = lists;
+        }
+
+        if (in.contains("withPlayers"))
+        {
+            const QJsonArray rules = in.value("withPlayers").toArray();
+            QJsonArray kept;
+            bool ok = in.value("withPlayers").isArray() && rules.size() <= 3;
+            for (const QJsonValue& entry : rules)
+            {
+                const QJsonObject rule = entry.toObject();
+                const double players = rule.value("minPlayers").toDouble();
+                ok = ok && entry.isObject() && rule.value("minPlayers").isDouble() &&
+                     (players == 2 || players == 3 || players == 4) && isRulesetOptionList(rule.value("options"));
+                if (!ok)
+                    break;
+                QJsonObject cleaned;
+                cleaned["minPlayers"] = int(players);
+                cleaned["options"] = rule.value("options");
+                if (isRulesetText(rule.value("description"), kMaxRulesetDescription, true))
+                    cleaned["description"] = rule.value("description");
+                if (const QJsonObject text = cleanRulesetTranslations(rule.value("translations")); !text.isEmpty())
+                    cleaned["translations"] = text;
+                kept.append(cleaned);
+            }
+            if (!ok)
+            {
+                why = QStringLiteral("bad withPlayers");
+                return {};
+            }
+            out["withPlayers"] = kept;
+        }
+        return out;
+    }
 } // namespace
 
 LobbyClient::LobbyClient(QObject* parent)
     : QObject(parent)
     , m_iceProbes(PROBE_ATTEMPTS, PROBE_RETRY_INTERVAL_MS, ICE_PING_LATE_REPLY_MS)
+    , m_pingMemory(pingMemoryPath(), CoreUserFilesReadOnly())
 {
     m_ws = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
     connect(m_ws, &QWebSocket::connected,           this, &LobbyClient::onWsConnected);
@@ -752,6 +1018,17 @@ LobbyClient::LobbyClient(QObject* parent)
         initiateUdpAnchor();
     });
 
+    // Remembered pings: read once, written a while after they change (a room
+    // measures every few seconds) and when the connection ends.
+    m_pingMemory.load();
+    m_pingMemorySaveTimer = new QTimer(this);
+    m_pingMemorySaveTimer->setSingleShot(true);
+    m_pingMemorySaveTimer->setInterval(PING_MEMORY_SAVE_DELAY_MS);
+    connect(m_pingMemorySaveTimer, &QTimer::timeout, this, &LobbyClient::savePingMemory);
+
+    m_lastMile = new LobbyLastMile(this);
+    connect(m_lastMile, &LobbyLastMile::lastMileChanged, this, &LobbyClient::pingPredictionsChanged);
+
     // Watch app-wide input for the away flag. Cheap: the filter only stamps a
     // timestamp for input-type events and passes everything through.
     m_lastActivityMs = QDateTime::currentMSecsSinceEpoch();
@@ -796,6 +1073,14 @@ void LobbyClient::connectToServer(const QString& wsUrl, const QString& username,
     m_viewerListSupported = false;
     m_challengeSettingsSupported = false;
     m_pmSettingsSupported = false;
+    // A learned table belongs to the lobby that sent it.
+    m_pingTable.clear();
+    m_pingReportsSupported = false;
+    // Until HELLO_OK says otherwise.
+    setJoinLimitsAllowed(true, true);
+    // Each lobby sends its own rulesets.
+    m_gameRulesetsSupported = false;
+    setGameRulesets(QByteArray());
     // Subscriptions end with the old connection.
     m_spectateMatchIds.clear();
     m_kfRecv.clear();
@@ -854,6 +1139,8 @@ void LobbyClient::disconnectFromServer()
     {
         m_udp->close();
     }
+    m_lastMile->stop();
+    savePingMemory();
     setState(ConnectionState::Disconnected);
 }
 
@@ -1054,12 +1341,20 @@ void LobbyClient::onWsConnected()
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
     data["challengeLog"] = true;
     data["spectatorChat"] = true;
+    // The lobby's operator turning spectator chat for players off or on
+    // reaches this client while it's connected (SPECTATOR_CHAT_FOR_PLAYERS).
+    data["spectatorChatLive"] = true;
     data["saveData"] = true;
     data["gameOptions"] = true;
     // A room with more options than older clients take keeps them out of its
     // matches (CoreGameOptionsLegacyMaxOptions).
     data["gameOptionsMax"] = CoreGameOptionsMaxOptions;
     data["pingCheck"] = true;
+    // Asks for the lobby's learned ping table (PING_TABLE after HELLO_OK).
+    data["pingTable"] = true;
+    // This PC says when its controllers were played in a match (MATCH_ACTIVITY),
+    // for a lobby that closes matches and rooms nobody uses (HELLO_OK "idleClose").
+    data["inputActivity"] = true;
     if (m_challengesOff)
         data["noChallenges"] = true;
     if (m_privateMessagesOff)
@@ -1099,6 +1394,12 @@ void LobbyClient::onWsDisconnected()
     m_udpKeepaliveTimer->stop();
     m_isModerator = false; // role is per-connection; must re-auth after reconnect
     m_moderatorUsers.clear();
+    // The next lobby says for itself which join limits it allows, and which
+    // rulesets it has.
+    setJoinLimitsAllowed(true, true);
+    m_gameRulesetsSupported = false;
+    setGameRulesets(QByteArray());
+    m_idleCloseSupported = false;
     // User ids restart when the server does — drop measurements so a recycled
     // id can't inherit another player's ping history.
     m_measuredPing.clear();
@@ -1110,6 +1411,12 @@ void LobbyClient::onWsDisconnected()
     m_pingCheck = PingCheck{};
     m_heartbeatSentMs.clear();
     m_serverRttMs = 0;
+    m_predictionServerRttMs = 0;
+    // Report pacing and smoothing go by this connection's user ids.
+    m_pingReports.clear();
+    m_rememberedPeers.clear();
+    m_lastMile->stop();
+    savePingMemory();
     // In-flight probe series belong to the old connection: their endpoints and
     // user ids are stale, so retrying them would burst at whoever now holds
     // those ids and emit failure notices for peers we're no longer talking to.
@@ -1175,6 +1482,7 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "PING_CHECK_REPLY")     handlePingCheckReply(data, env.value("id").toString());
     else if (type == "PING_CHECK_INCOMING")  handlePingCheckIncoming(data);
     else if (type == "PING_CHECK_END")       handlePingCheckEnd(data);
+    else if (type == "PING_TABLE")           handlePingTable(data);
     else if (type == "MATCH_BEGIN")          handleMatchBegin(data);
     else if (type == "MATCH_PEER_LEFT")      handleMatchPeerLeft(data);
     else if (type == "MATCH_ADMIT_BEGIN")    handleMatchAdmitBegin(data);
@@ -1201,6 +1509,11 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     else if (type == "MOD_RESULT")           handleModResult(data);
     else if (type == "MOD_TARGET_INFO")      handleModTargetInfo(data);
     else if (type == "MOD_PEERS")            handleModPeers(data);
+    else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
+    else if (type == "SPECTATOR_CHAT_FOR_PLAYERS") handleSpectatorChatForPlayers(data);
+    else if (type == "GAME_RULESETS")        handleGameRulesets(data);
+    else if (type == "IDLE_WARNING")         handleIdleWarning(data);
+    else if (type == "IDLE_WARNING_CLEARED") handleIdleWarningCleared(data);
     else qDebug() << "lobby: unknown message type" << type;
 }
 
@@ -1222,6 +1535,19 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
+    m_pingReportsSupported = data.value("pingReports").toBool();
+    // Its GAME_RULESETS follows; a lobby that doesn't say has none.
+    m_gameRulesetsSupported = data.value("gameRulesets").toBool();
+    if (!m_gameRulesetsSupported)
+        setGameRulesets(QByteArray());
+    // Only a lobby that says so hears about input, or warns of closing.
+    m_idleCloseSupported = data.value("idleClose").toBool();
+    // Which join limits hosts may set. A lobby from before its operator could
+    // turn them off doesn't say, and allows both; so does a missing member.
+    {
+        const QJsonObject joinLimits = data.value("joinLimits").toObject();
+        setJoinLimitsAllowed(joinLimits.value("wiredOnly").toBool(true), joinLimits.value("maxPing").toBool(true));
+    }
     emit localPlayersChanged();
 
     std::string stunHost = "stun.l.google.com";
@@ -1290,6 +1616,14 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
                             .arg(turnEndpoints.isEmpty() ? QStringLiteral("<none>")
                                                          : turnEndpoints.join(QLatin1Char(','))));
 
+    // This PC's last mile, measured against the STUN endpoints the lobby
+    // lists (none: nothing is probed). Starts over on every connection: the
+    // network may have changed in between.
+    QStringList lastMileProbes;
+    for (const QJsonValue& value : data.value("lastMileProbes").toArray())
+        lastMileProbes.append(value.toString());
+    m_lastMile->start(lastMileProbes);
+
     setState(ConnectionState::Connected);
     m_heartbeatTimer->start();
     // One now, so the lobby round trip is known by the next heartbeat rather
@@ -1309,6 +1643,154 @@ void LobbyClient::handleHelloFail(const QJsonObject& data)
         m_ws->close();
 }
 
+void LobbyClient::handleJoinLimitsAllowed(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "joinLimits": a missing member allows that limit.
+    setJoinLimitsAllowed(data.value("wiredOnly").toBool(true), data.value("maxPing").toBool(true));
+}
+
+void LobbyClient::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
+{
+    if (wiredOnly == m_wiredOnlyLimitAllowed && maxPing == m_maxPingLimitAllowed)
+        return;
+    m_wiredOnlyLimitAllowed = wiredOnly;
+    m_maxPingLimitAllowed = maxPing;
+    qInfo() << "Rollback lobby join limits allowed" << "wiredOnly" << wiredOnly << "maxPing" << maxPing;
+    // The lobby lists a limit that's off as unset; until its next room list,
+    // the one held here says the same, so no room is shown or turned away
+    // by it.
+    bool roomsChanged = false;
+    for (LobbyRoomSummary& room : m_rooms)
+    {
+        const int roomMaxPing = maxPing ? room.maxPing : 0;
+        const bool roomWiredOnly = wiredOnly && room.wiredOnly;
+        roomsChanged = roomsChanged || roomMaxPing != room.maxPing || roomWiredOnly != room.wiredOnly;
+        room.maxPing = roomMaxPing;
+        room.wiredOnly = roomWiredOnly;
+    }
+    emit joinLimitsAllowedChanged();
+    if (roomsChanged)
+        emit roomListChanged();
+}
+
+void LobbyClient::handleSpectatorChatForPlayers(const QJsonObject& data)
+{
+    // Read as HELLO_OK's "spectatorChat".
+    const bool on = data.value("on").toBool();
+    if (on == m_spectatorChatSupported)
+        return;
+    m_spectatorChatSupported = on;
+    qInfo() << "Rollback lobby spectator chat for players" << on;
+    emit spectatorChatSupportedChanged();
+}
+
+void LobbyClient::handleIdleWarning(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    const QString scope = data.value("scope").toString();
+    const auto roomId = static_cast<quint64>(data.value("roomId").toDouble());
+    const auto matchId = static_cast<quint64>(data.value("matchId").toDouble());
+    const double seconds = data.value("secondsLeft").toDouble(-1);
+    if ((scope != QLatin1String("match") && scope != QLatin1String("room")) || roomId == 0 ||
+        (scope == QLatin1String("match") && matchId == 0) || !(seconds >= 0))
+    {
+        qWarning() << "lobby: IDLE_WARNING not understood" << data;
+        return;
+    }
+    // Which limit ran out: "matchIdle", "roomIdle", or "matchMax" (a match's
+    // longest run, which input can't put off).
+    const QString rule = data.value("rule").toString();
+    // A day is more than any lobby warns ahead.
+    emit idleWarning(scope, rule, roomId, matchId, static_cast<int>(std::min(seconds, 86400.0)));
+}
+
+void LobbyClient::handleIdleWarningCleared(const QJsonObject& data)
+{
+    if (!m_idleCloseSupported)
+        return;
+    emit idleWarningCleared(data.value("scope").toString(), static_cast<quint64>(data.value("roomId").toDouble()),
+                            static_cast<quint64>(data.value("matchId").toDouble()));
+}
+
+void LobbyClient::sendMatchActivity(quint64 matchId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || matchId == 0)
+        return;
+    QJsonObject d;
+    d["matchId"] = QJsonValue(qint64(matchId));
+    sendEnvelope("MATCH_ACTIVITY", d);
+}
+
+void LobbyClient::sendRoomStillHere(quint64 roomId)
+{
+    if (!m_idleCloseSupported || m_state != ConnectionState::Connected || roomId == 0)
+        return;
+    QJsonObject d;
+    d["roomId"] = QJsonValue(qint64(roomId));
+    sendEnvelope("ROOM_STILL_HERE", d);
+}
+
+void LobbyClient::handleGameRulesets(const QJsonObject& data)
+{
+    if (!m_gameRulesetsSupported)
+    {
+        qWarning() << "lobby: GAME_RULESETS from a lobby that didn't say it sends them; ignored";
+        return;
+    }
+    // Each one is the whole set: what isn't in it is gone. Entries that
+    // aren't shaped like a ruleset are left out, the rest kept.
+    QJsonArray rulesets;
+    QSet<QString> seen;
+    const QJsonArray received = data.value("rulesets").toArray();
+    for (const QJsonValue& value : received)
+    {
+        if (rulesets.size() >= kMaxGameRulesets)
+        {
+            qWarning() << "lobby: more than" << kMaxGameRulesets << "game rulesets; the rest are ignored";
+            break;
+        }
+        QString why;
+        const QJsonObject ruleset = cleanRuleset(value, why);
+        const QString key = ruleset.value("game").toString() + QLatin1Char('/') + ruleset.value("id").toString();
+        if (why.isEmpty() && seen.contains(key))
+            why = QStringLiteral("a second ruleset with that id for its game");
+        if (!why.isEmpty())
+        {
+            qWarning() << "lobby: ignored game ruleset" << value.toObject().value("id").toString().left(32) << why;
+            continue;
+        }
+        seen.insert(key);
+        rulesets.append(ruleset);
+    }
+    QJsonArray hidden;
+    for (const QJsonValue& value : data.value("hidden").toArray())
+    {
+        const QJsonObject entry = value.toObject();
+        if (hidden.size() >= kMaxHiddenPresets)
+            break;
+        if (isPackId(entry.value("game")) && isRulesetId(entry.value("id")))
+            hidden.append(QJsonObject{ { "game", entry.value("game") }, { "id", entry.value("id") } });
+    }
+    QJsonObject set;
+    set["rulesets"] = rulesets;
+    set["hidden"] = hidden;
+    // Never empty here, even with nothing in it: an empty set takes back what
+    // was offered, which rooms may still be on; no set at all forgets it.
+    const QByteArray json = QJsonDocument(set).toJson(QJsonDocument::Compact);
+    if (json != m_gameRulesets)
+        qInfo() << "Rollback lobby game rulesets" << rulesets.size() << "hidden presets" << hidden.size();
+    setGameRulesets(json);
+}
+
+void LobbyClient::setGameRulesets(const QByteArray& rulesets)
+{
+    if (rulesets == m_gameRulesets)
+        return;
+    m_gameRulesets = rulesets;
+    emit gameRulesetsChanged();
+}
+
 void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
 {
     const auto sent = m_heartbeatSentMs.constFind(envelopeId);
@@ -1319,6 +1801,14 @@ void LobbyClient::handleHeartbeatAck(const QString& envelopeId)
     if (rttMs < 0 || rttMs > HEARTBEAT_ACK_TIMEOUT_MS)
         return;
     m_serverRttMs = LobbyPing::smoothRtt(m_serverRttMs, int(std::max<qint64>(1, rttMs)));
+    // Predictions are held within what both pings to the lobby allow. Not on
+    // every heartbeat: a few ms either way hardly move them.
+    if (m_predictionServerRttMs <= 0 ||
+        std::abs(m_serverRttMs - m_predictionServerRttMs) >= PREDICTION_SERVER_RTT_STEP_MS)
+    {
+        m_predictionServerRttMs = m_serverRttMs;
+        emit pingPredictionsChanged();
+    }
 }
 
 void LobbyClient::handlePresenceFull(const QJsonObject& data)
@@ -1336,6 +1826,12 @@ void LobbyClient::handlePresenceFull(const QJsonObject& data)
 
 void LobbyClient::handlePresenceDelta(const QJsonObject& data)
 {
+    // A room's row shows its host's country and the ping to them.
+    const auto hostsRoom = [this](quint64 userId) {
+        return std::any_of(m_rooms.cbegin(), m_rooms.cend(),
+                           [userId](const LobbyRoomSummary& room) { return room.hostId == userId; });
+    };
+    const QString selfCountry = m_users.value(m_selfUserId).country;
     bool roomPlayersChanged = false;
     for (const auto& v : data.value("added").toArray())
     {
@@ -1351,7 +1847,15 @@ void LobbyClient::handlePresenceDelta(const QJsonObject& data)
         if (previous == m_users.constEnd() || previous->connection != u.connection ||
             previous->username != u.username || previous->currentRoomId != u.currentRoomId)
             roomPlayersChanged = true;
+        // Everything else the host's row is predicted from (pingToServer,
+        // lastMile, region, country), and only when that moves the number:
+        // most updates don't. A host is always their connection's own user.
+        const bool roomHost = !roomPlayersChanged && hostsRoom(u.id);
+        const bool countryChanged = roomHost && previous->country != u.country;
+        const int predictedBefore = roomHost ? predictedPingMs(u.id) : 0;
         m_users.insert(u.id, u);
+        if (roomHost && (countryChanged || (measuredPingMs(u.id) < 0 && predictedPingMs(u.id) != predictedBefore)))
+            roomPlayersChanged = true;
         emit userUpdated(u.id);
     }
     for (const auto& v : data.value("removed").toArray())
@@ -1365,6 +1869,9 @@ void LobbyClient::handlePresenceDelta(const QJsonObject& data)
     // after all seats in a local multiplayer group have been updated.
     if (roomPlayersChanged && !m_rooms.isEmpty())
         emit roomListChanged();
+    // The learned table is looked up under this PC's own country.
+    if (m_users.value(m_selfUserId).country != selfCountry)
+        emit pingPredictionsChanged();
 }
 
 // A live replay's "viewerIds": presence ids, at most as many as a list shows.
@@ -1411,8 +1918,9 @@ void LobbyClient::handleRoomList(const QJsonObject& data)
         r.viewerIds    = parseViewerIds(o.value("viewerIds"));
         r.lateJoin     = o.value("lateJoin").toBool();
         r.privateRoom  = o.value("private").toBool();
-        r.maxPing      = qMax(0, o.value("maxPing").toInt());
-        r.wiredOnly    = o.value("wiredOnly").toBool();
+        // A limit the lobby has turned off counts for nothing (setJoinLimitsAllowed).
+        r.maxPing      = m_maxPingLimitAllowed ? qMax(0, o.value("maxPing").toInt()) : 0;
+        r.wiredOnly    = m_wiredOnlyLimitAllowed && o.value("wiredOnly").toBool();
         r.gameOptions  = parseGameOptions(o.value("gameOptions"));
         r.gameOptionsPreset = parseGameOptionsPreset(o.value("gameOptionsPreset"));
         for (const auto& n : o.value("playerNames").toArray())
@@ -1489,11 +1997,13 @@ int LobbyClient::localPlayerController(quint64 userId) const
     return 0;
 }
 
-void LobbyClient::addLocalPlayer(const QString& name, int controller)
+void LobbyClient::addLocalPlayer(const QString& name, int controller, quint64 roomId)
 {
     m_pendingLocalControllers.insert(name, controller);
     QJsonObject d;
     d["name"] = name;
+    if (roomId)
+        d["roomId"] = QJsonValue(qint64(roomId));
     sendEnvelope("LOCAL_PLAYER_ADD", d);
 }
 
@@ -2131,6 +2641,7 @@ void LobbyClient::flushIceEvents()
 void LobbyClient::recordPingSample(quint64 sampleId, int rttMs, bool fromProbe)
 {
     m_measuredPing.insert(sampleId, MeasuredPing{rttMs, monotonicMs(), fromProbe, false});
+    notePeerMeasurement(sampleId, rttMs);
     emit pingProbeMeasured(sampleId, rttMs);
 }
 
@@ -2760,6 +3271,7 @@ void LobbyClient::onProbeRetryTimer()
 
     serviceProbePeers();
     checkMeasurementExpiry();
+    flushPingReports();
 
     if (m_pendingProbes.isEmpty())
         return;
@@ -2983,12 +3495,19 @@ void LobbyClient::handleMatchAdmitSignal(const QJsonObject& data)
     m_admitBlobId = 0;
 
     QByteArray raw;
+    QByteArray zlib;
     if (!decodeSpectateKeyframe(encoded, raw, maxRawBytes))
     {
         qWarning() << "Rollback lobby late join: couldn't decode" << step;
         raw.clear();
     }
-    emit matchAdmitBlob(matchId, admitId, step, raw);
+    else if (encoded.startsWith(KEYFRAME_ZLIB_MAGIC))
+    {
+        // The magic and the state's size, then qCompress()'s own size ahead
+        // of its zlib stream (see encodeSpectateKeyframe).
+        zlib = encoded.mid(KEYFRAME_ZLIB_MAGIC.size() + 2 * int(sizeof(quint32)));
+    }
+    emit matchAdmitBlob(matchId, admitId, step, raw, zlib);
 }
 
 void LobbyClient::handleMatchAdmitFail(const QJsonObject& data)
@@ -3244,6 +3763,9 @@ void LobbyClient::onHeartbeatTimer()
     QJsonObject data;
     if (m_serverRttMs > 0)
         data["pingToServer"] = std::clamp(m_serverRttMs, 1, 65535);
+    // Only measured when the lobby lists STUN endpoints for it.
+    if (const int lastMile = m_lastMile->lastMileMs(); lastMile > 0)
+        data["lastMile"] = std::clamp(lastMile, 1, 65535);
     m_reportedAway = (QDateTime::currentMSecsSinceEpoch() - m_lastActivityMs) >= AWAY_AFTER_MS;
     data["away"] = m_reportedAway;
 
@@ -3495,11 +4017,14 @@ void LobbyClient::punchPeerEndpoints(const QList<LobbyMatchPeer>& peers)
     }
 }
 
-bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int localSlot,
+bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int localSlot,
                                        quint64 hostUserId, const QString& romFile, const QString& romMd5,
                                        QString& error)
 {
+    // one per PC: the seats of several players on a PC share its connection
+    const QList<LobbyMatchPeer> peers = connectionPeers(seats);
     m_prematchManifest.clear();
+    m_prematchLatePaks.clear();
     error.clear();
     if (m_selfUserId == 0 || localSlot < 1)
     {
@@ -3544,8 +4069,75 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
     constexpr qint64 kPrematchSyncTimeoutMs = 10'000;
     LobbyIce::take_packets(LobbyIceChannel::Prematch);
 
+    // The pak each seat this PC plays brings to the match, from this PC's
+    // own setting for its controller: the player's first, a local player's
+    // their own.
+    QList<PrematchSeatPak> ownPaks;
+    for (const LobbyMatchPeer& seat : seats)
+    {
+        if (seat.peerId != m_selfUserId || seat.slot < 1 || seat.slot > 4)
+            continue;
+        const int controller = seat.userId == m_selfUserId ? 0 : localPlayerController(seat.userId);
+        ownPaks.append({seat.slot, CoreGetLocalNetplayPak(controller, romMd5.toStdString())});
+    }
+
     if (host.userId == m_selfUserId)
     {
+        // Every seat's pak: this PC's own, and each other PC's as it tells.
+        CoreNetplayControllers controllers;
+        controllers.Ports = std::clamp(matchSeats(), 1, 4);
+        for (const LobbyMatchPeer& seat : seats)
+            controllers.Ports = std::max(controllers.Ports, std::clamp(seat.slot, 1, 4));
+        for (const PrematchSeatPak& seat : ownPaks)
+            controllers.Paks[static_cast<size_t>(seat.slot - 1)] = seat.pak;
+        QSet<quint64> pendingPaks;
+        for (const LobbyMatchPeer& peer : peers)
+        {
+            if (peer.userId != m_selfUserId)
+                pendingPaks.insert(peer.userId);
+        }
+        constexpr qint64 kSeatPaksTimeoutMs = 3'000;
+        const qint64 paksDeadlineMs = QDateTime::currentMSecsSinceEpoch() + kSeatPaksTimeoutMs;
+        while (!pendingPaks.isEmpty() && QDateTime::currentMSecsSinceEpoch() <= paksDeadlineMs)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            for (const LobbyIcePacket& icePacket : LobbyIce::take_packets(LobbyIceChannel::Prematch))
+            {
+                const QByteArray datagram(icePacket.data.data(), int(icePacket.data.size()));
+                quint64 senderUserId = 0;
+                QList<PrematchSeatPak> paks;
+                if (!readSeatPaksPacket(datagram, senderUserId, paks) || senderUserId != icePacket.peerUserId ||
+                    !pendingPaks.contains(senderUserId))
+                    continue;
+                // only the seats the sender plays
+                for (const PrematchSeatPak& pak : paks)
+                {
+                    const bool owned = std::any_of(seats.cbegin(), seats.cend(), [&](const LobbyMatchPeer& seat)
+                        { return seat.slot == pak.slot && seat.peerId == senderUserId; });
+                    if (owned && pak.slot >= 1 && pak.slot <= 4)
+                        controllers.Paks[static_cast<size_t>(pak.slot - 1)] = pak.pak;
+                }
+                pendingPaks.remove(senderUserId);
+            }
+            if (!pendingPaks.isEmpty())
+                QThread::msleep(10);
+        }
+        // A PC that didn't tell within a few seconds plays its seats without
+        // a pak, and every PC gets the same table: only that PC loses its
+        // paks. One from before paks never tells, and refuses the manifest.
+        const QSet<quint64> latePaks = pendingPaks;
+        if (!latePaks.isEmpty())
+            qInfo() << "Rollback lobby ICE prematch: no seat paks from" << latePaks.size()
+                    << "player(s) in time; their seats have no pak this match";
+        // Only here: every PC uses the table as given, whatever its own ROM
+        // database says.
+        if (!CoreApplyRomDatabaseToNetplayControllers(romFile.toStdU32String(), controllers))
+        {
+            error = QString::fromStdString(CoreGetError().empty()
+                ? std::string("Pre-match sync failed: could not read the ROM") : CoreGetError());
+            return false;
+        }
+
         std::string manifest;
         uint64_t manifestHash = 0;
         size_t cheatCount = 0;
@@ -3556,6 +4148,7 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
                 ? std::string("Pre-match sync failed: could not build manifest") : CoreGetError());
             return false;
         }
+        appendPrematchControllers(manifest, manifestHash, controllers);
 
         const QByteArray packet = buildPrematchPacket(
             ANCHOR_OP_PREMATCH_MANIFEST, m_selfUserId, manifestHash, manifest);
@@ -3598,6 +4191,18 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
                 if (!otherBuilds.isEmpty())
                     error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K for this room's game options.")
                                 .arg(otherBuilds.join(QStringLiteral(", ")));
+                // Nor does one from before controller paks, which never said
+                // what its seats have.
+                QStringList beforePaks;
+                for (quint64 userId : std::as_const(pendingAcks))
+                {
+                    const QString name = m_users.value(userId).username;
+                    if (latePaks.contains(userId) && !name.isEmpty())
+                        beforePaks << name;
+                }
+                if (otherBuilds.isEmpty() && !beforePaks.isEmpty())
+                    error = QStringLiteral("Pre-match sync timed out — %1 may need a newer RMG-K.")
+                                .arg(beforePaks.join(QStringLiteral(", ")));
                 return false;
             }
             if (nowMs >= nextSendMs)
@@ -3644,8 +4249,16 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
     int fragmentCount = 0;
     quint32 fragmentTotalBytes = 0;
     QList<QByteArray> fragmentParts;
+    // Until the manifest comes, tell the host this PC's seats' paks.
+    const QByteArray seatPaks = buildSeatPaksPacket(m_selfUserId, ownPaks);
+    qint64 nextSeatPaksMs = 0;
     while (QDateTime::currentMSecsSinceEpoch() <= deadlineMs)
     {
+        if (QDateTime::currentMSecsSinceEpoch() >= nextSeatPaksMs)
+        {
+            LobbyIce::send(host.userId, LobbyIceChannel::Prematch, seatPaks.constData(), size_t(seatPaks.size()));
+            nextSeatPaksMs = QDateTime::currentMSecsSinceEpoch() + 100;
+        }
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         for (const LobbyIcePacket& icePacket : LobbyIce::take_packets(LobbyIceChannel::Prematch))
         {
@@ -3717,6 +4330,30 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& peers, int l
             {
                 error = QString::fromStdString(CoreGetError());
                 return false;
+            }
+            CoreNetplayRomSettings hostSettings;
+            if (!CoreGetNetplayRomSettings(hostSettings) && CoreRomNeedsHostSettings(romFile.toStdU32String()))
+            {
+                error = QStringLiteral("Pre-match sync failed: the host's RMG-K is too old for this game. "
+                                       "Ask them to update.");
+                return false;
+            }
+            // A seat whose pak the match doesn't have though this PC's ROM
+            // database allows it: the host didn't hear of it in time. (The
+            // database only tells the two apart here; the table goes as given.)
+            CoreNetplayControllers match;
+            CoreNetplayControllers own;
+            for (const PrematchSeatPak& seat : ownPaks)
+                own.Paks[static_cast<size_t>(seat.slot - 1)] = seat.pak;
+            if (CoreGetNetplayControllers(match) &&
+                CoreApplyRomDatabaseToNetplayControllers(romFile.toStdU32String(), own))
+            {
+                for (const PrematchSeatPak& seat : ownPaks)
+                {
+                    const size_t port = static_cast<size_t>(seat.slot - 1);
+                    if (own.Paks[port] != CoreNetplayPak::None && match.Paks[port] == CoreNetplayPak::None)
+                        m_prematchLatePaks.append({seat.slot, own.Paks[port]});
+                }
             }
 
             const QByteArray ack = buildPrematchPacket(
@@ -4223,6 +4860,139 @@ int LobbyClient::measuredPingMs(quint64 userId) const
     return it->ms;
 }
 
+int LobbyClient::predictedPingMs(quint64 userId) const
+{
+    const auto user = m_users.constFind(userId);
+    if (userId == 0 || userId == m_selfUserId || user == m_users.constEnd())
+        return 0;
+
+    LobbyPing::PredictionInputs in;
+    in.rememberedMs = m_pingMemory.recall(user->username, user->country, QDateTime::currentMSecsSinceEpoch());
+
+    // The learned table, filed under both PCs' buckets. This PC's country is
+    // only known from its own presence entry.
+    const auto self = m_users.constFind(m_selfUserId);
+    const std::string selfBucket = LobbyPing::pingBucket(
+        self != m_users.constEnd() ? self->country.toStdString() : std::string(), m_region.toStdString());
+    const std::string peerBucket = LobbyPing::pingBucket(user->country.toStdString(), user->region.toStdString());
+    if (!selfBucket.empty() && !peerBucket.empty())
+    {
+        const auto cell = m_pingTable.find(LobbyPing::pingTableKey(selfBucket, peerBucket));
+        if (cell != m_pingTable.end())
+        {
+            in.cellMs = cell->second.ms;
+            in.cellBackboneMs = cell->second.backboneMs;
+        }
+    }
+
+    in.tableMs = LobbyRegions::estimatedRttMs(m_region, user->region);
+    in.selfLastMileMs = m_lastMile->lastMileMs();
+    in.peerLastMileMs = user->lastMile;
+    in.selfServerMs = m_predictionServerRttMs;
+    in.peerServerMs = user->pingToServer;
+    return LobbyPing::predictPingMs(in);
+}
+
+void LobbyClient::handlePingTable(const QJsonObject& data)
+{
+    m_pingTable.clear();
+    for (const QJsonValue& value : data.value("cells").toArray())
+    {
+        if (int(m_pingTable.size()) >= PING_TABLE_MAX_CELLS)
+            break;
+        const QJsonObject cell = value.toObject();
+        const QString a = cell.value("a").toString();
+        const QString b = cell.value("b").toString();
+        const double ms = cell.value("ms").toDouble();
+        if (a.isEmpty() || b.isEmpty() || a.size() > PING_TABLE_MAX_BUCKET_CHARS ||
+            b.size() > PING_TABLE_MAX_BUCKET_CHARS || !(ms >= 1 && ms <= 65535))
+            continue;
+        PingTableCell entry;
+        entry.ms = int(std::lround(ms));
+        // Left out while the cell has too few samples with both last miles.
+        const QJsonValue backbone = cell.value("backboneMs");
+        if (backbone.isDouble() && backbone.toDouble() >= 0 && backbone.toDouble() <= 65535)
+            entry.backboneMs = int(std::lround(backbone.toDouble()));
+        m_pingTable[LobbyPing::pingTableKey(a.toStdString(), b.toStdString())] = entry;
+    }
+    emit pingPredictionsChanged();
+}
+
+void LobbyClient::notePeerMeasurement(quint64 sampleId, int rttMs)
+{
+    if (sampleId == 0 || isOnThisPc(sampleId) || rttMs < 0)
+        return;
+
+    // Remembered under their name, which outlasts the session's user ids, and
+    // under the name of everyone seated with us who plays on the same PC. Each
+    // name is smoothed on its own: a local player can join partway through. A
+    // measured 0 ms (a LAN) is kept as 1: 0 means none there.
+    const quint64 connectionId = m_seatPeers.value(sampleId, sampleId);
+    QSet<quint64> samePc{sampleId, connectionId};
+    for (auto seat = m_seatPeers.constBegin(); seat != m_seatPeers.constEnd(); ++seat)
+    {
+        if (seat.value() == connectionId)
+            samePc.insert(seat.key());
+    }
+    const qint64 wallMs = QDateTime::currentMSecsSinceEpoch();
+    for (const quint64 userId : std::as_const(samePc))
+    {
+        const auto user = m_users.constFind(userId);
+        if (isOnThisPc(userId) || user == m_users.constEnd() || user->username.isEmpty())
+            continue;
+        m_pingMemory.remember(user->username, user->country, std::max(1, rttMs),
+                              wallMs, m_rememberedPeers.contains(userId));
+        m_rememberedPeers.insert(userId);
+        if (!m_pingMemorySaveTimer->isActive())
+            m_pingMemorySaveTimer->start();
+    }
+
+    // The lobby's learned table: a report now and then, from real samples only.
+    if (!m_pingReportsSupported || rttMs < PING_REPORT_MIN_MS || rttMs > PING_REPORT_MAX_MS)
+        return;
+    const qint64 nowMs = monotonicMs();
+    PingReport& report = m_pingReports[sampleId];
+    if (report.sentAtMs >= 0 && nowMs - report.sentAtMs < PING_REPORT_INTERVAL_MS)
+        return;
+    if (report.samples == 0)
+        report.firstSampleMs = nowMs;
+    report.bestMs = report.samples == 0 ? rttMs : std::min(report.bestMs, rttMs);
+    report.samples += 1;
+    if (report.samples >= PING_REPORT_SAMPLES)
+        flushPingReports();
+}
+
+void LobbyClient::flushPingReports()
+{
+    if (m_pingReports.isEmpty())
+        return;
+    const qint64 nowMs = monotonicMs();
+    for (auto it = m_pingReports.begin(); it != m_pingReports.end(); ++it)
+    {
+        PingReport& report = it.value();
+        if (report.samples == 0 ||
+            (report.samples < PING_REPORT_SAMPLES && nowMs - report.firstSampleMs < PING_REPORT_WAIT_MS))
+            continue;
+        if (m_pingReportsSupported && m_state == ConnectionState::Connected)
+        {
+            QJsonObject data;
+            data["peerUserId"] = QJsonValue(qint64(it.key()));
+            data["rttMs"] = std::clamp(report.bestMs, PING_REPORT_MIN_MS, PING_REPORT_MAX_MS);
+            sendEnvelope("PING_REPORT", data);
+        }
+        report.sentAtMs = nowMs;
+        report.samples = 0;
+        report.bestMs = 0;
+    }
+}
+
+void LobbyClient::savePingMemory()
+{
+    m_pingMemorySaveTimer->stop();
+    if (m_pingMemory.dirty() && !m_pingMemory.save())
+        qWarning() << "lobby: couldn't save remembered pings";
+}
+
 int LobbyClient::pairPingMs(quint64 first, quint64 second) const
 {
     first = m_seatPeers.value(first, first);
@@ -4598,9 +5368,10 @@ void LobbyClient::createRoom(const QString& name, const QString& romName, const 
     d["pacing"]     = pacing;
     if (!password.isEmpty())
         d["password"] = password;
-    if (maxPing > 0)
+    // A limit the lobby has turned off goes as unset, whatever was picked.
+    if (maxPing > 0 && m_maxPingLimitAllowed)
         d["maxPing"] = maxPing;
-    if (wiredOnly)
+    if (wiredOnly && m_wiredOnlyLimitAllowed)
         d["wiredOnly"] = true;
 
     sendEnvelope("ROOM_CREATE", d);
@@ -4650,8 +5421,9 @@ void LobbyClient::updateRoomLateJoin(bool enabled)
 void LobbyClient::updateRoomJoinLimits(int maxPing, bool wiredOnly)
 {
     QJsonObject d;
-    d["maxPing"] = maxPing;
-    d["wiredOnly"] = wiredOnly;
+    // A limit the lobby has turned off goes as unset.
+    d["maxPing"] = m_maxPingLimitAllowed ? maxPing : 0;
+    d["wiredOnly"] = m_wiredOnlyLimitAllowed && wiredOnly;
     sendEnvelope("ROOM_UPDATE_JOIN_LIMITS", d);
 }
 
@@ -4660,6 +5432,13 @@ void LobbyClient::updateRoomMaxPlayers(int maxPlayers)
     QJsonObject d;
     d["maxPlayers"] = maxPlayers;
     sendEnvelope("ROOM_UPDATE_MAX_PLAYERS", d);
+}
+
+void LobbyClient::updateRoomName(const QString& name)
+{
+    QJsonObject d;
+    d["name"] = name;
+    sendEnvelope("ROOM_UPDATE_NAME", d);
 }
 
 void LobbyClient::updateRoomSaveData(bool enabled, const QString& label, const QStringList& kinds,
@@ -4934,6 +5713,7 @@ LobbyClient::LobbyUser LobbyClient::parsePresenceUser(const QJsonObject& obj)
     u.connection      = obj.value("connection").toString();
     u.anonymous       = obj.value("anonymous").toBool();
     u.pingToServer    = static_cast<quint16>(obj.value("pingToServer").toInt());
+    u.lastMile        = static_cast<quint16>(std::clamp(obj.value("lastMile").toInt(), 0, 65535));
     u.currentRoomId   = static_cast<quint64>(obj.value("currentRoomId").toDouble());
     u.currentRoomName = obj.value("currentRoomName").toString();
     u.searchingRom    = obj.value("searchingRom").toString();

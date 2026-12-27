@@ -8,6 +8,7 @@
 #include "uCodes/F3D.h"
 #include "uCodes/Turbo3D.h"
 #include "uCodes/T3DUX.h"
+#include "uCodes/ZSortBOSS.h"
 #include "VI.h"
 #include "Combiner.h"
 #include "FrameBuffer.h"
@@ -54,7 +55,8 @@ void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered)
 // and reports whether its top level ends with gDPFullSync. Calls are followed
 // for the segments they set (_segments is updated); a conditional inside a call
 // can only cut that call short, but one at the top level could end the task
-// before the sync.
+// before the sync. A list whose texture rectangles may write game memory
+// (GraphicsDrawer.cpp) is not skipped either.
 static
 bool _canSkipDList(u32 * _segments)
 {
@@ -81,6 +83,20 @@ bool _canSkipDList(u32 * _segments)
 		return false;
 	}
 
+	const bool writers = texrectsWriteRDRAM();
+	bool s2dex = false; // its backgrounds are drawn as texture rectangles
+	switch (GBI.getMicrocodeType()) {
+	case S2DEX_1_03:
+	case S2DEX_1_05:
+	case S2DEX_1_07:
+	case S2DEX2:
+		s2dex = true;
+	}
+	if (s2dex && (config.generalEmulation.hacks & hack_Ogre64) != 0)
+		return false; // its YUV sprites go to memory (S2DEX.cpp)
+	u32 ciAddress = gDP.colorImage.address, ciWidth = gDP.colorImage.width, ciSize = gDP.colorImage.size;
+	u32 scissorXl = static_cast<u32>(gDP.scissor.xl), scissorYl = static_cast<u32>(gDP.scissor.yl);
+
 	u32 pc[sizeof(RSP.PC) / sizeof(RSP.PC[0])];
 	u32 depth = 0;
 	pc[0] = RSP.PC[0];
@@ -93,6 +109,21 @@ bool _canSkipDList(u32 * _segments)
 		const u32 cmd = _SHIFTR(w0, 24, 8);
 		pc[depth] += 8;
 
+		if (writers) {
+			if (cmd == G_SETCIMG) {
+				ciAddress = (_segments[(w1 >> 24) & 0x0F] + (w1 & RDRAMSize)) & RDRAMSize;
+				ciWidth = _SHIFTR(w0, 0, 12) + 1;
+				ciSize = _SHIFTR(w0, 19, 2);
+			} else if (cmd == G_SETSCISSOR) {
+				scissorXl = _SHIFTR(w1, 12, 12);
+				scissorYl = _SHIFTR(w1, 0, 12);
+			} else if (cmd == G_BRANCH_Z || cmd == G_BRANCH_W) {
+				return false; // what it branches to is not followed
+			} else if ((cmd == G_TEXRECT || cmd == G_TEXRECTFLIP || s2dex) &&
+				texrectsWriteRDRAM(ciAddress, ciWidth, ciSize, scissorXl, scissorYl)) {
+				return false;
+			}
+		}
 		if (cmd == G_ENDDL) {
 			if (depth == 0)
 				return previous == G_RDPFULLSYNC;
@@ -220,7 +251,7 @@ void RSP_ProcessDList()
 {
 	RSP.LLE = false;
 
-	if (ConfigOpen || dwnd().isResizeWindow()) {
+	if (ConfigOpen) {
 		*REG.MI_INTR |= MI_INTR_DP;
 		CheckInterrupts();
 		return;
@@ -238,7 +269,7 @@ void RSP_ProcessDList()
 		if (g_camSmoothMode != 0)
 			CamSmooth_BeginDList(s_skipHiddenRendering);
 
-		if (*REG.VI_ORIGIN != VI.lastOrigin) {
+		if (*REG.VI_ORIGIN != VI.lastOrigin || VI_SizeRegsChanged()) {
 			VI_UpdateSize();
 			dwnd().updateScale();
 		}
@@ -246,6 +277,8 @@ void RSP_ProcessDList()
 		RSP.PC[0] = *(u32*)&DMEM[0x0FF0];
 		RSP.PCi = 0;
 		RSP.count = -1;
+		RSP.segmentsSet = 0;
+		gDP.half_1 = 0;
 
 		RSP.halt = false;
 		RSP.busy = true;
@@ -285,7 +318,10 @@ void RSP_ProcessDList()
 			*REG.SP_STATUS |= 0x800;   // set sig4
 		}
 
-		const bool skipHidden = s_skipHiddenRendering && config.frameBufferEmulation.enable == 0;
+		// RMG-K: nor does anybody see what is drawn while a resize waits for the
+		// next VI. Players resize at different times, so the same rule applies.
+		const bool unseen = s_skipHiddenRendering || dwnd().isResizeWindow();
+		const bool skipHidden = unseen && config.frameBufferEmulation.enable == 0;
 		if (s_skipRendering || skipHidden) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
@@ -339,6 +375,109 @@ void RSP_ProcessDList()
 
 	RSP.busy = false;
 	gDP.changed |= CHANGED_COLORBUFFER;
+}
+
+// RMG-K: a display list can wait at a branch to itself until the CPU writes the
+// next commands there. The task goes on running, and the next call resumes the
+// list where it stopped (RSP.infloop). A savestate knows only that the task is
+// running, so without this a rollback resumed the list of a later frame. The
+// segments it set are kept as well: they decide where the next commands are read.
+// What only changes the picture is left out, and so are values of earlier lists,
+// which can differ between players. Without a waiting list the state is
+// empty: a new list starts from DMEM.
+struct ListState {
+	u32 version;
+	u32 PC[18], PCi;
+	u32 F5DL[10];
+	s32 count;
+	u32 uc_start, uc_dstart, uc_dsize;
+	u32 half_1;
+	u32 segmentsSet;
+	u32 segment[16];
+};
+static const u32 listStateVersion = 1;
+
+u32 RSP_ListStateSize()
+{
+	return RSP.infloop ? static_cast<u32>(sizeof(ListState)) + ZSortBOSS_StateSize() : 0;
+}
+
+bool RSP_SaveListState(void * _out, u32 _size)
+{
+	if (_out == nullptr || _size == 0 || _size != RSP_ListStateSize())
+		return false;
+	ListState s = {};
+	static_assert(sizeof(s.PC) == sizeof(RSP.PC) && sizeof(s.F5DL) == sizeof(RSP.F5DL) &&
+		sizeof(s.segment) == sizeof(gSP.segment), "ListState doesn't fit RSPInfo");
+	s.version = listStateVersion;
+	s.PCi = RSP.PCi;
+	const bool boss = GBI.getMicrocodeType() == ZSortBOSS; // its second list is in PC[1]
+	for (u32 i = 0; (i <= RSP.PCi || boss) && i < sizeof(s.PC) / sizeof(s.PC[0]); ++i)
+		s.PC[i] = RSP.PC[i];
+	for (u32 i = 0; i <= RSP.PCi && i < sizeof(s.F5DL) / sizeof(s.F5DL[0]); ++i)
+		s.F5DL[i] = RSP.F5DL[i];
+	s.count = RSP.count;
+	s.uc_start = RSP.uc_start;
+	s.uc_dstart = RSP.uc_dstart;
+	s.uc_dsize = RSP.uc_dsize;
+	s.half_1 = gDP.half_1;
+	s.segmentsSet = RSP.segmentsSet;
+	for (u32 i = 0; i < 16; ++i) {
+		if ((RSP.segmentsSet & (1u << i)) != 0)
+			s.segment[i] = gSP.segment[i];
+	}
+	memcpy(_out, &s, sizeof(s));
+	ZSortBOSS_SaveState(static_cast<u8*>(_out) + sizeof(s));
+	return true;
+}
+
+// Called with the state's RDRAM in place. Changes nothing when it returns false.
+bool RSP_LoadListState(const void * _in, u32 _size)
+{
+	if (_size == 0) {
+		RSP.infloop = false;
+		return true;
+	}
+	ListState s;
+	if (_in == nullptr || _size != sizeof(s) + ZSortBOSS_StateSize())
+		return false;
+	memcpy(&s, _in, sizeof(s));
+	if (s.version != listStateVersion)
+		return false;
+
+	// The list goes on from here, and a state can come from another machine.
+	if (s.PCi >= sizeof(s.PC) / sizeof(s.PC[0]) || (s.count != -1 && s.PCi == 0))
+		return false;
+	for (u32 i = 0; i <= s.PCi; ++i) {
+		if (s.PC[i] > RDRAMSize)
+			return false;
+	}
+	// A new list loads its own microcode, this one needs the one it had.
+	if (s.uc_start != RSP.uc_start || s.uc_dstart != RSP.uc_dstart || s.uc_dsize != RSP.uc_dsize) {
+		if (s.uc_dsize > 0xFFFF || (s.uc_start & 0x1FFFFFFF) + 4096 > RDRAMSize ||
+			(s.uc_dstart & 0x1FFFFFFF) + s.uc_dsize > RDRAMSize)
+			return false;
+		GBI.loadMicrocode(s.uc_start, s.uc_dstart, static_cast<u16>(s.uc_dsize));
+		RSP.uc_start = s.uc_start;
+		RSP.uc_dstart = s.uc_dstart;
+		RSP.uc_dsize = s.uc_dsize;
+	}
+
+	memcpy(RSP.PC, s.PC, sizeof(s.PC));
+	RSP.PCi = s.PCi;
+	memcpy(RSP.F5DL, s.F5DL, sizeof(s.F5DL));
+	RSP.count = s.count;
+	RSP.busy = true;
+	RSP.halt = true;
+	RSP.infloop = true;
+	gDP.half_1 = s.half_1;
+	RSP.segmentsSet = s.segmentsSet;
+	for (u32 i = 0; i < 16; ++i) {
+		if ((s.segmentsSet & (1u << i)) != 0)
+			gSP.segment[i] = s.segment[i];
+	}
+	ZSortBOSS_LoadState(static_cast<const u8*>(_in) + sizeof(s));
+	return true;
 }
 
 static
@@ -408,7 +547,7 @@ void RSP_Init()
 #endif // OS_WINDOWS
 	}
 
-	RSP.uc_start = RSP.uc_dstart = 0;
+	RSP.uc_start = RSP.uc_dstart = RSP.uc_dsize = 0;
 	RSP.LLE = false;
 	RSP.infloop = false;
 
@@ -494,7 +633,9 @@ void RSP_Init()
 		config.generalEmulation.hacks |= hack_paper_mario_subscreen;
 	// RMG-K: FrameBufferTransitions.cpp reads the RAM of Super Smash Bros. (U) and
 	// of Smash Remix, which is built on it (PAL builds too). Other regions differ.
+	// Remix Extra's 0.5.0 and 0.6.0 releases are named "REMIX EXTRA".
 	else if (strstr(RSP.romname, (const char *)"SMASH REMIX") != nullptr ||
+		strstr(RSP.romname, (const char *)"REMIX EXTRA") != nullptr ||
 		(strstr(RSP.romname, (const char *)"SMASH BROTHERS") != nullptr && HEADER[0x3E ^ 3] == 'E'))
 		config.generalEmulation.hacks |= hack_SmashTransitions;
 	// RMG-K: the Japanese release: CameraSmooth.cpp has its addresses, the

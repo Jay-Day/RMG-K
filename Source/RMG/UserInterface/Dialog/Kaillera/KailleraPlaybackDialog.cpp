@@ -22,6 +22,7 @@
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Error.hpp>
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
 
@@ -178,6 +179,13 @@ static QString buildPlaybackStyleSheet()
     return qss;
 }
 
+// Tooltip text as it is: the names in it come from a file or another player,
+// and a tooltip would show anything that looks like HTML as rich text.
+static QString plainToolTip(const QString& text)
+{
+    return Qt::mightBeRichText(text) ? text.toHtmlEscaped().prepend(QStringLiteral("<span>")).append(QStringLiteral("</span>")) : text;
+}
+
 // The recordings list, drawn as the main window's ROM list is: rules between
 // rows, the accent's tint on the selection, the players and the game in ink
 // and the rest quieter.
@@ -242,7 +250,7 @@ class PlaybackListDelegate final : public QStyledItemDelegate
         const QRect area = option.rect.adjusted(8, 0, -8, -1);
         if (!text.isEmpty() && QFontMetrics(cellFont(option, index.column())).horizontalAdvance(text) > area.width())
         {
-            QToolTip::showText(event->globalPos(), text, view->viewport(), option.rect);
+            QToolTip::showText(event->globalPos(), plainToolTip(text), view->viewport(), option.rect);
         }
         else
         {
@@ -281,7 +289,7 @@ class ElidedToolTipFilter final : public QObject
         const QString text = label->text();
         if (!text.isEmpty() && QFontMetrics(label->font()).horizontalAdvance(text) > label->width())
         {
-            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text, label);
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), plainToolTip(text), label);
         }
         else
         {
@@ -357,10 +365,10 @@ static QWidget* makePlaybackDialogHeader(QWidget* lead, const QString& title, co
     auto* titleLabel = new QLabel(title.toUpper(), header);
     titleLabel->setFont(LobbyTheme::pixelFont(15, 0.5));
     words->addWidget(titleLabel);
-    auto* subtitleLabel = new QLabel(subtitle.isEmpty() ? QStringLiteral("—") : subtitle, header);
+    auto* subtitleLabel = new ElidedLabel(LobbyTheme::Role::Muted, header);
+    subtitleLabel->setText(subtitle.isEmpty() ? QStringLiteral("—") : subtitle);
     subtitleLabel->setFont(LobbyTheme::uiFont(11));
-    subtitleLabel->setProperty("role", "muted");
-    subtitleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    subtitleLabel->installEventFilter(new ElidedToolTipFilter(subtitleLabel));
     words->addWidget(subtitleLabel);
     layout->addLayout(words, 1);
     return header;
@@ -1326,7 +1334,7 @@ void KailleraPlaybackDialog::populatePlaybackList()
 
         // Column 3: Duration — count 0x12 records
         int frames = 0;
-        QStringList gameOptionLabels;
+        QStringList gameLabels;
         {
             char* scan = filebuf + headerSize;
             char* scanEnd = filebuf + len;
@@ -1358,11 +1366,22 @@ void KailleraPlaybackDialog::populatePlaybackList()
                     while (scan < scanEnd && *scan != 0) scan++;
                     if (scan < scanEnd) scan++;
                 }
+                else if (type == n02::KREC_CONTROLLERS_RECORD)
+                {
+                    // The match's controllers, after the records below.
+                    if (scan + 4 > scanEnd) break;
+                    unsigned int slen = *(unsigned int*)scan;
+                    scan += 4;
+                    if ((size_t)(scanEnd - scan) < slen) break;
+                    scan += slen;
+                }
                 else if (type == n02::KREC_SAVE_DATA_RECORD || type == n02::KREC_GAME_OPTIONS_RECORD ||
-                         type == n02::KREC_ROM_SETTINGS_RECORD || type == n02::KREC_GAME_FIXES_RECORD)
+                         type == n02::KREC_ROM_SETTINGS_RECORD || type == n02::KREC_GAME_FIXES_RECORD ||
+                         type == n02::KREC_CHEATS_RECORD || type == n02::KREC_JOIN_STATE_RECORD)
                 {
                     // The match's starting save, game options, host's ROM
-                    // settings and game fixes, right after the header.
+                    // settings, game fixes and host's cheats, right after
+                    // the header, and a late joiner's state.
                     if (scan + 4 > scanEnd) break;
                     unsigned int slen = *(unsigned int*)scan;
                     scan += 4;
@@ -1372,8 +1391,25 @@ void KailleraPlaybackDialog::populatePlaybackList()
                         CoreDeserializeNetplayGameOptions(std::string(scan, slen), gameOptions))
                     {
                         for (const CoreNetplayGameOption& option : gameOptions.Options)
-                            gameOptionLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
-                                                                                QString::fromStdString(option.Label));
+                            gameLabels << GameSettingsCatalog::markedName(QString::fromStdString(option.Id),
+                                                                  QString::fromStdString(option.Label));
+                    }
+                    std::vector<CoreCheat> cheats;
+                    if (type == n02::KREC_CHEATS_RECORD &&
+                        CoreDeserializeReplayCheats(std::string(scan, slen), cheats))
+                    {
+                        // a few names, cut short: a host can turn on any number of them
+                        constexpr size_t maxNames = 3;
+                        constexpr int maxNameLength = 40;
+                        for (size_t i = 0; i < std::min(cheats.size(), maxNames); i++)
+                        {
+                            QString name = QString::fromStdString(cheats[i].Name).split('\\').last();
+                            if (name.size() > maxNameLength)
+                                name = name.left(maxNameLength - 1) + QChar(0x2026);
+                            gameLabels << name;
+                        }
+                        if (cheats.size() > maxNames)
+                            gameLabels << tr("+%1 more").arg(cheats.size() - maxNames);
                     }
                     scan += slen;
                 }
@@ -1405,10 +1441,10 @@ void KailleraPlaybackDialog::populatePlaybackList()
         m_playbackTable->insertRow(row);
         m_playbackTable->setItem(row, 0, new QTableWidgetItem(dateStr));
         m_playbackTable->setItem(row, 1, new QTableWidgetItem(playersStr));
-        // A match played with game options names them: "Smash Remix 2.0.1 (Vanilla CSS)".
+        // A match played with game options or cheats names them: "Smash Remix 2.0.1 (Vanilla CSS)".
         QString gameStr = QString::fromUtf8(gameName);
-        if (!gameOptionLabels.isEmpty())
-            gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameOptionLabels.join(QStringLiteral(", ")));
+        if (!gameLabels.isEmpty())
+            gameStr = QStringLiteral("%1 (%2)").arg(gameStr, gameLabels.join(QStringLiteral(", ")));
         // (the column is narrow: cut short, the whole name shows as the
         // cell's tooltip, see PlaybackListDelegate)
         auto* gameItem = new QTableWidgetItem(gameStr);
@@ -1849,7 +1885,7 @@ QString KailleraPlaybackDialog::downloadManagedFfmpeg()
     return ffmpegPath;
 }
 
-void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
+void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath, const QString& incomplete)
 {
     // the lobby's dialog: a band saying it's done, where the file went, and
     // what to do with it
@@ -1862,13 +1898,21 @@ void KailleraPlaybackDialog::showExportFinishedDialog(const QString& outputPath)
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    mainLayout->addWidget(makePlaybackDialogHeader(new PlaybackBadge(QStringLiteral("check-line"), nullptr),
-                                                   tr("Export finished"), QFileInfo(outputPath).fileName(), &dialog));
+    mainLayout->addWidget(makePlaybackDialogHeader(new PlaybackBadge(incomplete.isEmpty() ? QStringLiteral("check-line")
+                                                                                          : QStringLiteral("error-warning-line"), nullptr),
+                                                   incomplete.isEmpty() ? tr("Export finished") : tr("Export ended early"), QFileInfo(outputPath).fileName(), &dialog));
     mainLayout->addWidget(makePlaybackRule(&dialog));
 
     auto* body = new QVBoxLayout();
     body->setContentsMargins(18, 14, 18, 16);
     body->setSpacing(6);
+    if (!incomplete.isEmpty())
+    {
+        auto* incompleteLabel = new QLabel(incomplete, &dialog);
+        incompleteLabel->setWordWrap(true);
+        body->addWidget(incompleteLabel);
+        body->addSpacing(6);
+    }
     body->addWidget(makePlaybackFieldLabel(tr("Saved to"), &dialog));
     // a path breaks badly over lines: one read-only field, to copy it from
     auto* pathField = new QLineEdit(QDir::toNativeSeparators(outputPath), &dialog);
@@ -1916,6 +1960,7 @@ void KailleraPlaybackDialog::resetExportUi()
     m_exportPendingOutput.clear();
     m_exportStatusLine.clear();
     m_exportVideoEncoder.clear();
+    m_exportIncomplete.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = 0;
     m_exportCaptureCompleteElapsedMs = -1;
@@ -1957,6 +2002,7 @@ void KailleraPlaybackDialog::startExportProcess(const QString& recordingPath,
     m_exportPendingOutput.clear();
     m_exportStatusLine = "Starting export...";
     m_exportVideoEncoder.clear();
+    m_exportIncomplete.clear();
     m_exportCapturedFrames = 0;
     m_exportTotalFrames = std::max(0, totalFrames);
     m_exportCaptureCompleteElapsedMs = -1;
@@ -2827,6 +2873,7 @@ void KailleraPlaybackDialog::onExportProcessFinished(int exitCode, QProcess::Exi
 
     const bool canceled = m_exportCanceled;
     const QString outputPath = m_exportOutputPath;
+    const QString incomplete = m_exportIncomplete;
     const QString logSummary = summarizeExportLog(m_exportLog);
 
     resetExportUi();
@@ -2839,7 +2886,7 @@ void KailleraPlaybackDialog::onExportProcessFinished(int exitCode, QProcess::Exi
 
     if (exitStatus == QProcess::NormalExit && exitCode == 0)
     {
-        showExportFinishedDialog(outputPath);
+        showExportFinishedDialog(outputPath, incomplete);
         return;
     }
 
@@ -2913,6 +2960,17 @@ void KailleraPlaybackDialog::processExportOutputLine(const QString& rawLine)
     if (line.startsWith("Using FFmpeg video encoder: "))
     {
         m_exportVideoEncoder = normalizeStatusLine(line.mid(QString("Using FFmpeg video encoder: ").size()));
+        return;
+    }
+
+    static const QRegularExpression incompleteRegex("^Replay export incomplete: (\\d+) of (\\d+) inputs$");
+    const QRegularExpressionMatch incompleteMatch = incompleteRegex.match(line);
+    if (incompleteMatch.hasMatch())
+    {
+        m_exportIncomplete = tr("The game stopped reading its controllers after %1 of %2 inputs, so the video "
+                                "ends there. The replay probably didn't play as the match did.")
+                                 .arg(QLocale().toString(incompleteMatch.captured(1).toInt()),
+                                      QLocale().toString(incompleteMatch.captured(2).toInt()));
         return;
     }
 

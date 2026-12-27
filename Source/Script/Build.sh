@@ -3,7 +3,7 @@ set -ex
 script_dir="$(dirname "$0")"
 toplvl_dir="$(realpath "$script_dir/../../")"
 build_config="Debug"
-threads="$(nproc)"
+threads="${BUILD_THREADS:-$(nproc)}"
 kaillera_app_version_override=""
 generator="Unix Makefiles"
 install_cheats="ON"

@@ -6,6 +6,7 @@
 #include "FrameCapture.hpp"
 #include "KrecParser.hpp"
 #include "PifReplay.hpp"
+#include "n02_client.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -14,14 +15,18 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <RMG-Core/Cheats.hpp>
+#include <RMG-Core/Compression.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/RomSettings.hpp>
 #include <RMG-Core/Settings.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -415,6 +420,37 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         }
     }
 
+    // On its own controllers, when the match had them: its ports with their
+    // paks, or without any when the file has no record.
+    if (krecData.sessionControllers)
+    {
+        CoreNetplayControllers controllers;
+        if (!krecData.controllers.empty() &&
+            !CoreDeserializeNetplayControllers(krecData.controllers, controllers))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's controllers are damaged";
+            }
+            return false;
+        }
+        unsigned char paks[4] = {};
+        for (size_t i = 0; i < controllers.Paks.size(); i++)
+        {
+            paks[i] = static_cast<unsigned char>(controllers.Paks[i]);
+        }
+        if (!emulator.setSessionControllers(std::clamp(krecData.header.numPlayers, 1, 4), paks))
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "Failed to set the replay's controllers";
+            }
+            return false;
+        }
+    }
+
     // And with the game options it was played with: by id, made from this
     // client's pack for this ROM.
     {
@@ -482,6 +518,67 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         }
     }
 
+    // And its host's cheats, as CoreApplyNetplayCheats does: one whose option
+    // is missing is left out, as it was in the match.
+    {
+        std::vector<CoreCheat> cheats;
+        std::string error;
+        if (!krecData.cheats.empty() && !CoreDeserializeReplayCheats(krecData.cheats, cheats))
+        {
+            error = CoreGetError();
+        }
+        // with the limits a match and its playback have
+        else if (!CoreSetNetplayCheats(cheats))
+        {
+            error = CoreGetError();
+        }
+        std::vector<CoreCheatCode> codes;
+        for (const CoreCheat& cheat : cheats)
+        {
+            if (error.empty() && CoreGetNetplayCheatCodes(cheat, codes) && !emulator.addCheat(cheat.Name, codes))
+            {
+                error = "Failed to set the replay's cheats";
+                break;
+            }
+        }
+        if (!error.empty())
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = error;
+            }
+            return false;
+        }
+    }
+
+    // A late joiner's replay starts from the state they joined from. From
+    // the file, so bounded before anything is allocated for it.
+    std::vector<unsigned char> joinState;
+    if (!krecData.joinState.empty())
+    {
+        uint32_t stateSize = 0;
+        if (n02::krecJoinStateSize(krecData.joinState, stateSize))
+        {
+            joinState.resize(stateSize);
+            if (!CoreZlibInflateExact(krecData.joinState.data() + 4, krecData.joinState.size() - 4,
+                                      joinState.data(), joinState.size()))
+            {
+                joinState.clear();
+            }
+        }
+        if (joinState.empty())
+        {
+            shutdownGuard();
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = "The replay's game state is damaged";
+            }
+            return false;
+        }
+        std::string().swap(krecData.joinState);
+    }
+
     const std::filesystem::path tempVideoPath = options.outputPath.string() + ".tmp_v.mp4";
     const std::filesystem::path tempAudioPath = options.outputPath.string() + ".tmp_a.raw";
 
@@ -500,7 +597,22 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     encoderConfig.fps = options.fps;
     encoderConfig.crf = options.crf;
 
+    // A lobby match's replay needs the interrupt timing the match had.
+    if (!emulator.setRollbackMatchTiming(krecData.lobbyMatch))
+    {
+        shutdownGuard();
+        if (errorMessage != nullptr)
+        {
+            *errorMessage = "The core can't play the replay with its match's timing";
+        }
+        return false;
+    }
+
     InitializePifReplay(&krecData);
+    if (!joinState.empty())
+    {
+        SetPifReplayJoinState(emulator.coreDoCommand, &joinState);
+    }
     emulator.setPifCallback(PifReplayCallback);
 
     PortLabelConfig portLabelConfig;
@@ -550,11 +662,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     shutdownGuard();
 
-    if (executeResult != M64ERR_SUCCESS)
+    if (executeResult != M64ERR_SUCCESS || PifReplayJoinStateFailed())
     {
         if (errorMessage != nullptr)
         {
-            *errorMessage = "Replay export emulation failed";
+            *errorMessage = PifReplayJoinStateFailed() ? "Couldn't load the game state this replay starts from. "
+                                                         "The ROM or RMG-K version is probably different from the players'"
+                                                       : "Replay export emulation failed";
         }
         removeFileIfPresent(tempVideoPath);
         removeFileIfPresent(tempAudioPath);
@@ -626,6 +740,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     removeFileIfPresent(tempVideoPath);
     removeFileIfPresent(tempAudioPath);
+
+    // the export window tells the user (KailleraPlaybackDialog)
+    if (GetPifReplayFrameIndex() < krecData.totalInputFrames)
+    {
+        fprintf(stderr, "Replay export incomplete: %d of %d inputs\n",
+                GetPifReplayFrameIndex(), krecData.totalInputFrames);
+    }
     return true;
 }
 

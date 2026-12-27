@@ -201,6 +201,17 @@ struct CoreGameOptionPresetInfo
     // preset now. A room's preset id is never looked up by them.
     std::vector<std::string> Aliases;
     std::string PackId;
+    // One of the lobby server's rulesets (CoreSetGameOptionRulesets) rather
+    // than the pack's own. Its Lists may hold any list the stage list option
+    // takes, not only one of its preset lists.
+    bool Server = false;
+    // Not offered, only known: a pack's preset the lobby server hides,
+    // replaces with a ruleset of the same id or has a ruleset with the same
+    // options for, or a ruleset of the server's it took back or changed since
+    // the connection began. A room on one keeps its name and what it adds
+    // with more players. Never picked, matched to a set of options or
+    // looked up by an alias.
+    bool Withdrawn = false;
 };
 
 // Reads the game options packs again: <shared data>/GameOptions/*.json, then
@@ -220,10 +231,30 @@ std::vector<CoreGameOptionInfo> CoreGetGameOptions(const std::string& romMd5, co
 // option whose Group isn't among them has none. UI thread.
 std::vector<CoreGameOptionGroupInfo> CoreGetGameOptionGroups(const std::string& romMd5, const std::string& language = std::string());
 
-// The presets the packs offer for this ROM, in pack order. Each names only
-// options CoreGetGameOptions offers (in WithPlayers too), and no two have the
-// same Options and Lists. UI thread.
+// The presets offered for this ROM: the lobby server's rulesets for its packs
+// in the server's order, then the packs' presets in pack order without the
+// ones the server hides or replaces; then the Withdrawn ones. Each names only
+// options CoreGetGameOptions offers (in WithPlayers too), and no two offered
+// ones have the same Options and Lists. UI thread.
 std::vector<CoreGameOptionPresetInfo> CoreGetGameOptionPresets(const std::string& romMd5, const std::string& language = std::string());
+
+// The lobby server's rulesets: presets for a shipped pack's game it adds,
+// changes and takes back while it runs, as its GAME_RULESETS message's data
+// (JSON): { "rulesets": [ { "id", "game" (a pack id), "label",
+// "description", "translations", "options", "stageLists", "withPlayers" } ],
+// "hidden": [ { "game", "id" } ] }. A ruleset is a pack preset in all but
+// two things: stageLists may give an option a stage list's share code
+// ("STG-...") instead of one of its preset lists, and an option id the pack
+// has retired for another, or as an alias, names that option. One with the
+// id of the pack's own preset replaces it; "hidden" names pack presets not
+// to offer. Rulesets this client's packs can't use (an option they don't
+// have, a set the pack's rules don't allow, a code their stage list can't
+// read) are left out and logged, once per set; so is anything else that
+// doesn't fit. Each call replaces the last set, and what it no longer has is
+// Withdrawn, also when it has none (empty arrays); an empty string (no lobby)
+// drops the set and the ones taken back before. Read again with the packs
+// (CoreReloadGameOptionPacks). UI thread.
+void CoreSetGameOptionRulesets(const std::string& json);
 
 // The host's side: resolves the chosen option ids into what a match carries
 // (each option with its patches, its stage list's code in Param and Hash) and

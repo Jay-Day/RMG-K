@@ -106,9 +106,8 @@ void CoreClearSpectateKeyframe(void);
 void CoreSetReplayRecordingForSession(bool enabled);
 
 #ifdef CORE_INTERNAL
-// Called from CoreStateCallback on M64CORE_STATE_LOADCOMPLETE so a deferred
-// spectate keyframe load marks the replay as state-sourced only after it succeeds.
-void CoreOnStateLoadComplete(bool succeeded);
-#endif
+// the core finished loading a state, or failed to; on the emulation thread
+void CoreEmulationStateLoaded(bool loaded);
+#endif // CORE_INTERNAL
 
 #endif // CORE_EMULATION_HPP

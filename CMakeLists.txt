@@ -156,6 +156,7 @@ if (NETPLAY)
 endif()
 add_subdirectory(Source/RMG-Input)
 add_subdirectory(Source/RMG-Input-GCA)
+add_subdirectory(Source/RMG-Input-Mixed)
 install(TARGETS RMG-Core
     DESTINATION ${SYSTEM_LIB_INSTALL_PATH}
 )
@@ -170,7 +171,7 @@ if (NETPLAY)
         DESTINATION ${PLUGIN_INSTALL_PATH}/Audio
     )
 endif()
-install(TARGETS RMG-Input RMG-Input-GCA
+install(TARGETS RMG-Input RMG-Input-GCA RMG-Input-Mixed
     DESTINATION ${PLUGIN_INSTALL_PATH}/Input
 )
 
@@ -201,7 +202,7 @@ install(FILES ${SDL_GAMECONTROLLERDB} ${CMAKE_SOURCE_DIR}/Data/InputProfileDB.js
 if (SCRIPTING)
     file(GLOB SCRIPT_JS_FILES ${CMAKE_SOURCE_DIR}/Data/Scripts/*.js)
     install(FILES ${SCRIPT_JS_FILES}
-        DESTINATION ${DATA_INSTALL_PATH}/Scripts
+        DESTINATION ${DATA_INSTALL_PATH}/DefaultScripts
     )
 endif(SCRIPTING)
 if (INSTALL_CHEATS)

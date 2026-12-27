@@ -44,6 +44,9 @@ struct LobbyLocalSeat
 struct LobbySeatLayout
 {
     int localPlayer = 0;                  // 1-indexed N64 controller slot
+    // The two ports (1-4) that trade players: their controller paks go along.
+    int swapA = 0;
+    int swapB = 0;
     std::vector<LobbyLocalSeat> extraLocals;
 };
 
@@ -205,6 +208,10 @@ class rmgk_gekko
     // Thread-safe: lag diagnostics for the running match, or the last one once
     // it has ended. The emulation thread refreshes them once a second.
     static void lag_stats(RollbackLagStats& out);
+    // Thread-safe: how many frames of rollback sessions a controller played on
+    // this PC changed in, by LobbyInputActivity's rules, since the app
+    // started. Only goes up; the lobby's idle close compares it between looks.
+    static std::uint64_t local_input_changes();
 
     // --- Late join ---
     // A late join moves the match to a new session that includes the joiner.
