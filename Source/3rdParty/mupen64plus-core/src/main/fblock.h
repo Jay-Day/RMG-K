@@ -21,6 +21,9 @@ int fblock_enabled(void);
 /* plugin.c: wraps the graphics plugin's display list and screen update calls. */
 void fblock_wrap_gfx(void);
 
+/* frontend.c, core shutdown: the exception handler goes before the core's code does. */
+void fblock_shutdown(void);
+
 /* Host code (savestates, the frontend) that reads RDRAM while pages may be armed. */
 void fblock_host_enter(void);
 void fblock_host_leave(void);

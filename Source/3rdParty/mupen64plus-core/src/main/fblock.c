@@ -2883,6 +2883,9 @@ static uint16_t l_host_open[TW_PAGES];     /* opened by host code in the current
 static int l_host_open_count = 0;
 static uint16_t l_list[TW_PAGES];
 static int l_armed_now = 0;
+/* A page's l_armed, its protection and the lists of open pages change together under this lock: another thread,
+ * e.g. a script's, may read RDRAM at any time (tw_veh). It exists while l_veh is registered. */
+static CRITICAL_SECTION l_page_lock;
 /* 1 from RmgkLockArm (a shown frame starts) to RmgkLockTakeStats (it ended):
  * only game reads in that window count; a fault outside it (code between
  * frames) just opens the page until the next shown frame */
@@ -2903,6 +2906,18 @@ static uint32_t l_read_pages[64];
 static int l_read_page_count = 0;
 
 enum { TW_HOST_BULK = 8 };
+
+static void tw_lock(void)
+{
+    if (l_veh != NULL)
+        EnterCriticalSection(&l_page_lock);
+}
+
+static void tw_unlock(void)
+{
+    if (l_veh != NULL)
+        LeaveCriticalSection(&l_page_lock);
+}
 
 static void tw_protect(uint32_t page, uint32_t count, DWORD protect)
 {
@@ -3252,44 +3267,26 @@ static int lk_store_fault(CONTEXT* ctx, uint32_t offset)
 }
 #endif
 
-static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
+/* the page is opened until the next shown frame's arm */
+static void tw_open_page(uint32_t page)
 {
-    const EXCEPTION_RECORD* rec = info->ExceptionRecord;
-    uintptr_t base, address;
-    uint32_t page;
-    int write, listed;
-    if (rec->ExceptionCode == EXCEPTION_SINGLE_STEP && l_lk_step_page >= 0 && GetCurrentThreadId() == l_emu_tid)
-    {
-        /* The read stepped over is done; the page is inaccessible again unless a write
-         * opened it meanwhile (a read-modify-write faults as a write on the read-only page) */
-        const uint32_t p = (uint32_t)l_lk_step_page;
-        LARGE_INTEGER t1;
-        l_lk_step_page = -1;
-        info->ContextRecord->EFlags &= ~(DWORD)0x100;   /* the trap flag off explicitly */
-        if (l_armed[p])
-            tw_protect(p, 1, PAGE_NOACCESS);
-        QueryPerformanceCounter(&t1);
-        l_lkf_step_ticks += t1.QuadPart - l_lk_step_t0;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2 || !l_armed_now)
-        return EXCEPTION_CONTINUE_SEARCH;
-    base = (uintptr_t)g_dev.rdram.dram;
-    address = (uintptr_t)rec->ExceptionInformation[1];
-    if (address < base || address >= base + RDRAM_MAX_SIZE)
-        return EXCEPTION_CONTINUE_SEARCH;
-    page = (uint32_t)((address - base) / TW_PAGE);
-    if (!l_armed[page])
-        return EXCEPTION_CONTINUE_SEARCH;
-    write = rec->ExceptionInformation[0] == 1;
-    if (GetCurrentThreadId() == l_emu_tid && l_host_depth > 0)
+    l_armed[page] = 0;
+    tw_protect(page, 1, PAGE_READWRITE);
+    if (l_open_count < TW_PAGES)
+        l_open[l_open_count++] = (uint16_t)page;
+}
+
+/* The emulation thread's access to an armed page, at an RDRAM offset */
+static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, int write)
+{
+    if (l_host_depth > 0)
     {
         /* host code (a state load or save, the plugin): the page is open for the
          * rest of the call; past a few pages, all of them at once */
         ++l_host_faults;
         if (l_lk_plugin_depth > 0)
             ++l_lk_plugin_faults;
-        lk_note(info->ContextRecord, (uint32_t)(address - base), l_lk_plugin_depth > 0 ? LK_HOST_PLUGIN : LK_HOST_SAVE);
+        lk_note(info->ContextRecord, offset, l_lk_plugin_depth > 0 ? LK_HOST_PLUGIN : LK_HOST_SAVE);
         /* Not a journaled writer. A plugin read in a shown frame writes nothing and its pages are
          * armed again when the call returns (fblock_host_leave), before any game code runs: no mark */
         const int mark = write || l_lk_plugin_depth == 0 || !l_counting;
@@ -3309,20 +3306,20 @@ static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
             tw_protect(page, 1, PAGE_READWRITE);
             l_host_open[l_host_open_count++] = (uint16_t)page;
         }
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return;
     }
     l_lk_fault_fast = 0;
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
     /* the gate first; off, nothing below is looked up and the page opens normally */
-    if (write && l_lk_store_learn && GetCurrentThreadId() == l_emu_tid &&
-        lk_in_code((uintptr_t)info->ContextRecord->Rip) && lk_store_fault(info->ContextRecord, (uint32_t)(address - base)))
-        return EXCEPTION_CONTINUE_EXECUTION;   /* the page stays armed: the stub's write opens it */
-    if (!write && GetCurrentThreadId() == l_emu_tid &&
-        lk_fault(info->ContextRecord, (uint32_t)(address - base),
+    if (write && l_lk_store_learn &&
+        lk_in_code((uintptr_t)info->ContextRecord->Rip) && lk_store_fault(info->ContextRecord, offset))
+        return;   /* the page stays armed: the stub's write opens it */
+    if (!write &&
+        lk_fault(info->ContextRecord, offset,
                  !l_counting ? LK_OUTSIDE : (main_rollback_hidden_frame_active() ? LK_HIDDEN_READ : LK_GAME_READ)))
-        return EXCEPTION_CONTINUE_EXECUTION;   /* the page stays armed */
+        return;   /* the page stays armed */
 #endif
-    if (!write && GetCurrentThreadId() == l_emu_tid && lk_on() && l_lk_session)
+    if (!write && lk_on() && l_lk_session)
     {
         /* A read no stub can take (a constant-address load, a shared copy routine): step over this one instruction
          * with the page read-only instead of opening it for the rest of the frame, where it would hide later CPU
@@ -3347,7 +3344,6 @@ static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
                 l_lk_ro[l_lk_ro_count++] = (uint16_t)page;
             }
             ++l_lkf_rofast;
-            listed = 0;
             goto counted;
         }
         if (l_lk_step_page < 0 && l_lk_src_page[page] && !l_lk_fault_fast &&
@@ -3363,7 +3359,6 @@ static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
             l_lk_step_page = page;
             tw_protect(page, 1, PAGE_READONLY);
             info->ContextRecord->EFlags |= 0x100;   /* trap flag: a single-step exception after it */
-            listed = 0;
             goto counted;
         }
         if (l_lk_pu_run[page] != l_lk_run_id)
@@ -3373,36 +3368,21 @@ static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
     /* The page opens. Opened by a journaled draw's own write (its stub's C function, right after
      * the hook journaled it), later stores there are not seen; opened by anything else, the page path shows
      * it. A C memory function's fault with the store gate on: the stub's store (hot pcaddr) is learned too. */
-    if (l_lk_store_learn && GetCurrentThreadId() == l_emu_tid && (int)page == l_lk_draw_page &&
+    if (l_lk_store_learn && (int)page == l_lk_draw_page &&
         !lk_in_code((uintptr_t)info->ContextRecord->Rip))
         l_lk_draw_page = -1;
     else
     {
         l_lk_pp_seq[page] = ++l_lk_mark_seq;
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
-        if (l_lk_store_gate && l_lk_store_learn && GetCurrentThreadId() == l_emu_tid &&
+        if (l_lk_store_gate && l_lk_store_learn &&
             !lk_in_code((uintptr_t)info->ContextRecord->Rip))
             lk_store_cpath(page);
 #endif
     }
-    l_armed[page] = 0;
-    tw_protect(page, 1, PAGE_READWRITE);
-    {
-        /* any thread can get here: take the list slot atomically */
-        const LONG slot = InterlockedIncrement((volatile LONG*)&l_open_count) - 1;
-        listed = slot < TW_PAGES;
-        if (listed)
-            l_open[slot] = (uint16_t)page;
-        else
-            InterlockedDecrement((volatile LONG*)&l_open_count);
-    }
+    tw_open_page(page);
 counted:
-    if (GetCurrentThreadId() != l_emu_tid)
-    {
-        ++l_other_faults;
-        /* not on this thread: no events (the log belongs to the emulation thread) */
-    }
-    else if (!l_counting)
+    if (!l_counting)
     {
         ++l_outside_faults;
         if (write)
@@ -3411,7 +3391,7 @@ counted:
             l_lk_wrote[page] = 1;
             l_lk_wrote_any = 1;
         }
-        lk_note(info->ContextRecord, (uint32_t)(address - base), LK_OUTSIDE);
+        lk_note(info->ContextRecord, offset, LK_OUTSIDE);
     }
     else if (write)
     {
@@ -3419,24 +3399,77 @@ counted:
         lk_page_wrote(page);
         l_lk_wrote[page] = 1;
         l_lk_wrote_any = 1;
-        lk_note(info->ContextRecord, (uint32_t)(address - base), LK_WRITE);
+        lk_note(info->ContextRecord, offset, LK_WRITE);
     }
     else if (main_rollback_hidden_frame_active())
     {
         /* a frame a rollback runs again: its first run already decided */
         ++l_hidden_reads;
-        lk_note(info->ContextRecord, (uint32_t)(address - base), LK_HIDDEN_READ);
+        lk_note(info->ContextRecord, offset, LK_HIDDEN_READ);
     }
     else
     {
-        lk_note(info->ContextRecord, (uint32_t)(address - base), LK_GAME_READ);
+        lk_note(info->ContextRecord, offset, LK_GAME_READ);
         if (l_game_reads == 0)
-            l_first_read = (long long)(address - base);
+            l_first_read = (long long)offset;
         ++l_game_reads;
         if (l_read_page_count < (int)(sizeof(l_read_pages) / sizeof(l_read_pages[0])))
             l_read_pages[l_read_page_count++] = page;
     }
-    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+/* The page can be accessed: it was opened after the access had failed */
+static int tw_is_open(uintptr_t address)
+{
+    MEMORY_BASIC_INFORMATION m;
+    return VirtualQuery((const void*)address, &m, sizeof(m)) != 0 && m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE;
+}
+
+static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
+{
+    const EXCEPTION_RECORD* rec = info->ExceptionRecord;
+    const int emulation = GetCurrentThreadId() == l_emu_tid;
+    uintptr_t base, address;
+    uint32_t page;
+    LONG result = EXCEPTION_CONTINUE_EXECUTION;
+    if (rec->ExceptionCode == EXCEPTION_SINGLE_STEP && emulation && l_lk_step_page >= 0)
+    {
+        /* The read stepped over is done; the page is inaccessible again unless a write
+         * opened it meanwhile (a read-modify-write faults as a write on the read-only page) */
+        const uint32_t p = (uint32_t)l_lk_step_page;
+        LARGE_INTEGER t1;
+        l_lk_step_page = -1;
+        info->ContextRecord->EFlags &= ~(DWORD)0x100;   /* the trap flag off explicitly */
+        EnterCriticalSection(&l_page_lock);
+        if (l_armed[p])
+            tw_protect(p, 1, PAGE_NOACCESS);
+        LeaveCriticalSection(&l_page_lock);
+        QueryPerformanceCounter(&t1);
+        l_lkf_step_ticks += t1.QuadPart - l_lk_step_t0;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2 || rec->ExceptionInformation[0] > 1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    base = (uintptr_t)g_dev.rdram.dram;
+    address = (uintptr_t)rec->ExceptionInformation[1];
+    if (base == 0 || address < base || address >= base + RDRAM_MAX_SIZE)
+        return EXCEPTION_CONTINUE_SEARCH;
+    page = (uint32_t)((address - base) / TW_PAGE);
+    EnterCriticalSection(&l_page_lock);
+    if (!l_armed[page])
+        /* two threads wanted the page at the same moment and the other one was first: the access is tried again */
+        result = tw_is_open(address) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    else if (emulation)
+        tw_fault(info, (uint32_t)(address - base), page, rec->ExceptionInformation[0] == 1);
+    else
+    {
+        /* another thread, e.g. a script's. No events: the log belongs to the emulation thread */
+        ++l_other_faults;
+        l_lk_pp_seq[page] = ++l_lk_mark_seq;
+        tw_open_page(page);
+    }
+    LeaveCriticalSection(&l_page_lock);
+    return result;
 }
 #endif
 
@@ -3474,6 +3507,7 @@ static void lk_ro_close(void)
 static void lk_step_reset(void)
 {
 #ifdef _WIN32
+    tw_lock();
     if (l_lk_step_page >= 0)
     {
         const uint32_t p = (uint32_t)l_lk_step_page;
@@ -3482,6 +3516,7 @@ static void lk_step_reset(void)
             tw_protect(p, 1, PAGE_NOACCESS);
     }
     lk_ro_close();
+    tw_unlock();
 #endif
     l_lk_step_n = 0;
 }
@@ -3495,6 +3530,7 @@ static void lk_rearm_sources(void)
     long long calls;
     if (l_open_count <= 0 || !l_armed_now)
         return;
+    tw_lock();
     QueryPerformanceCounter(&t0);
     calls = l_protect_calls;
     for (i = 0; i < l_open_count && i < TW_PAGES; ++i)
@@ -3514,6 +3550,7 @@ static void lk_rearm_sources(void)
     }
     QueryPerformanceCounter(&t1);
     l_lkf_rearm_ticks += t1.QuadPart - t0.QuadPart;
+    tw_unlock();
 #endif
 }
 
@@ -3551,6 +3588,7 @@ void fblock_host_leave(void)
      * saves and loads do not copy and protect the same pages again and again. */
     if (l_host_open_count > 0)
     {
+        tw_lock();
         if (l_counting)
         {
             tw_arm_pages(l_host_open, l_host_open_count);
@@ -3562,6 +3600,7 @@ void fblock_host_leave(void)
                 l_open[l_open_count++] = l_host_open[i];
         }
         l_host_open_count = 0;
+        tw_unlock();
     }
 #endif
 }
@@ -3574,11 +3613,17 @@ EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
     if (!fblock_enabled() || g_dev.rdram.dram == NULL)
         return 0;
     if (l_veh == NULL)
+    {
+        InitializeCriticalSection(&l_page_lock);
         l_veh = AddVectoredExceptionHandler(1, tw_veh);
+        if (l_veh == NULL)
+            DeleteCriticalSection(&l_page_lock);
+    }
     if (l_shadow == NULL)
         l_shadow = (uint8_t*)malloc(RDRAM_MAX_SIZE);
     if (l_veh == NULL || l_shadow == NULL)
         return 0;
+    tw_lock();
     l_emu_tid = GetCurrentThreadId();
     lk_ro_close();
     /* the listed buffers' byte ranges: draws are journaled inside them only */
@@ -3604,6 +3649,7 @@ EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
             tw_arm_pages(l_list, n);
             l_counting = 1;
             l_armed_now = l_want_count > 0;
+            tw_unlock();
             return l_want_count;
         }
         l_arm_last_count = count <= 16 ? count : -1;
@@ -3661,9 +3707,8 @@ EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
     tw_arm_pages(l_list, n);
     l_counting = 1;
     l_armed_now = l_want_count > 0;
-    {
-        return l_want_count;
-    }
+    tw_unlock();
+    return l_want_count;
 #else
     (void)ranges;
     (void)count;
@@ -3677,6 +3722,7 @@ EXPORT void CALL RmgkLockDisarm(void)
     lk_step_reset();
     if (!l_armed_now)
         return;
+    tw_lock();
     tw_open_all(NULL, NULL);
     memset(l_want, 0, sizeof(l_want));
     l_want_count = 0;
@@ -3685,6 +3731,7 @@ EXPORT void CALL RmgkLockDisarm(void)
     l_armed_now = 0;
     l_open_count = 0;
     l_host_open_count = 0;
+    tw_unlock();
 #endif
 }
 
@@ -3878,6 +3925,17 @@ void fblock_wrap_gfx(void)
     gfx.processRDPList = tw_processRDPList;
     gfx.updateScreen = tw_updateScreen;
     gfx.showCFB = tw_showCFB;
+}
+
+void fblock_shutdown(void)
+{
+#ifdef _WIN32
+    if (l_veh == NULL)
+        return;
+    RemoveVectoredExceptionHandler(l_veh);
+    l_veh = NULL;
+    DeleteCriticalSection(&l_page_lock);
+#endif
 }
 
 #ifndef _WIN32
