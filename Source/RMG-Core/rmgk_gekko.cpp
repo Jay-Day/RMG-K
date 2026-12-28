@@ -5779,6 +5779,8 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
     return true;
 }
 
+bool run_hidden_frame(int frame);
+
 // Run the events of an update made while the session holds at a cut: loads,
 // saves and re-simulated frames, as late inputs correct earlier predictions.
 // The advance limit keeps the session from running a new frame.
@@ -5826,7 +5828,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
                 CoreSetError("The rollback session ran past the late join's cut.");
                 return false;
             }
-            if (!latch_gekko_input(event) || !CoreRollbackRunFrame(CoreFrameOutput_None))
+            if (!latch_gekko_input(event) || !run_hidden_frame(event->data.adv.frame))
             {
                 write_gekko_log("cut_resim result=fail");
                 return false;
