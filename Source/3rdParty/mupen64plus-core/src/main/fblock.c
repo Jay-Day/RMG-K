@@ -4,6 +4,7 @@
 #include "api/m64p_config.h"
 #include "fblock.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
@@ -16,15 +17,17 @@
 #include "main/rom.h"
 #include "plugin/plugin.h"
 
+#include "osal/files.h"
+
 #include "device/r4300/cp0.h"
 #if defined(NEW_DYNAREC)
 #include "device/r4300/new_dynarec/new_dynarec.h"
 #endif
 
-#include <stdio.h>
-
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 enum { TW_PAGE = 4096, TW_PAGES = RDRAM_MAX_SIZE / TW_PAGE };
@@ -2074,23 +2077,15 @@ static void lk_expire(void)
  * "draw pc code width" lines. Loaded when a session starts on a ROM, written at a
  * frame end after it changed. An entry is used only when the code around its
  * pc hashes to its code, so a stale or foreign file is harmless. */
-static int l_lk_persist = -1;
-
 static int lk_persist_path(char* path, size_t size)
 {
     const char* dir = ConfigGetUserDataPath();
-    if (l_lk_persist < 0)
-    {
-        l_lk_persist = 1;
-    }
-    if (!l_lk_persist || dir == NULL || l_lk_rom[0] == '\0')
+    int n;
+    if (dir == NULL || l_lk_rom[0] == '\0')
         return 0;
-    snprintf(path, size, "%s%sfblock", dir, (dir[0] != '\0' && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != '\\') ? "/" : "");
-#ifdef _WIN32
-    CreateDirectoryA(path, NULL);
-#endif
-    snprintf(path + strlen(path), size - strlen(path), "/%s.txt", l_lk_rom);
-    return 1;
+    n = snprintf(path, size, "%s%sfblock/%s.txt", dir,
+                 (dir[0] != '\0' && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != '\\') ? "/" : "", l_lk_rom);
+    return n > 0 && (size_t)n < size;
 }
 
 /* adds a draw site: a store that writes watched pages; returns its number */
@@ -2115,7 +2110,7 @@ static void lk_persist_read(const char* path, int seed)
     char line[512];
     FILE* f;
     int old_lines = 0;
-    if (path == NULL || (f = fopen(path, "r")) == NULL)
+    if (path == NULL || (f = osal_file_open(path, "r")) == NULL)
         return;
     while (fgets(line, sizeof(line), f) != NULL)
     {
@@ -2233,9 +2228,18 @@ static int lk_persist_job(struct lk_job* j)
     char tmp[1040], line[512];
     FILE* f;
     int k, s, ok, n0 = j->n, nd0 = j->nd;
-    snprintf(tmp, sizeof(tmp), "%s.tmp", j->path);
+#ifdef _WIN32
+    const unsigned long process = GetCurrentProcessId();
+#else
+    const unsigned long process = (unsigned long)getpid();
+#endif
+    snprintf(tmp, sizeof(tmp), "%s", j->path);
+    *strrchr(tmp, '/') = '\0';
+    osal_mkdirp(tmp, 0700);
+    /* a name of its own: another instance may write the same set now */
+    snprintf(tmp, sizeof(tmp), "%s.%lu.tmp", j->path, process);
     /* merge: the file's learns this snapshot lacks */
-    if ((f = fopen(j->path, "r")) != NULL)
+    if ((f = osal_file_open(j->path, "r")) != NULL)
     {
         while (fgets(line, sizeof(line), f) != NULL && j->n < LK_MAX_FILE * 2)
         {
@@ -2272,7 +2276,7 @@ static int lk_persist_job(struct lk_job* j)
         }
         fclose(f);
     }
-    if ((f = fopen(tmp, "w")) == NULL)
+    if ((f = osal_file_open(tmp, "w")) == NULL)
         return 0;
     /* learned entries only: verified in LK_VERIFY_FRAMES shown frames, or read from this
      * file and not failed; never the seed's */
@@ -2291,11 +2295,7 @@ static int lk_persist_job(struct lk_job* j)
     /* temp file, then replace; on any error the old file stays */
     ok = fflush(f) == 0 && !ferror(f);
     ok = fclose(f) == 0 && ok;
-#ifdef _WIN32
-    ok = ok && MoveFileExA(tmp, j->path, MOVEFILE_REPLACE_EXISTING);
-#else
-    ok = ok && rename(tmp, j->path) == 0;
-#endif
+    ok = ok && osal_file_replace(tmp, j->path) == 0;
     if (!ok)
         remove(tmp);
     return ok;
@@ -2334,8 +2334,12 @@ static void lk_persist_reap(int wait)
 static void lk_persist_save_ex(int background)
 {
     struct lk_job* j;
+    const char* readOnly = getenv("RMGK_READ_ONLY_USER_FILES");
     lk_persist_reap(1);   /* one write at a time, in order */
     l_lk_file_dirty = 0;
+    /* a live replay viewer window: the main window owns the user's files (api/config.c) */
+    if (readOnly != NULL && readOnly[0] != '\0' && readOnly[0] != '0')
+        return;
     if ((j = (struct lk_job*)malloc(sizeof(*j))) == NULL)
     {
         l_lk_file_dirty = 1;
