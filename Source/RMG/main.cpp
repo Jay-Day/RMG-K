@@ -44,6 +44,7 @@
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Version.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 
 #ifdef SCRIPTING_ENABLED
 #include <RMG-Scripting/ScriptManager.hpp>
@@ -455,6 +456,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // Reports of matches that ended without the program closing normally
+    if (!streamViewer)
+    {
+        CoreMatchReportRecover();
+    }
+
     QTranslator qtTranslator;
     QTranslator applicationTranslator;
     Translation::Install(app, qtTranslator, applicationTranslator);
@@ -519,6 +526,7 @@ int main(int argc, char **argv)
     {
         CoreSettingsSave();
     }
+    CoreMatchReportShutdown();
     CoreShutdown();
     return exitCode;
 }

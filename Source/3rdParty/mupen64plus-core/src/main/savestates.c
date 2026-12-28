@@ -65,6 +65,7 @@
 #include "plugin/plugin.h"
 #include "rollback_delta.h"
 #include "fblock.h"
+#include "state_hash.h"
 #include "rom.h"
 #include "savestates.h"
 #include "session_controllers.h"
@@ -1039,6 +1040,10 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         rollback_fixed_end = SDL_GetPerformanceCounter();
         rollback_rdram_start = rollback_fixed_end;
     }
+    /* The page hashes (state_hash.h): a load that is not a delta
+     * load may replace any page. */
+    if (!rollback_rdram_delta)
+        state_hash_mark_all();
     if (rollback_rdram_delta)
     {
         /* The token names a save in this machine's RDRAM history. */
@@ -2451,6 +2456,9 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     char *curr;
     char *extra_state_start;
     size_t allocation_size;
+    /* where each part of a rollback save lies, for state_hash.h */
+    uint32_t hash_marks[STATE_HASH_MARKS] = { 0 };
+#define HASH_MARK(i) (hash_marks[(i)] = (uint32_t)(curr - save->data))
 
     /* OK to cast away const qualifier */
     const uint32_t* cp0_regs = r4300_cp0_regs((struct cp0*)&dev->r4300.cp0);
@@ -2607,6 +2615,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         memset(save->data, 0, allocation_size);
 
     // Write the save state data to memory
+    HASH_MARK(STATE_HASH_MARK_FIXED);
     PUTARRAY(savestate_magic, curr, unsigned char, 8);
 
     outbuf[0] = (savestate_latest_version >> 24) & 0xff;
@@ -2660,6 +2669,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->pi.regs[PI_BSD_DOM2_PGS_REG]);
     PUTDATA(curr, uint32_t, dev->pi.regs[PI_BSD_DOM2_RLS_REG]);
 
+    HASH_MARK(STATE_HASH_MARK_SP_REGS);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_MEM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_DRAM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_RD_LEN_REG]);
@@ -2689,6 +2699,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->sp.regs2[SP_PC_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs2[SP_IBIST_REG]);
 
+    HASH_MARK(STATE_HASH_MARK_SP_REGS_END);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_DRAM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_PIF_ADDR_RD64B_REG]);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_PIF_ADDR_WR64B_REG]);
@@ -2730,6 +2741,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->ai.fifo[0].duration);
     PUTDATA(curr, uint32_t    , dev->ai.fifo[0].length);
 
+    HASH_MARK(STATE_HASH_MARK_DP_REGS);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_START_REG]);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_END_REG]);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_CURRENT_REG]);
@@ -2762,6 +2774,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_save_fixed_end = SDL_GetPerformanceCounter();
         rollback_save_rdram_start = rollback_save_fixed_end;
     }
+    HASH_MARK(STATE_HASH_MARK_RDRAM);
     if (rollback_delta_state)
     {
         /* The loader finds the token where RDRAM would start. */
@@ -2786,10 +2799,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
     }
+    HASH_MARK(STATE_HASH_MARK_RDRAM_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_rdram_end = SDL_GetPerformanceCounter();
     PUTARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
+    HASH_MARK(STATE_HASH_MARK_SP_END);
     PUTARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
+    HASH_MARK(STATE_HASH_MARK_PIF_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_sp_pif_end = SDL_GetPerformanceCounter();
 
@@ -2808,10 +2824,14 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 
     /* OK to cast away const qualifier */
     PUTDATA(curr, uint32_t, *r4300_llbit((struct r4300_core*)&dev->r4300));
+    HASH_MARK(STATE_HASH_MARK_GPR);
     PUTARRAY(r4300_regs((struct r4300_core*)&dev->r4300), curr, int64_t, 32);
+    HASH_MARK(STATE_HASH_MARK_GPR_END);
     PUTARRAY(cp0_regs, curr, uint32_t, CP0_REGS_COUNT);
+    HASH_MARK(STATE_HASH_MARK_LOHI);
     PUTDATA(curr, int64_t, *r4300_mult_lo((struct r4300_core*)&dev->r4300));
     PUTDATA(curr, int64_t, *r4300_mult_hi((struct r4300_core*)&dev->r4300));
+    HASH_MARK(STATE_HASH_MARK_LOHI_END);
 
     const cp1_reg *cp1_regs = r4300_cp1_regs((struct cp1*)&dev->r4300.cp1);
     PUTARRAY(&cp1_regs->dword, curr, int64_t, 32);
@@ -2849,11 +2869,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, *r4300_cp0_next_interrupt((struct cp0*)&dev->r4300.cp0));
     PUTDATA(curr, uint32_t, 0); /* here there used to be next_vi */
     PUTDATA(curr, uint32_t, dev->vi.field);
+    HASH_MARK(STATE_HASH_MARK_CPU_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_cpu_end = SDL_GetPerformanceCounter();
 
     to_little_endian_buffer(queue, 4, sizeof(queue)/4);
     PUTARRAY(queue, curr, char, sizeof(queue));
+    HASH_MARK(STATE_HASH_MARK_QUEUE_END);
 
 #ifdef NEW_DYNAREC
     PUTDATA(curr, uint32_t, using_tlb);
@@ -2862,6 +2884,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 #endif
 
     extra_state_start = curr;
+    HASH_MARK(STATE_HASH_MARK_EXTRA);
     PUTDATA(curr, uint32_t, dev->ai.last_read);
     PUTDATA(curr, uint32_t, dev->ai.delayed_carry);
 
@@ -2977,6 +3000,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         PUTDATA(curr, uint32_t, 0); /* was bm_track_offset */
     }
 
+    HASH_MARK(STATE_HASH_MARK_JAL);
 #ifdef NEW_DYNAREC
     PUTDATA(curr, uint32_t, stop_after_jal);
 #else
@@ -3020,28 +3044,35 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             memset(curr, 0, 4096 - extra_state_size);
             curr += 4096 - extra_state_size;
         }
+        HASH_MARK(STATE_HASH_MARK_EXTRA_END);
 
         PUTDATA(curr, uint32_t, dev->ai.fifo[0].address);
         PUTDATA(curr, uint32_t, dev->ai.fifo[1].address);
+        HASH_MARK(STATE_HASH_MARK_AI_END);
     }
     if (rollback_sram_data != NULL)
     {
         PUTARRAY(rollback_sram_data, curr, uint8_t, SRAM_SIZE);
     }
+    HASH_MARK(STATE_HASH_MARK_SRAM_END);
     if (rollback_eeprom_data != NULL)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_eeprom_size);
         PUTARRAY(rollback_eeprom_data, curr, uint8_t, rollback_eeprom_size);
     }
+    HASH_MARK(STATE_HASH_MARK_EEPROM_END);
     if (rollback_flashram_data != NULL)
     {
         PUTARRAY(rollback_flashram_data, curr, uint8_t, FLASHRAM_SIZE);
     }
+    HASH_MARK(STATE_HASH_MARK_FLASH_END);
     if (rollback_extra_ram_size != 0)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_extra_ram_size);
         PUTARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, curr, uint32_t, rollback_extra_ram_size/4);
     }
+    HASH_MARK(STATE_HASH_MARK_END);
+    /* The RSP HLE state stays out of the state hash: what it changes shows in RDRAM. */
     if (rollback_rsp_hle_size != 0)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_rsp_hle_size);
@@ -3119,6 +3150,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         if (rollback_gfx_list_size != 0)
             rollback_header[4] |= rollback_state_flag_has_gfx_list_state;
 
+        state_hash_set_layout(save->data, hash_marks, rollback_delta_state);
         if (rollback_save_buffer_checksum != NULL)
             *rollback_save_buffer_checksum = 0;
         if (rollback_save_buffer_len != NULL)

@@ -102,4 +102,7 @@ RmgkDmaWatch;
 RmgkDmaWatchGet;
 RmgkRspWrote;
 RmgkLockTakeStats;
+RmgkStateHash;
+RmgkStateHashSectionName;
+RmgkStateHashSectionKind;
 local: *; };

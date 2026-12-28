@@ -257,6 +257,9 @@ class rmgk_gekko
     // Buffered rollback-pacing trace hook used by VidExt.cpp.
     // No-op unless Rollback -> Logging -> Pacing Trace is enabled.
     static void trace_swap_duration(long long swapUs, long long makeCurrentUs, int path);
+    // false: the graphics plugin shows its pictures itself (Vulkan), so
+    // trace_swap_duration doesn't hear of them.
+    static void set_pictures_timed(bool timed);
     static bool set_deterministic(bool enabled);
     static bool install_core_input_callback();
     static void clear_core_input_callback();

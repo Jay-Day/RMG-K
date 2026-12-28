@@ -1335,6 +1335,34 @@ CORE_EXPORT bool CoreDeserializeReplayCheats(const std::string& data, std::vecto
     return true;
 }
 
+CORE_EXPORT bool CoreGetBundledCheats(std::filesystem::path file, std::vector<CoreCheat>& cheats)
+{
+    CoreRomHeader romHeader;
+    CoreRomSettings romSettings;
+    CoreCheatFile cheatFile;
+    std::vector<std::string> lines;
+
+    cheats.clear();
+    if (!get_romheader_and_romsettings(file, romHeader, romSettings))
+    {
+        return false;
+    }
+
+    const std::filesystem::path path = get_shared_cheat_file_path(romHeader, romSettings);
+    if (!std::filesystem::is_regular_file(path))
+    {
+        return true;
+    }
+
+    if (!read_file_lines(path, lines) || !parse_cheat_file(lines, cheatFile))
+    {
+        return false;
+    }
+
+    cheats = cheatFile.Cheats;
+    return true;
+}
+
 CORE_EXPORT bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes)
 {
     int32_t combinedValue;

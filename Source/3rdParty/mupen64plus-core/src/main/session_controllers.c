@@ -10,6 +10,7 @@
 #include "device/controllers/paks/mempak.h"
 #include "device/controllers/paks/rumblepak.h"
 #include "device/controllers/paks/transferpak.h"
+#include "main/state_hash.h"
 #include "main/util.h"
 
 #include <string.h>
@@ -284,6 +285,7 @@ int session_controllers_attach(struct device* dev,
         {
             pak = &dev->mempaks[i];
             ipak = &g_imempak;
+            state_hash_set_mempak((int)i, l_mpk[i], MEMPAK_SIZE);
         }
         else if (kind == SESSION_PAK_RUMBLE)
         {

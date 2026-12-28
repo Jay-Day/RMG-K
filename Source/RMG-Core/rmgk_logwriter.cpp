@@ -36,7 +36,8 @@ enum class Action
 {
     Create,
     Append,
-    Close
+    Close,
+    Discard
 };
 
 struct Job
@@ -57,7 +58,9 @@ struct Writer
     size_t heldBytes = 0; // for files that couldn't be opened yet
     unsigned long long queued = 0; // jobs, ever
     unsigned long long done = 0;
-    bool flushing = false;
+    unsigned long long flushRequests = 0;
+    unsigned long long flushesDone = 0;
+    std::vector<std::filesystem::path> flushPaths; // tried again until they open
     bool started = false;
 };
 
@@ -74,6 +77,13 @@ bool run_job(const Job& job, std::map<std::filesystem::path, std::ofstream>& fil
     if (job.action == Action::Close)
     {
         files.erase(job.path);
+        return true;
+    }
+    if (job.action == Action::Discard)
+    {
+        files.erase(job.path);
+        std::error_code error;
+        std::filesystem::remove(job.path, error);
         return true;
     }
     std::ofstream& file = files[job.path];
@@ -121,16 +131,21 @@ void writer_thread()
     std::unique_lock<std::mutex> lock(w.mutex);
     for (;;)
     {
-        w.wake.wait_for(lock, kWriteInterval, [&w] { return w.flushing || w.bytes >= kWakeBytes; });
-        const bool flushing = w.flushing;
-        w.flushing = false;
+        w.wake.wait_for(lock, kWriteInterval, [&w] { return w.flushRequests != w.flushesDone || w.bytes >= kWakeBytes; });
+        const unsigned long long flushRequests = w.flushRequests;
+        const std::vector<std::filesystem::path> flushPaths = std::exchange(w.flushPaths, {});
         jobs.insert(jobs.end(), std::make_move_iterator(w.jobs.begin()), std::make_move_iterator(w.jobs.end()));
         w.jobs.clear();
         w.bytes = 0;
         const unsigned long long queued = w.queued;
         lock.unlock();
         run_jobs(jobs, files);
-        for (int i = 0; flushing && !jobs.empty() && i < kFlushRetries; i++)
+        const auto flushPathHeld = [&jobs, &flushPaths]
+        {
+            return std::any_of(jobs.begin(), jobs.end(), [&flushPaths](const Job& job)
+                { return std::find(flushPaths.begin(), flushPaths.end(), job.path) != flushPaths.end(); });
+        };
+        for (int i = 0; i < kFlushRetries && flushPathHeld(); i++)
         {
             std::this_thread::sleep_for(kRetryInterval);
             run_jobs(jobs, files);
@@ -148,6 +163,7 @@ void writer_thread()
         lock.lock();
         w.heldBytes = heldBytes;
         w.done = queued;
+        w.flushesDone = flushRequests;
         w.written.notify_all();
     }
 }
@@ -169,8 +185,8 @@ void queue(Action action, const std::filesystem::path& path, std::string data, b
         }
         w.bytes += data.size();
         wake = w.bytes >= kWakeBytes;
-        if (action == Action::Append && !w.jobs.empty() && w.jobs.back().action != Action::Close &&
-            w.jobs.back().path == path)
+        if (action == Action::Append && !w.jobs.empty() && w.jobs.back().path == path &&
+            (w.jobs.back().action == Action::Create || w.jobs.back().action == Action::Append))
         {
             w.jobs.back().data += data;
         }
@@ -202,16 +218,24 @@ void rmgk_logwriter::close(const std::filesystem::path& path)
     queue(Action::Close, path, std::string(), true);
 }
 
-void rmgk_logwriter::flush()
+void rmgk_logwriter::discard(const std::filesystem::path& path)
+{
+    queue(Action::Discard, path, std::string(), true);
+}
+
+void rmgk_logwriter::flush(const std::filesystem::path& path)
 {
     Writer& w = writer();
     std::unique_lock<std::mutex> lock(w.mutex);
-    const unsigned long long target = w.queued;
-    if (w.done >= target)
+    if (w.done >= w.queued && w.heldBytes == 0)
     {
         return;
     }
-    w.flushing = true;
+    if (!path.empty())
+    {
+        w.flushPaths.push_back(path);
+    }
+    const unsigned long long request = ++w.flushRequests;
     w.wake.notify_one();
-    w.written.wait(lock, [&w, target] { return w.done >= target; });
+    w.written.wait(lock, [&w, request] { return w.flushesDone >= request; });
 }

@@ -70,6 +70,7 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
 
     QColor currentBackgroundColor;
     QColor currentTextColor;
+    QCheckBox* rollbackMatchReportsCheckBox = nullptr;
     QCheckBox* rollbackVerboseStatsCheckBox = nullptr;
     QCheckBox* rollbackStallDiagnosticsCheckBox = nullptr;
     QCheckBox* rollbackEmulationDiagnosticsCheckBox = nullptr;
