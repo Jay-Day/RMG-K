@@ -210,6 +210,18 @@ constexpr unsigned char KREC_CONTROLLERS_RECORD = 0x1A;
 constexpr unsigned char KREC_HEADER_FLAG_CONTROLLERS = 0x02;
 void recordingSetControllers(bool sessionControllers, const std::string& controllers);
 
+// The same for the match report's copy of the replay. It gets everything the
+// local file gets except chat, whether or not there is a local file.
+void setRecordingReportSink(std::function<void(const void*, int)> sink);
+
+// A direct connection's capture for the report. Local saving, if it is on, has
+// already opened its own; this adds the report's header or starts a capture
+// that writes nowhere else. No-op without a report sink.
+void recordingOpenReport(const char* appName, const char* gameName, int localPlayer, int numPlayers);
+
+// Ends the report's copy. A local file stays open.
+void recordingCloseReport();
+
 // Send chat message to other players
 void chatSend(char *text);
 
@@ -234,12 +246,12 @@ bool activateMode(int mode);
 void setRecordsDirectory(const std::string& recordsDirectory);
 
 // How the local replay file is written. append and close only queue the work;
-// flush returns once everything queued is in the files. Set once, before any
+// flush returns once everything queued for path is in the file. Set once, before any
 // capture; without it no replay is saved.
 struct RecordingFileWriter {
     void (*append)(const std::filesystem::path& path, std::string bytes) = nullptr;
     void (*close)(const std::filesystem::path& path) = nullptr;
-    void (*flush)() = nullptr;
+    void (*flush)(const std::filesystem::path& path) = nullptr;
 };
 void setRecordingFileWriter(const RecordingFileWriter& writer);
 
