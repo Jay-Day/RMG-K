@@ -50,9 +50,15 @@ namespace opengl {
 
 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha) override;
 
+		void clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha) override;
+
 		void clearDepthBuffer() override;
 
 		void setPolygonOffset(f32 _factor, f32 _units) override;
+
+		void startStencilMask() override;
+
+		void useStencilMask() override;
 
 		/*---------------Texture-------------*/
 
@@ -161,6 +167,7 @@ namespace opengl {
 		bool isError() const override;
 
 		bool isFramebufferError() const override;
+		bool isFramebufferComplete(graphics::ObjectHandle _fbo) const override;
 
 	private:
 		std::unique_ptr<CachedFunctions> m_cachedFunctions;

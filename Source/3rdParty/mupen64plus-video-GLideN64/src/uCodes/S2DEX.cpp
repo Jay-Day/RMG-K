@@ -13,6 +13,10 @@
 #include "DebugDump.h"
 #include "DepthBuffer.h"
 #include "FrameBuffer.h"
+#include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
+#include "FBByteCmp.h"
+#include "FBLoadMap.h"
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -574,6 +578,7 @@ u16 _YUVtoRGBA(u8 y, u8 u, u8 v)
 static
 void _drawYUVImageToFrameBuffer(const ObjCoordinates & _objCoords)
 {
+	FBLoadMap_SettleTmem();
 	const u32 ulx = (u32)_objCoords.ulx;
 	const u32 uly = (u32)_objCoords.uly;
 	const u32 lrx = (u32)_objCoords.lrx;
@@ -657,6 +662,7 @@ void gSPSetSpriteTile(const uObjSprite *_pObjSprite)
 	const u32 w = std::max(_pObjSprite->imageW >> 5, 1);
 	const u32 h = std::max(_pObjSprite->imageH >> 5, 1);
 
+	FBLoadMap_SyncTile(&gDP.tiles[G_TX_RENDERTILE]);
 	gDP.tiles[G_TX_RENDERTILE].textureMode = TEXTUREMODE_NORMAL;
 	gDPSetTile( _pObjSprite->imageFmt, _pObjSprite->imageSiz, _pObjSprite->imageStride, _pObjSprite->imageAdrs, G_TX_RENDERTILE, _pObjSprite->imagePal, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 0, 0, 0, 0 );
 	gDPSetTileSize( G_TX_RENDERTILE, 0, 0, (w - 1) << 2, (h - 1) << 2 );
@@ -832,6 +838,14 @@ void gSPObjSubMatrix(u32 mtx)
 	DebugMsg(DEBUG_NORMAL, "gSPObjSubMatrix\n");
 }
 
+// RMG-K lockstep: the lock copy a background of these bytes is drawn from
+static
+FrameBuffer * _lockBg(u32 _address, u32 _width, u32 _height, u32 _size)
+{
+	// lock images only (they check every byte of the background and apply its offset)
+	return FBLock_FindCopy(_address, 0, (_width * _height) << _size >> 1, _width, true);
+}
+
 static
 void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 {
@@ -859,11 +873,17 @@ void _loadBGImage(const uObjScaleBg * _pBgInfo, bool _loadScale, bool _fbImage)
 	else
 		gSP.bgImage.scaleW = gSP.bgImage.scaleH = 1.0f;
 
+	FBLoadMap_SyncTile(&gDP.tiles[0]);
 	gDP.tiles[0].textureMode = TEXTUREMODE_BGIMAGE;
+	// RMG-K lockstep: a background drawn from a copy of the picture
+	FrameBuffer *pLockBg = _fbImage && FBSplit_Lock() ? _lockBg(gSP.bgImage.address, gSP.bgImage.width,
+		gSP.bgImage.height, gSP.bgImage.size) : nullptr;
 
-	if (_fbImage) {
-		FrameBuffer *pBuffer = frameBufferList().findBuffer(gSP.bgImage.address);
+	FrameBuffer *pBuffer = _fbImage ? (pLockBg != nullptr ? pLockBg : frameBufferList().findBuffer(gSP.bgImage.address)) : nullptr;
+	if (pBuffer != nullptr) {   // no buffer found again: the plain background path
+		FBLight_NoteUse();
 		gDP.tiles[0].frameBufferAddress = pBuffer->m_startAddress;
+		gDP.tiles[0].fbFromCopy = pBuffer == pLockBg ? 1U : 0U;
 		gDP.tiles[0].textureMode = TEXTUREMODE_FRAMEBUFFER_BG;
 		gDP.tiles[0].loadType = LOADTYPE_TILE;
 		gDP.changed |= CHANGED_TMEM;
@@ -879,13 +899,36 @@ static
 bool _useOnePieceBgCode(u32 address, bool & fbImage)
 {
 	fbImage = false;
+	if (g_fbLight) {
+		const uObjScaleBg *pBg = (const uObjScaleBg*)&RDRAM[address];
+		const u32 imageW = pBg->imageW >> 2, imageH = pBg->imageH >> 2;
+		const u32 bytes = (imageW * imageH) << pBg->imageSiz >> 1;
+		FBLight_Load({ FBLightLoad::Background, RSP_SegmentToPhysical(pBg->imagePtr), bytes, bytes, 1U, 0U, imageW - imageW % 2, pBg->imageSiz });
+	}
 	if (config.frameBufferEmulation.enable != 0) {
 		uObjScaleBg *pObjScaleBg = (uObjScaleBg*)&RDRAM[address];
+		if (FBSplit_Lock()) {
+			const u32 imageW = pObjScaleBg->imageW >> 2, imageH = pObjScaleBg->imageH >> 2;
+			FrameBuffer *pLockBg = _lockBg(RSP_SegmentToPhysical(pObjScaleBg->imagePtr), imageW - imageW % 2,
+				imageH - imageH % 2, pObjScaleBg->imageSiz);
+			if (pLockBg != nullptr && pLockBg->m_size == pObjScaleBg->imageSiz && pObjScaleBg->imageFmt != G_IM_FMT_CI) {
+				fbImage = true;
+				return true;
+			}
+		}
 		FrameBuffer *pBuffer = frameBufferList().findBuffer(RSP_SegmentToPhysical(pObjScaleBg->imagePtr));
 		fbImage = pBuffer != nullptr &&
 			pBuffer->m_size == pObjScaleBg->imageSiz &&
 			(!pBuffer->m_isDepthBuffer || pBuffer->m_changed) &&
 			(pObjScaleBg->imageFmt != G_IM_FMT_CI || pObjScaleBg->imageSiz != G_IM_SIZ_8b);
+		// RMG-K byte compare (FBByteCmp.h): the image's bytes against the buffer's reference; a changed image
+		// comes from RDRAM, and the buffer stays
+		if (fbImage && !pBuffer->m_cfb && FBBc_On()) {
+			const u32 imageAddress = RSP_SegmentToPhysical(pObjScaleBg->imagePtr);
+			const u32 bytes = ((pObjScaleBg->imageW >> 2) * (pObjScaleBg->imageH >> 2)) << pObjScaleBg->imageSiz >> 1;
+			if (FBBc_LoadChanged(pBuffer, imageAddress, bytes, 1, 0))
+				fbImage = false;
+		} else
 		if (fbImage && (pBuffer->m_cfb || !pBuffer->isValid(false))) {
 			frameBufferList().removeBuffer(pBuffer->m_startAddress);
 			fbImage = false;

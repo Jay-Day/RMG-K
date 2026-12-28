@@ -1,6 +1,8 @@
 #include <assert.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include "GLideN64.h"
 #include "N64.h"
 #include "GBI.h"
@@ -21,7 +23,67 @@
 #include "Combiner.h"
 #include "Performance.h"
 #include "DisplayWindow.h"
+#include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
+#include "FBByteCmp.h"
+#include "FBProv.h"
+#include "FBDrawnRead.h"
+#include "FBLoadMap.h"
 #include <Graphics/Context.h>
+#include <vector>
+#include <cstring>
+
+// Lockstep (FrameBufferSplit.h): the bytes [_address, _address + _bytes) as the
+// game sees them. RDRAM itself unless the range touches a page the core keeps
+// inaccessible; then a copy that takes those pages from the core's shadow, so
+// the load takes no fault. _address becomes the index into what is returned
+// (same alignment within 8 bytes).
+static const u8 * _lockView(u32 & _address, u32 _bytes);
+
+// RMG-K drawn reads (FBDrawnRead.h): the view also holds what the chip drew there for the current load
+static const u8 * _rdramView(u32 & _address, u32 _bytes)
+{
+	if (!FBDrawn_Meets(_address, _bytes))
+		return _lockView(_address, _bytes);
+	const u32 size = RDRAMSize + 1;
+	const u32 orig = _address;
+	const u32 base = orig & ~7u;
+	const u32 stop = std::min<u32>(size, (orig + _bytes + 7) & ~7u);
+	u32 at = orig;
+	const u8 * src = _lockView(at, _bytes);
+	static std::vector<u8> s_drawnView;
+	s_drawnView.assign(stop - base + 8, 0);
+	memcpy(s_drawnView.data(), src + at - (orig - base), stop - base);
+	FBDrawn_Patch(s_drawnView.data(), base, stop);
+	_address = orig - base;
+	return s_drawnView.data();
+}
+
+static const u8 * _lockView(u32 & _address, u32 _bytes)
+{
+	const u32 size = RDRAMSize + 1;
+	if (g_fbLockArmed == nullptr || _bytes == 0 || _address >= size)
+		return RDRAM;
+	const u32 end = std::min<u32>(size, _address + _bytes);
+	bool armed = false;
+	for (u32 page = _address >> 12; page <= ((end - 1) >> 12) && !armed; ++page)
+		armed = page < g_fbLockPages && g_fbLockArmed[page] != 0;
+	if (!armed)
+		return RDRAM;
+	static std::vector<u8> s_view;
+	const u32 base = _address & ~7u;
+	const u32 stop = std::min<u32>(size, (end + 7) & ~7u);
+	s_view.assign(stop - base + 8, 0);
+	for (u32 at = base; at < stop;) {
+		const u32 page = at >> 12;
+		const u32 n = std::min<u32>(((page + 1) << 12), stop) - at;
+		const bool fromShadow = page < g_fbLockPages && g_fbLockArmed[page] != 0;
+		memcpy(s_view.data() + (at - base), (fromShadow ? g_fbLockShadow : RDRAM) + at, n);
+		at += n;
+	}
+	_address -= base;
+	return s_view.data();
+}
 
 using namespace std;
 
@@ -167,8 +229,11 @@ void gDPSetCombine( u32 muxs0, u32 muxs1 )
 
 void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 {
-	address = RSP_SegmentToPhysical( address );
+	gDPSetColorImageAt(format, size, width, RSP_SegmentToPhysical(address));
+}
 
+void gDPSetColorImageAt(u32 format, u32 size, u32 width, u32 address)
+{
 	gDP.colorImage.format = format;
 	gDP.colorImage.size = size;
 	gDP.colorImage.width = width;
@@ -176,6 +241,11 @@ void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 	gDP.colorImage.address = address;
 
 	frameBufferList().saveBuffer(address, static_cast<u16>(format), static_cast<u16>(size), static_cast<u16>(width), false);
+	if (!g_fbLight) {
+		if (address != gDP.depthImageAddress && !FBSplit_IsMain(address, width, size))
+			FBLight_NoteUse();
+		FBSplit_OnColorImage(address, width, size);
+	}
 
 #ifdef DEBUG_DUMP
 	DebugMsg( DEBUG_NORMAL, "gDPSetColorImage( %s, %s, %i, 0x%08X );\n",
@@ -215,8 +285,13 @@ void gDPSetTextureImage(u32 format, u32 size, u32 width, u32 address)
 
 void gDPSetDepthImage( u32 address )
 {
-	address = RSP_SegmentToPhysical( address );
+	gDPSetDepthImageAt(RSP_SegmentToPhysical(address));
+}
+
+void gDPSetDepthImageAt(u32 address)
+{
 	gDP.depthImageAddress = address;
+	FBSplit_OnDepthImage(address);
 	depthBufferList().saveBuffer(address);
 
 	DebugMsg( DEBUG_NORMAL, "gDPSetDepthImage( 0x%08X );\n", gDP.depthImageAddress );
@@ -298,6 +373,22 @@ void gDPSetPrimColor( u32 m, u32 l, u32 r, u32 g, u32 b, u32 a )
 	DebugMsg( DEBUG_NORMAL, "gDPSetPrimColor( %i, %i, %i, %i, %i, %i );\n", m, l, r, g, b, a );
 }
 
+// plain frame buffer emulation (no load map, FBLoadMap_On): GLideN64's rules, out of line and cold so the split and
+// lock paths keep their code layout
+#if defined(__GNUC__)
+#define GDP_COLD __attribute__((noinline, cold))
+#else
+#define GDP_COLD
+#endif
+static GDP_COLD void _legacySetTile(gDPTile & _tile, const gDPTile & _from)
+{
+	_tile.textureMode = _from.textureMode;
+	_tile.loadType = _from.loadType;
+	_tile.frameBufferAddress = _from.frameBufferAddress;
+	_tile.fbFromCopy = _from.fbFromCopy;
+	_tile.imageAddress = _from.imageAddress;
+}
+
 void gDPSetTile( u32 format, u32 size, u32 line, u32 tmem, u32 tile, u32 palette, u32 cmt, u32 cms, u32 maskt, u32 masks, u32 shiftt, u32 shifts )
 {
 	gDP.tiles[tile].format = format;
@@ -319,13 +410,18 @@ void gDPSetTile( u32 format, u32 size, u32 line, u32 tmem, u32 tile, u32 palette
 		u32 nTile = gDP.loadTileIdx;
 		while(gDP.tiles[nTile].tmem != tmem && nTile > gSP.texture.tile + 1)
 			--nTile;
-		if (nTile > gSP.texture.tile + 1) {
-			gDP.tiles[tile].textureMode = gDP.tiles[nTile].textureMode;
+		if (nTile > gSP.texture.tile + 1 && !FBLoadMap_On()) {
+			_legacySetTile(gDP.tiles[tile], gDP.tiles[nTile]);
+		} else if (nTile > gSP.texture.tile + 1) {
+			// (a background mode ends; whether the tile samples a frame buffer is the TMEM tags' answer)
+			if (gDP.tiles[tile].textureMode != TEXTUREMODE_FRAMEBUFFER)
+				gDP.tiles[tile].textureMode = TEXTUREMODE_NORMAL;
 			gDP.tiles[tile].loadType = gDP.tiles[nTile].loadType;
-			gDP.tiles[tile].frameBufferAddress = gDP.tiles[nTile].frameBufferAddress;
 			gDP.tiles[tile].imageAddress = gDP.tiles[nTile].imageAddress;
 		}
 	}
+	// RMG-K exact load mapping (FBLoadMap.h)
+	FBLoadMap_Resolve(tile);
 
 	gDP.changed |= CHANGED_TILE;
 
@@ -361,6 +457,9 @@ void gDPSetTileSize( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 	gDP.tiles[tile].flrs = _FIXED2FLOAT( lrs, 2 );
 	gDP.tiles[tile].flrt = _FIXED2FLOAT( lrt, 2 );
 
+	// RMG-K exact load mapping: what the tile samples depends on its size
+	FBLoadMap_Resolve(tile);
+
 	gDP.changed |= CHANGED_TILE;
 
 	DebugMsg( DEBUG_NORMAL, "gDPSetTileSize( %i, %.2f, %.2f, %.2f, %.2f );\n",
@@ -371,21 +470,108 @@ void gDPSetTileSize( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 		gDP.tiles[tile].flrt );
 }
 
+// RMG-K exact load mapping: the TMEM words a load writes (32-bit loads: in each half)
+static u32 _loadWords(const FBLmLoad & _ld)
+{
+	if (_ld.type == 0)
+		return _ld.line * _ld.rows;
+	return _ld.size == G_IM_SIZ_32b ? (_ld.bytes + 15) >> 4 : (_ld.bytes + 7) >> 3;
+}
+
+// RMG-K exact load mapping: a load whose bytes are a frame buffer's picture but which no buffer texture can serve
+// (a tile load of another row width or texel size): TMEM gets the buffer's native picture (gDPLoadTile)
+static FrameBuffer * s_nativeLoad = nullptr;
+
+static GDP_COLD bool _legacyRefuse(const FrameBuffer * pBuffer, u32 _address, u32 _width, u32 _bytes)
+{
+	const u32 texEndAddress = _address + _bytes - 1;
+	if (_address > pBuffer->m_startAddress &&
+		std::abs(static_cast<s32>(pBuffer->m_width) - static_cast<s32>(_width)) > 1 &&
+		texEndAddress > (pBuffer->m_endAddress + (pBuffer->m_width << pBuffer->m_size >> 1))) {
+		return true;
+	}
+	if (gDP.loadTile->loadType == LOADTYPE_TILE &&
+		gDP.textureImage.width != pBuffer->m_width &&
+		gDP.textureImage.size != pBuffer->m_size) {
+		return true;
+	}
+	return false;
+}
+
+static GDP_COLD void _legacyTag(FrameBuffer * pBuffer, bool lockCopy)
+{
+	if (pBuffer != nullptr) {
+		pBuffer->m_loadType = gDP.loadTile->loadType;
+		pBuffer->m_loadTileOrigin.uls = gDP.loadTile->uls;
+		pBuffer->m_loadTileOrigin.ult = gDP.loadTile->ult;
+		gDP.loadTile->frameBufferAddress = pBuffer->m_startAddress;
+		gDP.loadTile->fbFromCopy = lockCopy ? 1U : 0U;
+		gDP.loadTile->textureMode = TEXTUREMODE_FRAMEBUFFER;
+	}
+	for (u32 nTile = 0; nTile < 6; ++nTile) {
+		if (gDP.tiles[nTile].tmem == gDP.loadTile->tmem) {
+			gDPTile & curTile = gDP.tiles[nTile];
+			curTile.textureMode = gDP.loadTile->textureMode;
+			curTile.loadType = gDP.loadTile->loadType;
+			curTile.frameBufferAddress = gDP.loadTile->frameBufferAddress;
+			curTile.fbFromCopy = gDP.loadTile->fbFromCopy;
+			curTile.imageAddress = gDP.loadTile->imageAddress;
+		}
+	}
+}
+
 static
-bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
+bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes, const FBLmLoad & _ld)
 {
 	gDP.loadTile->textureMode = TEXTUREMODE_NORMAL;
 	gDP.loadTile->frameBufferAddress = 0U;
+	gDP.loadTile->fbFromCopy = 0U;
+	gDP.loadTile->fbBufId = 0U;
 	gDP.changed |= CHANGED_TMEM;
-	if (!config.frameBufferEmulation.enable)
-		return false;
+	s_nativeLoad = nullptr;
+	// RMG-K exact load mapping (FBLoadMap.h): the load writes over the TMEM tags it meets
+	FBLoadMap_Discard(_ld.tmem, _loadWords(_ld), _ld.size == G_IM_SIZ_32b);
+	if (!config.frameBufferEmulation.enable) {
+		if (!g_fbLight)
+			return false;
+		const bool tile = gDP.loadTile->loadType == LOADTYPE_TILE && gDP.loadTile->lrs >= gDP.loadTile->uls &&
+			gDP.loadTile->lrt >= gDP.loadTile->ult;
+		if (!FBLight_Load({ tile ? FBLightLoad::Tile : FBLightLoad::Block, _address, _bytes,
+			tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes,
+			tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1U, tile ? gDP.textureImage.bpl : 0U,
+			gDP.textureImage.width, gDP.textureImage.size }))
+			return false;
+	}
 
 	FrameBufferList & fbList = frameBufferList();
-	FrameBuffer *pBuffer = fbList.findBuffer(_address);
+	// RMG-K lockstep: a load that lies inside a copy of the picture
+	FrameBuffer *pBuffer = FBSplit_Lock() ? FBLock_FindCopy(_address, _bytes, 0,
+		gDP.loadTile->loadType == LOADTYPE_TILE ? gDP.textureImage.width : 0) : nullptr;
+	// RMG-K provenance (FBProv.h): no copy holds the load: one composed from the provenance map
+	if (pBuffer == nullptr && FBSplit_Lock())
+		pBuffer = FBProv_Compose(_address, _bytes);
+	const bool lockCopy = pBuffer != nullptr;
+	const bool tile = gDP.loadTile->loadType == LOADTYPE_TILE && gDP.loadTile->lrs >= gDP.loadTile->uls &&
+		gDP.loadTile->lrt >= gDP.loadTile->ult;
+	const u32 rowBytes = tile ? ((gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.textureImage.size >> 1) : _bytes;
+	const u32 rows = tile ? gDP.loadTile->lrt - gDP.loadTile->ult + 1 : 1;
+	// RMG-K split mode: a picture another colour image starts in, where nothing drew over it yet (fbsFindAside); what
+	// was written there since is decided below
+	const u32 span = tile ? (rows - 1) * gDP.textureImage.bpl + rowBytes : _bytes;
+	if (!lockCopy)
+		pBuffer = fbList.fbsFindAside(_address, span);
+	const bool aside = !lockCopy && pBuffer != nullptr;
+	if (!lockCopy && !aside)
+		pBuffer = fbList.findBuffer(_address);
+	// RMG-K split frame buffer mode: which buffers are read as textures
+	if (pBuffer != nullptr && !lockCopy) {
+		FBSplit_NoteTexRead(pBuffer->m_startAddress);
+		pBuffer->m_fbsUsedShown = FBSplit_ShownVi();
+	}
 	bool bRes = pBuffer != nullptr && pBuffer->m_readable;
-	while (bRes) {
+	while (bRes && !lockCopy) {
 		if ((config.generalEmulation.hacks & hack_blurPauseScreen) != 0) {
-			if (gDP.colorImage.address == gDP.depthImageAddress && pBuffer->m_copiedToRdram) {
+			if (gDP.colorImage.address == gDP.depthImageAddress && pBuffer->m_copiedToRdram && !FBSplit_Private()) {
 				memcpy(RDRAM + gDP.depthImageAddress,
 					RDRAM + pBuffer->m_startAddress,
 					(pBuffer->m_width*pBuffer->m_height) << pBuffer->m_size >> 1);
@@ -415,46 +601,93 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
 			break;
 		}
 
-		const u32 texEndAddress = _address + _bytes - 1;
-		if (_address > pBuffer->m_startAddress &&
-			std::abs(static_cast<s32>(pBuffer->m_width) - static_cast<s32>(_width)) > 1 &&
-			texEndAddress > (pBuffer->m_endAddress + (pBuffer->m_width << pBuffer->m_size >> 1))) {
-			//fbList.removeBuffer(pBuffer->m_startAddress);
-			bRes = false;
-			break;
-		}
-
+		// plain frame buffer emulation (no load map): GLideN64's rules
+		if (!FBLoadMap_On()) {
+			if (_legacyRefuse(pBuffer, _address, _width, _bytes)) {
+				bRes = false;
+				break;
+			}
+		} else
+		// RMG-K exact load mapping: the rows of a tile load are rows of the buffer only at the buffer's row width and
+		// texel size (a block load is decided per tile, FBLoadMap_Resolve). A load at another row width gets the buffer's
+		// native picture when byte compare says the bytes are still the picture's. A load of another texel size reads
+		// RDRAM (Mario Tennis's match results load 8-bit digits from RAM a 16-bit buffer used long before)
 		if (gDP.loadTile->loadType == LOADTYPE_TILE &&
-			gDP.textureImage.width != pBuffer->m_width &&
-			gDP.textureImage.size != pBuffer->m_size) {
-			//fbList.removeBuffer(pBuffer->m_startAddress); // Does not work with Zelda MM
+			(gDP.textureImage.width != pBuffer->m_width || gDP.textureImage.size != pBuffer->m_size)) {
+			if (gDP.textureImage.size == pBuffer->m_size && FBBc_On() && !FBBc_LoadChanged(pBuffer, _address, _bytes, 1, 0))
+				s_nativeLoad = pBuffer;
 			bRes = false;
 			break;
 		}
 
-		bRes = pBuffer->isValid(false);
+		// RMG-K split mode: RDRAM under the buffer never gets the chip's picture,
+		// so the snapshot cannot tell when the game puts other data there (DMA of
+		// the same bytes as before included). The texture is stale once anything
+		// wrote one of its pages after the chip drew the buffer: load it from
+		// RDRAM, and keep the buffer for its other parts.
+		pBuffer->m_fbsTexReadVi = FBSplit_Vi() + 1;
+		// RMG-K split mode: a saved copy (FBSplit_SavedCopy) keeps its picture after the CPU wrote it (a filter
+		// the game runs over the copy in place, on bytes that never held the picture here). The page stamp rule is for
+		// buffers the screen does not show: a main buffer can carry a stamp from before it was shown or from a window
+		// change's kept picture (Mario Tennis draws parts of its frame and reads them back). One the game has left has
+		// its own (FBSplit_IdleMainStale)
+		// (not one set aside: its memory has another use by now)
+		const bool savedCopy = !aside && FBSplit_SavedCopy(pBuffer, _address, _bytes);
+		// RMG-K byte compare (FBByteCmp.h): any byte of the load that differs from the buffer's reference was
+		// written after the chip drew there, so RDRAM serves the load and the buffer stays for its other parts (in a
+		// shown list diff-then-draw has drawn such changes already; this decides rollback re-runs). A saved copy is
+		// served whatever the CPU wrote, and a same-bytes CPU write into a buffer that is not main is seen per page
+		// (the page stamps; Dr. Mario 64's 2P menu panels)
+		if (FBBc_On()) {
+			if (aside && FBSplit_AsideStale(pBuffer, _address, span)) {
+				bRes = false;
+				break;
+			}
+			if (!savedCopy && FBBc_LoadChanged(pBuffer, _address, rowBytes, rows, tile ? gDP.textureImage.bpl : 0) ||
+				(!savedCopy && (FBSplit_IsMain(pBuffer->m_startAddress, pBuffer->m_width, pBuffer->m_size) ?
+				 FBSplit_IdleMainStale(pBuffer, _address, _bytes) :
+				 pBuffer->m_fbsDrawnStamp != 0 && FBSplit_StaleTexture(pBuffer, _address, _bytes)))) {
+				bRes = false;
+				break;
+			}
+			break;
+		}
+		bRes = savedCopy || pBuffer->isValid(false);
 		if (!bRes && pBuffer != fbList.getCurrent()) {
 			fbList.removeBuffer(pBuffer->m_startAddress);
 			break;
 		}
 
-		pBuffer->m_loadType = gDP.loadTile->loadType;
-		pBuffer->m_loadTileOrigin.uls = gDP.loadTile->uls;
-		pBuffer->m_loadTileOrigin.ult = gDP.loadTile->ult;
-		gDP.loadTile->frameBufferAddress = pBuffer->m_startAddress;
-		gDP.loadTile->textureMode = TEXTUREMODE_FRAMEBUFFER;
 		break;
 	}
 
-	for (u32 nTile = 0; nTile < 6; ++nTile) {
-		if (gDP.tiles[nTile].tmem == gDP.loadTile->tmem) {
-			gDPTile & curTile = gDP.tiles[nTile];
-			curTile.textureMode = gDP.loadTile->textureMode;
+	if (bRes || s_nativeLoad != nullptr)
+		FBLight_NoteUse();
+	if (!FBLoadMap_On()) {
+		// plain frame buffer emulation: the load tile samples the buffer from the load's origin, and every tile at the
+		// load tile's first TMEM word takes its state (GLideN64's rules)
+		_legacyTag(bRes ? pBuffer : nullptr, lockCopy);
+		return bRes;
+	}
+
+	// RMG-K exact load mapping (FBLoadMap.h): a served load tags the TMEM words it filled with the buffer and its
+	// place there (a block load: only the bytes inside the buffer); every tile then samples the buffer only where
+	// the tags say it can
+	if (bRes) {
+		const u32 off = _address - pBuffer->m_startAddress;
+		const u32 inBuffer = pBuffer->m_endAddress >= _address ? pBuffer->m_endAddress + 1 - _address : 0;
+		FBLoadMap_Insert(pBuffer, lockCopy, _ld, off, _ld.type == 0 ? _bytes : std::min(_ld.bytes, inBuffer));
+	}
+	for (u32 nTile = 0; nTile < 8; ++nTile) {
+		gDPTile & curTile = gDP.tiles[nTile];
+		if (curTile.tmem == gDP.loadTile->tmem) {
+			if (curTile.textureMode != TEXTUREMODE_FRAMEBUFFER)
+				curTile.textureMode = TEXTUREMODE_NORMAL;
 			curTile.loadType = gDP.loadTile->loadType;
-			curTile.frameBufferAddress = gDP.loadTile->frameBufferAddress;
 			curTile.imageAddress = gDP.loadTile->imageAddress;
 		}
 	}
+	FBLoadMap_ResolveAll();
 	return bRes;
 }
 
@@ -484,6 +717,68 @@ void gDPLoadTile32b(u32 uls, u32 ult, u32 lrs, u32 lrt)
 			tmem16[ptr | 0x400] = c & 0xffff;
 		}
 	}
+}
+
+// the TMEM write of a tile load of 4-, 8- or 16-bit texels (through _rdramView)
+static void _loadTileRows(const FBLmLoad & _ld)
+{
+	u32 address = _ld.address;
+	u32 tmemAddr = _ld.tmem;
+	const u32 qwpr = _ld.bpr >> 3;
+	for (u32 y = 0; y < _ld.rows && address < RDRAMSize; ++y) {
+		const u32 rowBytes = address + _ld.bpl > RDRAMSize ? RDRAMSize - address : _ld.bpr;
+		u32 at = address;
+		const u8 * src = _rdramView(at, rowBytes);
+		UnswapCopyWrap(src, at, reinterpret_cast<u8*>(TMEM), tmemAddr << 3, 0xFFF, rowBytes);
+		if (y & 1)
+			DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, qwpr);
+
+		address += _ld.bpl;
+		tmemAddr += _ld.line;
+	}
+}
+
+// the TMEM write of a block load of 4-, 8- or 16-bit texels (through _rdramView)
+static void _loadBlockBytes(const FBLmLoad & _ld)
+{
+	u32 tmemAddr = _ld.tmem;
+	u32 at = _ld.address;
+	const u8 * src = _rdramView(at, _ld.bytes);
+	UnswapCopyWrap(src, at, reinterpret_cast<u8*>(TMEM), tmemAddr << 3, 0xFFF, _ld.bytes);
+	if (_ld.dxt != 0) {
+		u32 dxtCounter = 0;
+		u32 qwords = (_ld.bytes >> 3);
+		u32 line = 0;
+		while (true) {
+			do {
+				++tmemAddr;
+				--qwords;
+				if (qwords == 0)
+					goto end_dxt_test;
+				dxtCounter += _ld.dxt;
+			} while ((dxtCounter & 0x800) == 0);
+			do {
+				++line;
+				--qwords;
+				if (qwords == 0)
+					goto end_dxt_test;
+				dxtCounter += _ld.dxt;
+			} while ((dxtCounter & 0x800) != 0);
+			DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, line);
+			tmemAddr += line;
+			line = 0;
+		}
+		end_dxt_test:
+			DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, line);
+	}
+}
+
+void gDPReloadTMEM(const FBLmLoad & _ld)
+{
+	if (_ld.type == 0)
+		_loadTileRows(_ld);
+	else
+		_loadBlockBytes(_ld);
 }
 
 void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
@@ -562,7 +857,21 @@ void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 	if (gDP.loadTile->lrt > gDP.scissor.lry)
 		height2 = static_cast<u32>(gDP.scissor.lry) - gDP.loadTile->ult;
 
-	if (CheckForFrameBufferTexture(address, info.width, bpl2*height2))
+	FBLmLoad ld;
+	ld.type = 0;
+	ld.size = static_cast<u8>(gDP.loadTile->size);
+	ld.address = address;
+	ld.bpl = gDP.textureImage.bpl;
+	ld.bpr = bpr;
+	ld.rows = height;
+	ld.cols = width;
+	ld.tmem = gDP.loadTile->tmem;
+	ld.line = gDP.loadTile->line;
+	// RMG-K exact load mapping: TMEM is filled whether a frame buffer serves the load or not (tiles that cannot
+	// sample the buffer decode TMEM, FBLoadMap.h)
+	const bool served = CheckForFrameBufferTexture(address, info.width, bpl2*height2, ld);
+	// plain frame buffer emulation: a served tile load leaves TMEM as it was (GLideN64)
+	if (served && !FBLoadMap_On())
 		return;
 
 	if (address >= RDRAMSize) {
@@ -570,24 +879,21 @@ void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 		return;
 	}
 
-	if (gDP.loadTile->size == G_IM_SIZ_32b)
+	if (gDP.loadTile->size == G_IM_SIZ_32b) {
+		FBLoadMap_SettleTmem();
 		gDPLoadTile32b(gDP.loadTile->uls, gDP.loadTile->ult, gDP.loadTile->lrs, gDP.loadTile->lrt);
-	else {
-		u32 tmemAddr = gDP.loadTile->tmem;
-		const u32 line = gDP.loadTile->line;
-		const u32 qwpr = bpr >> 3;
-		for (u32 y = 0; y < height && address < RDRAMSize; ++y) {
-			if (address + bpl > RDRAMSize)
-				UnswapCopyWrap(RDRAM, address, reinterpret_cast<u8*>(TMEM), tmemAddr << 3, 0xFFF, RDRAMSize - address);
-			else
-				UnswapCopyWrap(RDRAM, address, reinterpret_cast<u8*>(TMEM), tmemAddr << 3, 0xFFF, bpr);
-			if (y & 1)
-				DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, qwpr);
-
-			address += gDP.textureImage.bpl;
-			tmemAddr += line;
-		}
+	} else if ((!served && !g_fbSplitDrop) || s_nativeLoad != nullptr || !FBLoadMap_PutOff(ld)) {
+		FBLoadMap_BeforeLoad(ld);
+		// RMG-K drawn reads: a small load no frame buffer texture serves; a load of a buffer's picture no buffer
+		// texture can serve: the native picture
+		if (s_nativeLoad != nullptr && height != 0)
+			FBDrawn_BeginNative(s_nativeLoad, 0, 0, address, (height - 1) * gDP.textureImage.bpl + bpr);
+		else if (!served && bpr * height <= kFBDrawnSmallBytes && height != 0)
+			FBDrawn_Begin(address, (height - 1) * gDP.textureImage.bpl + bpr);
+		_loadTileRows(ld);
+		FBDrawn_End();
 	}
+	s_nativeLoad = nullptr;
 }
 
 //****************************************************************
@@ -685,7 +991,14 @@ void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
 	}
 
 	gDP.loadTile->frameBufferAddress = 0;
-	CheckForFrameBufferTexture(address, info.width, bytes); // Load data to TMEM even if FB texture is found. See comment to texturedRectDepthBufferCopy
+	FBLmLoad ld;
+	ld.type = 1;
+	ld.size = static_cast<u8>(gDP.loadTile->size);
+	ld.address = address;
+	ld.bytes = bytes;
+	ld.tmem = gDP.loadTile->tmem;
+	ld.dxt = dxt;
+	const bool served = CheckForFrameBufferTexture(address, info.width, bytes, ld); // Load data to TMEM even if FB texture is found. See comment to texturedRectDepthBufferCopy
 
 	const u32 texLowerBound = gDP.loadTile->tmem;
 	const u32 texUpperBound = gDP.loadTile->tmem + (bytes >> 3);
@@ -696,39 +1009,22 @@ void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
 		}
 	}
 
-	if (gDP.loadTile->size == G_IM_SIZ_32b)
+	// RMG-K drawn reads: a small load no frame buffer texture serves, or one into the palette half
+	const bool drawnRead = bytes <= kFBDrawnSmallBytes && (!served || ld.tmem >= 256);
+	if (gDP.loadTile->size == G_IM_SIZ_32b) {
+		FBLoadMap_SettleTmem();
 		gDPLoadBlock32(gDP.loadTile->uls, gDP.loadTile->lrs, dxt);
-	else if (gDP.loadTile->format == G_IM_FMT_YUV)
+	} else if (gDP.loadTile->format == G_IM_FMT_YUV) {
+		FBLoadMap_SettleTmem();
 		memcpy(TMEM, &RDRAM[address], bytes); // HACK!
-	else {
-		u32 tmemAddr = gDP.loadTile->tmem;
-		UnswapCopyWrap(RDRAM, address, reinterpret_cast<u8*>(TMEM), tmemAddr << 3, 0xFFF, bytes);
-		if (dxt != 0) {
-			u32 dxtCounter = 0;
-			u32 qwords = (bytes >> 3);
-			u32 line = 0;
-			while (true) {
-				do {
-					++tmemAddr;
-					--qwords;
-					if (qwords == 0)
-						goto end_dxt_test;
-					dxtCounter += dxt;
-				} while ((dxtCounter & 0x800) == 0);
-				do {
-					++line;
-					--qwords;
-					if (qwords == 0)
-						goto end_dxt_test;
-					dxtCounter += dxt;
-				} while ((dxtCounter & 0x800) != 0);
-				DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, line);
-				tmemAddr += line;
-				line = 0;
-			}
-			end_dxt_test:
-				DWordInterleaveWrap(reinterpret_cast<u32*>(TMEM), tmemAddr << 1, 0x3FF, line);
-		}
+		FBLoadMap_Discard(0, (bytes + 7) >> 3, false);
+		FBLoadMap_ResolveAll();
+	} else if ((!g_fbSplitDrop && (!served || drawnRead)) || !FBLoadMap_PutOff(ld)) {
+		FBLoadMap_BeforeLoad(ld);
+		if (drawnRead)
+			FBDrawn_Begin(address, bytes);
+		_loadBlockBytes(ld);
+		FBDrawn_End();
 	}
 
 	DebugMsg( DEBUG_NORMAL, "gDPLoadBlock( %i, %i, %i, %i, %i );\n", tile, uls, ult, lrs, dxt );
@@ -741,16 +1037,29 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 		DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "gDPLoadTLUT wrong tile tmem addr: tile[%d].tmem=%04x;\n", tile, gDP.tiles[tile].tmem);
 		return;
 	}
+	FBLoadMap_SettlePalette();
 	u16 count = static_cast<u16>((gDP.tiles[tile].lrs - gDP.tiles[tile].uls + 1) * (gDP.tiles[tile].lrt - gDP.tiles[tile].ult + 1));
 	u32 address = gDP.textureImage.address + gDP.tiles[tile].ult * gDP.textureImage.bpl + (gDP.tiles[tile].uls << gDP.textureImage.size >> 1);
 	u16 pal = static_cast<u16>((gDP.tiles[tile].tmem - 256) >> 4);
 	u16 * dest = reinterpret_cast<u16*>(TMEM);
 	u32 destIdx = gDP.tiles[tile].tmem << 2;
 
+	u32 at = address;
+	FBDrawn_Begin(address, u32(count) << 1);	// RMG-K drawn reads
+	const u8 * src = _rdramView(at, u32(count) << 1);
+	FBDrawn_End();
+	address = at;
+	// RMG-K split frame buffer mode: the RDP stores each colour four times, once in each bank. Palettes are looked up in
+	// the first one; a palette drawn as a texture (a sprite's light, picked by its colours' alpha) reads all four
+	const bool allBanks = FBSplit_Private();
 	int i = 0;
 	while (i < count) {
 		for (u16 j = 0; (j < 16) && (i < count); ++j, ++i) {
-			dest[(destIdx | 0x0400) & 0x07FF] = swapword(*reinterpret_cast<u16*>(RDRAM + (address ^ 2)));
+			const u16 color = swapword(*reinterpret_cast<const u16*>(src + (address ^ 2)));
+			const u32 to = (destIdx | 0x0400) & 0x07FF;
+			dest[to] = color;
+			if (allBanks)
+				dest[to + 1] = dest[to + 2] = dest[to + 3] = color;
 			address += 2;
 			destIdx += 4;
 		}
@@ -768,6 +1077,9 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 	}
 
 	gDP.changed |= CHANGED_TMEM;
+	// RMG-K exact load mapping: the palette words are no frame buffer's any more
+	FBLoadMap_Discard(gDP.tiles[tile].tmem, count, false);
+	FBLoadMap_ResolveAll();
 
 	DebugMsg( DEBUG_NORMAL, "gDPLoadTLUT( %i, %i, %i, %i, %i );\n",
 		tile, gDP.tiles[tile].uls, gDP.tiles[tile].ult, gDP.tiles[tile].lrs, gDP.tiles[tile].lrt );
@@ -800,6 +1112,7 @@ void gDPSetScissor(u32 mode, s16 xh, s16 yh, s16 xl, s16 yl)
 // This performs the same thing action as gDPFillRectangle but explicitly specifying what to overwrite
 void gDPMemset(u32 value, u32 addr, u32 length)
 {
+	FBLoadMap_SettleTmem();
 	u32 uly = 0U, lry = 0U;
 	u32 fillColor = value;
 
@@ -909,6 +1222,12 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 		// Game may use depth texture as auxilary color texture. Example: Mario Tennis
 		// If color is not depth clear color, that is most likely the case
 		if (gDP.fillColor.color == DepthClearColor) {
+			// RMG-K split mode: a rollback's re-run drops the draws that would fill the depth again
+			if (FBSplit_LeaveOutDepthClear()) {
+				frameBufferList().setBufferChanged(f32(lry), -2, f32(uly));
+				gSP.tri_num += 2;
+				return;
+			}
 			depthBuffer = dbFound;
 			if (config.generalEmulation.enableFragmentDepthWrite == 0) {
 				drawer.clearDepthBuffer();
@@ -917,6 +1236,11 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 				depthBufferList().setCleared(true);
 		}
 	} else if (gDP.fillColor.color == DepthClearColor && gDP.otherMode.cycleType == G_CYC_FILL) {
+		if (FBSplit_LeaveOutDepthClear()) {
+			frameBufferList().setBufferChanged(f32(lry), -1, f32(uly));
+			gSP.tri_num += 2;
+			return;
+		}
 		depthBuffer = dbFound;
 		depthBufferList().saveBuffer(gDP.colorImage.address);
 		if (config.generalEmulation.enableFragmentDepthWrite == 0 ||
@@ -944,7 +1268,12 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
 	if (gDP.otherMode.cycleType == G_CYC_FILL)
 		frameBufferList().fillRDRAM(ulx, uly, lrx, lry);
 
-	frameBufferList().setBufferChanged(f32(lry));
+	// RMG-K split mode: a depth clear through the depth image as colour image is no draw of a picture there
+	// (FBSplit_SavedCopy: Mickey's Speedway USA clears it every frame while its pause shows the copy it saved there)
+	frameBufferList().setBufferChanged(f32(lry),
+		depthBuffer != dbNone && gDP.depthImageAddress == gDP.colorImage.address ? -2 : -1, f32(uly));
+	if (depthBuffer != dbNone && !g_fbSplitDrop && frameBufferList().getCurrent() != nullptr)
+		frameBufferList().getCurrent()->m_fbsDepthClear = true;
 
 	DebugMsg( DEBUG_NORMAL, "gDPFillRectangle #%i- #%i ( %i, %i, %i, %i );\n", gSP.tri_num, gSP.tri_num +1, ulx, uly, lrx, lry );
 	gSP.tri_num += 2;
@@ -982,14 +1311,279 @@ void gDPSetKeyGB(u32 cG, u32 sG, u32 wG, u32 cB, u32 sB, u32 wB )
 			  cG, sG, wG, cB, sB, wB );
 }
 
+// RMG-K split frame buffer mode: in one-cycle mode the RDP's TEXEL1 is TEXEL0 of the next pixel on the line. The
+// combiner shaders take the pixel's own TEXEL0 for it (glsl_CombinerProgramBuilder.cpp). True when the combiner
+// (one-cycle mode uses the second cycle's equations) reads TEXEL1 alone, so the whole rectangle can move by that pixel
+static bool _readsNextTexel()
+{
+	if (gDP.otherMode.cycleType != G_CYC_1CYCLE)
+		return false;
+	const gDPCombine & c = gDP.combine;
+	u32 texels = 0;		// bit 1: TEXEL0, bit 2: TEXEL1
+	const auto note = [&texels](u32 _mux) {
+		if (_mux == G_CCMUX_TEXEL0 || _mux == G_CCMUX_TEXEL1)
+			texels |= 1U << _mux;
+	};
+	if (c.mRGB1 < 16 && c.saRGB1 != c.sbRGB1) {		// (a - b) * c is not zero
+		note(c.saRGB1);
+		note(c.sbRGB1);
+		note(c.mRGB1 == G_CCMUX_TEXEL0_ALPHA || c.mRGB1 == G_CCMUX_TEXEL1_ALPHA ? c.mRGB1 - 7 : c.mRGB1);
+	}
+	note(c.aRGB1);
+	if (c.mA1 != G_ACMUX_0 && c.saA1 != c.sbA1) {
+		note(c.saA1);
+		note(c.sbA1);
+		note(c.mA1);
+	}
+	note(c.aA1);
+	return texels == 1U << G_CCMUX_TEXEL1;
+}
+
+// At a higher resolution than the console's, the texture filter also reads the texel after the last one the rectangle
+// reads there. Some games make the tile a texel larger than what they load (Mario Party 2's Lights Out). TMEM holds
+// something else then, which shows as a line at the end of the rectangle. In that direction the coordinates end where
+// the console's do. _uls ... _lrt: the first and last coordinates read there
+static
+void _limitToLoadedTexels(const gDPTile & _tile, f32 _uls, f32 _ult, f32 _lrs, f32 _lrt)
+{
+	if (gDP.otherMode.cycleType == G_CYC_COPY || gDP.otherMode.textureFilter == G_TF_POINT ||
+		_tile.textureMode != TEXTUREMODE_NORMAL || _tile.line == 0)
+		return;
+
+	auto missing = [](f32 _last, u32 _ul, u32 _lr, u32 _shift, u32 _mask, u32 _clamp, u32 _loaded) -> bool {
+		if (_shift > 10)
+			_last *= static_cast<f32>(1U << (16U - _shift));
+		else if (_shift > 0)
+			_last /= static_cast<f32>(1U << _shift);
+		const s32 next = static_cast<s32>(floorf(_last)) + 1 - static_cast<s32>(_ul);
+		if (next <= 0 || static_cast<u32>(next) != _loaded)
+			return false;
+		if ((_clamp != 0 || _mask == 0) && next > static_cast<s32>(_lr) - static_cast<s32>(_ul))
+			return false;		// the tile ends before it
+		return _mask == 0 || static_cast<u32>(next) < (1U << _mask);
+	};
+
+	// 32 bit texels: half of each in either half of TMEM
+	const bool wide = _tile.size == G_IM_SIZ_32b;
+	const gDPLoadTileInfo & info = gDP.loadInfo[_tile.tmem & (gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF)];
+	const u32 columns = (_tile.line << 4) >> (wide ? static_cast<u32>(G_IM_SIZ_16b) : _tile.size);
+	const u32 rows = (wide ? info.bytes >> 1 : info.bytes) / (_tile.line << 3);
+	const bool s = missing(_lrs, _tile.uls, _tile.lrs, _tile.shifts, _tile.masks, _tile.clamps, columns);
+	const bool t = missing(_lrt, _tile.ult, _tile.lrt, _tile.shiftt, _tile.maskt, _tile.clampt, rows);
+	if (!s && !t)
+		return;
+	const f32 noLimit = 65536.0f;
+	gDP.m_texCoordBounds.valid = true;
+	gDP.m_texCoordBounds.uls = s ? _uls : -noLimit;
+	gDP.m_texCoordBounds.lrs = s ? _lrs : noLimit;
+	gDP.m_texCoordBounds.ult = t ? _ult : -noLimit;
+	gDP.m_texCoordBounds.lrt = t ? _lrt : noLimit;
+}
+
+// Is the alpha of a pixel 0 where that of the texel is?
+static
+bool _hasTexelAlpha()
+{
+	const gDPCombine & c = gDP.combine;
+	auto input = [](u32 _v, bool _combined) { return _v == G_ACMUX_0 || _v == G_ACMUX_TEXEL0 || (_v == G_ACMUX_COMBINED && _combined); };
+	auto stage = [&](u32 _a, u32 _b, u32 _m, u32 _d, bool _combined) {
+		return input(_d, _combined) && (_m == G_ACMUX_0 || _m == G_ACMUX_TEXEL0 || _a == _b ||
+			(input(_a, _combined) && input(_b, _combined)));
+	};
+	const bool first = stage(c.saA0, c.sbA0, c.mA0, c.aA0, false);
+	return gDP.otherMode.cycleType == G_CYC_2CYCLE ? stage(c.saA1, c.sbA1, c.mA1, c.aA1, first) : first;
+}
+
+// At the edge of a cut-out the console multiplies the coverage of a pixel by its alpha. If the coverage is stored, the video
+// output lets what is around the pixel show through by that, so the colour of the texels without alpha is hardly ever seen
+// there. Here such a pixel is drawn or not, and the colour showed as an outline (Mario Party 1's Tipsy Tourney). With the
+// blender forced on, the pixel counts as fully covered, and the outline belongs to the picture (Pokemon Snap)
+static
+bool _weakensEdges()
+{
+	return gDP.otherMode.cvgXAlpha != 0 &&
+		(gDP.otherMode.cvgDest == 1 || (gDP.otherMode.cvgDest == 0 && gDP.otherMode.forceBlender == 0));
+}
+
+// Triangles with a cut-out texture
+bool gDPIsCutOutTriangle()
+{
+	return _weakensEdges() && gDP.otherMode.cycleType <= G_CYC_2CYCLE &&
+		gDP.otherMode.textureFilter != G_TF_POINT && gSP.textureTile[0]->textureMode == TEXTUREMODE_NORMAL && _hasTexelAlpha();
+}
+
+// Does a rectangle read whole texels only on the console? _uls, _ult: the first coordinates read
+static
+bool _readsWholeTexels(const gDPTile & _tile, f32 _uls, f32 _ult, f32 _dsdx, f32 _dtdy)
+{
+	auto whole = [](f32 _v) { return floorf(_v) == _v; };
+	return whole(_uls) && whole(_ult) && whole(_tile.fuls) && whole(_tile.fult) && whole(_dsdx) && whole(_dtdy) &&
+		_tile.shifts == 0 && _tile.shiftt == 0;
+}
+
+// Does the rectangle leave out the texels without alpha, and is their colour never seen on the console, as it reads whole
+// texels only? At a higher resolution the texture filter mixes it in, which shows as an outline (Mario Party 2's Bumper
+// Balloon Cars)
+static
+bool _isCutOut(const gDPTile & _tile, bool _wholeTexels)
+{
+	if (gDP.otherMode.cycleType > G_CYC_2CYCLE || gDP.otherMode.textureFilter == G_TF_POINT ||
+		_tile.textureMode != TEXTUREMODE_NORMAL || !_hasTexelAlpha())
+		return false;
+
+	if (_weakensEdges())
+		return true;
+	if (!_wholeTexels)
+		return false;
+
+	// is a pixel without alpha left out?
+	if (gDP.otherMode.cvgXAlpha != 0)
+		return true;
+	if (gDP.otherMode.alphaCvgSel != 0)
+		return false;
+	if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 && gDP.blendColor.a > 0.0f)
+		return true;
+	// color * alpha + memory * (1 - alpha)
+	if (gDP.otherMode.forceBlender == 0)
+		return false;
+	return gDP.otherMode.cycleType == G_CYC_2CYCLE ?
+		gDP.otherMode.c2_m1a == 0 && gDP.otherMode.c2_m1b == 0 && gDP.otherMode.c2_m2a == 1 && gDP.otherMode.c2_m2b == 0 :
+		gDP.otherMode.c1_m1a == 0 && gDP.otherMode.c1_m1b == 0 && gDP.otherMode.c1_m2a == 1 && gDP.otherMode.c1_m2b == 0;
+}
+
+// The alpha below which a pixel of a cut-out is left out, 0: as the game says. A texture with one bit of alpha has its edges
+// halfway between two texels then. With the game's own limit, often near 0, everything gets half a texel thicker
+static
+f32 _cutOutAlpha(const gDPTile & _tile)
+{
+	const bool oneBit = gDP.otherMode.textureLUT == G_TT_RGBA16 ? _tile.size <= G_IM_SIZ_8b :
+		gDP.otherMode.textureLUT == G_TT_NONE && ((_tile.format == G_IM_FMT_RGBA && _tile.size == G_IM_SIZ_16b) ||
+			(_tile.format == G_IM_FMT_IA && _tile.size == G_IM_SIZ_4b));
+	const bool threshold = (gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0;
+	if (!oneBit || (!threshold && gDP.otherMode.cvgXAlpha == 0))
+		return 0.0f;
+
+	// the alpha of a visible texel
+	bool known = true;
+	auto input = [&known](u32 _v, bool _factor) {
+		switch (_v) {
+		case G_ACMUX_TEXEL0:		return 1.0f;
+		case G_ACMUX_PRIMITIVE:		return gDP.primColor.a;
+		case G_ACMUX_ENVIRONMENT:	return gDP.envColor.a;
+		case G_ACMUX_0:				return 0.0f;
+		}
+		known = known && _v == G_ACMUX_1 && !_factor;
+		return 1.0f;
+	};
+	const gDPCombine & c = gDP.combine;
+	const f32 alpha = (input(c.saA0, false) - input(c.sbA0, false)) * input(c.mA0, true) + input(c.aA0, false);
+	return known && alpha >= (threshold ? gDP.blendColor.a : 0.125f) ? alpha * 0.5f : 0.0f;
+}
+
+// The RDP draws every pixel that a rectangle touches, so many games end the pieces of a picture a quarter of a pixel
+// early. At higher resolutions a line stayed open there. A piece that starts on a whole pixel also ends on one. Only a
+// scaled picture that ends with its texture keeps its exact size.
+static
+f32 _pieceEnd(f32 _ul, f32 _lr, f32 _st, f32 _step, f32 _tileUl, f32 _tileLr, u32 _clamp, u32 _mask)
+{
+	const f32 end = ceilf(_lr);
+	if (end == _lr || _ul != floorf(_ul))
+		return _lr;
+	const f32 from = _st + (_lr - _ul) * _step - _tileUl;
+	const f32 to = _st + (end - _ul) * _step - _tileUl;
+	if (fabsf(_step) != 1.0f && (_clamp != 0 || _mask == 0) && (to < 0.0f || to > _tileLr - _tileUl + 1.0f))
+		return _lr;
+	if (_mask != 0) {
+		// (not into the next repeat)
+		const f32 size = static_cast<f32>(1U << _mask);
+		if (_step > 0.0f ? ceilf(to / size) > ceilf(from / size) : floorf(to / size) < floorf(from / size))
+			return _lr;
+	}
+	return end;
+}
+
+// Pieces of a translucent picture often share a column or a row of pixels, where the earlier one ends inside the pixel. The
+// console blends both there. But it also keeps how much of the pixel is covered, and its video output filters such a line
+// out again (Mario Party 3's Ridiculous Relay). Here the later piece starts where the earlier one ends.
+class TranslucentPieces
+{
+public:
+	void clear() { m_num = 0; }
+
+	void add(f32 & _ulx, f32 & _uly, f32 _lrx, f32 _lry, bool _partX, bool _partY, s16 & _s, s16 & _t, f32 _dsdx, f32 _dtdy, const gDPTile & _tile)
+	{
+		// (coverage that wraps around is what leaves the pixel partly covered)
+		if (gDP.otherMode.AAEnable == 0 || gDP.otherMode.forceBlender == 0 || gDP.otherMode.imageRead == 0 ||
+			gDP.otherMode.cvgDest != 1)
+			return;
+		const gDPLoadTileInfo & info = gDP.loadInfo[_tile.tmem & (gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF)];
+		const f32 s = _FIXED2FLOAT(_s, 5), t = _FIXED2FLOAT(_t, 5);
+		const Piece now = { _ulx, _uly, _lrx, _lry, s, t, _dsdx, _dtdy, _partX, _partY, gDP.colorImage.address, info.texAddress,
+			gDP.otherMode.h, gDP.otherMode.l, gDP.combine.mux };
+		const f32 width = static_cast<f32>((static_cast<u32>(info.texWidth) << info.size) >> _tile.size);
+		for (u32 i = 0; i < std::min(m_num, static_cast<u32>(m_pieces.size())); ++i) {
+			const Piece & p = m_pieces[(m_num - 1 - i) % m_pieces.size()];
+			if (p.image != now.image || p.texture != now.texture || p.modeH != now.modeH || p.modeL != now.modeL ||
+				p.mux != now.mux || p.dsdx != _dsdx || p.dtdy != _dtdy)
+				continue;
+			if (p.partX && p.uly == now.uly && p.lry == now.lry && p.ulx < _ulx && _ulx < p.lrx && p.lrx - _ulx <= 1.0f && p.lrx < _lrx &&
+				fabsf(p.t - t) < 0.5f && _goesOn(p.s + (_ulx - p.ulx) * _dsdx, s, width)) {
+				_s = static_cast<s16>(_s + static_cast<s32>((p.lrx - _ulx) * _dsdx * 32.0f));
+				_ulx = p.lrx;
+				break;
+			}
+			if (p.partY && p.ulx == now.ulx && p.lrx == now.lrx && p.uly < _uly && _uly < p.lry && p.lry - _uly <= 1.0f && p.lry < _lry &&
+				fabsf(p.s - s) < 0.5f && _goesOn(p.t + (_uly - p.uly) * _dtdy, t, 0.0f)) {
+				_t = static_cast<s16>(_t + static_cast<s32>((p.lry - _uly) * _dtdy * 32.0f));
+				_uly = p.lry;
+				break;
+			}
+		}
+		m_pieces[m_num++ % m_pieces.size()] = now;
+	}
+
+private:
+	struct Piece {
+		f32 ulx, uly, lrx, lry, s, t, dsdx, dtdy;
+		bool partX, partY;	// ends inside a pixel on the console
+		u32 image, texture, modeH, modeL;
+		u64 mux;
+	};
+
+	// the same texel, or the first one of a picture that starts again
+	static bool _goesOn(f32 _there, f32 _st, f32 _width)
+	{
+		return fabsf(_there - _st) < 0.5f || (_width > 0.0f && fabsf(_st) < 0.5f && fabsf(_there + 1.0f - _width) < 0.5f);
+	}
+
+	std::array<Piece, 64> m_pieces;
+	u32 m_num = 0;
+};
+
+static TranslucentPieces s_translucentPieces;
+
 void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s16 t, f32 dsdx, f32 dtdy , bool flip)
 {
 	if (gDP.otherMode.cycleType == G_CYC_COPY) {
 		dsdx /= 4.0f;
 		lrx += 1.0f;
 		lry += 1.0f;
-	} else if (lry - uly < 1.0f) {
-		lry = ceil(lry);
+	} else {
+		if (lry - uly < 1.0f)
+			lry = ceil(lry);
+		const f32 endX = lrx, endY = lry;
+		const gDPTile & piece = gDP.tiles[tile];
+		const f32 scaleS = calcShiftScaleS(piece), scaleT = calcShiftScaleT(piece);
+		auto endS = [&](f32 _ul, f32 _lr) {
+			return _pieceEnd(_ul, _lr, _FIXED2FLOAT(s, 5) * scaleS, dsdx * scaleS, piece.fuls, piece.flrs, piece.clamps, piece.masks);
+		};
+		auto endT = [&](f32 _ul, f32 _lr) {
+			return _pieceEnd(_ul, _lr, _FIXED2FLOAT(t, 5) * scaleT, dtdy * scaleT, piece.fult, piece.flrt, piece.clampt, piece.maskt);
+		};
+		lrx = flip ? endT(ulx, lrx) : endS(ulx, lrx);
+		lry = flip ? endS(uly, lry) : endT(uly, lry);
+		if (!flip)
+			s_translucentPieces.add(ulx, uly, lrx, lry, endX != ceilf(endX), endY != ceilf(endY), s, t, dsdx, dtdy, piece);
 	}
 
 	gDPTile *textureTileOrg[2];
@@ -1002,6 +1596,31 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	if (s == 0x4000 && (gDP.colorImage.width + gSP.textureTile[0]->uls < 512))
 		s = 0;
 
+	// (Paper Mario draws the picture behind its pause menu so, from s = -1)
+	if (FBSplit_Private() && _readsNextTexel()) {
+		if (flip)
+			t = static_cast<s16>(t + static_cast<s32>(dtdy * 32.0f));
+		else
+			s = static_cast<s16>(s + static_cast<s32>(dsdx * 32.0f));
+	}
+
+	// RMG-K exact load mapping (FBLoadMap.h): whether the tile samples a frame buffer for the texels this rectangle reads
+	FBLoadMap_BeginRect(ulx, uly, lrx, lry, _FIXED2FLOAT(s, 5), _FIXED2FLOAT(t, 5), dsdx, dtdy, flip);
+	FBLoadMap_Rect(static_cast<u32>(tile), _FIXED2FLOAT(s, 5), _FIXED2FLOAT(t, 5), dsdx, dtdy, lrx - ulx, lry - uly, flip);
+	// RMG-K destination fetch (FBLoadMap.h): a tile that reads each pixel's own pixel of the image being drawn
+	bool dstFetch1 = false;
+	if (FBLoadMap_On()) {
+		FBLoadMap_DstFetch(static_cast<u32>(tile), 0, ulx, uly, lrx, lry, _FIXED2FLOAT(s, 5), _FIXED2FLOAT(t, 5), dsdx, dtdy, flip);
+		if (gDP.otherMode.cycleType == G_CYC_2CYCLE && gSP.textureTile[1] != gSP.textureTile[0])
+			dstFetch1 = FBLoadMap_DstFetch(static_cast<u32>((tile + 1) & 7), 1, ulx, uly, lrx, lry, _FIXED2FLOAT(s, 5),
+				_FIXED2FLOAT(t, 5), dsdx, dtdy, flip);
+		// RMG-K: the t coordinates the rectangle can reach, widened by the shader's texture rectangle offsets (at most
+		// one pixel's step and a texel), for decoding only those rows of a tile bigger than TMEM (TextureCache::update)
+		const f32 T = _FIXED2FLOAT(t, 5), T1 = T + dtdy * (flip ? lrx - ulx : lry - uly);
+		const f32 m = std::max(std::fabs(dsdx), std::fabs(dtdy)) + 2.0f;
+		textureCache().setRectSpan(std::min(T, T1) - m, std::max(T, T1) + m);
+	}
+
 	gDP.rectColor = gDPInfo::Color();
 
 	gDP.lastTexRectInfo.ulx = ulx;
@@ -1013,7 +1632,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	gDP.lastTexRectInfo.dsdx = !flip ? dsdx : dtdy;
 	gDP.lastTexRectInfo.dtdy = !flip ? dtdy : dsdx;
 
-	if (config.graphics2D.enableTexCoordBounds != 0) {
+	{
 		f32 S = _FIXED2FLOAT(!flip ? s : t, 5);
 		f32 T = _FIXED2FLOAT(!flip ? t : s, 5);
 		f32 DSDX = !flip ? dsdx : dtdy;
@@ -1023,11 +1642,20 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 		f32 ult = T + (ceilf(uly) - uly) * DTDY;
 		f32 lrt = T + (ceilf(lry) - uly - 1.0f) * DTDY;
 
-		gDP.m_texCoordBounds.valid = true;
-		gDP.m_texCoordBounds.uls = fmin(uls, lrs);
-		gDP.m_texCoordBounds.ult = fmin(ult, lrt);
-		gDP.m_texCoordBounds.lrs = fmax(uls, lrs);
-		gDP.m_texCoordBounds.lrt = fmax(ult, lrt);
+		if (config.graphics2D.enableTexCoordBounds != 0) {
+			gDP.m_texCoordBounds.valid = true;
+			gDP.m_texCoordBounds.uls = fmin(uls, lrs);
+			gDP.m_texCoordBounds.ult = fmin(ult, lrt);
+			gDP.m_texCoordBounds.lrs = fmax(uls, lrs);
+			gDP.m_texCoordBounds.lrt = fmax(ult, lrt);
+		} else if (!flip)
+			_limitToLoadedTexels(gDP.tiles[tile], fmin(uls, lrs), fmin(ult, lrt), fmax(uls, lrs), fmax(ult, lrt));
+
+		const bool wholeTexels = _readsWholeTexels(gDP.tiles[tile], uls, ult, DSDX, DTDY);
+		const bool cutOut = _isCutOut(gDP.tiles[tile], wholeTexels);
+		textureCache().setCutOut(cutOut);
+		const bool shrunk = fabsf(DSDX) > 1.0f || fabsf(DTDY) > 1.0f;
+		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile]) : 0.0f;
 	}
 
 	GraphicsDrawer & drawer = dwnd().getDrawer();
@@ -1036,11 +1664,22 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 	if (config.graphics2D.enableNativeResTexrects == 0 && config.graphics2D.correctTexrectCoords != Config::tcDisable)
 		drawer.correctTexturedRectParams(params);
 	drawer.drawTexturedRect(params);
+	textureCache().clearRectSpan();
+	FBLoadMap_EndRect();
+	// (tile + 1 goes back to what its tile size gives)
+	FBLoadMap_DstFetchEnd(static_cast<u32>(tile), false);
+	if (dstFetch1)
+		FBLoadMap_DstFetchEnd(static_cast<u32>((tile + 1) & 7), true);
+	gDP.m_texCoordBounds.valid = false;	// (still set if it was not drawn: the next draw is not to take it)
+	gDP.m_cutOutAlpha = 0.0f;
 
+	// RMG-K split mode: whether the rectangle sampled a frame buffer texture (its own tile, not the restored one)
+	const int fbTex = gDP.otherMode.cycleType != G_CYC_FILL && gSP.textureTile[0] != nullptr &&
+		gSP.textureTile[0]->textureMode == TEXTUREMODE_FRAMEBUFFER ? 1 : 0;
 	gSP.textureTile[0] = textureTileOrg[0];
 	gSP.textureTile[1] = textureTileOrg[1];
 
-	frameBufferList().setBufferChanged(lry);
+	frameBufferList().setBufferChanged(lry, fbTex, uly);
 
 	if (flip)
 		DebugMsg( DEBUG_NORMAL, "gDPTextureRectangleFlip( %f, %f, %f, %f, %i, %f, %f, %f, %f);\n",
@@ -1053,6 +1692,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 
 void gDPFullSync()
 {
+	s_translucentPieces.clear();
 	enum
 	{
 		DPC_STATUS_XBUS_DMEM_DMA = 0x001,	// Bit  0: xbus_dmem_dma
@@ -1077,6 +1717,8 @@ void gDPFullSync()
 	dwnd().getDrawer().dropRenderState();
 
 	frameBufferList().updateCurrentBufferEndAddress();
+	// RMG-K split mode: the colour image is finished (early presentation)
+	FBSplit_NoteFullSync();
 
 	FrameBuffer * pCurrentBuffer = frameBufferList().getCurrent();
 	if (pCurrentBuffer != nullptr)

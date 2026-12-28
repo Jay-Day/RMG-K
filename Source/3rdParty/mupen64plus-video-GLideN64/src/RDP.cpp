@@ -10,6 +10,8 @@
 #include "Config.h"
 #include "DebugDump.h"
 #include "DisplayWindow.h"
+#include "FrameBufferSplit.h"
+#include "FBByteCmp.h"
 
 void RDP_Unknown( u32 w0, u32 w1 )
 {
@@ -164,6 +166,7 @@ void RDP_SetOtherMode( u32 w0, u32 w1 )
 {
 	gDPSetOtherMode( _SHIFTR( w0, 0, 24 ),	// mode0
 					 w1 );					// mode1
+	gSPKeepOtherMode();
 }
 
 void RDP_SetPrimDepth( u32 w0, u32 w1 )
@@ -570,11 +573,11 @@ inline u32 READ_RDP_DATA(u32 address)
 
 void RDP_ProcessRDPList()
 {
-	if (ConfigOpen) {
-		dp_current = dp_end;
-		gDPFullSync();
-		return;
-	}
+	FBSplit_NewCall();	// RMG-K split mode (FrameBufferSplit.h)
+	FBBc_PullDma();	// RMG-K byte compare: what DMA and the RSP wrote since the last list
+	// RMG-K byte compare (FBByteCmp.h): the list's box in the current buffer, before the CPU runs again
+	struct BcListEnd { ~BcListEnd() { FBBc_ListEnd(); } } bcListEnd;
+	FBBc_DiffAll();	// RMG-K diff-then-draw (FBByteCmp.h)
 
 	const u32 length = dp_end - dp_current;
 

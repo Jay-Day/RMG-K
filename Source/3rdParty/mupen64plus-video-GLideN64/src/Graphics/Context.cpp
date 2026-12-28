@@ -117,6 +117,11 @@ void Context::clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha)
 	m_impl->clearColorBuffer(_red, _green, _blue, _alpha);
 }
 
+void Context::clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha)
+{
+	m_impl->clearColorAlpha(_x, _y, _width, _height, _alpha);
+}
+
 void Context::clearDepthBuffer()
 {
 	m_impl->clearDepthBuffer();
@@ -125,6 +130,16 @@ void Context::clearDepthBuffer()
 void Context::setPolygonOffset(f32 _factor, f32 _units)
 {
 	m_impl->setPolygonOffset(_factor, _units);
+}
+
+void Context::startStencilMask()
+{
+	m_impl->startStencilMask();
+}
+
+void Context::useStencilMask()
+{
+	m_impl->useStencilMask();
 }
 
 ObjectHandle Context::createTexture(Parameter _target)
@@ -370,6 +385,11 @@ s32 Context::getMaxMSAALevel()
 bool Context::isError() const
 {
 	return m_impl->isError();
+}
+
+bool Context::isFramebufferComplete(ObjectHandle _fbo) const
+{
+	return m_impl->isFramebufferComplete(_fbo);
 }
 
 bool Context::isFramebufferError() const

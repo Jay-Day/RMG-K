@@ -86,6 +86,8 @@ public:
 
 	static u32 s_cycleType;
 	static TextureConvert s_textureConvert;
+	static bool s_ownPixels;
+	static bool s_pixelNoise;
 
 protected:
 	virtual const ShaderPart * getVertexShaderTexturedRect() const = 0;

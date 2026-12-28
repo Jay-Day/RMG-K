@@ -370,6 +370,7 @@ static void save_base_vol(struct hle_t* hle, const int32_t *base_vol, uint32_t a
 {
     unsigned k;
 
+    HleDramWrote(hle->user_defined, address & 0xffffff, 16);
     for (k = 0; k < 4; ++k) {
         *dram_u16(hle, address) = (uint16_t)(base_vol[k] >> 16);
         address += 2;
@@ -966,6 +967,7 @@ static void interleave_stage_v1(struct hle_t* hle, musyx_t *musyx, uint32_t outp
     left  = musyx->left;
     right = musyx->right;
     dst  = dram_u32(hle, output_ptr);
+    HleDramWrote(hle->user_defined, output_ptr & 0xffffff, SUBFRAME_SIZE * 4);
 
     for (i = 0; i < SUBFRAME_SIZE; ++i) {
         uint16_t l = clamp_s16(*(left++)  + base_left);
@@ -1016,6 +1018,7 @@ static void interleave_stage_v2(struct hle_t* hle, musyx_t *musyx,
 
     /* interleave L_total and R_total */
     dst = dram_u32(hle, output_ptr);
+    HleDramWrote(hle->user_defined, output_ptr & 0xffffff, SUBFRAME_SIZE * 4);
     for(i = 0; i < SUBFRAME_SIZE; ++i) {
         uint16_t l = musyx->left[i];
         uint16_t r = musyx->right[i];

@@ -22,6 +22,7 @@
 
 #define CORE_INTERNAL
 #include "rmgk_gekko.hpp"
+#include "m64p/Api.hpp"
 #include "rmgk_gekko_limits.hpp"
 
 #include "Callback.hpp"
@@ -72,6 +73,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -241,6 +243,16 @@ constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
 std::vector<PendingGekkoSave> g_GekkoPendingSaves;
+// The last frames as they ran: their input and the storage their state went to (redraw_frames).
+struct RanGekkoFrame
+{
+    int frame = -1;
+    std::vector<unsigned char> input;
+    PendingGekkoSave save;
+};
+std::array<RanGekkoFrame, 32> g_GekkoRanFrames;
+int g_GekkoLastLoadFrame = -1;
+int g_GekkoShownFrame = -1;
 // This session's saves: delta states or full ones, and GekkoNet's buffer size
 // for them (configure_gekko_state_storage).
 bool g_GekkoDeltaSaves = false;
@@ -2645,6 +2657,1151 @@ void user_save_check_confirmed()
     }
 }
 
+// Function types of the frame buffer read detector (core) and the graphics
+// plugin's copy functions, used by lockstep below.
+namespace lockapi
+{
+using ArmFn = int (*)(const uint32_t*, int);
+using DisarmFn = void (*)(void);
+using TakeStatsFn = int (*)(long long*, int, uint32_t*, int);
+using MainBuffersFn = int (*)(unsigned int*, int);
+using ReapFn = void (*)();
+using AddCopyFn = int (*)(unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, int);
+using SnapshotSourcesFn = int (*)();
+using ViewFn = int (*)(const unsigned char**, const unsigned char**);
+using SetViewFn = void (*)(const unsigned char*, const unsigned char*, int);
+
+constexpr int kMaxBuffers = 16;
+} // namespace lockapi
+
+// ---- Lockstep frame buffer copies (RMGK_FBLOCK=1 with RMGK_FBSPLIT=1, Windows) ----
+// The core watches the main colour buffers during shown frames, learns the game loads behind
+// the reads at their first read and journals the copies they make (fblock.c, log in
+// RMGK_FBLOCK_LOG). The journal's rectangles become copies the plugin draws from a snapshot of
+// the picture, never RDRAM bytes.
+namespace fblock
+{
+using FrameBeginFn = void (*)(int);
+using FrameEndFn = int (*)(void);
+using TakeRectsFn = int (*)(int*, uint32_t*, int);
+TakeRectsFn g_TakeRects = nullptr;
+using WrotePagesFn = int (*)(uint32_t*, int);
+using CpuWroteFn = void (*)(const unsigned int*, int);
+WrotePagesFn g_WrotePages = nullptr;
+CpuWroteFn g_CpuWrote = nullptr;
+lockapi::AddCopyFn g_AddCopy = nullptr;
+// a part of a lock image (RmgkGfxLockAddImagePart): source buffer, image base, x, y, width, rows, flags
+using AddImagePartFn = int (*)(unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, int);
+AddImagePartFn g_AddImagePart = nullptr;
+using UncoverFn = void (*)(unsigned int, unsigned int);
+UncoverFn g_Uncover = nullptr;
+using StampFn = void (*)(unsigned int);
+StampFn g_Stamp = nullptr;
+// lock images handed to the plugin: (source buffer start, image base)
+std::set<std::pair<uint32_t, uint32_t>> g_Images;
+lockapi::SnapshotSourcesFn g_SnapshotSources = nullptr;
+int g_Frame = -1;                      // the shown frame
+std::FILE* g_Log = nullptr;
+// what was handed to the plugin per destination: frame, source, length, rows, strides
+std::map<uint32_t, std::array<uint32_t, 6>> g_Drawn;
+// provenance: a record refused below goes to the plugin's provenance map (RmgkProvAdd, may be absent);
+// what was sent per destination, so a rollback re-run's same record is not sent (snapshotted) again
+using ProvAddFn = unsigned int (*)(unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, int, int);
+ProvAddFn g_ProvAdd = nullptr;
+using ProvStatsFn = void (*)(unsigned int*, int);
+ProvStatsFn g_ProvStats = nullptr;
+std::map<uint32_t, std::array<uint32_t, 6>> g_ProvSent;
+// list-start delivery: the core calls dl_start() before a shown frame's display list when the journal
+// gained records (RmgkLockSetDListHook, may be absent); what it drew or sent to the map, per destination
+// (the 7 words), so the frame end keeps those and withdraws the ones its frame-end check dropped
+using DListHookFn = void (*)(void);
+using SetDListHookFn = void (*)(DListHookFn);
+SetDListHookFn g_SetDListHook = nullptr;
+using RunDrawsFn = void (*)(int);
+RunDrawsFn g_RunDraws = nullptr;    // the core delivers at list starts in a hidden frame too
+std::map<uint32_t, std::array<uint32_t, 7>> g_Mid;
+void dl_start();
+// store-site learning (draw records): the core's store gate from the plugin's per-game ini
+// answer (RmgkSplitStoreGate), set before the session starts; the core's draw hook has the plugin take
+// the records (RmgkGfxLockTakeDraws) before a shown list and before UpdateScreen. All may be absent.
+SetDListHookFn g_SetDrawHook = nullptr;
+DListHookFn g_TakeDraws = nullptr;
+void set_store_gate(bool lockstep)
+{
+    const auto gateFn = reinterpret_cast<void (*)(int)>(
+        CoreGetLibrarySymbol((CoreLibraryHandle)m64p::Core.GetHandle(), "RmgkLockStoreGate"));
+    const auto iniFn = reinterpret_cast<int (*)(void)>(CorePluginsGetGfxSymbol("RmgkSplitStoreGate"));
+    g_SetDrawHook = reinterpret_cast<SetDListHookFn>(
+        CoreGetLibrarySymbol((CoreLibraryHandle)m64p::Core.GetHandle(), "RmgkLockSetDrawHook"));
+    g_TakeDraws = reinterpret_cast<DListHookFn>(CorePluginsGetGfxSymbol("RmgkGfxLockTakeDraws"));
+    const bool on = lockstep && gateFn != nullptr && iniFn != nullptr && g_SetDrawHook != nullptr && g_TakeDraws != nullptr &&
+                    iniFn() != 0;
+    if (gateFn != nullptr)
+    {
+        gateFn(on ? 1 : 0);
+    }
+    if (g_SetDrawHook != nullptr)
+    {
+        g_SetDrawHook(on ? g_TakeDraws : nullptr);
+    }
+}
+// refused rectangles, tried again on the next shown frames (the picture may hold
+// the source then: a buffer not yet listed, a size change); 7 words and tries left
+constexpr int kRetryFrames = 8;
+std::vector<std::pair<std::array<uint32_t, 7>, int>> g_Retry;
+
+long long g_CopiesAdded = 0, g_CopiesKept = 0, g_CopiesRefused = 0;
+
+void log_line(const std::string& line)
+{
+    if (g_Log != nullptr)
+    {
+        std::fprintf(g_Log, "%s\n", line.c_str());
+        std::fflush(g_Log);
+    }
+}
+int g_State = -1;    // -1 unknown, 0 off, 1 on
+FrameBeginFn g_FrameBegin = nullptr;
+FrameEndFn g_FrameEnd = nullptr;
+FrameBeginFn g_RunFrame = nullptr;
+using SessionFn = void (*)(int, int);
+SessionFn g_Session = nullptr;
+using HorizonFn = void (*)(int);
+HorizonFn g_Horizon = nullptr;
+int g_HorizonNow = 0;
+// offline play and replay playback: no GekkoNet session, no saves, no cold start;
+// the core's frame callback ends each shown frame and arms the next
+bool g_Offline = false;
+lockapi::ArmFn g_Arm = nullptr;
+lockapi::DisarmFn g_Disarm = nullptr;
+lockapi::TakeStatsFn g_TakeStats = nullptr;
+lockapi::MainBuffersFn g_MainBuffers = nullptr;
+lockapi::ReapFn g_Reap = nullptr;
+lockapi::SetViewFn g_SetView = nullptr;
+const unsigned char* g_Armed = nullptr;
+const unsigned char* g_Shadow = nullptr;
+int g_Pages = 0;
+bool g_ViewOn = false;
+
+void reset();
+
+bool enabled()
+{
+    if (g_State >= 0 && g_Offline && g_GekkoSession != nullptr
+        )
+    {
+        reset();    // a session starts after offline frames: start again as a session
+    }
+    if (g_State >= 0)
+    {
+        return g_State != 0;
+    }
+    if (g_GekkoSession == nullptr && !g_Offline)
+    {
+        return false;
+    }
+    g_State = 0;
+#ifdef _WIN32
+    const char* lockEnv = std::getenv("RMGK_FBLOCK");
+    const char* splitEnv = std::getenv("RMGK_FBSPLIT");
+    if (lockEnv == nullptr || lockEnv[0] != '1' || splitEnv == nullptr || splitEnv[0] != '1')
+    {
+        return false;
+    }
+    const auto core = [](const char* name)
+    {
+        return CoreGetLibrarySymbol((CoreLibraryHandle)m64p::Core.GetHandle(), name);
+    };
+    g_FrameBegin = reinterpret_cast<FrameBeginFn>(core("RmgkLockFrameBegin"));
+    g_FrameEnd = reinterpret_cast<FrameEndFn>(core("RmgkLockFrameEnd"));
+    g_RunFrame = reinterpret_cast<FrameBeginFn>(core("RmgkLockRunFrame"));
+    g_Session = reinterpret_cast<SessionFn>(core("RmgkLockSession"));
+    g_Horizon = reinterpret_cast<HorizonFn>(core("RmgkLockHorizon"));
+    if (g_FrameBegin == nullptr || g_FrameEnd == nullptr || g_RunFrame == nullptr || g_Session == nullptr ||
+        g_Horizon == nullptr)
+    {
+        return false;
+    }
+    // the journal keeps what the deepest rollback can undo: the session's prediction
+    // window plus the frame being shown (raised when the window grows, see set_horizon);
+    // offline nothing is undone
+    const int horizon = g_Offline ? 2 : std::max(g_GekkoPredictionWindow, 1) + 2;
+    g_HorizonNow = horizon;
+    g_Arm = reinterpret_cast<lockapi::ArmFn>(core("RmgkLockArm"));
+    g_Disarm = reinterpret_cast<lockapi::DisarmFn>(core("RmgkLockDisarm"));
+    g_TakeStats = reinterpret_cast<lockapi::TakeStatsFn>(core("RmgkLockTakeStats"));
+    const auto view = reinterpret_cast<lockapi::ViewFn>(core("RmgkLockView"));
+    g_MainBuffers = reinterpret_cast<lockapi::MainBuffersFn>(CorePluginsGetGfxSymbol("RmgkGfxLockMainBuffers"));
+    g_Reap = reinterpret_cast<lockapi::ReapFn>(CorePluginsGetGfxSymbol("RmgkGfxLockReapCopies"));
+    g_SetView = reinterpret_cast<lockapi::SetViewFn>(CorePluginsGetGfxSymbol("RmgkGfxLockSetView"));
+    if (g_Arm == nullptr || g_Disarm == nullptr || g_TakeStats == nullptr || view == nullptr ||
+        g_MainBuffers == nullptr || g_SetView == nullptr)
+    {
+        return false;
+    }
+    g_TakeRects = reinterpret_cast<TakeRectsFn>(core("RmgkLockTakeRects"));
+    g_AddCopy = reinterpret_cast<lockapi::AddCopyFn>(CorePluginsGetGfxSymbol("RmgkGfxLockAddCopy"));
+    g_SnapshotSources = reinterpret_cast<lockapi::SnapshotSourcesFn>(CorePluginsGetGfxSymbol("RmgkGfxLockSnapshotSources"));
+    g_AddImagePart = reinterpret_cast<AddImagePartFn>(CorePluginsGetGfxSymbol("RmgkGfxLockAddImagePart"));   // may be absent
+    g_Uncover = reinterpret_cast<UncoverFn>(CorePluginsGetGfxSymbol("RmgkGfxLockUncover"));   // may be absent
+    g_ProvAdd = reinterpret_cast<ProvAddFn>(CorePluginsGetGfxSymbol("RmgkProvAdd"));       // may be absent
+    g_ProvStats = reinterpret_cast<ProvStatsFn>(CorePluginsGetGfxSymbol("RmgkProvStats")); // may be absent
+    g_Stamp = reinterpret_cast<StampFn>(CorePluginsGetGfxSymbol("RmgkGfxLockStampBack"));   // may be absent
+    g_WrotePages = reinterpret_cast<WrotePagesFn>(core("RmgkLockWrotePages"));
+    g_CpuWrote = reinterpret_cast<CpuWroteFn>(CorePluginsGetGfxSymbol("RmgkGfxLockCpuWrote"));
+    if (g_TakeRects == nullptr || g_AddCopy == nullptr || g_SnapshotSources == nullptr || g_WrotePages == nullptr ||
+        g_CpuWrote == nullptr)
+    {
+        return false;
+    }
+    g_Pages = view(&g_Armed, &g_Shadow);
+    if (g_Pages <= 0)
+    {
+        return false;
+    }
+    if (const char* path = std::getenv("RMGK_FBLOCK_LOG"); path != nullptr && path[0] != '\0')
+    {
+        g_Log = std::fopen((std::string(path) + ".front.log").c_str(), "w");
+    }
+    // copies drawn in an earlier session or offline run of this ROM are not this one's
+    if (const auto keep = reinterpret_cast<int (*)(const unsigned int*, int)>(CorePluginsGetGfxSymbol("RmgkGfxLockKeepCopies")))
+    {
+        keep(nullptr, 0);
+    }
+    set_store_gate(true);   // CPU-drawn pixels (draw records) for games whose ini asks for frame buffer reads
+    g_Session(1, horizon);
+    g_State = 1;
+    // list-start delivery: copies reach the plugin before the list that may draw over their source
+    g_SetDListHook = reinterpret_cast<SetDListHookFn>(core("RmgkLockSetDListHook"));   // may be absent
+    g_RunDraws = reinterpret_cast<RunDrawsFn>(core("RmgkLockRunDraws"));   // may be absent
+    g_Mid.clear();
+    if (g_SetDListHook != nullptr)
+    {
+        g_SetDListHook(dl_start);
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+// The journal's rectangles that changed: a copy each, drawn from the picture as
+// shown now (a frame re-run hidden has no picture of its own). A rectangle the
+// plugin already has is left alone; one that is no plain picture copy (source
+// outside the main buffers, rows not packed) is not drawn: RDRAM's bytes show.
+
+// Lock images: a copy into another buffer of the picture's layout (destination = source +
+// one fixed offset, rows short of the row ends or spread over frames, e.g. Paper Mario's pause
+// background) goes to the plugin as parts of one image at that offset, which serves the game's loads
+// that are mostly covered (FBLock_AddImagePart). Packed copies (the rows end to end) stay copies.
+struct LockBuffer
+{
+    int index = -1;
+    uint32_t start = 0, width = 0, bpp = 0;
+    int height = 0;
+};
+
+LockBuffer lock_buffer(const unsigned int* buffers, int count, uint32_t src, int rows, int32_t ss)
+{
+    LockBuffer o;
+    // buffers can lie end to end (a copy reading one row past the end of one starts in the next): where
+    // the first row lies in more than one, the buffer that also holds the last row is the source
+    const uint32_t last = static_cast<uint32_t>(static_cast<int64_t>(src) + static_cast<int64_t>(ss) * (rows > 1 ? rows - 1 : 0));
+    for (int k = 0; k < count; k++)
+    {
+        if (src >= buffers[k * 5] && src < buffers[k * 5 + 1])
+        {
+            const bool holdsLast = last >= buffers[k * 5] && last < buffers[k * 5 + 1];
+            if (o.index < 0 || holdsLast)
+            {
+                o.index = k;
+            }
+            if (holdsLast)
+            {
+                break;
+            }
+        }
+    }
+    // the first row's buffer does not hold the last row: the one that does, when the row before it is
+    // the first row's (a copy reading one row too many at the start)
+    if (o.index >= 0 && rows > 1 && !(last >= buffers[o.index * 5] && last < buffers[o.index * 5 + 1]))
+    {
+        const uint32_t next = static_cast<uint32_t>(static_cast<int64_t>(src) + ss);
+        for (int k = 0; k < count; k++)
+        {
+            if (k != o.index && next >= buffers[k * 5] && next < buffers[k * 5 + 1] && last >= buffers[k * 5] &&
+                last < buffers[k * 5 + 1])
+            {
+                o.index = k;
+                break;
+            }
+        }
+    }
+    // the first row may lie past the buffer's end (a copy reading one row too many)
+    if (o.index < 0 && rows > 1)
+    {
+        const uint32_t next = static_cast<uint32_t>(static_cast<int64_t>(src) + ss);
+        for (int k = 0; k < count && o.index < 0; k++)
+        {
+            if (next >= buffers[k * 5] && next < buffers[k * 5 + 1])
+            {
+                o.index = k;
+            }
+        }
+    }
+    if (o.index >= 0)
+    {
+        const int b = o.index;
+        o.bpp = buffers[b * 5 + 4] == 2 ? 2 : buffers[b * 5 + 4] == 3 ? 4 : 0;
+        o.start = buffers[b * 5];
+        o.width = buffers[b * 5 + 2];
+        o.height = static_cast<int>(buffers[b * 5 + 3]);
+    }
+    return o;
+}
+
+// a rectangle that is a part of a lock image: its image's base, else 0 (not one)
+uint32_t image_base(const LockBuffer& lb, uint32_t dst, uint32_t src, uint32_t len, int rows, int32_t ds, int32_t ss,
+                    const std::set<std::pair<uint32_t, uint32_t>>& bases, const unsigned int* buffers, int count)
+{
+    // a buffer of width 0 (or no rows) makes no image
+    if (g_AddImagePart == nullptr || lb.index < 0 || lb.bpp == 0 || lb.width == 0 || lb.height <= 0 ||
+        src < lb.start || len % lb.bpp != 0 || (src - lb.start) % lb.bpp != 0)
+    {
+        return 0;
+    }
+    const int64_t stride = static_cast<int64_t>(lb.width) * lb.bpp;
+    const int64_t base = static_cast<int64_t>(dst) - (static_cast<int64_t>(src) - lb.start);
+    if (base <= 0 || base > 0x7fffffff || base == lb.start)
+    {
+        return 0;
+    }
+    // never an image over a live colour buffer (its texture loads would be served from the image)
+    const int64_t bytes = stride * lb.height;
+    for (int k = 0; k < count; k++)
+    {
+        if (base < static_cast<int64_t>(buffers[k * 5 + 1]) && base + bytes > static_cast<int64_t>(buffers[k * 5]))
+        {
+            return 0;
+        }
+    }
+    const bool strided = rows > 1 && ds == ss && (ss == stride || ss == -stride) && static_cast<uint32_t>(ds) != len;
+    const bool joins = rows == 1 && bases.count({ lb.start, static_cast<uint32_t>(base) }) != 0;
+    return strided || joins ? static_cast<uint32_t>(base) : 0;
+}
+
+// the rectangle's texels as parts of the image at base (clipped to the buffer); returns the parts added
+int add_image_rect(const LockBuffer& lb, uint32_t base, uint32_t src, uint32_t len, int rows, int32_t ss, int flags)
+{
+    const uint32_t stride = lb.width * lb.bpp;
+    const uint32_t w = len / lb.bpp;
+    const uint32_t off0 = src - lb.start;
+    const uint32_t x = (off0 % stride) / lb.bpp;
+    int added = 0;
+    if (x + w <= lb.width && rows > 0)
+    {
+        // one block of rows (going up the buffer when the source stride is negative)
+        int64_t y0 = off0 / stride, y1 = y0 + static_cast<int64_t>(rows - 1) * (ss < 0 ? -1 : 1);
+        if (y1 < y0)
+        {
+            std::swap(y0, y1);
+        }
+        y0 = std::max<int64_t>(y0, 0);
+        y1 = std::min<int64_t>(y1, lb.height - 1);
+        if (y1 >= y0)
+        {
+            added += g_AddImagePart(lb.start, base, x, static_cast<unsigned>(y0), w, static_cast<unsigned>(y1 - y0 + 1), flags) != 0;
+        }
+        return added;
+    }
+    // runs that cross row ends: one part per buffer row they touch
+    for (int r = 0; r < rows; r++)
+    {
+        uint32_t off = static_cast<uint32_t>(static_cast<int64_t>(off0) + static_cast<int64_t>(r) * ss);
+        const uint32_t end = off + len;
+        while (off < end)
+        {
+            const uint32_t y = off / stride, px = (off % stride) / lb.bpp;
+            const uint32_t pw = std::min<uint32_t>(lb.width - px, (end - off) / lb.bpp);
+            if (pw == 0 || static_cast<int>(y) >= lb.height)
+            {
+                break;
+            }
+            added += g_AddImagePart(lb.start, base, px, y, pw, 1, flags) != 0;
+            off += pw * lb.bpp;
+        }
+    }
+    return added;
+}
+
+// the plugin's copies and images over a record's destination rows stop showing there
+void uncover(const uint32_t* r, int rows, int32_t ds)
+{
+    if (g_Uncover == nullptr)
+    {
+        return;
+    }
+    // packed rows are one range, one call
+    if (rows > 1 && ds == static_cast<int32_t>(r[3]))
+    {
+        g_Uncover(r[1], r[3] * static_cast<uint32_t>(rows));
+        return;
+    }
+    for (int k = 0; k < rows; k++)
+    {
+        g_Uncover(static_cast<unsigned int>(static_cast<int64_t>(r[1]) + static_cast<int64_t>(k) * ds), r[3]);
+    }
+}
+
+// list-start delivery: rectangles of the shown frame handed over at a list start that the frame end no longer
+// has (dropped by their frame-end check) stop showing; the list-start record is then cleared
+int withdraw_mid(int frame, const std::vector<uint32_t>& rects, int fresh)
+{
+    if (g_Mid.empty())
+    {
+        return 0;
+    }
+    std::set<uint32_t> now;
+    for (int i = 0; i < fresh; i++)
+    {
+        if (static_cast<int>(rects[static_cast<size_t>(i) * 7]) == frame)
+        {
+            now.insert(rects[static_cast<size_t>(i) * 7 + 1]);
+        }
+    }
+    int withdrawn = 0;
+    for (const auto& m : g_Mid)
+    {
+        if (static_cast<int>(m.second[0]) != frame || now.count(m.first) != 0)
+        {
+            continue;
+        }
+        uncover(m.second.data(), static_cast<int>(m.second[4] & 0x3fffffffu), static_cast<int32_t>(m.second[5]));
+        g_Drawn.erase(m.first);
+        g_ProvSent.erase(m.first);
+        withdrawn++;
+    }
+    return withdrawn;
+}
+
+// a re-run that draws (run_hidden): its copies are drawn from the pictures it draws
+int g_HiddenFrame = -1;
+// re-run frames whose lists the plugin skipped because what they made before stands (run_hidden): so do its copies
+std::set<int> g_StandingFrames;
+
+void draw(int frame, bool mid = false)
+{
+    const bool hidden = g_HiddenFrame >= 0;
+    using clock = std::chrono::steady_clock;
+    static std::vector<uint32_t> rects;
+    static std::vector<uint32_t> pass_out(7 * 1024);   // filled by the core; never cleared (most frames have none)
+    int from = INT_MAX;
+    rects.clear();
+    // every rectangle that changed, over several calls when there are many: a full call stops inside a frame
+    // and the next gives that frame again from its start, so each call holds twice the last (up to kMaxTake
+    // rectangles of 7 words) and the stopped frame's rectangles of the previous call are dropped
+    constexpr int kMaxTake = 1024 << 6;
+    for (int pass = 0, cap = 1024; pass < 16; pass++, cap = std::min(cap * 2, kMaxTake))
+    {
+        if (pass_out.size() < static_cast<size_t>(cap) * 7)
+        {
+            pass_out.resize(static_cast<size_t>(cap) * 7);
+        }
+        int passFrom = INT_MAX;
+        const int got = std::max(0, g_TakeRects(&passFrom, pass_out.data(), cap));
+        if (pass > 0 && got > 0)
+        {
+            size_t keep = 0;
+            for (size_t k = 0; k + 7 <= rects.size(); k += 7)
+            {
+                if (static_cast<int>(rects[k]) < passFrom)
+                {
+                    std::copy(rects.begin() + static_cast<std::ptrdiff_t>(k), rects.begin() + static_cast<std::ptrdiff_t>(k + 7),
+                              rects.begin() + static_cast<std::ptrdiff_t>(keep));
+                    keep += 7;
+                }
+            }
+            rects.resize(keep);
+        }
+        rects.insert(rects.end(), pass_out.begin(), pass_out.begin() + static_cast<std::ptrdiff_t>(got) * 7);
+        from = std::min(from, passFrom);
+        if (got < cap)
+        {
+            break;
+        }
+        if (cap >= kMaxTake)
+        {
+            log_line("draw frame=" + std::to_string(frame) + " rect take capped at " + std::to_string(kMaxTake) + " rectangles");
+            break;
+        }
+    }
+    const int fresh = static_cast<int>(rects.size() / 7);
+    // list-start delivery: at the frame end, what a list start handed over and the frame no longer has goes
+    const int withdrawn = mid ? 0 : withdraw_mid(frame, rects, fresh);
+    // a list start's own rectangles only: the refused ones are tried again at the frame end
+    if (rects.empty() && (mid || g_Retry.empty()))
+    {
+        if (!mid)
+        {
+            g_Mid.clear();
+        }
+        if (withdrawn > 0)
+        {
+            log_line("draw frame=" + std::to_string(frame) + " withdrawn=" + std::to_string(withdrawn));
+        }
+        return;
+    }
+    std::vector<int> retryLeft(static_cast<size_t>(fresh), kRetryFrames);
+    if (!mid)
+    {
+        std::set<uint32_t> freshDst;
+        for (int i = 0; i < fresh; i++)
+        {
+            freshDst.insert(rects[static_cast<size_t>(i) * 7 + 1]);
+        }
+        for (const auto& retry : g_Retry)
+        {
+            if (freshDst.count(retry.first[1]) != 0)
+            {
+                continue;    // a newer copy to the same place came in
+            }
+            rects.insert(rects.end(), retry.first.begin(), retry.first.end());
+            retryLeft.push_back(retry.second - 1);
+        }
+        g_Retry.clear();
+    }
+    const int n = static_cast<int>(rects.size() / 7);
+    if (n <= 0)
+    {
+        if (!mid)
+        {
+            g_Mid.clear();
+        }
+        return;
+    }
+    const auto t0 = clock::now();
+    // the shown frame's copies wrote their destinations, also when lockstep did not see the write (a page
+    // already open in this run): a buffer they wrote leaves the list below as after any CPU write, so the
+    // live-buffer check never refuses a copy into an idle swap buffer
+    if (g_CpuWrote != nullptr)
+    {
+        static std::vector<uint32_t> pages;
+        pages.clear();
+        for (int i = 0; i < fresh; i++)
+        {
+            const uint32_t* r = &rects[static_cast<size_t>(i) * 7];
+            if (static_cast<int>(r[0]) != frame)
+            {
+                continue;
+            }
+            const int rows = static_cast<int>(r[4] & 0x3fffffffu);
+            for (int k = 0; k < rows; k++)
+            {
+                const int64_t d = static_cast<int64_t>(r[1]) + static_cast<int64_t>(k) * static_cast<int32_t>(r[5]);
+                if (d < 0 || r[3] == 0)
+                {
+                    continue;
+                }
+                for (int64_t pg = d >> 12; pg <= (d + r[3] - 1) >> 12; pg++)
+                {
+                    if (pages.empty() || pages.back() != static_cast<uint32_t>(pg))
+                    {
+                        pages.push_back(static_cast<uint32_t>(pg));
+                    }
+                }
+            }
+        }
+        if (!pages.empty())
+        {
+            std::sort(pages.begin(), pages.end());
+            pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+            // only pages lockstep would watch (wholly inside a listed buffer), as a CPU
+            // write it saw would be; an edge page the destination shares with its own source buffer must not
+            // take that buffer out of the list
+            unsigned int listed[lockapi::kMaxBuffers * 5];
+            const int nListed = g_MainBuffers(listed, lockapi::kMaxBuffers);
+            pages.erase(std::remove_if(pages.begin(), pages.end(), [&](uint32_t pg) {
+                const uint64_t a = static_cast<uint64_t>(pg) << 12, e = a + 4096;
+                for (int k = 0; k < nListed; k++)
+                {
+                    if (a >= listed[k * 5] && e <= listed[k * 5 + 1])
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }), pages.end());
+            if (!pages.empty())
+            {
+                g_CpuWrote(pages.data(), static_cast<int>(pages.size()));
+            }
+        }
+    }
+    unsigned int buffers[lockapi::kMaxBuffers * 5];
+    const int count = g_MainBuffers(buffers, lockapi::kMaxBuffers);
+    int added = 0, kept = 0, refused = 0, parts = 0, uncovered = 0;
+    unsigned int provSent = 0, provTexels = 0;   // provenance
+    std::vector<std::pair<int, uint32_t>> provAccepted;   // fresh records drawn as copies: index, source buffer
+    std::set<uint32_t> provRefusedSrc;                     // source buffers with records sent to the map
+    std::set<uint32_t> provSrc;                            // source buffers whose fresh records all go to the map
+    static const char* const kProvOnly = "provenance";
+    std::ostringstream why;
+    // the images these rectangles start (a part of one that comes first joins it too)
+    std::set<std::pair<uint32_t, uint32_t>> bases = g_Images;
+    for (int i = 0; i < n; i++)
+    {
+        const uint32_t* r = &rects[static_cast<size_t>(i) * 7];
+        if ((r[4] & 0x40000000u) != 0)
+        {
+            continue;   // a dropped copy starts no image
+        }
+        const int rows = static_cast<int>(r[4] & 0x3fffffffu);
+        const LockBuffer lb = lock_buffer(buffers, count, r[2], rows, static_cast<int32_t>(r[6]));
+        const uint32_t base = rows > 1 ? image_base(lb, r[1], r[2], r[3], rows, static_cast<int32_t>(r[5]),
+                                                    static_cast<int32_t>(r[6]), bases, buffers, count) : 0;
+        if (base != 0)
+        {
+            bases.insert({ lb.start, base });
+        }
+        // provenance: a fresh record from a 16-bit buffer whose rows no copy can draw (not packed, or a source
+        // stride that is no row) sends its whole source's records to the map, none as copies (a copy each of
+        // thousands of scattered rows would stall the frame)
+        else if (g_ProvAdd != nullptr && i < fresh && lb.index >= 0 && lb.bpp == 2 && rows > 1)
+        {
+            const int32_t rds = static_cast<int32_t>(r[5]), rss = static_cast<int32_t>(r[6]);
+            const int64_t stride = static_cast<int64_t>(lb.width) * lb.bpp;
+            if (static_cast<uint32_t>(rds) != r[3] || (rss != stride && rss != -stride))
+            {
+                provSrc.insert(lb.start);
+            }
+        }
+    }
+    for (int i = 0; i < n; i++)
+    {
+        const uint32_t* r = &rects[static_cast<size_t>(i) * 7];
+        uint32_t dst = r[1], src = r[2];
+        const uint32_t len = r[3];
+        // rows; bit 31: the copy's 5551 alpha bit forced on; bit 30: a dropped copy
+        int rows = static_cast<int>(r[4] & 0x3fffffffu);
+        if ((r[4] & 0x40000000u) != 0)
+        {
+            // the game wrote these texels with something that is not the picture this frame: a copy or image
+            // of an earlier frame there must not keep showing. Shown frame's own records only: a rollback
+            // re-run can drop what the first run vouched for, and a PC that rolls back must keep what others keep
+            if (static_cast<int>(r[0]) == frame && !hidden)
+            {
+                uncover(r, rows, static_cast<int32_t>(r[5]));
+                g_Drawn.erase(dst);
+                g_ProvSent.erase(dst);   // provenance: the plugin cleared its map there (RmgkGfxLockUncover)
+                uncovered++;
+            }
+            continue;
+        }
+        const int alphaFlag = (r[4] & 0x80000000u) != 0 ? 2 : 0;
+        const int32_t ds = static_cast<int32_t>(r[5]), ss = static_cast<int32_t>(r[6]);
+        // list-start delivery: the frame end (and a later list start) keeps what a list start drew or sent to
+        // the map (from the picture before that list drew); nothing else changes for it
+        if (i < fresh)
+        {
+            const auto m = g_Mid.find(dst);
+            if (m != g_Mid.end() && std::equal(m->second.begin(), m->second.end(), r))
+            {
+                kept++;
+                continue;
+            }
+        }
+        // a skipped re-run frame's copy stays as that frame's run before made it, if that one made it too
+        if (i < fresh && static_cast<int>(r[0]) < frame && g_StandingFrames.count(static_cast<int>(r[0])) != 0)
+        {
+            const auto made = [&](const std::map<uint32_t, std::array<uint32_t, 6>>& map)
+            {
+                const auto it = map.find(dst);
+                return it != map.end() && static_cast<int>(it->second[0]) >= static_cast<int>(r[0]);
+            };
+            if (made(g_Drawn) || made(g_ProvSent))
+            {
+                kept++;
+                continue;
+            }
+        }
+        // the plugin stamps this record's image parts with the shown count of the frame it
+        // came from (frames back from the shown one), so the image rules run alike at any rollback depth
+        if (g_Stamp != nullptr)
+        {
+            // (in a re-run the shown count is still that of the last shown frame)
+            const int now = hidden ? std::max(g_Frame, frame) + (mid ? 1 : 0) : frame;
+            g_Stamp(static_cast<unsigned int>(std::max(0, now - static_cast<int>(r[0]))));
+        }
+        // the same copy of the same frame (a re-run that changed nothing) keeps its picture;
+        // a new frame's copy is drawn from the picture shown now, even where it looks alike
+        const std::array<uint32_t, 6> key = { r[0], src, len, static_cast<uint32_t>(rows), r[5], r[6] };
+        const auto drawn = g_Drawn.find(dst);
+        if (drawn != g_Drawn.end() && drawn->second == key)
+        {
+            kept++;
+            continue;
+        }
+        const char* reason = nullptr;
+        const LockBuffer lb = lock_buffer(buffers, count, src, rows, ss);
+        const int b = lb.index;
+        const uint32_t bpp = lb.bpp;
+        const uint32_t start = lb.start, width = lb.width;
+        const int height = lb.height;
+        const int64_t stride = static_cast<int64_t>(width) * bpp;
+        const uint32_t imageBase = image_base(lb, dst, src, len, rows, ds, ss, bases, buffers, count);
+        if (imageBase != 0)
+        {
+            const int got = add_image_rect(lb, imageBase, src, len, rows, ss, alphaFlag);
+            parts += got;
+            if (got > 0)
+            {
+                g_Images.insert({ start, imageBase });
+            }
+            else
+            {
+                reason = "image_refused";
+            }
+        }
+        else if (b < 0)
+            reason = "source_not_in_picture";
+        else if (bpp == 0)
+            reason = "pixel_size";
+        else if (rows > 1 && static_cast<uint32_t>(ds) != len)
+            reason = "rows_not_packed";
+        else if (rows > 1 && ss != stride && ss != -stride)
+            reason = "source_stride";
+        else if (len % bpp != 0 || (src >= start && (src - start) % bpp != 0))
+            reason = "alignment";
+        if (reason == nullptr && imageBase == 0 && i < fresh && bpp == 2 && provSrc.count(start) != 0)
+        {
+            reason = kProvOnly;   // provenance: its source's records go to the map (see above)
+        }
+        const int dir = ss < 0 ? -1 : 1;
+        int y = 0;
+        uint32_t x = 0;
+        if (reason == nullptr && imageBase == 0)
+        {
+            // rows outside the buffer: first ones skipped, last ones dropped
+            int64_t off = static_cast<int64_t>(src) - start;
+            while (rows > 0 && (off < 0 || off / stride >= height))
+            {
+                off += ss;
+                src = static_cast<uint32_t>(static_cast<int64_t>(src) + ss);
+                dst += len;
+                rows--;
+            }
+            y = static_cast<int>(off / stride);
+            x = static_cast<uint32_t>((off % stride) / bpp);
+            while (rows > 0 && (y + dir * (rows - 1) < 0 || y + dir * (rows - 1) >= height))
+            {
+                rows--;
+            }
+            if (rows <= 0)
+                reason = "no_rows_in_picture";
+            // a row past the right edge goes on at the left of the next row, as RDRAM holds the picture: the
+            // plugin copies that part from there (once at most, rows going down; Mario Golf's putting view
+            // copies 64-texel tiles from x = 8, the last of each row reads 8 texels of the next row)
+            else if (x + len / bpp > width && (dir < 0 || len / bpp > width || y + rows >= height))
+                reason = "row_past_width";
+        }
+        if (reason == nullptr && imageBase == 0)
+        {
+            // the live buffers hold the picture now: the plugin copies from them directly
+            if (g_AddCopy(start, dst, len / bpp, static_cast<unsigned>(rows), x, static_cast<unsigned>(y), (dir < 0 ? 1 : 0) | alphaFlag) == 0)
+            {
+                reason = "plugin_refused";
+            }
+        }
+        // only a copy handed to the plugin is kept; a refused one is tried again
+        if (reason == nullptr)
+        {
+            g_Drawn[r[1]] = key;
+            added++;
+            if (mid)
+            {
+                std::array<uint32_t, 7> w;
+                std::copy(r, r + 7, w.begin());
+                g_Mid[r[1]] = w;
+            }
+            if (g_ProvAdd != nullptr && i < fresh && b >= 0 && bpp == 2)
+            {
+                provAccepted.push_back({ i, start });   // provenance: sent too if its source also had refused records
+            }
+        }
+        else
+        {
+            g_Drawn.erase(r[1]);
+            refused++;
+            if (i < fresh && static_cast<int>(r[0]) == frame && !hidden)
+            {
+                // nothing of an earlier frame stays there (shown frame only)
+                uncover(r, static_cast<int>(r[4] & 0x3fffffffu), ds);
+                g_ProvSent.erase(r[1]);   // provenance: the uncover cleared the plugin's map there too
+            }
+            // provenance: a fresh record from a listed 16-bit buffer goes to the plugin's map, texel by
+            // texel, with a snapshot of its source as shown now (not again for a re-run's same record)
+            if (g_ProvAdd != nullptr && i < fresh && b >= 0 && bpp == 2)
+            {
+                const auto sent = g_ProvSent.find(r[1]);
+                if (sent == g_ProvSent.end() || sent->second != key)
+                {
+                    provTexels += g_ProvAdd(start, r[1], r[2], r[3], r[4] & 0x3fffffffu, ds, ss);
+                    g_ProvSent[r[1]] = key;
+                    provSent++;
+                }
+                provRefusedSrc.insert(start);
+                if (mid)
+                {
+                    std::array<uint32_t, 7> w;
+                    std::copy(r, r + 7, w.begin());
+                    g_Mid[r[1]] = w;
+                }
+            }
+            // (a record the map holds is not tried again as a copy: its shape does not change)
+            const bool inMap = g_ProvAdd != nullptr && i < fresh && b >= 0 && bpp == 2;
+            if (!mid && !inMap && retryLeft[static_cast<size_t>(i)] > 0 && g_Retry.size() < 4096)
+            {
+                std::array<uint32_t, 7> keep;
+                std::copy(r, r + 7, keep.begin());
+                g_Retry.emplace_back(keep, retryLeft[static_cast<size_t>(i)]);
+            }
+            if (refused <= 4)
+            {
+                why << " " << reason << "@" << std::hex << r[1] << std::dec;
+            }
+        }
+    }
+    // provenance: a copy loop whose records were partly refused (Smash's wallpaper: straight rows
+    // drawn as copies, word-swapped rows refused) has all its records in the map, so a load spanning both
+    // kinds is composed whole; sources with no refused record (Kart, the Smash photo) send nothing
+    for (const auto& pa : provAccepted)
+    {
+        if (provRefusedSrc.count(pa.second) == 0)
+        {
+            continue;
+        }
+        const uint32_t* r = &rects[static_cast<size_t>(pa.first) * 7];
+        const std::array<uint32_t, 6> key = { r[0], r[2], r[3], r[4] & 0x3fffffffu, r[5], r[6] };
+        const auto sent = g_ProvSent.find(r[1]);
+        if (sent == g_ProvSent.end() || sent->second != key)
+        {
+            provTexels += g_ProvAdd(pa.second, r[1], r[2], r[3], r[4] & 0x3fffffffu, static_cast<int32_t>(r[5]),
+                                    static_cast<int32_t>(r[6]));
+            g_ProvSent[r[1]] = key;
+            provSent++;
+        }
+    }
+    if (g_Stamp != nullptr)
+    {
+        g_Stamp(0);
+    }
+    g_CopiesAdded += added;
+    g_CopiesKept += kept;
+    g_CopiesRefused += refused;
+    std::ostringstream stream;
+    stream << "draw frame=" << frame << " from=" << from << " rects=" << n << " retried=" << (n - fresh) << " added=" << added << " kept=" << kept
+           << " refused=" << refused << " image_parts=" << parts << " uncovered=" << uncovered << " us=" << std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - t0).count();
+    if (provSent > 0 || g_ProvStats != nullptr)
+    {
+        // provenance: records and texels sent now; the plugin's totals (mapped, composed, refused, blits, snapshots, cleared)
+        unsigned int ps[6] = {};
+        if (g_ProvStats != nullptr)
+        {
+            g_ProvStats(ps, 6);
+        }
+        stream << " prov=" << provSent << "/" << provTexels << " prov_total=" << ps[0] << "," << ps[1] << "," << ps[2] << ","
+               << ps[3] << "," << ps[4] << "," << ps[5];
+    }
+    if (mid)
+    {
+        stream << " list_start=1";
+    }
+    else
+    {
+        stream << " withdrawn=" << withdrawn;
+        g_Mid.clear();
+    }
+    stream << why.str();
+    log_line(stream.str());
+}
+
+
+// list-start delivery (fblock.c lk_dl_start): before a shown frame's display list, the journal gained records
+void dl_start()
+{
+    if (g_State != 1 || g_Frame < 0)
+    {
+        return;
+    }
+    draw(g_HiddenFrame >= 0 ? g_HiddenFrame : g_Frame, true);
+}
+
+// a shown frame starts
+void arm_shown(int frame)
+{
+    if (!enabled())
+    {
+        return;
+    }
+    g_Frame = frame;
+    if (g_State == 1)
+    {
+        if (!g_ViewOn)
+        {
+            // the plugin reads watched pages through the core's copy, never faulting
+            g_SetView(g_Armed, g_Shadow, g_Pages);
+            g_ViewOn = true;
+        }
+        unsigned int buffers[lockapi::kMaxBuffers * 5];
+        const int count = g_MainBuffers(buffers, lockapi::kMaxBuffers);
+        uint32_t ranges[lockapi::kMaxBuffers * 2];
+        for (int i = 0; i < count; i++)
+        {
+            ranges[i * 2] = buffers[i * 5];
+            ranges[i * 2 + 1] = buffers[i * 5 + 1];
+        }
+        g_Arm(ranges, count);
+    }
+    g_FrameBegin(frame);
+}
+
+// before a frame's pacing wait: the session start, if it is still to come
+void prepare()
+{
+    (void)enabled();
+}
+
+// a hidden frame (a rollback's re-run of frame) starts: its copies replace the first run's.
+// draws: 1 it draws into the main buffers, so its copies are drawn as it runs, as in a shown frame, 2 its lists are
+// skipped and what its run before made stands
+void run_hidden(int frame, int draws)
+{
+    if (!enabled())
+    {
+        return;
+    }
+    while (!g_StandingFrames.empty() && *g_StandingFrames.begin() < frame - 40)
+    {
+        g_StandingFrames.erase(g_StandingFrames.begin());
+    }
+    if (draws == 2)
+    {
+        g_StandingFrames.insert(frame);
+    }
+    else
+    {
+        g_StandingFrames.erase(frame);
+    }
+    if (g_State == 1 && draws == 1)
+    {
+        // the first run's copies are not this one's, even where they look alike
+        const auto undo = [frame](auto& map)
+        {
+            for (auto it = map.begin(); it != map.end();)
+            {
+                it = static_cast<int>(it->second[0]) >= frame ? map.erase(it) : std::next(it);
+            }
+        };
+        undo(g_Drawn);
+        undo(g_ProvSent);
+        g_Mid.clear();
+        g_Retry.erase(std::remove_if(g_Retry.begin(), g_Retry.end(), [frame](const auto& retry) {
+            return static_cast<int>(retry.first[0]) >= frame;
+        }), g_Retry.end());
+        g_HiddenFrame = frame;
+        if (g_RunDraws != nullptr)
+        {
+            g_RunDraws(1);
+        }
+    }
+    g_RunFrame(frame);
+}
+
+// the hidden frame ended
+void after_hidden()
+{
+    if (g_HiddenFrame < 0)
+    {
+        return;
+    }
+    if (g_RunDraws != nullptr)
+    {
+        g_RunDraws(0);
+    }
+    draw(g_HiddenFrame);
+    g_HiddenFrame = -1;
+}
+
+// the shown frame ended
+void after_shown()
+{
+    if (!enabled())
+    {
+        return;
+    }
+    (void)g_FrameEnd();    // loads are learned at their first read (fblock.c lk_fault); nothing to re-run
+    if (g_State == 1)
+    {
+        // copies the last lists dropped are freed here, before the pacing wait
+        if (g_Reap != nullptr)
+        {
+            g_Reap();
+        }
+        long long stats[10] = {};
+        uint32_t pages[64] = {};
+        (void)g_TakeStats(stats, 10, pages, 64);
+        // a main buffer the CPU wrote inside leaves the watched list until the GPU draws it again
+        static uint32_t wrote[2048];
+        const int wroteCount = g_WrotePages(wrote, 2048);
+        if (wroteCount > 0)
+        {
+            g_CpuWrote(wrote, wroteCount);
+        }
+        draw(g_Frame);
+    }
+}
+
+void reset()
+{
+    if (g_Session != nullptr && g_State > 0)
+    {
+        g_Session(0, 0);
+    }
+    if (g_State == 1)
+    {
+        g_Disarm();
+        if (g_SetDListHook != nullptr)
+        {
+            g_SetDListHook(nullptr);   // list-start delivery goes with the session
+        }
+        if (g_SetDrawHook != nullptr)
+        {
+            g_SetDrawHook(nullptr);
+        }
+        g_SetView(nullptr, nullptr, 0);
+    }
+    g_SetDListHook = nullptr;
+    g_RunDraws = nullptr;
+    g_HiddenFrame = -1;
+    g_StandingFrames.clear();
+    g_SetDrawHook = nullptr;
+    g_TakeDraws = nullptr;
+    g_Mid.clear();
+    if (g_Log != nullptr)
+    {
+        std::fprintf(g_Log, "end copies_added=%lld copies_kept=%lld copies_refused=%lld\n",
+                     g_CopiesAdded, g_CopiesKept, g_CopiesRefused);
+        std::fclose(g_Log);
+        g_Log = nullptr;
+    }
+    g_Drawn.clear();
+    g_ProvSent.clear();
+    g_Retry.clear();
+    g_Images.clear();
+    g_CopiesAdded = g_CopiesKept = g_CopiesRefused = 0;
+    g_Frame = -1;
+    g_TakeRects = nullptr;
+    g_WrotePages = nullptr;
+    g_CpuWrote = nullptr;
+    g_Uncover = nullptr;
+    g_Stamp = nullptr;
+    g_AddCopy = nullptr;
+    g_SnapshotSources = nullptr;
+    g_ViewOn = false;
+    g_State = -1;
+    g_FrameBegin = nullptr;
+    g_FrameEnd = nullptr;
+    g_RunFrame = nullptr;
+    g_Session = nullptr;
+    g_Horizon = nullptr;
+    g_HorizonNow = 0;
+    g_Offline = false;
+    g_Arm = nullptr;
+    g_Disarm = nullptr;
+    g_TakeStats = nullptr;
+    g_MainBuffers = nullptr;
+    g_Reap = nullptr;
+    g_SetView = nullptr;
+    g_Armed = nullptr;
+    g_Shadow = nullptr;
+    g_Pages = 0;
+}
+// a running match goes on in a new session (a port swap, a late join), whose frames start again at 0: what
+// was handed over in the old one is no frame's of the new one. The plugin keeps its copies and images
+void restart_frames()
+{
+    if (g_State != 1)
+    {
+        return;
+    }
+    if (const auto restart = reinterpret_cast<void (*)()>(
+            CoreGetLibrarySymbol((CoreLibraryHandle)m64p::Core.GetHandle(), "RmgkLockRestartFrames")))
+    {
+        restart();
+    }
+    g_Drawn.clear();
+    g_ProvSent.clear();
+    g_StandingFrames.clear();
+    g_Mid.clear();
+    // refused copies are still tried again, as ones from before frame 0
+    for (auto& retry : g_Retry)
+    {
+        retry.first[0] = static_cast<uint32_t>(-1);
+    }
+    g_Frame = -1;
+}
+
+// the session's prediction window changed: the journal keeps the deepest rollback
+// the session can still make (it never shrinks within a session)
+void set_horizon(int window)
+{
+    if (g_State > 0 && g_Horizon != nullptr && window + 2 > g_HorizonNow)
+    {
+        g_HorizonNow = window + 2;
+        g_Horizon(g_HorizonNow);
+    }
+}
+
+// At the present: lockstep's frame-end work (rules, drawing) runs in the time the
+// present leaves, before the wait (rollback_execute_end_frame), not after it.
+std::chrono::steady_clock::time_point g_SpareDeadline{};
+bool wants_spare()
+{
+    return g_State == 1 && !g_Offline;
+}
+
+// offline play and replay playback: the core's frame callback (shown frames only)
+void offline_frame(unsigned int frameIndex)
+{
+    if (g_GekkoSession != nullptr
+        )
+    {
+        return;
+    }
+    if (g_State < 0)
+    {
+        g_Offline = true;
+    }
+    if (!g_Offline || !enabled())
+    {
+        return;
+    }
+    if (g_Frame >= 0)
+    {
+        after_shown();
+    }
+    arm_shown(static_cast<int>(frameIndex) + 1);
+}
+
+void offline_end()
+{
+    if (g_Offline)
+    {
+        reset();
+    }
+}
+} // namespace fblock
+
 bool save_gekko_state(const PendingGekkoSave& save)
 {
     const bool timingEnabled =
@@ -2719,6 +3876,21 @@ bool save_gekko_state(const PendingGekkoSave& save)
         rmgk_statelog::on_save(g_GekkoSessionEpoch.load(), save.frame, save.state, *save.stateLen, save.checksum);
     }
     CoreNetplaySaveTrackStateSaved(save.frame);
+    // A state saved for its checksum alone is no start for a redraw, so match
+    // reports don't change what is drawn again.
+    const bool onlyForChecksum = stateChecked && save.stateOptional && !kSpectateProbeEnabled;
+    for (RanGekkoFrame& ran : g_GekkoRanFrames)
+    {
+        // the storage goes from frame to frame
+        if (ran.save.state == save.state)
+        {
+            ran.save = {};
+        }
+        if (ran.frame == save.frame && state.len > 0 && !onlyForChecksum)
+        {
+            ran.save = save;
+        }
+    }
 
     g_GekkoLastSaveStateUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2906,6 +4078,7 @@ void apply_live_settings()
             if (applied)
             {
                 g_GekkoPredictionWindow = clampedWindow;
+                fblock::set_horizon(clampedWindow);
             }
         }
     }
@@ -3692,6 +4865,13 @@ bool latch_gekko_input(const GekkoGameEvent* event)
     // one entry per PIF poll) and silently desyncs the .krec.
     g_GekkoLatchedFrame = event->data.adv.frame;
     g_GekkoLatchedRunningAhead = event->data.adv.running_ahead;
+    if (!event->data.adv.running_ahead && event->data.adv.frame >= 0)
+    {
+        RanGekkoFrame& ran = g_GekkoRanFrames[static_cast<size_t>(event->data.adv.frame) % g_GekkoRanFrames.size()];
+        ran.frame = event->data.adv.frame;
+        ran.input = g_GekkoLatchedInput;
+        ran.save = {};
+    }
 
     if (g_GekkoLogEnabled &&
         (g_GekkoLogFrames < kGekkoMaxLoggedFrames || g_GekkoLatchedInput != g_GekkoLastLatchedInput))
@@ -4398,6 +5578,9 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     g_GekkoLatchedFrame = -1;
     g_GekkoLatchedRunningAhead = false;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
     reset_live_settings(localDelay, predictionWindow);
     lag_meter_new_session(remotes);
 
@@ -4532,6 +5715,7 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
     g_GekkoTimesyncTargetScale = 1.0;
     CoreRollbackSetTimesyncScale(1.0);
     g_RollbackPresentPacerInitialized = false;
+    fblock::restart_frames();
 
     if (layout != nullptr)
     {
@@ -4595,6 +5779,8 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
     return true;
 }
 
+bool run_hidden_frame(int frame);
+
 // Run the events of an update made while the session holds at a cut: loads,
 // saves and re-simulated frames, as late inputs correct earlier predictions.
 // The advance limit keeps the session from running a new frame.
@@ -4642,7 +5828,7 @@ bool run_held_events(GekkoGameEvent** events, int count)
                 CoreSetError("The rollback session ran past the late join's cut.");
                 return false;
             }
-            if (!latch_gekko_input(event) || !CoreRollbackRunFrame(CoreFrameOutput_None))
+            if (!latch_gekko_input(event) || !run_hidden_frame(event->data.adv.frame))
             {
                 write_gekko_log("cut_resim result=fail");
                 return false;
@@ -4901,6 +6087,118 @@ int run_join_hold()
 }
 #endif // NETPLAY
 
+// Runs a frame of a rollback's re-run. It is never shown: the frame that ends the update draws the picture, so its
+// display lists need no drawing, except where the plugin says so. RMGK_ROLLBACK_RENDER=1 keeps drawing them, to
+// compare.
+bool run_hidden_frame(int frame)
+{
+    static const bool keepRendering = []()
+    {
+        const char* value = std::getenv("RMGK_ROLLBACK_RENDER");
+        return value != nullptr && value[0] == '1';
+    }();
+    const bool skipRendering = !keepRendering && CorePluginsSetGfxSkipHiddenRendering(true);
+    CorePluginsSetGfxSessionFrame(frame);
+    fblock::run_hidden(frame, skipRendering ? CorePluginsGetGfxRerunDraws() : 0);
+    const bool ranFrame = CoreRollbackRunFrame(CoreFrameOutput_None);
+    fblock::after_hidden();
+    if (skipRendering)
+    {
+        CorePluginsSetGfxSkipHiddenRendering(false);
+    }
+    return ranFrame;
+}
+
+// A frame took a picture from a main buffer whose draws a re-run had dropped: the frames up to last, which just
+// ran, run once more with the input they had, and draw this time. The emulator ends in the state it was in.
+bool redraw_frames(int last)
+{
+    // no frame to go up to yet (a rollback with no new frame after it): the request stays for the next call
+    if (last < 0 || g_GekkoLastLoadFrame < 0)
+    {
+        return true;
+    }
+    const auto ranAt = [](int frame) -> RanGekkoFrame&
+    {
+        return g_GekkoRanFrames[static_cast<size_t>(frame) % g_GekkoRanFrames.size()];
+    };
+    int oldest = -1;    // the first frame with a state before it; the next save takes that state's place
+    for (int frame = last - 1; frame >= 0 && ranAt(frame).frame == frame; frame--)
+    {
+        if (ranAt(frame).save.state != nullptr)
+        {
+            oldest = frame + 1;
+        }
+    }
+    const int first = CorePluginsTakeGfxRedrawFrame(oldest);
+    if (first < 0)
+    {
+        return true;
+    }
+    // the newest state kept before it, else the oldest one there is
+    int from = last;
+    for (int frame = last - 1; frame >= 0 && ranAt(frame).frame == frame && from >= first; frame--)
+    {
+        if (ranAt(frame).save.state != nullptr)
+        {
+            from = frame;
+        }
+    }
+    bool loaded = false;
+    for (; from < last && !loaded; from++)
+    {
+        const PendingGekkoSave& save = ranAt(from).save;
+        if (save.state == nullptr)
+        {
+            continue;
+        }
+        CoreRollbackState state;
+        state.buffer = save.state;
+        state.len = static_cast<int>(*save.stateLen);
+        state.frame = from;
+        loaded = CoreRollbackLoadGameState(state);
+    }
+    if (!loaded)
+    {
+        CorePluginsGfxRedrawNotRun();
+        return true;
+    }
+
+    const std::vector<unsigned char> latchedInput = g_GekkoLatchedInput;
+    const bool hasLatchedInput = g_GekkoHasLatchedInput;
+    const int latchedFrame = g_GekkoLatchedFrame;
+    bool ok = true;
+    for (int frame = from; frame <= last && ok; frame++)
+    {
+        RanGekkoFrame& ran = ranAt(frame);
+        g_GekkoLatchedInput = ran.input;
+        g_GekkoHasLatchedInput = true;
+        g_GekkoLatchedFrame = -1;    // recorded when it ran first
+        ok = run_hidden_frame(frame);
+        CoreNetplaySaveTrackStateSaved(frame);
+        if (ok && ran.save.state != nullptr)
+        {
+            // the load dropped the states after it
+            CoreRollbackState state;
+            ok = g_GekkoDeltaSaves
+                ? CoreRollbackSaveDeltaStateInto(state, ran.save.state, static_cast<int>(g_GekkoStateCapacity), frame)
+                : CoreRollbackSaveGameStateInto(state, ran.save.state, static_cast<int>(g_GekkoStateCapacity), frame);
+            if (ok)
+            {
+                *ran.save.stateLen = static_cast<unsigned int>(state.len);
+            }
+        }
+    }
+    g_GekkoLatchedInput = latchedInput;
+    g_GekkoHasLatchedInput = hasLatchedInput;
+    g_GekkoLatchedFrame = latchedFrame;
+    if (!ok)
+    {
+        write_gekko_stall_log("redraw_frames result=fail");
+    }
+    return ok;
+}
+
 // The controllers (0-3) whose rumble is on for a rumble pak of the session's
 // (NetplayControllers.hpp).
 int g_GekkoRumbleControllers = 0;
@@ -4997,6 +6295,15 @@ int rollback_execute_begin_frame(void* userData)
 #endif
     if (g_GekkoSession == nullptr)
     {
+        return 0;
+    }
+    // lockstep's session start (list files, code patching) runs before the first pacing wait, not
+    // after it; later frames return at once
+    fblock::prepare();
+    // the last shown frame took a picture from draws a rollback had dropped
+    if (!redraw_frames(g_GekkoShownFrame))
+    {
+        write_gekko_log("begin_frame result=fail reason=redraw");
         return 0;
     }
     if (g_GekkoStopRequested.load(std::memory_order_relaxed))
@@ -5317,6 +6624,7 @@ int rollback_execute_begin_frame(void* userData)
                 {
                     return 0;
                 }
+                g_GekkoLastLoadFrame = event->data.load.frame;
                 summaryLoadUs += g_GekkoLastLoadStateUs;
                 break;
             case GekkoAdvanceEvent:
@@ -5349,22 +6657,7 @@ int rollback_execute_begin_frame(void* userData)
                     const auto runFrameBeginTime = timingEnabled
                         ? std::chrono::steady_clock::now()
                         : std::chrono::steady_clock::time_point{};
-                    // A re-simulated frame is never shown: the frame that ends
-                    // this update draws the picture, so its display lists
-                    // need no drawing. RMGK_ROLLBACK_RENDER=1 keeps drawing
-                    // them, to compare.
-                    static const bool keepRendering = []()
-                    {
-                        const char* value = std::getenv("RMGK_ROLLBACK_RENDER");
-                        return value != nullptr && value[0] == '1';
-                    }();
-                    const bool skipRendering =
-                        !keepRendering && CorePluginsSetGfxSkipHiddenRendering(true);
-                    const bool ranFrame = CoreRollbackRunFrame(CoreFrameOutput_None);
-                    if (skipRendering)
-                    {
-                        CorePluginsSetGfxSkipHiddenRendering(false);
-                    }
+                    const bool ranFrame = run_hidden_frame(event->data.adv.frame);
                     if (!ranFrame)
                     {
                         write_gekko_log("advance_frame result=fail reason=run_frame");
@@ -5490,6 +6783,10 @@ int rollback_execute_begin_frame(void* userData)
                 break;
             }
         }
+        if (summaryLoadCount > 0 && !redraw_frames(visibleInputFrame - 1))
+        {
+            return 0;
+        }
         if (summaryLoadCount > loadsBefore)
         {
             const long long rolledBackUs = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -5584,6 +6881,9 @@ int rollback_execute_begin_frame(void* userData)
             lag_meter_frame(summaryLoadCount, summaryRollbackAdvanceCount);
             g_LobbyTiming.frameDepth = summaryRollbackAdvanceCount;
             write_gekko_log("begin_frame result=real_frame");
+            CorePluginsSetGfxSessionFrame(visibleInputFrame);
+            fblock::arm_shown(visibleInputFrame);
+            g_GekkoShownFrame = visibleInputFrame;
             return 1;
         }
 
@@ -5616,6 +6916,15 @@ int rollback_execute_end_frame(void* userData)
     (void)userData;
     // Fallback for video backends that present without a VidExt GL swap.
     rmgk_gekko::pace_after_present();
+    fblock::after_shown();
+    if (fblock::g_SpareDeadline != std::chrono::steady_clock::time_point{})
+    {
+        // the rest of the present's wait, after lockstep's work (pace_after_present)
+        const long long waited = wait_for_frame_phase(fblock::g_SpareDeadline);
+        fblock::g_SpareDeadline = {};
+        if (g_RmgkPacingTraceEnabled && g_RmgkPacingTraceActiveRow < g_RmgkPacingTraceRows.size())
+            g_RmgkPacingTraceRows[g_RmgkPacingTraceActiveRow].afterPresentWaitUs = waited;
+    }
     const bool timingEnabled =
         g_GekkoLogEnabled || g_RmgkPacingTraceEnabled;
     const auto beginTime = timingEnabled
@@ -5810,6 +7119,9 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     if (g_GekkoLogEnabled)
     {
@@ -6147,6 +7459,9 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     g_GekkoLatchedInput.assign(static_cast<size_t>(players * inputSize), 0);
     g_GekkoHasLatchedInput = false;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     if (g_GekkoLogEnabled)
     {
@@ -6265,6 +7580,9 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLastRecordedFrame = -1;
     g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
 
     for (int player = 1; player <= players; player++)
     {
@@ -6408,6 +7726,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoHasLatchedInput = false;
     g_GekkoLatchedFrame = -1;
     g_GekkoLatchedRunningAhead = false;
+    CorePluginsSetGfxSessionFrame(-1);
+    fblock::reset();
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // Flush any remaining frames still inside the rollback window at teardown.
     for (auto& entry : g_GekkoFrameInputBuffer)
@@ -6422,6 +7742,9 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
+    g_GekkoRanFrames = {};
+    g_GekkoLastLoadFrame = -1;
+    g_GekkoShownFrame = -1;
     // Reset spectate keyframe capture state for the next session.
     g_GekkoKeyframeRequested.store(false, std::memory_order_relaxed);
     g_GekkoKeyframePending = false;
@@ -6540,6 +7863,19 @@ CORE_EXPORT void rmgk_gekko::set_live_local_delay(int delay)
 #else
     (void)delay;
 #endif
+}
+
+// Offline play and replay playback with RMGK_FBLOCK=1 (no GekkoNet session): the
+// core's frame callback, emulation thread, shown frames only.
+CORE_EXPORT void rmgk_gekko::fblock_offline_frame(unsigned int frameIndex)
+{
+    fblock::offline_frame(frameIndex);
+}
+
+// Emulation ended (offline): lockstep state goes.
+CORE_EXPORT void rmgk_gekko::fblock_offline_end()
+{
+    fblock::offline_end();
 }
 
 CORE_EXPORT void rmgk_gekko::set_live_prediction_window(int predictionWindow)
@@ -6997,7 +8333,16 @@ CORE_EXPORT void rmgk_gekko::pace_after_present()
 {
 #ifdef RMGK_HAVE_GEKKONET
     long long waited = 0;
-    if (g_AfterPresentDeadline != std::chrono::steady_clock::time_point{})
+    if (g_AfterPresentDeadline != std::chrono::steady_clock::time_point{} && fblock::wants_spare())
+    {
+        // Lockstep's frame-end work runs first; the wait follows it in
+        // rollback_execute_end_frame, so the next controller read keeps its time.
+        waited = std::max<long long>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+            g_AfterPresentDeadline - std::chrono::steady_clock::now()).count());
+        fblock::g_SpareDeadline = g_AfterPresentDeadline;
+        g_AfterPresentDeadline = {};
+    }
+    else if (g_AfterPresentDeadline != std::chrono::steady_clock::time_point{})
     {
         // The image has been submitted. Spend the rest of this frame's budget
         // here so the next official controller read stays on its original cadence.
@@ -7297,6 +8642,7 @@ CORE_EXPORT void rmgk_gekko::return_keyframe_buffer(std::vector<unsigned char>& 
         g_GekkoKeyframeReadyBuf.swap(buffer);
     }
 }
+
 
 CORE_EXPORT uint64_t rmgk_gekko::hash_bytes(const unsigned char* data, size_t len)
 {

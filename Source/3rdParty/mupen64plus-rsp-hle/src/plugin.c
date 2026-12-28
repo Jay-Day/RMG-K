@@ -62,6 +62,16 @@
 
 /* local variables */
 static struct hle_t g_hle;
+/* RMG-K: the core's RmgkRspWrote (picture only; NULL with another core) */
+typedef void (*ptr_RmgkRspWrote)(unsigned int start, unsigned int length);
+static ptr_RmgkRspWrote l_RmgkRspWrote = NULL;
+/* the core's RmgkDmaWatchGet: read at each task's start; writes on pages the graphics plugin keeps no
+ * reference of are not collected (a game's audio can make many small stores a frame) */
+typedef int (*ptr_RmgkDmaWatchGet)(const unsigned char** pages, unsigned int* count);
+static ptr_RmgkDmaWatchGet l_RmgkDmaWatchGet = NULL;
+static int l_watch_on = 1;
+static const unsigned char* l_watch = NULL;
+static unsigned int l_watch_pages = 0;
 static void (*l_CheckInterrupts)(void) = NULL;
 static void (*l_ProcessDlistList)(void) = NULL;
 static void (*l_ProcessAlistList)(void) = NULL;
@@ -380,6 +390,8 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
         "Send audio lists to the audio plugin");
 
     l_CoreHandle = CoreLibHandle;
+    l_RmgkRspWrote = (ptr_RmgkRspWrote) osal_dynlib_getproc(CoreLibHandle, "RmgkRspWrote");
+    l_RmgkDmaWatchGet = (ptr_RmgkDmaWatchGet) osal_dynlib_getproc(CoreLibHandle, "RmgkDmaWatchGet");
 
     l_PluginInit = 1;
     return M64ERR_SUCCESS;
@@ -422,9 +434,60 @@ EXPORT m64p_error CALL PluginGetVersion(m64p_plugin_type *PluginType, int *Plugi
     return M64ERR_SUCCESS;
 }
 
+/* RMG-K: the RDRAM ranges a task wrote (HleDramWrote), merged while they touch, given to the core at the
+ * task's end (RmgkRspWrote; picture only: the graphics plugin learns which bytes changed under its buffers) */
+enum { HLE_WROTE_MAX = 16 };
+static uint32_t l_wrote_lo[HLE_WROTE_MAX], l_wrote_hi[HLE_WROTE_MAX];
+static unsigned int l_wrote_n = 0;
+
+static void hle_wrote_flush(void)
+{
+    unsigned int i;
+    for (i = 0; i < l_wrote_n; ++i)
+        l_RmgkRspWrote(l_wrote_lo[i], l_wrote_hi[i] - l_wrote_lo[i]);
+    l_wrote_n = 0;
+}
+
+void HleDramWrote(void* UNUSED(user_defined), uint32_t address, uint32_t length)
+{
+    unsigned int i;
+    const uint32_t end = address + length;
+    if (l_RmgkRspWrote == NULL || length == 0 || !l_watch_on)
+        return;
+    if (l_watch != NULL && l_watch_pages != 0) {
+        uint32_t p = address >> 12, e = (end - 1) >> 12;
+        int any = 0;
+        if (e >= l_watch_pages)
+            e = l_watch_pages - 1;
+        for (; p <= e && !any; ++p)
+            any = l_watch[p] != 0;
+        if (!any)
+            return;
+    }
+    for (i = 0; i < l_wrote_n; ++i) {
+        if (address <= l_wrote_hi[i] && end >= l_wrote_lo[i]) {
+            if (address < l_wrote_lo[i]) l_wrote_lo[i] = address;
+            if (end > l_wrote_hi[i]) l_wrote_hi[i] = end;
+            return;
+        }
+    }
+    if (l_wrote_n == HLE_WROTE_MAX)
+        hle_wrote_flush();
+    l_wrote_lo[l_wrote_n] = address;
+    l_wrote_hi[l_wrote_n] = end;
+    ++l_wrote_n;
+}
+
 EXPORT unsigned int CALL DoRspCycles(unsigned int Cycles)
 {
+    if (l_RmgkDmaWatchGet != NULL) {
+        unsigned int n = 0;
+        l_watch_on = l_RmgkDmaWatchGet(&l_watch, &n);
+        l_watch_pages = n;
+    }
     hle_execute(&g_hle, Cycles != 0);   /* the core passes 0 when a task goes on */
+    if (l_wrote_n != 0)
+        hle_wrote_flush();
     return Cycles;
 }
 

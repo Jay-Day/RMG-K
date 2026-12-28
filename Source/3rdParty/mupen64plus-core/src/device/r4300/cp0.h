@@ -244,6 +244,8 @@ void cp0_update_count(struct r4300_core* r4300);
 
 void TLB_refill_exception(struct r4300_core* r4300, uint32_t address, int w);
 void exception_general(struct r4300_core* r4300);
+/* RMG-K lockstep: exceptions taken so far (exception_general and TLB refills) */
+extern unsigned long long g_rmgk_exception_count;
 
 #endif /* M64P_DEVICE_R4300_CP0_H */
 

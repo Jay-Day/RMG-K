@@ -8,6 +8,7 @@
 
 #include "backends/api/storage_backend.h"
 #include "device/device.h"
+#include "device/memory/memory.h"
 #include "main/main.h"
 #include "main/rollback_delta.h"
 #include "main/session_controllers.h"
@@ -148,6 +149,15 @@ static uint64_t hash_pieces(const unsigned char* base, const uint32_t* ranges, i
     return XXH3_64bits_withSeed(parts, (size_t)i * sizeof(parts[0]), seed);
 }
 
+/* A page's bytes as of now. Pages the Enhanced frame buffer keeps inaccessible
+ * are read through g_rdram_page_view (memory.h), which returns the same bytes,
+ * so the hash takes no faults and doesn't look like a read by the game. */
+static const unsigned char* page_now(const unsigned char* rdram, int page)
+{
+    const unsigned char* view = g_rdram_page_view != NULL ? g_rdram_page_view((uint32_t)page) : NULL;
+    return view != NULL ? view : rdram + (size_t)page * SH_PAGE;
+}
+
 /* Brings the page hashes up to date. */
 static void update_page_hashes(const unsigned char* rdram)
 {
@@ -161,7 +171,7 @@ static void update_page_hashes(const unsigned char* rdram)
             continue;
         }
         if (full || (l_dirty[page / 64] & (UINT64_C(1) << (page % 64))) != 0)
-            l_page_hash[page] = XXH3_64bits(rdram + (size_t)page * SH_PAGE, SH_PAGE);
+            l_page_hash[page] = XXH3_64bits(page_now(rdram, page), SH_PAGE);
     }
     memset(l_dirty, 0, sizeof(l_dirty));
     l_all_dirty = 0;

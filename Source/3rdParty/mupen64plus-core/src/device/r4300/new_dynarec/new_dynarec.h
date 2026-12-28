@@ -117,6 +117,42 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t* changed_rdram_
 /* After a rollback load that kept the TLB lookup tables: memory_map's TLB
  * pages as a full invalidation would leave them. */
 void new_dynarec_rollback_remap_tlb(void);
+/* RMG-K lockstep (RMGK_FBLOCK=1): the guest block and instruction a host code
+ * address belongs to. Returns 0 if it is no compiled code (or the switch is off). */
+struct new_dynarec_lk_where
+{
+  unsigned int start;  /* guest address of the block's first instruction */
+  unsigned int slen;   /* instructions in the block */
+  int index;           /* instruction (its code or, for a delay slot, its branch's), -1 if before the first */
+  unsigned int pc;     /* start + 4 * index */
+  int ccadj;           /* cycles of the block before that instruction not yet in the cycle counter */
+  int ccreg;           /* 1: the cycle counter is in HOST_CCREG there */
+};
+int new_dynarec_lk_resolve(uintptr_t host, struct new_dynarec_lk_where* where);
+struct new_dynarec_lk_fault
+{
+  unsigned int pc, start, slen;   /* the load's guest pc, its block */
+  uintptr_t jcc, stub;            /* the site's jcc and its target */
+  signed char xreg;               /* host register to xor with xmask before resuming at the stub, -1 none */
+  unsigned char xmask;
+  unsigned char tlb;              /* the block was compiled with the TLB on */
+  signed char areg;               /* stores: the host register the stub takes the guest address from */
+};
+/* A fault at rip in an unpatched inline load (fblock.c learns it there). */
+int new_dynarec_lk_fault_site(uintptr_t rip, struct new_dynarec_lk_fault* f);
+/* The same for an unpatched inline store (SB, SH, SW, SD; no other store has a site). */
+int new_dynarec_lk_fault_store_site(uintptr_t rip, struct new_dynarec_lk_fault* f);
+/* The guest pcs of the store sites of the block holding host address host (at most max). */
+int new_dynarec_lk_block_store_pcs(uintptr_t host, unsigned int* pcs, int max);
+int new_dynarec_lk_jcc_patched(uintptr_t jcc);
+void new_dynarec_lk_patch_at(uintptr_t host);
+/* 1 if host lies in the recompiler's code area (generated code, not host C code) */
+int new_dynarec_lk_in_code(uintptr_t host);
+/* The learned loads changed (fblock.c): patch or restore the inline memory
+ * accesses of the compiled code. Emulation thread, between frames. */
+void new_dynarec_lk_repatch(void);
+/* TLB-mode sites put on their stubs */
+unsigned int new_dynarec_lk_tlb_skipped(void);
 #endif
 void new_dynarec_rollback_stats_reset(void);
 void new_dynarec_rollback_stats_get(struct new_dynarec_rollback_stats* stats);

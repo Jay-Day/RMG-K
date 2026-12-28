@@ -549,6 +549,12 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->autoStartNetplayOnStartupCheckBox->setHidden(true);
 #endif // !NETPLAY
 
+#if !defined(_WIN32) || !defined(NETPLAY)
+    // Windows builds with netplay only; off its page, and so out of its search terms
+    this->enhancedFrameBufferCheckBox->setParent(this);
+    this->enhancedFrameBufferCheckBox->hide();
+#endif // !_WIN32 || !NETPLAY
+
 #ifdef _WIN32
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
@@ -2075,6 +2081,7 @@ void SettingsDialog::loadRollbackSettings(void)
     this->rollbackPingDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_PingDiagnostics));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->enhancedFrameBufferCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer));
     this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
     this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
@@ -2303,6 +2310,7 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
     this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->enhancedFrameBufferCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Core_EnhancedFrameBuffer));
     this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
     this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
@@ -2623,6 +2631,7 @@ void SettingsDialog::saveRollbackSettings(void)
     CoreSettingsSetValue(SettingsID::Rollback_PingDiagnostics, this->rollbackPingDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_HideLocation, this->rollbackHideLocationCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_RememberInputDelay, this->rollbackRememberInputDelayCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::Core_EnhancedFrameBuffer, this->enhancedFrameBufferCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Netplay_SmashCameraSmoothing, this->netplayCameraSmoothingCheckBox->isChecked());
     // Read when the next match starts (LobbyButtonHints::reset), never mid-match.
     CoreSettingsSetValue(SettingsID::Netplay_UseInputSuggestions, this->netplayUseInputSuggestionsCheckBox->isChecked());

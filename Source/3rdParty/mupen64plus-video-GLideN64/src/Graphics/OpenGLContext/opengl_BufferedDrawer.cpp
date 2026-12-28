@@ -82,7 +82,8 @@ BufferedDrawer::~BufferedDrawer()
 
 void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, const void * _data)
 {
-	if (_buffer.offset + _dataSize >= _buffer.size) {
+	const bool restart = _buffer.offset + _dataSize >= _buffer.size;
+	if (restart) {
 		_buffer.offset = 0;
 		_buffer.pos = 0;
 	}
@@ -91,6 +92,10 @@ void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, 
 		memcpy(&_buffer.data[_buffer.offset], _data, _dataSize);
 	} else {
 		m_bindBuffer->bind(Parameter(_buffer.type), ObjectHandle(_buffer.handle));
+		// The graphics card may still draw from the old memory, so start again with new one. Without this, part of a
+		// picture was missing for one frame every now and then
+		if (restart)
+			glBufferData(_buffer.type, _buffer.size, nullptr, GL_DYNAMIC_DRAW);
 		void* buffer_pointer = glMapBufferRange(_buffer.type, _buffer.offset, _dataSize, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
 		memcpy(buffer_pointer, _data, _dataSize);
 		glUnmapBuffer(_buffer.type);

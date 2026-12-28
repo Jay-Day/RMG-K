@@ -6,6 +6,7 @@
 #include "DepthBufferToRDRAM.h"
 #include "WriteToRDRAM.h"
 #include "MemoryStatus.h"
+#include <FrameBufferSplit.h>
 
 #include <FrameBuffer.h>
 #include <DepthBuffer.h>
@@ -242,7 +243,7 @@ bool DepthBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress)
 
 	PixelBufferBinder<PixelReadBuffer> binder(m_pbuf.get());
 	const FramebufferTextureFormats & fbTexFormats = gfxContext.getFramebufferTextureFormats();
-	m_pbuf->readPixels(x0, y0, width, height, fbTexFormats.depthFormat, fbTexFormats.depthType);
+	m_pbuf->readPixels(x0, y0, width, height, colorFormat::DEPTH, datatype::FLOAT);
 	u8 * pixelData = (u8*)m_pbuf->getDataRange(0, width * height * fbTexFormats.depthFormatBytes);
 	if (pixelData == nullptr)
 		return false;
@@ -278,6 +279,9 @@ bool DepthBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress)
 
 bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
 {
+	// RMG-K split mode: no depth in RDRAM
+	if (FBSplit_Private())
+		return false;
 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
 		return true;
 
@@ -298,6 +302,8 @@ bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
 
 bool DepthBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
 {
+	if (FBSplit_Private())
+		return false;
 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
 		return true;
 

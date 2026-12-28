@@ -76,9 +76,16 @@ namespace graphics {
 
 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha);
 
+		// RMG-K: the alpha channel only of a rectangle of the bound draw buffer (scissor left set to it)
+		void clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha);
+
 		void clearDepthBuffer();
 
 		void setPolygonOffset(f32 _factor, f32 _units);
+
+		// with enable::STENCIL_TEST: draw only a mask, 1 where the depth test passes, else 0; then draw only where it is 0
+		void startStencilMask();
+		void useStencilMask();
 
 		/*---------------Texture-------------*/
 
@@ -295,6 +302,8 @@ namespace graphics {
 		bool isError() const;
 
 		bool isFramebufferError() const;
+		// false too when there was no memory for one of its textures
+		bool isFramebufferComplete(ObjectHandle _fbo) const;
 
 		static bool Multisampling;
 		static bool BlitFramebuffer;

@@ -33,6 +33,7 @@ void RSP_ProcessDList();
 void RSP_LoadMatrix( f32 mtx[4][4], u32 address );
 void RSP_CheckDLCounter();
 void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered);
+bool RSP_SkipRenderingOn();	// lists are skipped for a fast-forward (RSP_SetSkipRendering)
 void RSP_SetSkipHiddenRendering(bool _skip);
 // RMG-K: where a waiting display list goes on, for rollback states
 u32 RSP_ListStateSize();

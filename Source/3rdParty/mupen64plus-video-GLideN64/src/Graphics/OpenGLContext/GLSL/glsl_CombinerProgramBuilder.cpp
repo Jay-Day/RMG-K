@@ -14,6 +14,8 @@ namespace glsl {
 
 u32 CombinerProgramBuilder::s_cycleType = G_CYC_1CYCLE;
 TextureConvert CombinerProgramBuilder::s_textureConvert;
+bool CombinerProgramBuilder::s_ownPixels = false;
+bool CombinerProgramBuilder::s_pixelNoise = false;
 
 /*---------------_compileCombiner-------------*/
 
@@ -499,6 +501,9 @@ std::size_t CombinerProgramBuilder::writeGeneralShaders()
 		CombinerProgramBuilder::s_cycleType = cycleType;
 		// Declares both ways to read a texture.
 		CombinerProgramBuilder::s_textureConvert.setMode(1);
+		// RMG-K: also draws for rectangles that read their own pixels. Noise stays per native pixel until the program is built.
+		CombinerProgramBuilder::s_ownPixels = isRect;
+		CombinerProgramBuilder::s_pixelNoise = false;
 
 		CombinerInputs inputs;
 		for (u32 i = G_GCI_COMBINED; i < G_GCI_HW_LIGHT; ++i) {
@@ -558,6 +563,8 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
 {
 	CombinerProgramBuilder::s_cycleType = _key.getCycleType();
 	CombinerProgramBuilder::s_textureConvert.setMode(_key.getBilerp());
+	CombinerProgramBuilder::s_ownPixels = _key.isOwnPixelsKey();
+	CombinerProgramBuilder::s_pixelNoise = _key.isPixelNoiseKey();
 
 	std::string strCombiner;
 	CombinerInputs combinerInputs(compileCombiner(_key, _color, _alpha, strCombiner));

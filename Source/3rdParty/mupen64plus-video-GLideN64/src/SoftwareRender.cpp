@@ -8,6 +8,7 @@
 #include "SoftwareRender.h"
 #include "DepthBuffer.h"
 #include "Config.h"
+#include "DisplayWindow.h"
 
 static
 bool calcScreenCoordinates(const SPVertex** _vsrc, vertexclip * _vclip, u32 _numVertex, bool & _clockwise)
@@ -466,7 +467,8 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
 		triParams.combiner = currentCombiner();
 		triParams.verticesCount = static_cast<u32>(vResult.size());
 		triParams.vertices = vResult.data();
-		gfxContext.drawTriangles(triParams);
+		dwnd().getDrawer().drawOnSurface(vResult.data(), nullptr, triParams.verticesCount,
+			[&triParams]() { gfxContext.drawTriangles(triParams); });
 	}
 
 	return maxY;

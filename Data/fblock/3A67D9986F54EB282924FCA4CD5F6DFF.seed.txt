@@ -1,0 +1,7 @@
+# Lockstep seed (read only): frame buffer copy loops for this ROM (MD5 = file name), merged at ROM start.
+# Each entry applies only where the code around it hashes as below. Taken from another ROM with the same loop (same bytes, same ROM offset).
+learn 802a76dc 7268fdab 2 802a76e8
+learn 802a76b0 affe7610 2 802a76cc
+learn 802a76ec 98cde8c6 2 802a76f8
+learn 802a76fc bc312258 2 802a7700
+learn 802a7704 2b42a8c9 2 802a770c
