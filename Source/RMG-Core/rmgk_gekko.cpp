@@ -336,7 +336,7 @@ bool g_GekkoLogEnabled = false;
 // rollback session is genuinely stalled (waiting on a peer's input), so the log
 // stays tiny during smooth play.
 bool g_GekkoStallLogEnabled = false;
-bool g_GekkoLogForReportOnly = false; // neither log is on by itself
+bool g_GekkoLogForReportOnly = false; // no log is on by itself
 bool g_GekkoLogInReport = false;      // the match has started, and its report takes the log
 bool g_GekkoStallReported = false;
 std::chrono::steady_clock::time_point g_GekkoStallBeginTime;
@@ -1852,14 +1852,14 @@ void reset_gekko_log()
     const char* stallEnv = std::getenv("RMGK_GEKKO_STALL_LOG");
     g_GekkoStallLogEnabled = CoreSettingsGetBoolValue(SettingsID::Rollback_StallDiagnostics) ||
         (stallEnv != nullptr && std::strcmp(stallEnv, "0") != 0);
-    // A match report has the stall lines too, but doesn't leave a log behind.
-    g_GekkoLogForReportOnly = !g_GekkoLogEnabled && !g_GekkoStallLogEnabled;
+    const char* frameTimeEnv = std::getenv("RMGK_FRAMETIME_LOG");
+    const bool frameTimeLog = frameTimeEnv != nullptr && std::strcmp(frameTimeEnv, "1") == 0;
+    // A match report has the stall lines and frame times too, but doesn't leave a log behind.
+    g_GekkoLogForReportOnly = !g_GekkoLogEnabled && !g_GekkoStallLogEnabled && !frameTimeLog;
     g_GekkoLogInReport = false;
     g_GekkoStallLogEnabled = g_GekkoStallLogEnabled || rmgk_matchreport::wanted();
-    const char* frameTimeEnv = std::getenv("RMGK_FRAMETIME_LOG");
     g_FrameTime = FrameTimeLog{};
-    g_FrameTime.enabled = rmgk_matchreport::wanted() ||
-        (frameTimeEnv != nullptr && std::strcmp(frameTimeEnv, "1") == 0);
+    g_FrameTime.enabled = rmgk_matchreport::wanted() || frameTimeLog;
     g_GekkoStallReported = false;
 
     // Frame-pacing model, cached per session regardless of logging (this runs
