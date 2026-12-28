@@ -337,6 +337,8 @@ double g_GekkoSpeedScale = 1.0;
 int g_GekkoTimesyncSampleCounter = 0;
 double g_GekkoTimesyncTargetScale = 1.0;
 int g_GekkoCatchUpFramesLeft = 0; // of the current burst
+int g_GekkoCatchUpNextCheck = 0;  // no new burst before this g_GekkoTimesyncSampleCounter
+int g_GekkoCatchUpOwed = 0;       // catch-up frames whose time isn't made up yet
 // Active frame-pacing model, cached at session start (see GekkoPacingMode).
 GekkoPacingMode g_GekkoPacingMode = GekkoPacingMode::Asymmetric;
 bool g_GekkoLogEnabled = false;
@@ -3467,9 +3469,12 @@ void apply_gekko_catch_up(bool isSampleFrame)
     if (g_GekkoTimesyncSampleCounter < kGekkoCatchUpStartFrames || !g_RollbackPresentPacerInitialized)
     {
         g_GekkoCatchUpFramesLeft = 0;
+        g_GekkoCatchUpNextCheck = 0;
+        g_GekkoCatchUpOwed = 0;
         return;
     }
-    if (isSampleFrame)
+    // While the driver holds each swap for the display, a frame can't be early.
+    if (isSampleFrame && g_GekkoTimesyncSampleCounter >= g_GekkoCatchUpNextCheck && !g_SwapBlock.blocked)
     {
         // The peer furthest ahead of us counts: gekko_frames_ahead() averages
         // over the peers, which hides a gap to only one of them.
@@ -3477,9 +3482,11 @@ void apply_gekko_catch_up(bool isSampleFrame)
         lag_for_each_remote([&framesBehind](int, const GekkoPeerStats& peer) {
             framesBehind = std::max(framesBehind, -static_cast<double>(peer.frames_ahead));
         });
-        g_GekkoCatchUpFramesLeft = 0;
         if (framesBehind > kGekkoCatchUpThresholdFrames)
         {
+            // Sit out the next check: frames_ahead averages 26 frames, half of them
+            // the peer's late reports, so it would still count the gap this closes.
+            g_GekkoCatchUpNextCheck = g_GekkoTimesyncSampleCounter + 2 * kGekkoAsymTimesyncIntervalFrames;
             // Slippi's count: 2 frames from 1.6 behind, 3 from 2.6.
             g_GekkoCatchUpFramesLeft = std::min(
                 static_cast<int>(framesBehind - kGekkoCatchUpThresholdFrames) + 2, kGekkoCatchUpMaxFrames);
@@ -3492,6 +3499,7 @@ void apply_gekko_catch_up(bool isSampleFrame)
     if (g_GekkoCatchUpFramesLeft > 0 && g_GekkoTimesyncSampleCounter % kGekkoCatchUpSpacingFrames == 0)
     {
         g_GekkoCatchUpFramesLeft--;
+        g_GekkoCatchUpOwed++;
         g_RollbackPresentTargetTime -= rollback_period();
     }
 }
@@ -6358,7 +6366,7 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
         return;
     }
 
-    const auto frameDeadline = g_RollbackPresentTargetTime + period;
+    auto frameDeadline = g_RollbackPresentTargetTime + period;
     const auto deadline = frameDeadline - lead;
 
     const long long intervalBeforeWaitUs =
@@ -6441,7 +6449,19 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
      * the lead-shifted picture deadline: counting from the deadline would
      * restart frames that run only 25.3 ms with an 8 ms lead (33.3 ms without),
      * and restarting a lead after now would throw another lead of game time away.
+     *
+     * A catch-up frame moved the boundary a period earlier. If the work didn't
+     * fit, give that period back before judging a stall: a restart could lose
+     * more time than the catch-up frame gained.
      */
+    if (deadlineMiss == 0)
+    {
+        g_GekkoCatchUpOwed = 0;
+    }
+    for (; g_GekkoCatchUpOwed > 0 && now >= frameDeadline + period; g_GekkoCatchUpOwed--)
+    {
+        frameDeadline += period;
+    }
     if (now >= frameDeadline + period)
     {
         g_RollbackPresentTargetTime = now;
