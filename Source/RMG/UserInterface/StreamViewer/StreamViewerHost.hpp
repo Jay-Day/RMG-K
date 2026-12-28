@@ -43,6 +43,8 @@ public:
     ~StreamViewerHost() override;
 
     bool has(quint64 matchId) const;
+    // Asked to close, and not gone yet (streamClosed).
+    bool isClosing(quint64 matchId) const;
     int count() const { return int(m_streams.size()); }
     // In the order they were opened.
     QList<StreamInfo> streams() const;

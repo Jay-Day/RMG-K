@@ -19,6 +19,7 @@
 #include <QSet>
 #include <QFutureWatcher>
 
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
@@ -29,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class QWebSocket;
 class QUdpSocket;
@@ -115,6 +117,9 @@ public:
     };
     // The "gameOptions" array of ROOM_STATE or a ROOM_LIST entry.
     static QList<LobbyGameOption> parseGameOptions(const QJsonValue& value);
+    // Takes the host's custom GameShark codes out of such a list, which
+    // carries them beside the options (CustomContent::codeEntries).
+    static QList<LobbyGameOption> takeCustomCodes(QList<LobbyGameOption>& options);
     // Their "gameOptionsPreset": the preset those options make up, the same
     // shape as an option; empty id for none (custom options, or a server from
     // before presets).
@@ -150,6 +155,8 @@ public:
         // and the preset they make up (empty id for none).
         QList<LobbyGameOption> gameOptions;
         LobbyGameOption gameOptionsPreset;
+        // The host's custom GameShark codes (takeCustomCodes).
+        QList<LobbyGameOption> customCodes;
     };
 
     struct LobbyMatchPeer
@@ -389,6 +396,12 @@ public:
     // Every player, late joiner and live viewer stages them from it
     // (CoreGetNetplayGameFixes).
     void setPrematchGameFixes(uint32_t fixes) { m_prematchGameFixes = fixes; }
+    // Host: leave custom GameShark codes out of the next pre-match manifest,
+    // for a room that can't ask its players about them.
+    void setPrematchLeaveOutCustomCodes(bool leaveOut) { m_prematchLeaveOutCustomCodes = leaveOut; }
+    // Everyone else: the custom content this player accepted in the room.
+    // A pre-match manifest with any other is refused.
+    void setAcceptedContent(const QSet<QString>& accepted) { m_acceptedContent = accepted; }
     void kickFromRoom(quint64 userId);
 
     // Host-only: swap two seats (P1-P4) to re-order players before the match.
@@ -477,6 +490,19 @@ public:
     // without a lobby connection of its own. The game options are staged as
     // ids: they resolve against this client's pack when the game starts.
     static bool applySpectateManifest(const QByteArray& manifest);
+    // Whether everything custom in a received manifest is among the content
+    // this player accepted (CustomContent). Asked before the manifest is
+    // applied or handed to a viewer window. romFile is this PC's ROM for the
+    // match.
+    enum class ManifestCheck { Accepted, NotAccepted, Unreadable };
+    static ManifestCheck checkManifest(const QByteArray& manifest, const QString& romFile,
+                                       const QSet<QString>& accepted);
+    // The cheats and game options in a manifest, to ask about what's custom.
+    static bool readManifestContent(const QByteArray& manifest, std::vector<CoreCheat>& cheats,
+                                    CoreNetplayGameOptions& gameOptions);
+    // The host's manifest, when the last syncPrematchManifest refused it for
+    // content this player hasn't accepted. Empty otherwise.
+    const QByteArray& refusedManifest() const { return m_refusedManifest; }
 
     // --- Late join (the lobby's MATCH_ADMIT_* hand-off) ---
     // Controller ports the match MATCH_BEGIN started emulates; 0 when it
@@ -862,6 +888,9 @@ private:
     std::optional<CoreNetplaySaveData> m_prematchSaveData;
     CoreNetplayGameOptions m_prematchGameOptions;
     uint32_t m_prematchGameFixes = 0;
+    bool m_prematchLeaveOutCustomCodes = false;
+    QSet<QString> m_acceptedContent;
+    QByteArray m_refusedManifest;
     int m_matchSeats = 0;
     QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 

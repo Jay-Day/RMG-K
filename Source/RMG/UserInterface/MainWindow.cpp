@@ -4553,6 +4553,12 @@ void MainWindow::on_Action_System_Cheats(void)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRunning && !isPaused)
     {
@@ -6770,6 +6776,12 @@ void MainWindow::on_RomBrowser_Cheats(QString file)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRefreshingRomList)
     {
