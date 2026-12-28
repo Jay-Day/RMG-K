@@ -3,6 +3,7 @@
 #include "../GLideN64.h"
 #include "../Config.h"
 #include <DisplayWindow.h>
+#include <TextureFilterHandler.h>
 
 #ifdef OS_WINDOWS
 #define DLSYM(a, b) GetProcAddress(a, b)
@@ -129,6 +130,7 @@ m64p_error PluginAPI::PluginShutdown()
 	delete m_pRspThread;
 	m_pRspThread = nullptr;
 #endif
+	TFH.shutdown();
 	return M64ERR_SUCCESS;
 }
 
