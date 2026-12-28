@@ -2991,12 +2991,17 @@ bool FrameBuffer::lockCopyFrom(FrameBuffer & _src, u32 _dest, u32 _width, u32 _r
 	const bool reuse = m_lockAllocated && m_pTexture->width == texW && m_pTexture->height == texH &&
 		m_pTexture->format == _src.m_pTexture->format && m_pTexture->size == _src.m_pTexture->size;
 	if (!reuse) {
-	_initTexture(static_cast<u16>(_width + padLeft + padRight), static_cast<u16>(_rows + padTop + padBottom),
-	             _src.m_pTexture->format, _src.m_pTexture->size, m_pTexture);
-	_setAndAttachTexture(m_FBO, m_pTexture, 0, false);
-	m_lockAllocated = true;
-	}
-	if (!reuse) {
+		if (m_lockAllocated) {
+			// a texture keeps the size and format it was made with
+			_unbindTextures(*this);
+			gDP.changed |= CHANGED_TMEM;
+			textureCache().removeFrameBufferTexture(m_pTexture);
+			m_pTexture = textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
+		}
+		_initTexture(static_cast<u16>(_width + padLeft + padRight), static_cast<u16>(_rows + padTop + padBottom),
+		             _src.m_pTexture->format, _src.m_pTexture->size, m_pTexture);
+		_setAndAttachTexture(m_FBO, m_pTexture, 0, false);
+		m_lockAllocated = true;
 		// a copy is small: sampling past its edge must not wrap to the other side
 		Context::TexParameters texParams;
 		texParams.handle = m_pTexture->name;
