@@ -103,7 +103,9 @@ static void apply_enhanced_frame_buffer_setting(void)
     for (const char* name : names)
     {
         _putenv_s(name, "1");
-        SetEnvironmentVariableA(name, "1");
+        // Programs started from here don't inherit it: the setting is theirs to
+        // read. getenv() still finds it, it keeps a list of its own.
+        SetEnvironmentVariableA(name, nullptr);
     }
 #endif // _WIN32 && NETPLAY
 }
