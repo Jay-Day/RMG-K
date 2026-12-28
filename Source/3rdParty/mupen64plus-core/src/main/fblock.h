@@ -59,7 +59,8 @@ EXPORT void CALL RmgkLockRestartFrames(void);
 EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count);
 EXPORT void CALL RmgkLockDisarm(void);
 /* For the graphics plugin: armed[page] 1 = the page is inaccessible; its bytes are
- * then at shadow + offset. Returns the number of pages (0 when unavailable). */
+ * then at shadow + offset. Returns the number of pages (0 when unavailable, as with
+ * an interpreter). */
 EXPORT int CALL RmgkLockView(const unsigned char** armed, const unsigned char** shadow);
 /* stats[0] game reads, [1] game writes, [2] host faults (plugin, frontend),
  * [3] other-thread faults, [4] first game read offset (or -1), [5] armed pages,

@@ -3693,6 +3693,9 @@ EXPORT void CALL RmgkLockDisarm(void)
 EXPORT int CALL RmgkLockView(const unsigned char** armed, const unsigned char** shadow)
 {
 #ifdef _WIN32
+    /* the game's copies are found in the recompiler's code only */
+    if (g_dev.r4300.emumode != EMUMODE_DYNAREC)
+        return 0;
     if (l_shadow == NULL)
         l_shadow = (uint8_t*)malloc(RDRAM_MAX_SIZE);
     if (armed != NULL)
