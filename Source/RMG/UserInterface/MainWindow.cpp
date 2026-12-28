@@ -73,6 +73,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QShowEvent>
 #include <QDialog>
 #include <QDir>
@@ -1885,9 +1886,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
     this->on_Action_System_Shutdown();
 
     // wait until emulation has shut down
+    QElapsedTimer stopTimer;
+    stopTimer.start();
     while (this->emulationThread->isRunning())
     {
         QCoreApplication::processEvents();
+
+        // a game that is still starting misses the request, so repeat it
+        if (stopTimer.hasExpired(250) && (CoreIsEmulationRunning() || CoreIsEmulationPaused()))
+        {
+            this->on_Action_System_Shutdown();
+            stopTimer.restart();
+        }
     }
 
 #ifdef _WIN32
