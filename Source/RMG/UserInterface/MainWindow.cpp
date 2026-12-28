@@ -2730,6 +2730,21 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         return;
     }
 
+    // A match keeps the graphics settings it started with, so an open settings
+    // window is closed before it starts.
+    if (netplay && this->ui_GraphicsSettingsOpen)
+    {
+        if (QWidget* window = QApplication::activeModalWidget())
+        {
+            window->close();
+        }
+        QTimer::singleShot(50, this, [this, cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop]()
+        {
+            this->launchEmulationThread(cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop);
+        });
+        return;
+    }
+
     if (!netplay)
     {
         this->ui_AutoStartNetplayOnStartupPending = false;
@@ -4545,7 +4560,9 @@ void MainWindow::on_Action_System_GSButton(void)
 
 void MainWindow::on_Action_Settings_Graphics(void)
 {
+    this->ui_GraphicsSettingsOpen = true;
     CorePluginsOpenConfig(CorePluginType::Gfx, this);
+    this->ui_GraphicsSettingsOpen = false;
 }
 
 void MainWindow::on_Action_Settings_Audio(void)
