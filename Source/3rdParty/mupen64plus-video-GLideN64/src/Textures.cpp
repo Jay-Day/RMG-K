@@ -775,6 +775,7 @@ void TextureCache::destroy()
 	m_fbTextures.clear();
 
 	m_hdTexCacheSize = 0;
+	m_texCacheSize = 0;
 }
 
 void TextureCache::_checkHdTexLimit()
@@ -803,13 +804,25 @@ void TextureCache::_checkHdTexLimit()
 
 void TextureCache::_checkCacheSize()
 {
-	if (m_textures.size() >= m_maxCacheSize) {
-		CachedTexture& clsTex = m_textures.back();
-		if (clsTex.bHDTexture)
-			m_hdTexCacheSize -= clsTex.textureBytes;
-		gfxContext.deleteTexture(clsTex.name);
-		m_lruTextureLocations.erase(clsTex.crc);
-		m_textures.pop_back();
+	for (auto iter = m_textures.rbegin(); iter != m_textures.rend();) {
+		const bool tooMany = m_textures.size() >= m_maxCacheSize;
+		if (!tooMany && m_texCacheSize < m_maxCacheBytes)
+			return;
+
+		// The current textures can be far back in the list, but they are still in use.
+		// HD textures have a size limit of their own.
+		if (&*iter == current[0] || &*iter == current[1] || (iter->bHDTexture && !tooMany)) {
+			++iter;
+			continue;
+		}
+
+		if (iter->bHDTexture)
+			m_hdTexCacheSize -= iter->textureBytes;
+		else
+			m_texCacheSize -= iter->textureBytes;
+		gfxContext.deleteTexture(iter->name);
+		m_lruTextureLocations.erase(iter->crc);
+		iter = decltype(iter)(m_textures.erase(std::next(iter).base()));
 	}
 }
 
@@ -2033,6 +2046,8 @@ void TextureCache::_updateBackground()
 	activateTexture(0, pCurrent);
 
 	current[0] = pCurrent;
+	if (!pCurrent->bHDTexture)
+		m_texCacheSize += pCurrent->textureBytes;
 }
 
 void TextureCache::clear()
@@ -2045,6 +2060,7 @@ void TextureCache::clear()
 	m_textures.clear();
 	m_lruTextureLocations.clear();
 	m_hdTexCacheSize = 0u;
+	m_texCacheSize = 0u;
 }
 
 void TextureCache::toggleDumpTex()
@@ -2134,6 +2150,8 @@ void TextureCache::update(u32 _t)
 
 		if (currentTex.bHDTexture)
 			m_hdTexCacheSize -= currentTex.textureBytes;
+		else
+			m_texCacheSize -= currentTex.textureBytes;
 		gfxContext.deleteTexture(currentTex.name);
 		m_lruTextureLocations.erase(locations_iter);
 		m_textures.erase(iter);
@@ -2188,6 +2206,8 @@ void TextureCache::update(u32 _t)
 	activateTexture( _t, pCurrent );
 
 	current[_t] = pCurrent;
+	if (!pCurrent->bHDTexture)
+		m_texCacheSize += pCurrent->textureBytes;
 }
 
 void getTextureShiftScale(u32 t, const TextureCache & cache, f32 & shiftScaleS, f32 & shiftScaleT)
