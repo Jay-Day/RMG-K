@@ -559,8 +559,10 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    // takes it off its page, and so out of the page's search terms
+    // takes it off its page, and so out of the page's search terms; without the
+    // hide() it'd show with the dialog, in its top left corner
     this->exclusiveFullscreenSection->setParent(this);
+    this->exclusiveFullscreenSection->hide();
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
