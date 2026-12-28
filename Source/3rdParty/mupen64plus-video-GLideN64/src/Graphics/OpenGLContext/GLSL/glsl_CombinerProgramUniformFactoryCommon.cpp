@@ -437,6 +437,10 @@ public:
 
 	void update(bool _force) override
 	{
+		// a texture from a pack or a filter has soft edges of its own: the game's test there
+		const CachedTexture * pTexture = textureCache().current[0];
+		const f32 cutOutAlpha = pTexture != nullptr && pTexture->bHDTexture ? 0.0f : gDP.m_cutOutAlpha;
+
 		if (gDP.otherMode.cycleType == G_CYC_FILL) {
 			uEnableAlphaTest.set(0, _force);
 			uAlphaCvgSel.set(0, _force);
@@ -449,9 +453,9 @@ public:
 			} else {
 				uEnableAlphaTest.set(0, _force);
 			}
-		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 || gDP.m_cutOutAlpha > 0.0f) {
+		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 || cutOutAlpha > 0.0f) {
 			uEnableAlphaTest.set(1, _force);
-			uAlphaTestValue.set(gDP.m_cutOutAlpha > 0.0f ? gDP.m_cutOutAlpha : gDP.blendColor.a, _force);
+			uAlphaTestValue.set(cutOutAlpha > 0.0f ? cutOutAlpha : gDP.blendColor.a, _force);
 			uAlphaCvgSel.set(gDP.otherMode.alphaCvgSel, _force);
 		} else {
 			uEnableAlphaTest.set(0, _force);
