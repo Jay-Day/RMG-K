@@ -42,6 +42,9 @@
 #include "OnScreenDisplay.hpp"
 #include "Callbacks.hpp"
 #include "VidExt.hpp"
+#ifdef _WIN32
+#include "DirectOutput.hpp"
+#endif // _WIN32
 
 #ifdef SCRIPTING_ENABLED
 #include <RMG-Scripting/ScriptManager.hpp>
@@ -1668,6 +1671,14 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
         this->showErrorMessage("CoreCallbacks::Init() Failed", QString::fromStdString(CoreGetError()));
         return false;
     }
+
+#ifdef _WIN32
+    if (!this->isStreamViewer() && DirectOutputFailedLastTime())
+    {
+        CoreSettingsSetValue(SettingsID::GUI_LowLatencyDisplay, false);
+        CoreSettingsSave();
+    }
+#endif // _WIN32
 
     // add actions when there's no UI
     if (!showUI)

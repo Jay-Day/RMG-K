@@ -563,6 +563,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     // hide() it'd show with the dialog, in its top left corner
     this->exclusiveFullscreenSection->setParent(this);
     this->exclusiveFullscreenSection->hide();
+    this->lowLatencyDisplayCheckBox->setParent(this);
+    this->lowLatencyDisplayCheckBox->hide();
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -865,7 +867,7 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     page(everyday, SettingsDialogTab::InterfaceEmulation,
         combine({
 #ifdef _WIN32
-            {tr("Fullscreen"), exclusiveFullscreenSection},
+            {tr("Windowed"), lowLatencyDisplayCheckBox}, {tr("Fullscreen"), exclusiveFullscreenSection},
 #endif
             {tr("Theme"), appearanceSection}, {tr("On-Screen Display"), overlay}}),
         tr("Display"), {SettingsDialogTab::InterfaceOSD});
@@ -1949,6 +1951,7 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
     this->hideCursorCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInEmulation));
     this->hideCursorFullscreenCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_HideCursorInFullscreenEmulation));
     this->automaticFullscreenCheckbox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_AutomaticFullscreen));
+    this->lowLatencyDisplayCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_LowLatencyDisplay));
 #ifdef _WIN32
     {
         // set saved values into combobox data before populating so they get selected
@@ -2231,6 +2234,7 @@ void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
     LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
     AppTheme::setAppearance(appearance, false);
 #ifdef _WIN32
+    this->lowLatencyDisplayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_LowLatencyDisplay));
     this->exclusiveMonitorComboBox->setCurrentIndex(0);
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);
@@ -2548,6 +2552,7 @@ void SettingsDialog::saveInterfaceEmulationSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_PauseEmulationOnFocusLoss, this->pauseEmulationOnFocusCheckbox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_ResumeEmulationOnFocus, this->resumeEmulationOnFocusCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_AutomaticFullscreen, this->automaticFullscreenCheckbox->isChecked());
+    CoreSettingsSetValue(SettingsID::GUI_LowLatencyDisplay, this->lowLatencyDisplayCheckBox->isChecked());
 #ifdef _WIN32
     const QString monitor = this->exclusiveMonitorComboBox->currentData().toString();
     const QString resolution = this->exclusiveResolutionComboBox->currentData().toString();

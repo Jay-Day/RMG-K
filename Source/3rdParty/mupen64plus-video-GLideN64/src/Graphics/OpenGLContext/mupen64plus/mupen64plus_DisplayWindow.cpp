@@ -182,7 +182,10 @@ void DisplayWindowMupen64plus::_swapBuffers()
 	//Don't let the command queue grow too big buy waiting on no more swap buffers being queued
 	FunctionWrapper::WaitForSwapBuffersQueued();
 
+	// RMG-K: off, because the frontend may copy the picture into its window here
+	gfxContext.enable(graphics::enable::SCISSOR_TEST, false);
 	FunctionWrapper::CoreVideo_GL_SwapBuffers();
+	gfxContext.enable(graphics::enable::SCISSOR_TEST, true);
 }
 
 void DisplayWindowMupen64plus::_saveScreenshot()
@@ -275,7 +278,9 @@ void DisplayWindowMupen64plus::_readScreen2(void * _dest, int * _width, int * _h
 	GLint oldMode;
 	glGetIntegerv(GL_READ_BUFFER, &oldMode);
 	gfxContext.bindFramebuffer(graphics::bufferTarget::READ_FRAMEBUFFER, graphics::ObjectHandle::defaultFramebuffer);
-	if (_front != 0)
+	if (graphics::ObjectHandle::defaultFramebuffer.isNotNull())
+		glReadBuffer(GL_COLOR_ATTACHMENT0); // RMG-K: a framebuffer object has no front and back
+	else if (_front != 0)
 		glReadBuffer(GL_FRONT);
 	else
 		glReadBuffer(GL_BACK);

@@ -26,6 +26,7 @@ enum class SettingsID
     GUI_ExclusiveFullscreenMonitor,
     GUI_ExclusiveFullscreenResolution,
     GUI_ExclusiveFullscreenRefreshRate,
+    GUI_LowLatencyDisplay,
     GUI_ConfirmDragDrop,
     GUI_OpenGLES,
     GUI_ShowVerboseLogMessages,
