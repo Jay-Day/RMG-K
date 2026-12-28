@@ -304,8 +304,8 @@ public:
 			} else {
 				aTexWrap[t][0] = f32(1 << pTile->masks) * pTexture->hdRatioS;
 				aTexWrap[t][1] = f32(1 << pTile->maskt) * pTexture->hdRatioT;
-				aTexClamp[t][0] = f32(pTile->lrs - pTile->uls + 1) * pTexture->hdRatioS - 1.0f;
-				aTexClamp[t][1] = f32(pTile->lrt - pTile->ult + 1) * pTexture->hdRatioT - 1.0f;
+				aTexClamp[t][0] = f32(((pTile->lrs - pTile->uls) & 0x03FF) + 1) * pTexture->hdRatioS - 1.0f;
+				aTexClamp[t][1] = f32(((pTile->lrt - pTile->ult) & 0x03FF) + 1) * pTexture->hdRatioT - 1.0f;
 				aTexWrapEn[t][0] = f32(pTile->masks == 0 ? 0 : 1);
 				aTexWrapEn[t][1] = f32(pTile->maskt == 0 ? 0 : 1);
 				aTexClampEn[t][0] = f32(gDP.otherMode.cycleType == G_CYC_COPY ? 0 : (pTile->masks == 0 ? 1 : pTile->clamps));
