@@ -1616,6 +1616,17 @@ void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
 		gfxContext.setTextureUnpackAlignment(m_curUnpackAlignment);
 }
 
+// The shader finds the place in a smaller level by the shifts alone, so the level has to be as large
+// as they say. One that has fewer texels is filled up like on the console: with a mask they repeat,
+// otherwise the last one does. Only mirroring isn't followed.
+static u16 _getLevelSize(u16 _firstSize, u32 _firstShift, u32 _shift)
+{
+	// 11 to 15 shift to the left, by 5 to 1
+	const u32 firstShift = (_firstShift + 5) & 15;
+	const u32 shift = (_shift + 5) & 15;
+	return shift > firstShift ? static_cast<u16>(((_firstSize - 1) >> (shift - firstShift)) + 1) : _firstSize;
+}
+
 void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 {
 	u64 ricecrc = 0;
@@ -1643,7 +1654,7 @@ void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 	_pTexture->textureBytes = (_pTexture->width * _pTexture->height) << sizeShift;
 
 	unsigned int totalTexSize = std::max(static_cast<u32>(_pTexture->textureBytes/sizeof(u32) + 8), MIPMAP_TILE_WIDTH)
-								* (_pTexture->max_level + 1);
+								* (_pTexture->max_level + 1) + MIPMAP_TILE_WIDTH; // the upload takes whole rows
 
 	if (m_tempTextureHolder.size() < totalTexSize) {
 		m_tempTextureHolder.resize(totalTexSize);
@@ -1722,10 +1733,13 @@ void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 			tmptex.size = mipTile.size;
 			TileSizes sizes;
 			_calcTileSizes(tileMipLevel, sizes, nullptr);
-			tmptex.width = std::min(tmptex.width, static_cast<u16>(sizes.width));
-			tmptex.height = std::min(tmptex.height, static_cast<u16>(sizes.height));
+			const gDPTile & firstTile = gDP.tiles[gSP.texture.tile + 1];
+			tmptex.width = _getLevelSize(_pTexture->width, firstTile.shifts, mipTile.shifts);
+			tmptex.height = _getLevelSize(_pTexture->height, firstTile.shiftt, mipTile.shiftt);
 			tmptex.clampWidth = sizes.clampWidth;
 			tmptex.clampHeight = sizes.clampHeight;
+			tmptex.clampS = mipTile.clamps != 0 || mipTile.masks == 0;
+			tmptex.clampT = mipTile.clampt != 0 || mipTile.maskt == 0;
 			_pTexture->textureBytes += (tmptex.width * tmptex.height) << sizeShift;
 		}
 
