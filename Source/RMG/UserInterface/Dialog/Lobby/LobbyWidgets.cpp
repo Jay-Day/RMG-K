@@ -134,6 +134,27 @@ namespace
         path.closeSubpath();
         return path;
     }
+
+    // The label on its front. Its top bows up in the middle by `bow`, like the
+    // crown above it.
+    QPainterPath n64LabelPath(const QRectF& r, qreal bow, qreal radius)
+    {
+        // The bow is a parabola from one side to the other. The corners round
+        // off its ends, so it is drawn from -t to t, with 1 at the sides.
+        const qreal t = 1 - 2 * radius / r.width();
+        const qreal cornerY = r.top() - bow * (1 - t * t);
+        QPainterPath path;
+        path.moveTo(r.left(), r.top() + radius);
+        path.quadTo(r.topLeft(), QPointF(r.left() + radius, cornerY));
+        path.quadTo(QPointF(r.center().x(), r.top() - bow * (1 + t * t)), QPointF(r.right() - radius, cornerY));
+        path.quadTo(r.topRight(), QPointF(r.right(), r.top() + radius));
+        path.lineTo(r.right(), r.bottom() - radius);
+        path.quadTo(r.bottomRight(), QPointF(r.right() - radius, r.bottom()));
+        path.lineTo(r.left() + radius, r.bottom());
+        path.quadTo(r.bottomLeft(), QPointF(r.left(), r.bottom() - radius));
+        path.closeSubpath();
+        return path;
+    }
 } // namespace
 
 // ── Tooltips while cut off ───────────────────────────────────────────
@@ -1428,7 +1449,7 @@ void CartridgeTile::paintEvent(QPaintEvent*)
     plastic.setColorAt(1, t.cartB);
     painter.fillPath(shell, plastic);
 
-    // Two creases run down the front, framing the nearly square label.
+    // Two creases run down the front, framing the label.
     const qreal creaseL = std::round(body.left() + 0.195 * body.width()) + 0.5;
     const qreal creaseR = std::round(body.right() - 0.195 * body.width()) - 0.5;
     painter.save();
@@ -1445,9 +1466,7 @@ void CartridgeTile::paintEvent(QPaintEvent*)
     const qreal inset = small ? 2 : 3;
     const QRectF label(QPointF(creaseL + inset, body.top() + std::round(0.14 * body.height())),
                        QPointF(creaseR - inset, body.bottom() - (small ? 3 : 5)));
-    const qreal radius = small ? 1.5 : 2.5;
-    QPainterPath labelPath;
-    labelPath.addRoundedRect(label, radius, radius);
+    const QPainterPath labelPath = n64LabelPath(label, 0.075 * body.height(), small ? 1.5 : 2.5);
 
     const QPixmap cover = m_coverPath.isEmpty() ? QPixmap() : QPixmap(m_coverPath);
     if (!cover.isNull())
@@ -1455,8 +1474,9 @@ void CartridgeTile::paintEvent(QPaintEvent*)
         // The art is the label, cropped to fill it.
         painter.save();
         painter.setClipPath(labelPath);
-        const QSizeF scaled = QSizeF(cover.size()).scaled(label.size(), Qt::KeepAspectRatioByExpanding);
-        const QRectF target(label.center().x() - scaled.width() / 2, label.center().y() - scaled.height() / 2,
+        const QRectF art = labelPath.boundingRect();
+        const QSizeF scaled = QSizeF(cover.size()).scaled(art.size(), Qt::KeepAspectRatioByExpanding);
+        const QRectF target(art.center().x() - scaled.width() / 2, art.center().y() - scaled.height() / 2,
                             scaled.width(), scaled.height());
         painter.drawPixmap(target, cover, QRectF(cover.rect()));
         painter.restore();
