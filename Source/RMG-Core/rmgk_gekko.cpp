@@ -664,6 +664,9 @@ constexpr double kLagHitchPeriods = 2.5;
 // A running peer sends every frame; waiting on one that has sent nothing for
 // longer than this means its packets are missing, not just behind.
 constexpr long long kLagSilenceGraceUs = 100000;
+// From this long on, a wait is published often enough to show it to the player.
+constexpr long long kLagLongStallUs = RollbackLagStats::NoticeStallMs * 1000LL;
+constexpr auto kLagLongStallPublishInterval = std::chrono::milliseconds(250);
 // Not reading the network this long (a freeze here) leaves packets waiting
 // unread, so silence measured across it isn't the peer's.
 constexpr auto kLagDeafAfter = std::chrono::milliseconds(50);
@@ -704,6 +707,8 @@ struct LagMeter
     bool stalled = false;
     long long stallUs = 0;
     int stallSlot = 0;
+    int stallDropMs = -1;
+    std::chrono::steady_clock::time_point lastStallPublish;
     std::chrono::steady_clock::time_point lastListen;
     std::chrono::steady_clock::time_point listeningSince;
     std::uint64_t slotUserIds[4] = {};
@@ -949,6 +954,7 @@ void lag_meter_publish()
     {
         stats.stalledMs = static_cast<int>(meter.stallUs / 1000);
         stats.stalledOnSlot = meter.stallSlot;
+        stats.stalledDropMs = meter.stallDropMs;
     }
     for (int i = 0; i < meter.filledSeconds; i++)
     {
@@ -1068,6 +1074,7 @@ void lag_meter_waited(long long us)
     const long long listeningUs =
         std::chrono::duration_cast<std::chrono::microseconds>(now - meter.listeningSince).count();
     meter.stallSlot = 0;
+    meter.stallDropMs = -1;
     for (int i = 0; i < 4 && count > 0; i++)
     {
         if (!blocking[i])
@@ -1080,6 +1087,11 @@ void lag_meter_waited(long long us)
         const long long silentUs = std::min(silenceUs[i], listeningUs);
         if (silentUs > kLagSilenceGraceUs)
         {
+            if (meter.stallDropMs < 0)
+            {
+                meter.stallSlot = i + 1;
+                meter.stallDropMs = static_cast<int>(std::max(0LL, kGekkoLobbyPeerTimeoutMs - silenceUs[i] / 1000));
+            }
             meter.current.silentOnSlotUs[i] += us / count;
             meter.current.longestSilenceOnSlotUs[i] = std::max(meter.current.longestSilenceOnSlotUs[i], silentUs);
         }
@@ -1088,6 +1100,11 @@ void lag_meter_waited(long long us)
     meter.frameWaitUs += us;
     meter.current.waitUs += us;
     lag_meter_tick(now);
+    if (meter.stallUs >= kLagLongStallUs && now - meter.lastStallPublish >= kLagLongStallPublishInterval)
+    {
+        meter.lastStallPublish = now;
+        lag_meter_publish();
+    }
 }
 
 // A frame interval of kLocalFreezeLogUs or more that wasn't spent waiting for
@@ -1294,6 +1311,8 @@ void lag_meter_frame(int loads, int resimFrames)
     {
         meter.current.longestWaitUs = std::max(meter.current.longestWaitUs, meter.stallUs);
         meter.stalled = false;
+        if (meter.stallUs >= kLagLongStallUs)
+            lag_meter_publish();
     }
     if (loads > 0)
     {
@@ -6460,6 +6479,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
         g_LagStats.active = false;
         g_LagStats.stalledMs = 0;
         g_LagStats.stalledOnSlot = 0;
+        g_LagStats.stalledDropMs = -1;
     }
     // A save state the match ended before: give its buffer back. Last, under
     // the request lock, so one asked for from now on finds no match running
