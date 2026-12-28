@@ -28,6 +28,8 @@ FrameBuffer * FBProv_Compose(u32 _address, u32 _bytes);
 // whether FBProv_Compose may serve a load of _rows rows of _rowBytes bytes, _stride apart: it holds copied texels, and
 // none whose bytes changed since. Only reads
 bool FBProv_Holds(u32 _address, u32 _rowBytes, u32 _rows, u32 _stride);
+// the snapshots' textures, in bytes. _free: those the map doesn't name are freed first
+u64 FBProv_Bytes(bool _free);
 // sets the bit of each page with mapped texels
 void FBProv_Pages(u32 (& _pages)[64]);
 // counters for the lockstep log line (texels mapped, loads composed / refused, blits)

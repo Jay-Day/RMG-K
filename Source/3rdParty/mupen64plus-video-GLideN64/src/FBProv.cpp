@@ -263,6 +263,18 @@ void FBProv_Destroy()
 		s_slots[s].reset();
 }
 
+u64 FBProv_Bytes(bool _free)
+{
+	u64 bytes = 0;
+	for (auto & slot : s_slots) {
+		if (_free && slot && slot->refs == 0)
+			slot.reset();
+		if (slot && slot->fb.m_pTexture != nullptr)
+			bytes += static_cast<u64>(slot->fb.m_pTexture->width) * slot->fb.m_pTexture->height * 4;
+	}
+	return bytes;
+}
+
 // list-start delivery: a load may also span plain copies, made in different frames or lists (Mario
 // Golf's flip: the screen copied over two frames, the second part split mid-row): their texels are the
 // picture's too, at their own place in the copy's texture, while the bytes are the ones the copy stands for

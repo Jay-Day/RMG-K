@@ -3855,7 +3855,8 @@ void FrameBufferList::fbsLimit()
 		return n;
 	};
 	const u32 now = FBSplit_ShownVi();
-	u64 total = 0, largest = 0;
+	const u64 saved = FBProv_Bytes(false);
+	u64 total = saved, largest = 0;
 	for (const FrameBuffers * pList : { &m_list, &m_fbsAside, &s_lockCopies })
 		for (const FrameBuffer & b : *pList) {
 			total += bytes(b);
@@ -3863,6 +3864,8 @@ void FrameBufferList::fbsLimit()
 				largest = std::max(largest, static_cast<u64>(b.m_pTexture->width) * b.m_pTexture->height * 4);
 		}
 	const u64 limit = std::max(kPictureBytes, std::min(kPictures * largest, kPictureMost));
+	if (FBSplit_Active() && total > limit)
+		total -= saved - FBProv_Bytes(true);
 	while (FBSplit_Active() && total > limit) {
 		FrameBuffers * pFrom = nullptr;
 		FrameBuffers::iterator oldest;
