@@ -19,6 +19,7 @@
 
 #include "../Config.h"
 #include "../DebugDump.h"
+#include "../FrameBufferSplit.h"
 #include "ui_configDialog.h"
 #include "Settings.h"
 #include "ConfigDialog.h"
@@ -310,8 +311,9 @@ void ConfigDialog::_init(bool reInit, bool blockCustomSettings)
 	ui->frameBufferCheckBox->toggle();
 	const bool fbEmulationEnabled = config.frameBufferEmulation.enable != 0;
 	ui->frameBufferCheckBox->setChecked(fbEmulationEnabled);
-	ui->frameBufferInfoFrame->setVisible(!fbEmulationEnabled);
-	ui->frameBufferInfoFrame2->setVisible(!fbEmulationEnabled);
+	const bool optionsDisabled = !fbEmulationEnabled && !FBSplit_Enabled();
+	ui->frameBufferInfoFrame->setVisible(optionsDisabled);
+	ui->frameBufferInfoFrame2->setVisible(optionsDisabled);
 
 	ui->copyColorBufferComboBox->setCurrentIndex(config.frameBufferEmulation.copyToRDRAM);
 	ui->copyDepthBufferComboBox->setCurrentIndex(config.frameBufferEmulation.copyDepthToRDRAM);
@@ -569,6 +571,20 @@ m_maxMSAA(_maxMsaaLevel),
 m_maxAnisotropy(_maxAnisotropy)
 {
 	ui->setupUi(this);
+
+	// RMG-K: the Enhanced frame buffer setting takes the place of this one
+	const bool enhanced = FBSplit_Enabled();
+	ui->enhancedFrameBufferFrame->setVisible(enhanced);
+	ui->frameBufferWarningFrame->setHidden(enhanced);
+	if (enhanced) {
+		for (QWidget *replaced : std::initializer_list<QWidget*>{ ui->frameBufferCheckBox, ui->fbTransitionsCheckBox,
+				ui->copyAuxBuffersCheckBox, ui->fbInfoFrame, ui->copyColorBufferFrame, ui->copyDepthFrame, ui->RenderFBCheckBox })
+			replaced->setEnabled(false);
+		// what the box says no longer matters: the first one has no use, the others work with the setting
+		for (QWidget *own : std::initializer_list<QWidget*>{ ui->fbTransitionsCheckBox, ui->factorGroupBox, ui->overscanFrame, ui->fxaaRadioButton })
+			disconnect(ui->frameBufferCheckBox, nullptr, own, nullptr);
+	}
+
 	_init();
 	_applyHostLook();
 }
@@ -635,7 +651,7 @@ void ConfigDialog::_refreshHostIcons()
 	const QIcon info = QIcon::fromTheme("information-line");
 	if (!info.isNull()) {
 		for (QLabel *label : { ui->aliasingWarningIcon, ui->frameBufferInfoIcon, ui->gammaCorrectionNoteIcon,
-							   ui->frameBufferInfoIcon2, ui->fontPreviewNoteIcon })
+							   ui->frameBufferInfoIcon2, ui->enhancedFrameBufferIcon, ui->fontPreviewNoteIcon })
 			label->setPixmap(info.pixmap(16, 16));
 	}
 	const QIcon warning = QIcon::fromTheme("error-warning-line");
