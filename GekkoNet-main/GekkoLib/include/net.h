@@ -41,7 +41,8 @@ namespace Gekko {
         SyncRequest,
         SyncResponse,
         SessionHealth,
-        NetworkHealth
+        NetworkHealth,
+        DropoutReport
     };
 
     struct MsgHeader {
@@ -140,6 +141,44 @@ namespace Gekko {
         }
     };
 
+    // The players the sender has seen drop out, each with their last inputs. What
+    // the input message starts and ends with tells their last frame, also when it
+    // holds no inputs.
+    struct DropoutMsg : MsgBody {
+        struct Entry {
+            Handle handle = -1;
+            // this player had dropped the sender before.
+            bool dropped_sender = false;
+            InputMsg input;
+
+            template <typename Archive, typename Self>
+            static void serialize(Archive& a, Self& s) {
+                a(s.handle, s.dropped_sender);
+                InputMsg::serialize(a, s.input);
+            }
+        };
+
+        // the receiver's last report said the same.
+        bool settled = false;
+
+        // the sender doesn't know yet that the receiver has this report.
+        bool wants_answer = false;
+
+        std::vector<Entry> players;
+
+        template <typename Archive, typename Self>
+        static void serialize(Archive& a, Self& s) {
+            u8 count = (u8)s.players.size();
+            a(s.settled, s.wants_answer, count);
+            if constexpr (IsLoadingArchive<Archive>::value) {
+                s.players.resize(count);
+            }
+            for (auto& entry : s.players) {
+                Entry::serialize(a, entry);
+            }
+        }
+    };
+
     struct NetPacket {
         MsgHeader header;
         std::unique_ptr<MsgBody> body;
@@ -155,6 +194,9 @@ namespace Gekko {
         static const u64 SYNC_MSG_DELAY = 200;
         static const u64 NET_CHECK_DELAY = 500;
         static const u64 INPUT_RETRY_INTERVAL = 200;
+        static const u64 DROPOUT_REPORT_INTERVAL = 50;
+        static const u64 DROPOUT_DOUBT_SILENCE = 200;
+        static const u64 DROPOUT_DOUBT_LIMIT = 2000;
         static const u32 RTT_HISTORY_SIZE = 10;
 
         Frame last_acked_frame = -1;

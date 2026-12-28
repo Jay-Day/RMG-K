@@ -6130,10 +6130,10 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
 
     // The lobby server decides when a player has left (MATCH_PEER_LEFT, applied
     // through request_disconnect_player), and every seat hears it. GekkoNet's own
-    // silence timeout runs separately on each peer, so a ~5 s hitch on one client
-    // could drop it on some peers but not others — after which no peer can
-    // advance and the whole match freezes. Leave drops to the lobby and keep
-    // only a long fallback (see kGekkoLobbyPeerTimeoutMs).
+    // silence timeout runs separately on each peer, and a player dropped by one
+    // is dropped by all, so a ~5 s hitch on one client could end the match for
+    // it. Leave drops to the lobby and keep only a long fallback (see
+    // kGekkoLobbyPeerTimeoutMs).
     gekko_set_disconnect_timeout(g_GekkoSession, kGekkoLobbyPeerTimeoutMs);
 
     g_GekkoPlayers = players;

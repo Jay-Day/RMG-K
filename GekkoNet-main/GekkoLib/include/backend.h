@@ -55,6 +55,20 @@ namespace Gekko {
 		i8 _remote[HISTORY_SIZE];
 	};
 
+	// The last inputs of a remote player who dropped out.
+	struct Dropout {
+		Frame last_frame = -1;
+
+		// the inputs of the last frames up to last_frame, oldest first
+		std::vector<u8> inputs;
+
+		// this player had dropped the one who reports them
+		bool dropped_sender = false;
+
+		// everybody left has the same last_frame, blank inputs follow it
+		bool agreed = false;
+	};
+
 	class Player
 	{
 	public:
@@ -86,6 +100,28 @@ namespace Gekko {
 		u64 last_input_send_time = 0;
 
 		AdvantageHistory adv_history;
+
+		// The players this one has reported as dropped out. With several players
+		// at one address only the first one's fields are used, here and below.
+		std::map<Handle, Dropout> reported;
+
+		// it knows our newest report
+		bool report_known = false;
+
+		// our report has changed since it was last sent to this player
+		bool report_changed = false;
+
+		// it waits for an answer to its report
+		bool report_wanted = false;
+
+		u64 last_report_time = 0;
+
+		// when another player first reported this one as dropped out, while we
+		// still hear from it. 0: nobody has.
+		u64 doubted_since = 0;
+
+		// it has dropped us, we only followed
+		bool dropped_us = false;
 
 	private:
         GekkoPlayerType _type;
@@ -123,6 +159,26 @@ namespace Gekko {
 
         void SetPlayerDisconnectTimeout(u64 timeout_ms);
 
+		u64 TimeSinceEpoch();
+
+		Player* GetPlayerByHandle(Handle handle);
+
+		// the first remote player at this one's address
+		Player* GetFirstAtAddress(Player* player);
+
+		// Mark a remote player and everybody else at its address as disconnected.
+		void DropPlayer(Player* player);
+
+		// Keep what is known of a dropped player's inputs, up to last_frame.
+		void AddDropout(Handle player, Frame last_frame);
+
+		void AddDropoutInput(Handle player, u8 input[]);
+
+		// Whether a player has reported the same dropouts and last frames as ours.
+		bool ReportsMatch(Player* player);
+
+		void SendDropoutReports(GekkoNetAdapter* host);
+
 	public:
 		std::vector<std::unique_ptr<Player>> locals;
 
@@ -133,6 +189,9 @@ namespace Gekko {
 		SessionEventSystem session_events;
 
         std::map<Frame, u32> local_health;
+
+		// every remote player who dropped out, by handle
+		std::map<Handle, Dropout> dropouts;
 
         struct NetInputQueue {
             Frame last_added_input = -1;
@@ -158,13 +217,9 @@ namespace Gekko {
 
 		std::vector<Handle> GetRemoteHandlesForAddress(NetAddress* addr);
 
-		Player* GetPlayerByHandle(Handle handle);
-
 		Frame GetMinLastAckedFrame(bool spectator = false);
 
 		void HandleTooFarBehindActors(bool spectator = false);
-
-		u64 TimeSinceEpoch();
 
         void SendDataToAll(NetData* pkt, GekkoNetAdapter* host, bool spectators_only = false);
 
@@ -186,9 +241,13 @@ namespace Gekko {
 
         void OnNetworkHealth(NetAddress& addr, NetPacket& pkt);
 
+        void OnDropoutReport(NetAddress& addr, NetPacket& pkt);
+
 	private:
 		const u32 MAX_INPUT_QUEUE_SIZE = 128;
 	    const u32 NUM_TO_SYNC = 4;
+		const u32 MAX_DROPOUT_FRAMES = 64;
+		const u32 MAX_DROPOUT_SIZE = 512;
 
 		u32 _input_size;
 
