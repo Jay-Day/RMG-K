@@ -1171,8 +1171,9 @@ QString segmentStyleSheet(const Tokens& t)
         QPushButton[seg="true"]:disabled { color: %5; }
         QPushButton[seg="true"]:checked { background-color: %6; color: %4; }
         QPushButton[seg="true"]:checked:disabled { color: %3; }
-        /* The row draws its sliding fill. Standalone buttons keep their own. */
-        QFrame[seg="true"] > QPushButton[seg="true"]:checked { background-color: transparent; }
+        /* A SegmentedControl (#Seg) draws its own sliding fill. Buttons in a
+           plain frame, as in the audio settings, keep theirs. */
+        QFrame#Seg > QPushButton[seg="true"]:checked { background-color: transparent; }
         QMenu#LobbyMenu QPushButton[seg="true"] { min-height: 22px; padding: 0 5px; }
         QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
     )").arg(css(t.well), css(t.line2), css(t.muted), css(t.ink), css(t.faint), css(t.segmentTint()));
