@@ -8428,27 +8428,30 @@ void RollbackLobbyDialog::cheatsChanged()
     syncHostCodes();
 }
 
+QList<CustomContent::Item> RollbackLobbyDialog::listedContent(quint64 roomId) const
+{
+    if (roomId == m_currentRoomId)
+        return CustomContent::customItems(m_currentRoomMd5, localRomPathForMd5(m_currentRoomMd5), m_roomGameOptions,
+                                          m_roomGameOptionsPreset.id, m_roomCustomCodes);
+    const LobbyClient::LobbyRoomSummary room = m_client->rooms().value(roomId);
+    return CustomContent::customItems(room.romMd5, romPathForMatch(room), room.gameOptions,
+                                      room.gameOptionsPreset.id, room.customCodes);
+}
+
 QList<CustomContent::Item> RollbackLobbyDialog::contentToAccept(quint64 roomId) const
 {
-    QList<CustomContent::Item> items;
-    if (roomId == m_currentRoomId)
+    QList<CustomContent::Item> items = listedContent(roomId);
+    // With another list, the host may send something else too.
+    const SentContent sent = m_sentContent.value(roomId);
+    if (sent.listed == items)
     {
-        items = CustomContent::customItems(m_currentRoomMd5, localRomPathForMd5(m_currentRoomMd5), m_roomGameOptions,
-                                           m_roomGameOptionsPreset.id, m_roomCustomCodes);
-    }
-    else
-    {
-        const LobbyClient::LobbyRoomSummary room = m_client->rooms().value(roomId);
-        items = CustomContent::customItems(room.romMd5, romPathForMatch(room), room.gameOptions,
-                                           room.gameOptionsPreset.id, room.customCodes);
-    }
-    for (const CustomContent::Item& sent : m_sentContent.value(roomId))
-    {
-        const bool known = std::any_of(items.cbegin(), items.cend(), [&sent](const CustomContent::Item& item) {
-            return item.Key == sent.Key;
+        // "N more codes" gives way to their names.
+        const bool codes = std::any_of(sent.items.cbegin(), sent.items.cend(), [](const CustomContent::Item& item) {
+            return !item.Patch;
         });
-        if (!known)
-            items.append(sent);
+        if (codes)
+            items.removeIf([](const CustomContent::Item& item) { return item.More > 0; });
+        items += sent.items;
     }
     const QSet<QString> accepted = m_acceptedContent.value(roomId);
     const bool all = std::all_of(items.cbegin(), items.cend(), [&accepted](const CustomContent::Item& item) {
@@ -8604,8 +8607,13 @@ void RollbackLobbyDialog::noteSentContent(quint64 roomId, const QString& romMd5,
 {
     std::vector<CoreCheat> cheats;
     CoreNetplayGameOptions gameOptions;
-    if (LobbyClient::readManifestContent(manifest, cheats, gameOptions))
-        m_sentContent[roomId] = CustomContent::sentItems(romMd5, romFile, cheats, gameOptions);
+    if (!LobbyClient::readManifestContent(manifest, cheats, gameOptions))
+        return;
+    const QList<CustomContent::Item> listed = listedContent(roomId);
+    QSet<QString> known;
+    for (const CustomContent::Item& item : listed)
+        known.insert(item.Key);
+    m_sentContent[roomId] = { listed, CustomContent::sentItems(romMd5, romFile, cheats, gameOptions, known) };
 }
 
 void RollbackLobbyDialog::onSavedGameSettingsChanged()
@@ -12074,8 +12082,12 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         return;
     }
     // The match has none of what's still being asked about.
-    if (m_sentContent.remove(m_currentRoomId))
+    if (const auto sent = m_sentContent.find(m_currentRoomId); sent != m_sentContent.end())
+    {
+        const QSet<QString> accepted = m_acceptedContent.value(m_currentRoomId);
+        sent->items.removeIf([&accepted](const CustomContent::Item& item) { return !accepted.contains(item.Key); });
         refreshContentRequest();
+    }
     appendChatSystemLine(CHANNEL_ROOM, tr("Pre-match sync complete."));
     // What each port has plugged in for this match (every PC emulates the
     // same), when a port has a pak.

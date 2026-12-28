@@ -100,6 +100,27 @@ QSet<QByteArray> shippedCodes(const QString& romFile)
     cache.insert(romFile, entry);
     return entry.codes;
 }
+
+// The codes that none of these keys stands for.
+QList<CustomContent::Code> codesWithoutKey(const QList<CustomContent::Code>& codes, const QSet<QString>& keys)
+{
+    qsizetype known = 0;
+    while (known < codes.size() && keys.contains(codes.at(known).Key))
+        known++;
+    // The rest may be together, under one key.
+    for (const QString& key : keys)
+    {
+        if (!key.startsWith(kMorePrefix))
+            continue;
+        const qsizetype count = key.mid(kMorePrefix.size()).section(QLatin1Char('-'), 0, 0).toLongLong();
+        if (count > 0 && count >= codes.size() - known && count <= codes.size() &&
+            CustomContent::moreKey(codes.last(count)) == key)
+            return {};
+    }
+    QList<CustomContent::Code> without = codes;
+    without.removeIf([&keys](const CustomContent::Code& code) { return keys.contains(code.Key); });
+    return without;
+}
 } // namespace
 
 QString CustomContent::moreKey(const QList<Code>& codes)
@@ -293,14 +314,17 @@ QList<CustomContent::Item> CustomContent::customItems(const QString& romMd5, con
 
 QList<CustomContent::Item> CustomContent::sentItems(const QString& romMd5, const QString& romFile,
                                                     const std::vector<CoreCheat>& cheats,
-                                                    const CoreNetplayGameOptions& gameOptions)
+                                                    const CoreNetplayGameOptions& gameOptions,
+                                                    const QSet<QString>& known)
 {
     QList<LobbyClient::LobbyGameOption> options;
     for (const CoreNetplayGameOption& option : gameOptions.Options)
         options.append({ QString::fromStdString(option.Id), QString::fromStdString(option.Label),
                          QString::fromStdString(option.Param) });
-    const QList<Code> codes = customCodes(romFile, cheats);
-    return customItems(romMd5, romFile, options, QString(), codeEntries(codes, int(codes.size()), false));
+    const QList<Code> codes = codesWithoutKey(customCodes(romFile, cheats), known);
+    QList<Item> items = customItems(romMd5, romFile, options, QString(), codeEntries(codes, int(codes.size()), false));
+    items.removeIf([&known](const Item& item) { return known.contains(item.Key); });
+    return items;
 }
 
 void CustomContent::measurePatches(const QString& romMd5, const QString& romFile, QList<Item>& items)
@@ -332,22 +356,7 @@ bool CustomContent::isAccepted(const QString& romFile, const std::vector<CoreChe
             return false;
     }
 
-    const QList<Code> codes = customCodes(romFile, cheats);
-    qsizetype known = 0;
-    while (known < codes.size() && accepted.contains(codes.at(known).Key))
-        known++;
-    if (known == codes.size())
-        return true;
-    // The rest may have been accepted together, under one key.
-    for (const QString& key : accepted)
-    {
-        if (!key.startsWith(kMorePrefix))
-            continue;
-        const qsizetype count = key.mid(kMorePrefix.size()).section(QLatin1Char('-'), 0, 0).toLongLong();
-        if (count > 0 && count >= codes.size() - known && count <= codes.size() && moreKey(codes.last(count)) == key)
-            return true;
-    }
-    return false;
+    return codesWithoutKey(customCodes(romFile, cheats), accepted).isEmpty();
 }
 
 #endif // NETPLAY

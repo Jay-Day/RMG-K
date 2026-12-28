@@ -1458,6 +1458,8 @@ private:
         QPointer<CustomContentDialog> dialog;
     };
     ContentRequest m_contentRequest;
+    // The room's custom content as its list has it.
+    QList<CustomContent::Item> listedContent(quint64 roomId) const;
     // The room's custom content, all of it, or none once it's all accepted.
     QList<CustomContent::Item> contentToAccept(quint64 roomId) const;
     // Asks if there's anything to ask about; true while the answer is open.
@@ -1470,11 +1472,16 @@ private:
     void continueAfterContent(ContentUse use, quint64 roomId, const std::optional<QString>& password);
     // In a room, not playing: asks about what this player hasn't accepted.
     void askAboutRoomContent();
-    // A match was refused for custom content the room didn't show: the host's
-    // own files have it as shipped, this PC's don't. It's asked about with the
-    // rest from then on.
+    // A match was refused, and may have custom content the room's list doesn't
+    // show: the host's own files have it as shipped, this PC's don't. It's
+    // asked about with the rest while the room has that list.
     void noteSentContent(quint64 roomId, const QString& romMd5, const QString& romFile, const QByteArray& manifest);
-    QHash<quint64, QList<CustomContent::Item>> m_sentContent;
+    struct SentContent
+    {
+        QList<CustomContent::Item> listed;
+        QList<CustomContent::Item> items; // what the list doesn't show
+    };
+    QHash<quint64, SentContent> m_sentContent;
     // The custom codes and patches this player accepted, by room
     // (CustomContent keys).
     QHash<quint64, QSet<QString>> m_acceptedContent;
