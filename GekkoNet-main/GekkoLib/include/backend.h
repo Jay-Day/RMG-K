@@ -87,6 +87,9 @@ namespace Gekko {
 
 		u8 sync_num;
 
+		// quick answers sent to this player since it counts as connected
+		u8 sync_answers = 0;
+
 		u16 session_magic;
 
 		NetStats stats;

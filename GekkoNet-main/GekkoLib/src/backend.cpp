@@ -666,8 +666,18 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
             }
 
             if (player->GetStatus() == Connected) {
-                // connected but the remote is still asking ? maybe high packet loss? send a response again
-                should_send++;
+                // The remote may still need our answer. But once both are connected,
+                // each answer brings the next one, so after a few of them only one
+                // now and then.
+                const bool quick = player->sync_answers < NUM_TO_SYNC;
+                if (player->address.Equals(addr) &&
+                    (quick || player->stats.last_sent_sync_message + NetStats::SYNC_ANSWER_INTERVAL < now)) {
+                    if (quick) {
+                        player->sync_answers++;
+                    }
+                    player->stats.last_sent_sync_message = now;
+                    should_send++;
+                }
                 continue;
             }
 
@@ -688,6 +698,9 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
                 if (player->sync_num >= NUM_TO_SYNC) {
                     player->SetStatus(Connected);
                     session_events.AddPlayerConnectedEvent(player->handle);
+                    // The remote may lack just this one.
+                    player->stats.last_sent_sync_message = now;
+                    should_send++;
                     continue;
                 }
             }
