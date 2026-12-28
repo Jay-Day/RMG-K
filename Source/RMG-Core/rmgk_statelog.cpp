@@ -55,6 +55,7 @@ struct Player
 {
     int streak = 0, streakStart = -1, firstMachine = -1, lastMachine = -1;
     bool open = false; // the report has the row's start, and not yet its end
+    bool left = false; // their checks have ended, so an open row stays open
     int unchecked = 0;
     bool desync = false;
     int memoryChecks = 0, memoryFirst = -1, memoryLast = -1;
@@ -330,10 +331,18 @@ void rmgk_statelog::on_confirmed(int frame)
     }
     for (size_t i = 0; l_Active && frame != INT_MAX && i < l_Players.size(); i++)
     {
-        if (l_Players[i].open && frame - l_Players[i].lastMachine > kSettledFrames)
+        if (l_Players[i].open && !l_Players[i].left && frame - l_Players[i].lastMachine > kSettledFrames)
         {
             end_row(static_cast<int>(i) + 1, l_Players[i]);
         }
+    }
+}
+
+void rmgk_statelog::on_left(int port)
+{
+    if (l_Active && port >= 1 && port <= static_cast<int>(l_Players.size()))
+    {
+        l_Players[static_cast<size_t>(port - 1)].left = true;
     }
 }
 

@@ -856,7 +856,7 @@ struct ShortDifferences
     int count = 0;
     long long first = 0, last = 0;
     std::string seen;
-    bool open = false; // the match ended with the last one
+    bool open = false; // the player left or the match ended with the last one
 };
 
 // Leaves out players there was a desync with: that has its own lines.
@@ -931,7 +931,7 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
         if (difference.open)
         {
             writeDesync("Possible desync", difference.epoch, difference.port, difference.last, difference.seen,
-                " The match ended before it was clear whether the difference stays.");
+                " The player left or the match ended before it was clear whether the difference stays.");
         }
     }
     std::vector<std::string> unchecked;

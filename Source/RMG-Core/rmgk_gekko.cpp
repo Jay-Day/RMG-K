@@ -2353,6 +2353,10 @@ void log_session_events()
             }
             ++g_GekkoDesyncEvents;
         }
+        else if (event->type == GekkoPlayerDisconnected)
+        {
+            rmgk_statelog::on_left(port_of_handle(event->data.disconnected.handle));
+        }
         // Only desyncs go to the stall log too, the first kDesyncLogLines of them.
         if (!g_GekkoLogEnabled && (!desync || g_GekkoDesyncEvents > kDesyncLogLines))
         {
@@ -4005,6 +4009,8 @@ void disconnect_seat(int slot, const char* reason)
         return;
     }
     gekko_disconnect_player(g_GekkoSession, handle);
+    // The next update drops the event this makes before it's read.
+    rmgk_statelog::on_left(slot);
 #ifdef NETPLAY
     if (g_GekkoUsingIceAdapter)
         LobbyButtonHints::drop(slot);
