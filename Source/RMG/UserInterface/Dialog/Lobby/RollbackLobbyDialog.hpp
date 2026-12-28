@@ -1488,6 +1488,9 @@ private:
     // The room of each match asked to be watched. Entries stay until the connection
     // ends.
     QHash<quint64, LobbyClient::LobbyRoomSummary> m_watchRequests;
+    // Matches asked to be watched while their last window was still closing
+    // (requestWatch): the room, and whether in a window of its own.
+    QHash<quint64, std::pair<quint64, bool>> m_watchOnceClosed;
     // Whether a live replay's settings may be used on this PC.
     LobbyClient::ManifestCheck checkSpectateManifest(quint64 matchId, const QByteArray& manifest) const;
     // ROOM_JOIN with the host's measured ping (-1: none, so the estimate goes

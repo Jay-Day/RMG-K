@@ -97,6 +97,12 @@ bool StreamViewerHost::has(quint64 matchId) const
     return find(matchId) != nullptr;
 }
 
+bool StreamViewerHost::isClosing(quint64 matchId) const
+{
+    const Stream* stream = find(matchId);
+    return stream != nullptr && stream->closing;
+}
+
 QList<StreamViewerHost::StreamInfo> StreamViewerHost::streams() const
 {
     QList<StreamInfo> out;

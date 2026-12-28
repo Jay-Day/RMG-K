@@ -4337,6 +4337,7 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
         m_acceptedContent.clear();
         m_sentContent.clear();
         m_watchRequests.clear();
+        m_watchOnceClosed.clear();
         // The client dropped its side of a ping check with the connection.
         m_pingCheck = PendingPingCheck{};
         m_roomSwitch = {};
@@ -6300,7 +6301,11 @@ void RollbackLobbyDialog::requestWatch(quint64 roomId, bool newWindow)
     if (room != m_client->rooms().constEnd() && room->matchId != 0 && watchingStream(room->matchId))
     {
         // Watched already, here or in a window of its own: that comes forward.
-        focusStream(room->matchId);
+        // One that's closing has to be gone first (onViewerWindowClosed).
+        if (m_viewerHost->isClosing(room->matchId))
+            m_watchOnceClosed.insert(room->matchId, { roomId, newWindow });
+        else
+            focusStream(room->matchId);
         return;
     }
     // Never a viewer of this PC's own match, from anywhere.
@@ -11580,10 +11585,17 @@ void RollbackLobbyDialog::onViewerWindowClosed(quint64 matchId, const QString& f
     refreshSpectatorChatAvailability();
     refreshWatchTracker();
     onRoomListChanged();
+    if (const auto again = m_watchOnceClosed.constFind(matchId); again != m_watchOnceClosed.constEnd())
+    {
+        const auto [roomId, newWindow] = again.value();
+        m_watchOnceClosed.erase(again);
+        continueAfterContent(newWindow ? ContentUse::WatchInWindow : ContentUse::Watch, roomId, std::nullopt);
+    }
 }
 
 void RollbackLobbyDialog::stopWatchingMatch(quint64 matchId)
 {
+    m_watchOnceClosed.remove(matchId);
     if (m_viewerHost->has(matchId))
     {
         // Off the stream at once; the window follows (onViewerWindowClosed).
