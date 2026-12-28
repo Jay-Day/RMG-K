@@ -3842,7 +3842,9 @@ void FBLock_ReapCopies()
 	s_lockDead.clear();
 }
 
-static const u64 kPictureBytes = 256U << 20;	// fbsLimit
+// fbsLimit: at a high resolution more, for 24 full-size pictures (some games come back to one after many others)
+static const u64 kPictureBytes = 256U << 20, kPictureMost = 1024U << 20;
+static const u32 kPictures = 24;
 
 void FrameBufferList::fbsLimit()
 {
@@ -3853,11 +3855,15 @@ void FrameBufferList::fbsLimit()
 		return n;
 	};
 	const u32 now = FBSplit_ShownVi();
-	u64 total = 0;
+	u64 total = 0, largest = 0;
 	for (const FrameBuffers * pList : { &m_list, &m_fbsAside, &s_lockCopies })
-		for (const FrameBuffer & b : *pList)
+		for (const FrameBuffer & b : *pList) {
 			total += bytes(b);
-	while (FBSplit_Active() && total > kPictureBytes) {
+			if (b.m_pTexture != nullptr)
+				largest = std::max(largest, static_cast<u64>(b.m_pTexture->width) * b.m_pTexture->height * 4);
+		}
+	const u64 limit = std::max(kPictureBytes, std::min(kPictures * largest, kPictureMost));
+	while (FBSplit_Active() && total > limit) {
 		FrameBuffers * pFrom = nullptr;
 		FrameBuffers::iterator oldest;
 		u32 most = kUnusedUpdates;
