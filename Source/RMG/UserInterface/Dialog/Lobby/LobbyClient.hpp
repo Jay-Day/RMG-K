@@ -19,13 +19,18 @@
 #include <QSet>
 #include <QFutureWatcher>
 
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 
+#include "LobbyPingMemory.hpp"
 #include "LobbyPingTracker.hpp"
 
 #include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 class QWebSocket;
 class QUdpSocket;
@@ -37,6 +42,8 @@ namespace UserInterface
 {
 namespace Dialog
 {
+
+class LobbyLastMile;
 
 // LobbyClient is the Qt-side wrapper around the WebSocket protocol spoken by
 // rmgk-lobby. It owns one QWebSocket plus a UDP socket that talks to the
@@ -73,6 +80,9 @@ public:
         // region string itself still flows for ping estimation.
         bool anonymous = false;
         quint16 pingToServer = 0;
+        // Their PC's round trip to the lobby's nearest STUN node, roughly its
+        // access link; 0 when unknown (or the server doesn't relay it).
+        quint16 lastMile = 0;
         quint64 currentRoomId = 0;
         QString currentRoomName;
         QString searchingRom;    // ROM the user is queued for while state == searching
@@ -107,6 +117,9 @@ public:
     };
     // The "gameOptions" array of ROOM_STATE or a ROOM_LIST entry.
     static QList<LobbyGameOption> parseGameOptions(const QJsonValue& value);
+    // Takes the host's custom GameShark codes out of such a list, which
+    // carries them beside the options (CustomContent::codeEntries).
+    static QList<LobbyGameOption> takeCustomCodes(QList<LobbyGameOption>& options);
     // Their "gameOptionsPreset": the preset those options make up, the same
     // shape as an option; empty id for none (custom options, or a server from
     // before presets).
@@ -142,6 +155,8 @@ public:
         // and the preset they make up (empty id for none).
         QList<LobbyGameOption> gameOptions;
         LobbyGameOption gameOptionsPreset;
+        // The host's custom GameShark codes (takeCustomCodes).
+        QList<LobbyGameOption> customCodes;
     };
 
     struct LobbyMatchPeer
@@ -381,6 +396,12 @@ public:
     // Every player, late joiner and live viewer stages them from it
     // (CoreGetNetplayGameFixes).
     void setPrematchGameFixes(uint32_t fixes) { m_prematchGameFixes = fixes; }
+    // Host: leave custom GameShark codes out of the next pre-match manifest,
+    // for a room that can't ask its players about them.
+    void setPrematchLeaveOutCustomCodes(bool leaveOut) { m_prematchLeaveOutCustomCodes = leaveOut; }
+    // Everyone else: the custom content this player accepted in the room.
+    // A pre-match manifest with any other is refused.
+    void setAcceptedContent(const QSet<QString>& accepted) { m_acceptedContent = accepted; }
     void kickFromRoom(quint64 userId);
 
     // Host-only: swap two seats (P1-P4) to re-order players before the match.
@@ -401,6 +422,14 @@ public:
     // there is none worth showing: a measurement counts while an ICE
     // connection to them is up, or for two minutes after it was taken.
     int measuredPingMs(quint64 userId) const;
+
+    // What the ping to this user is likely to be while there's no measurement,
+    // shown as an estimate; 0 when there's nothing to go on. In order: the
+    // last ping measured to them (kept on disk), the lobby's learned table for
+    // the two countries, the region table. The tables are adjusted for both
+    // PCs' last mile where known and held within what both pings to the lobby
+    // allow (LobbyPing::predictPingMs).
+    int predictedPingMs(quint64 userId) const;
 
     // Worst measured RTT across every unordered pair in `roomUserIds`.
     // Host-local paths come from our probes; non-host paths are reported to
@@ -461,6 +490,19 @@ public:
     // without a lobby connection of its own. The game options are staged as
     // ids: they resolve against this client's pack when the game starts.
     static bool applySpectateManifest(const QByteArray& manifest);
+    // Whether everything custom in a received manifest is among the content
+    // this player accepted (CustomContent). Asked before the manifest is
+    // applied or handed to a viewer window. romFile is this PC's ROM for the
+    // match.
+    enum class ManifestCheck { Accepted, NotAccepted, Unreadable };
+    static ManifestCheck checkManifest(const QByteArray& manifest, const QString& romFile,
+                                       const QSet<QString>& accepted);
+    // The cheats and game options in a manifest, to ask about what's custom.
+    static bool readManifestContent(const QByteArray& manifest, std::vector<CoreCheat>& cheats,
+                                    CoreNetplayGameOptions& gameOptions);
+    // The host's manifest, when the last syncPrematchManifest refused it for
+    // content this player hasn't accepted. Empty otherwise.
+    const QByteArray& refusedManifest() const { return m_refusedManifest; }
 
     // --- Late join (the lobby's MATCH_ADMIT_* hand-off) ---
     // Controller ports the match MATCH_BEGIN started emulates; 0 when it
@@ -590,6 +632,10 @@ signals:
     void pingProbeMeasured(quint64 targetUserId, int rttMs);
     // A measurement stopped counting (see measuredPingMs): show the estimate.
     void pingMeasurementExpired(quint64 userId);
+    // predictedPingMs may have changed for everyone: the lobby's learned
+    // table arrived, or this PC's own last mile, lobby round trip or country
+    // changed.
+    void pingPredictionsChanged();
     // A startPingCheck ended: pingMs to the host when measured, else -1.
     void pingCheckFinished(quint64 roomId, int pingMs, bool measured);
     // Emitted whenever libjuice advances a peer's ICE state. `connected` is
@@ -739,6 +785,15 @@ private:
     void checkMeasurementExpiry();
     void sendRoomPingReport(quint64 targetUserId, int rttMs);
 
+    // Ping predictions (predictedPingMs). PING_TABLE: the lobby's learned table.
+    void handlePingTable(const QJsonObject& data);
+    // A real measurement to a peer: remembered on disk for everyone on that PC,
+    // and gathered for a PING_REPORT to a lobby that learns from them.
+    void notePeerMeasurement(quint64 sampleId, int rttMs);
+    // Sends the PING_REPORTs whose few samples are in (or whose wait is over).
+    void flushPingReports();
+    void savePingMemory();
+
     // Probe-only ICE agents for ping checks (see pingCheckSupported). Keyed by
     // the id signals go to; never room members, never a match's transport.
     void handlePingCheckReply(const QJsonObject& data, const QString& envelopeId);
@@ -833,6 +888,9 @@ private:
     std::optional<CoreNetplaySaveData> m_prematchSaveData;
     CoreNetplayGameOptions m_prematchGameOptions;
     uint32_t m_prematchGameFixes = 0;
+    bool m_prematchLeaveOutCustomCodes = false;
+    QSet<QString> m_acceptedContent;
+    QByteArray m_refusedManifest;
     int m_matchSeats = 0;
     QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 
@@ -964,6 +1022,9 @@ private:
     QHash<QString, qint64> m_heartbeatSentMs; // monotonic
     quint32 m_heartbeatSeq = 0;
     int     m_serverRttMs = 0;
+    // The one predictions use. It follows m_serverRttMs in steps, each with a
+    // pingPredictionsChanged, so every view shows the same prediction.
+    int     m_predictionServerRttMs = 0;
 
     QHash<quint64, LobbyUser> m_users;
     QHash<quint64, LobbyRoomSummary> m_rooms;
@@ -1069,6 +1130,36 @@ private:
     };
     PingCheck m_pingCheck;
     quint32 m_pingCheckSeq = 0;
+
+    // The lobby's learned table (PING_TABLE), by LobbyPing::pingTableKey of
+    // the two buckets. Empty with a lobby that doesn't send one.
+    struct PingTableCell
+    {
+        int ms = 0;
+        int backboneMs = -1; // -1: unknown
+    };
+    std::unordered_map<std::string, PingTableCell> m_pingTable;
+    // HELLO_OK said the lobby takes PING_REPORTs.
+    bool m_pingReportsSupported = false;
+    // A PING_REPORT per peer at most every 10 minutes, carrying the lowest of
+    // the first few samples after the last one.
+    struct PingReport
+    {
+        qint64 sentAtMs = -1;     // monotonic; -1 before the first
+        qint64 firstSampleMs = 0; // monotonic, of the samples gathered so far
+        int samples = 0;
+        int bestMs = 0;
+    };
+    QHash<quint64, PingReport> m_pingReports;
+    // The last ping measured to each player, on disk across sessions; saved a
+    // minute after a change, and on disconnect.
+    LobbyPingMemory m_pingMemory;
+    QTimer* m_pingMemorySaveTimer = nullptr;
+    // Peers measured on this connection: their later samples are smoothed
+    // into the remembered value rather than replacing it.
+    QSet<quint64> m_rememberedPeers;
+    // This PC's last mile, probed when the lobby lists STUN endpoints.
+    LobbyLastMile* m_lastMile = nullptr;
 };
 
 } // namespace Dialog

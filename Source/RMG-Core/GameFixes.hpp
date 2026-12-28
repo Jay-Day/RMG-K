@@ -22,6 +22,14 @@
 #include <string>
 #include <vector>
 
+// A fix's bit is its id, and it's stable: matches, replays (.krec) and match
+// recordings (.rmgr) name a fix by it. Once a fix is released, never change
+// the patches it makes and never reuse its bit. To change a fix, add a new one
+// under the next free bit and keep the old one, so that what was played with
+// it still plays the same; new matches then use only the new one. A fix may be
+// extended to ROMs it didn't cover before. (Game options have the same rule:
+// "Changing an option" in Data/GameOptions/README.md.)
+
 // Super Smash Bros. 64's VS character select screen looks up each player's
 // controller in the game's list of connected ones, reading until a -1. With
 // four controllers the list has no -1, so the search runs on through the
@@ -95,6 +103,18 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size);
 // setting's; synced: the staged ones; other netplay: none), each one only
 // where the ROM still has the code it expects. Logs each fix it applies.
 void CoreApplyGameFixes(bool offline, bool synced);
+
+struct CoreAppliedGameFix
+{
+    // one of the CoreGameFix* bits
+    uint32_t Id = 0;
+    // CoreHashGameOptionPatches of the patches it made, in every copy of the
+    // code it fixes
+    uint64_t Hash = 0;
+};
+
+// The fixes the last CoreApplyGameFixes put in the open ROM, by Id.
+std::vector<CoreAppliedGameFix> CoreGetAppliedGameFixes(void);
 #endif // CORE_INTERNAL
 
 #endif // CORE_GAMEFIXES_HPP

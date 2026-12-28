@@ -70,6 +70,7 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
 
     QColor currentBackgroundColor;
     QColor currentTextColor;
+    QCheckBox* rollbackMatchReportsCheckBox = nullptr;
     QCheckBox* rollbackVerboseStatsCheckBox = nullptr;
     QCheckBox* rollbackStallDiagnosticsCheckBox = nullptr;
     QCheckBox* rollbackEmulationDiagnosticsCheckBox = nullptr;
@@ -113,6 +114,9 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     // Netplay > Replays: the folder's size and what the limit holds, under
     // the limit. The folder is measured off the UI thread.
     QLabel* replayFolderUsage = nullptr;
+    // Netplay > Match recordings (rmgr); only built in netplay builds
+    QCheckBox* rmgrFeatureCheckBox = nullptr;
+    QCheckBox* rmgrOfflineMatchesCheckBox = nullptr;
     QString replayFolderMeasured;    // the folder measured last
     int replayFolderMeasurement = 0; // counts measurements: only the latest is shown
     qint64 replayFolderSize = -1;    // -1 until the first one is in

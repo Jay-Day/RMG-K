@@ -73,6 +73,7 @@ static std::vector<std::string> l_keyList;
 #define SETTING_SECTION_GCA             SETTING_SECTION_GUI  " - GameCube Adapter Input Plugin"
 #define SETTING_SECTION_KAILLERA        SETTING_SECTION_GUI  " Kaillera"
 #define SETTING_SECTION_ROLLBACK        SETTING_SECTION_GUI  " Rollback"
+#define SETTING_SECTION_REPLAY          SETTING_SECTION_GUI  " Replay"
 #define SETTING_SECTION_RAPHNET_INPUT   "Input-RaphnetRaw"
 #define SETTING_SECTION_RSP             "Rsp-HLE"
 
@@ -384,6 +385,9 @@ static l_Setting get_setting(SettingsID settingId)
         break;
     case SettingsID::Rollback_StallDiagnostics:
         setting = {SETTING_SECTION_ROLLBACK, "StallDiagnostics", false};
+        break;
+    case SettingsID::Rollback_MatchReports:
+        setting = {SETTING_SECTION_ROLLBACK, "MatchReports", false};
         break;
     case SettingsID::Rollback_EmulationDiagnostics:
         setting = {SETTING_SECTION_ROLLBACK, "EmulationDiagnostics", false};
@@ -1770,6 +1774,13 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GCAInput_Paks:
         setting = {SETTING_SECTION_GCA, "Paks", "",
             "Pak each player's GameCube controller stands in for (0 none, 2 Rumble Pak)"};
+        break;
+
+    case SettingsID::Replay_MatchRecordingEnabled:
+        setting = {SETTING_SECTION_REPLAY, "MatchRecordingEnabled", false};
+        break;
+    case SettingsID::Replay_RecordOfflineMatches:
+        setting = {SETTING_SECTION_REPLAY, "RecordOfflineMatches", true};
         break;
 
     }

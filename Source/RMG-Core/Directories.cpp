@@ -362,6 +362,27 @@ CORE_EXPORT std::filesystem::path CoreGetDefaultScreenshotDirectory(void)
     return directory.make_preferred();
 }
 
+CORE_EXPORT std::filesystem::path CoreGetDefaultReplayDirectory(void)
+{
+    std::filesystem::path directory;
+#ifdef PORTABLE_INSTALL
+    if (CoreGetPortableDirectoryMode())
+    {
+        directory = "Replays";
+    }
+    else
+#endif // PORTABLE_INSTALL
+    {
+#ifdef _WIN32
+        directory = get_appdata_directory("Replays");
+#else
+        directory = CoreGetUserDataDirectory();
+        directory += "/Replays";
+#endif // _WIN32
+    }
+    return directory.make_preferred();
+}
+
 CORE_EXPORT std::filesystem::path CoreGetUserDataDirectory(void)
 {
     std::filesystem::path directory;

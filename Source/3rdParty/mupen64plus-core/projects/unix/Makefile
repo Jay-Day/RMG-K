@@ -612,6 +612,7 @@ SOURCE = \
     $(SRCDIR)/main/rollback_delta.c \
     $(SRCDIR)/main/rom.c \
     $(SRCDIR)/main/savestates.c \
+    $(SRCDIR)/main/state_hash.c \
     $(SRCDIR)/main/screenshot.c \
     $(SRCDIR)/main/sdl_key_converter.c \
     $(SRCDIR)/main/workqueue.c \

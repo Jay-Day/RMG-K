@@ -12,6 +12,7 @@
 
 #include "Emulation.hpp"
 #include "RollbackNetcode.hpp"
+#include "rmgk_gekko_limits.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -252,6 +253,9 @@ class rmgk_gekko
     // Buffered rollback-pacing trace hook used by VidExt.cpp.
     // No-op unless Rollback -> Logging -> Pacing Trace is enabled.
     static void trace_swap_duration(long long swapUs, long long makeCurrentUs, int path);
+    // false: the graphics plugin shows its pictures itself (Vulkan), so
+    // trace_swap_duration doesn't hear of them.
+    static void set_pictures_timed(bool timed);
     static bool set_deterministic(bool enabled);
     static bool install_core_input_callback();
     static void clear_core_input_callback();
@@ -267,6 +271,7 @@ class rmgk_gekko
     static int   get_local_delay();
     static int   get_prediction_window();
     static bool  is_rolling_back();
+    static bool  is_executing();
     static float get_frames_ahead();
     // Transport-layer ping (matches the value shown in the netplay UI).
     static int   get_transport_ping();

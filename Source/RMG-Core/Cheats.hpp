@@ -10,10 +10,12 @@
 #ifndef CORE_CHEATS_HPP
 #define CORE_CHEATS_HPP
 
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
-#include <cstdint>
-#include <filesystem>
 
 struct CoreCheatCode
 {
@@ -143,8 +145,9 @@ bool CoreResetCheatOption(std::filesystem::path file, CoreCheat cheat);
 // attempts to apply the enabled cheats to the currently opened ROM
 bool CoreApplyCheats(void);
 
-// attempts to remove all cheats from the currently opened ROM
-bool CoreClearCheats(void);
+// attempts to remove all cheats from the currently opened ROM,
+// keepNetplayCheats keeps the cheats staged for a netplay match
+bool CoreClearCheats(bool keepNetplayCheats = false);
 
 // returns whether the cheats are few and small enough for netplay
 bool CoreCheckNetplayCheats(const std::vector<CoreCheat>& cheats);
@@ -168,6 +171,10 @@ bool CoreDeserializeNetplayCheats(const std::string& data, std::vector<CoreCheat
 // damaged or larger than any match's cheats
 bool CoreDeserializeReplayCheats(const std::string& data, std::vector<CoreCheat>& cheats);
 
+// retrieves the bundled cheats for a ROM, leaving out the user's own: false
+// when they can't be read, empty when RMG-K has none for it
+bool CoreGetBundledCheats(std::filesystem::path file, std::vector<CoreCheat>& cheats);
+
 // retrieves a netplay cheat's codes with its option filled in, false when the
 // option is missing or doesn't fit
 bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes);
@@ -177,5 +184,108 @@ bool CoreApplyNetplayCheats(void);
 
 // attemps to press the gameshark button
 bool CorePressGamesharkButton(bool enabled);
+
+struct CoreAppliedCheatCode
+{
+    // Index of the cheat this code belongs to, in the order cheats were applied
+    // (codes of one cheat are consecutive and preserve their order).
+    uint32_t CheatIndex = 0;
+
+    // Address and value exactly as handed to the core (options already combined).
+    uint32_t Address = 0;
+    uint32_t Value   = 0;
+};
+
+struct CoreLoadedCheatEntry
+{
+    CoreCheat Cheat;
+    CoreCheatOption Option;
+};
+
+// Pure helper combining a single option-bearing cheat code with its selected option.
+// Kept C++17-compatible because plugin targets include Cheats.hpp under C++17.
+inline bool CoreCombineCheatCodeAndOption(
+    const CoreCheatCode& code, const CoreCheatOption& option, int32_t& combinedValue)
+{
+    if (!code.UseOptions || code.OptionSize != option.Size)
+    {
+        return false;
+    }
+
+    char codeBuf[16];
+    const int codeLen = std::snprintf(codeBuf, sizeof(codeBuf), "%04X", static_cast<unsigned int>(code.Value));
+    if (codeLen < 0 || static_cast<size_t>(codeLen) >= sizeof(codeBuf))
+    {
+        return false;
+    }
+    std::string codeValueString(codeBuf, static_cast<size_t>(codeLen));
+    if (option.Size <= 0 || option.Size > 8 ||
+        code.OptionIndex < 0 ||
+        static_cast<size_t>(code.OptionIndex) + static_cast<size_t>(code.OptionSize) > codeValueString.size())
+    {
+        return false;
+    }
+
+    char optBuf[16];
+    const int optLen = std::snprintf(
+        optBuf, sizeof(optBuf), "%0*X", option.Size, static_cast<unsigned int>(option.Value));
+    if (optLen < 0 || static_cast<size_t>(optLen) >= sizeof(optBuf))
+    {
+        return false;
+    }
+    codeValueString.replace(
+        static_cast<size_t>(code.OptionIndex), static_cast<size_t>(code.OptionSize),
+        optBuf, static_cast<size_t>(optLen));
+    combinedValue = static_cast<int32_t>(std::strtoll(codeValueString.c_str(), nullptr, 16));
+    return true;
+}
+
+// Pure expansion of applied (cheat, option) pairs into flat CoreAppliedCheatCode records
+// matching what CoreApplyCheats()/CoreApplyNetplayCheats() handed to mupen64plus-core.
+inline void CoreBuildAppliedCheatCodes(
+    const std::vector<CoreLoadedCheatEntry>& loadedCheats,
+    std::vector<CoreAppliedCheatCode>& out)
+{
+    out.clear();
+    int32_t combinedValue = 0;
+    for (size_t index = 0; index < loadedCheats.size(); ++index)
+    {
+        const CoreLoadedCheatEntry& entry = loadedCheats[index];
+        for (const CoreCheatCode& code : entry.Cheat.CheatCodes)
+        {
+            CoreAppliedCheatCode appliedCode;
+            appliedCode.CheatIndex = static_cast<uint32_t>(index);
+            appliedCode.Address    = code.Address;
+            if (code.UseOptions)
+            {
+                if (!CoreCombineCheatCodeAndOption(code, entry.Option, combinedValue))
+                {
+                    continue;
+                }
+                appliedCode.Value = static_cast<uint32_t>(combinedValue);
+            }
+            else
+            {
+                appliedCode.Value = static_cast<uint32_t>(code.Value);
+            }
+            out.push_back(appliedCode);
+        }
+    }
+}
+
+// Monotonic generation bumped each time CoreApplyCheats, CoreApplyNetplayCheats,
+// or CoreClearCheats publishes a new immutable applied-cheats snapshot.
+uint64_t CoreGetAppliedCheatsGeneration(void);
+
+// Non-blocking snapshot copy for the emulation thread: attempts try_lock on the
+// latest published snapshot and copies into caller-owned storage (returning false
+// without blocking if the UI thread is swapping snapshots so the caller retries
+// next frame). Callers should poll CoreGetAppliedCheatsGeneration() and refresh
+// pre-sized storage during WaitingForMatch/Idle frames. If that try-copy lost the race,
+// the match-open path catches up with the blocking CoreGetAppliedCheatCodes() below.
+bool CoreTryCopyAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes, uint64_t& generation);
+
+// Blocking copy of the latest published applied-cheats snapshot into caller-owned storage.
+bool CoreGetAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes);
 
 #endif // CORE_CHEATS_HPP

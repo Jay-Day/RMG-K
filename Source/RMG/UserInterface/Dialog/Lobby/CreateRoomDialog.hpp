@@ -65,7 +65,7 @@ public:
     bool    wiredOnly()  const { return m_wiredOnly; }
 
     // Which join limits the lobby lets hosts set; any time, also while open.
-    // Disabled limits stay visible and do not apply to the room.
+    // A limit it doesn't allow isn't offered, and the room goes without it.
     // What was picked for it is still remembered for a lobby that does.
     void setJoinLimitsAllowed(bool wiredOnly, bool maxPing);
 
@@ -138,7 +138,6 @@ private:
     void loadDefaults();
     void saveDefaults();
     void setFormEnabled(bool enabled);
-    void updateJoinLimitControls();
     // The line by the Create button: what's in the way of creating, or how
     // it's going. bad is for what went wrong.
     void setStatus(const QString& text, bool bad);
@@ -160,6 +159,10 @@ private:
     QVBoxLayout* m_body           = nullptr;
     QWidget*     m_passwordBox    = nullptr;
     QLineEdit*   m_passwordEdit   = nullptr;
+    // The join limits' row, and each limit's field in it.
+    QWidget*     m_limitsRow      = nullptr;
+    QWidget*     m_maxPingBox     = nullptr;
+    QWidget*     m_connectionBox  = nullptr;
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;

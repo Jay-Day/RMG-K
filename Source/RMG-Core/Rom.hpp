@@ -30,7 +30,8 @@ bool CoreGetRomType(CoreRomType& type);
 // attempts to retrieve ROM path
 bool CoreGetRomPath(std::filesystem::path& path);
 
-// closes ROM
-bool CoreCloseRom(void);
+// closes ROM, keepNetplayCheats keeps the cheats
+// staged for a netplay match
+bool CoreCloseRom(bool keepNetplayCheats = false);
 
 #endif // CORE_ROM_HPP

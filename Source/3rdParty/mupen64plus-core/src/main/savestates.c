@@ -64,6 +64,7 @@
 #include "osd/osd.h"
 #include "plugin/plugin.h"
 #include "rollback_delta.h"
+#include "state_hash.h"
 #include "rom.h"
 #include "savestates.h"
 #include "session_controllers.h"
@@ -110,8 +111,12 @@ enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
  * counter. Older loaders skip it. */
 static const int rollback_state_flag_has_session_mempaks = 1 << 10;
 /* Which port has which of its paks, once a port swap moved any (8 bytes,
- * session_pak_ports_save): the last section. */
+ * session_pak_ports_save), after its paks. */
 static const int rollback_state_flag_has_session_pak_ports = 1 << 11;
+/* Where the video plugin goes on with a display list that waits for the CPU
+ * (see plugin.h): u32 length, then bytes, the last section. Only written while
+ * a list waits, by a plugin with the exports; older loaders skip it. */
+static const int rollback_state_flag_has_gfx_list_state = 1 << 12;
 static const size_t rollback_tlb_lut_size = 0x100000 * sizeof(uint32_t) * 2;
 static const unsigned char pj64_magic[4] = { 0xC8, 0xA6, 0xD8, 0x23 };
 
@@ -378,6 +383,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     size_t memory_offset = 0;
     unsigned int version;
     int i;
+    uint32_t pif_layout;
+    int8_t pif_offsets[PIF_CHANNELS_COUNT];
     uint32_t FCR31;
     uint64_t rollback_load_start = 0;
     uint64_t rollback_parse_start = 0;
@@ -410,6 +417,9 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     const unsigned char *rollback_session_mempak_data = NULL;
     int rollback_has_session_pak_ports = 0;
     const unsigned char *rollback_session_pak_ports_data = NULL;
+    int rollback_has_gfx_list_state = 0;
+    const unsigned char *rollback_gfx_list_data = NULL;
+    uint32_t rollback_gfx_list_size = 0;
     unsigned char *rollback_lut_r_data = NULL;
     unsigned char *rollback_lut_w_data = NULL;
     const unsigned char *rollback_sram_data = NULL;
@@ -489,6 +499,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
                 rollback_save_generation = (unsigned int)rollback_header[5];
                 rollback_has_session_mempaks = (rollback_header[4] & rollback_state_flag_has_session_mempaks) != 0;
                 rollback_has_session_pak_ports = (rollback_header[4] & rollback_state_flag_has_session_pak_ports) != 0;
+                rollback_has_gfx_list_state = (rollback_header[4] & rollback_state_flag_has_gfx_list_state) != 0;
             }
         }
         else
@@ -869,6 +880,23 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         rollback_session_pak_ports_data = memory_data + memory_offset;
         memory_offset += SESSION_PAK_PORTS_SIZE;
     }
+    if (memory_data != NULL && rollback_has_gfx_list_state)
+    {
+        if (memory_size - memory_offset >= sizeof(rollback_gfx_list_size))
+            memcpy(&rollback_gfx_list_size, memory_data + memory_offset, sizeof(rollback_gfx_list_size));
+        if (rollback_gfx_list_size == 0 ||
+            memory_size - memory_offset < sizeof(rollback_gfx_list_size) + (size_t)rollback_gfx_list_size)
+        {
+            main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback display list state is incomplete.");
+            savestates_load_unlock(locked);
+            if (free_savestate_data)
+                free(savestateData);
+            return 0;
+        }
+        memory_offset += sizeof(rollback_gfx_list_size);
+        rollback_gfx_list_data = memory_data + memory_offset;
+        memory_offset += rollback_gfx_list_size;
+    }
 
     if (f != NULL)
         gzclose(f);
@@ -989,7 +1017,6 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         dev->ai.fifo[0].address = dev->ai.regs[AI_DRAM_ADDR_REG];
         dev->ai.fifo[1].address = dev->ai.regs[AI_DRAM_ADDR_REG];
     }
-    dev->ai.samples_format_changed = 1;
 
     dev->dp.dpc_regs[DPC_START_REG]    = GETDATA(curr, uint32_t);
     dev->dp.dpc_regs[DPC_END_REG]      = GETDATA(curr, uint32_t);
@@ -1012,6 +1039,10 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         rollback_fixed_end = SDL_GetPerformanceCounter();
         rollback_rdram_start = rollback_fixed_end;
     }
+    /* The page hashes (state_hash.h): a load that is not a delta
+     * load may replace any page. */
+    if (!rollback_rdram_delta)
+        state_hash_mark_all();
     if (rollback_rdram_delta)
     {
         /* The token names a save in this machine's RDRAM history. */
@@ -1049,6 +1080,17 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         DebugMessage(M64MSG_WARNING, "Rollback state's RSP HLE state (%u bytes) doesn't fit this RSP plugin; kept the plugin's own",
                      (unsigned int)rollback_rsp_hle_size);
     }
+    /* The same for the video plugin's waiting display list. */
+    if (rollback_gfx_list_data != NULL &&
+        (gfx_list_state_load == NULL ||
+         !gfx_list_state_load(rollback_gfx_list_data, (int)rollback_gfx_list_size)))
+    {
+        DebugMessage(M64MSG_WARNING, "Rollback state's display list state (%u bytes) doesn't fit this video plugin; kept the plugin's own",
+                     (unsigned int)rollback_gfx_list_size);
+    }
+    /* A rollback state without it: no list waited then, so none may go on. */
+    if (rollback_gfx_list_data == NULL && rollback_has_ai_fifo_addresses && gfx_list_state_load != NULL)
+        gfx_list_state_load(NULL, 0);
     /* Without it (an older build's state, or a file) the counter runs on. */
     if (rollback_has_cheat_vi_counter)
         g_gs_vi_counter = rollback_cheat_vi_counter < 60 ? (int)rollback_cheat_vi_counter : 60;
@@ -1231,7 +1273,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         curr += 4; /* used to be cart_rom.rom_written */
 
         /* extra sp state */
-        curr += 4; /* here there used to be rsp_task_locked */
+        pif_layout = GETDATA(curr, uint32_t); /* rsp_task_locked in very old savestates */
 
         /* extra af-rtc state */
         dev->cart.af_rtc.control = GETDATA(curr, uint16_t);
@@ -1335,16 +1377,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         }
 
         /* extra pif channels state */
-        for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-            int offset = GETDATA(curr, int8_t);
-            if (offset >= 0 && offset < PIF_RAM_SIZE) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
-                    PIF_RAM_SIZE - offset);
-            }
-            else {
-                disable_pif_channel(&dev->pif.channels[i]);
-            }
-        }
+        COPYARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
+        load_pif_channels(&dev->pif, pif_offsets, pif_layout);
 
         /* extra vi state */
         dev->vi.count_per_scanline = ALIGNED_GETDATA(curr, uint32_t);
@@ -1382,7 +1416,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         curr +=4; /* used to be cart_rom.rom_written */
 
         /* extra sp state */
-        curr += 4; /* here there used to be rsp_task_locked */
+        pif_layout = GETDATA(curr, uint32_t); /* rsp_task_locked in very old savestates */
 
         /* extra af-rtc state */
         dev->cart.af_rtc.control = GETDATA(curr, uint16_t);
@@ -1485,16 +1519,8 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
         }
 
         /* extra pif channels state */
-        for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-            int offset = GETDATA(curr, int8_t);
-            if (offset >= 0 && offset < PIF_RAM_SIZE) {
-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
-                    PIF_RAM_SIZE - offset);
-            }
-            else {
-                disable_pif_channel(&dev->pif.channels[i]);
-            }
-        }
+        COPYARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
+        load_pif_channels(&dev->pif, pif_offsets, pif_layout);
 
         /* extra si state */
         dev->si.dma_dir = GETDATA(curr, uint8_t);
@@ -1970,7 +1996,6 @@ static int savestates_load_pj64(struct device* dev,
     dev->ai.regs[AI_STATUS_REG]    = GETDATA(curr, uint32_t);
     dev->ai.regs[AI_DACRATE_REG]   = GETDATA(curr, uint32_t);
     dev->ai.regs[AI_BITRATE_REG]   = GETDATA(curr, uint32_t);
-    dev->ai.samples_format_changed = 1;
 
     /* extra ai state */
     dev->ai.last_read = 0;
@@ -2397,6 +2422,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 {
     unsigned char outbuf[4];
     int i;
+    uint32_t pif_layout;
+    int8_t pif_offsets[PIF_CHANNELS_COUNT];
     int memory_save;
     int rollback_buffer_save;
     int rollback_delta_state = 0;
@@ -2410,6 +2437,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     uint32_t rollback_session_mempak_mask = 0;
     size_t rollback_session_mempaks = 0;
     int rollback_session_pak_ports = 0;
+    int rollback_gfx_list_size = 0;
     uint64_t rollback_save_fixed_end = 0;
     uint64_t rollback_save_rdram_start = 0;
     uint64_t rollback_save_rdram_end = 0;
@@ -2427,6 +2455,9 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     char *curr;
     char *extra_state_start;
     size_t allocation_size;
+    /* where each part of a rollback save lies, for state_hash.h */
+    uint32_t hash_marks[STATE_HASH_MARKS] = { 0 };
+#define HASH_MARK(i) (hash_marks[(i)] = (uint32_t)(curr - save->data))
 
     /* OK to cast away const qualifier */
     const uint32_t* cp0_regs = r4300_cp0_regs((struct cp0*)&dev->r4300.cp0);
@@ -2492,6 +2523,12 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         if (rollback_rsp_hle_size < 0)
             rollback_rsp_hle_size = 0;
     }
+    if (rollback_buffer_save && gfx_list_state_size != NULL && gfx_list_state_save != NULL)
+    {
+        rollback_gfx_list_size = gfx_list_state_size();
+        if (rollback_gfx_list_size < 0)
+            rollback_gfx_list_size = 0;
+    }
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_start = SDL_GetPerformanceCounter();
 
@@ -2524,6 +2561,8 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         save->size += sizeof(uint32_t) + rollback_extra_ram_size;
     if (rollback_rsp_hle_size != 0)
         save->size += sizeof(uint32_t) + (size_t)rollback_rsp_hle_size;
+    if (rollback_gfx_list_size != 0)
+        save->size += sizeof(uint32_t) + (size_t)rollback_gfx_list_size;
     if (rollback_buffer_save)
         save->size += sizeof(uint32_t);
     allocation_size = save->size;
@@ -2575,6 +2614,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         memset(save->data, 0, allocation_size);
 
     // Write the save state data to memory
+    HASH_MARK(STATE_HASH_MARK_FIXED);
     PUTARRAY(savestate_magic, curr, unsigned char, 8);
 
     outbuf[0] = (savestate_latest_version >> 24) & 0xff;
@@ -2628,6 +2668,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->pi.regs[PI_BSD_DOM2_PGS_REG]);
     PUTDATA(curr, uint32_t, dev->pi.regs[PI_BSD_DOM2_RLS_REG]);
 
+    HASH_MARK(STATE_HASH_MARK_SP_REGS);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_MEM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_DRAM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs[SP_RD_LEN_REG]);
@@ -2657,6 +2698,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->sp.regs2[SP_PC_REG]);
     PUTDATA(curr, uint32_t, dev->sp.regs2[SP_IBIST_REG]);
 
+    HASH_MARK(STATE_HASH_MARK_SP_REGS_END);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_DRAM_ADDR_REG]);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_PIF_ADDR_RD64B_REG]);
     PUTDATA(curr, uint32_t, dev->si.regs[SI_PIF_ADDR_WR64B_REG]);
@@ -2698,6 +2740,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, dev->ai.fifo[0].duration);
     PUTDATA(curr, uint32_t    , dev->ai.fifo[0].length);
 
+    HASH_MARK(STATE_HASH_MARK_DP_REGS);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_START_REG]);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_END_REG]);
     PUTDATA(curr, uint32_t, dev->dp.dpc_regs[DPC_CURRENT_REG]);
@@ -2730,6 +2773,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         rollback_save_fixed_end = SDL_GetPerformanceCounter();
         rollback_save_rdram_start = rollback_save_fixed_end;
     }
+    HASH_MARK(STATE_HASH_MARK_RDRAM);
     if (rollback_delta_state)
     {
         /* The loader finds the token where RDRAM would start. */
@@ -2750,10 +2794,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     {
         PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
     }
+    HASH_MARK(STATE_HASH_MARK_RDRAM_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_rdram_end = SDL_GetPerformanceCounter();
     PUTARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
+    HASH_MARK(STATE_HASH_MARK_SP_END);
     PUTARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
+    HASH_MARK(STATE_HASH_MARK_PIF_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_sp_pif_end = SDL_GetPerformanceCounter();
 
@@ -2772,10 +2819,14 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 
     /* OK to cast away const qualifier */
     PUTDATA(curr, uint32_t, *r4300_llbit((struct r4300_core*)&dev->r4300));
+    HASH_MARK(STATE_HASH_MARK_GPR);
     PUTARRAY(r4300_regs((struct r4300_core*)&dev->r4300), curr, int64_t, 32);
+    HASH_MARK(STATE_HASH_MARK_GPR_END);
     PUTARRAY(cp0_regs, curr, uint32_t, CP0_REGS_COUNT);
+    HASH_MARK(STATE_HASH_MARK_LOHI);
     PUTDATA(curr, int64_t, *r4300_mult_lo((struct r4300_core*)&dev->r4300));
     PUTDATA(curr, int64_t, *r4300_mult_hi((struct r4300_core*)&dev->r4300));
+    HASH_MARK(STATE_HASH_MARK_LOHI_END);
 
     const cp1_reg *cp1_regs = r4300_cp1_regs((struct cp1*)&dev->r4300.cp1);
     PUTARRAY(&cp1_regs->dword, curr, int64_t, 32);
@@ -2813,11 +2864,13 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
     PUTDATA(curr, uint32_t, *r4300_cp0_next_interrupt((struct cp0*)&dev->r4300.cp0));
     PUTDATA(curr, uint32_t, 0); /* here there used to be next_vi */
     PUTDATA(curr, uint32_t, dev->vi.field);
+    HASH_MARK(STATE_HASH_MARK_CPU_END);
     if (rollback_buffer_save && rollback_verbose_stats)
         rollback_save_cpu_end = SDL_GetPerformanceCounter();
 
     to_little_endian_buffer(queue, 4, sizeof(queue)/4);
     PUTARRAY(queue, curr, char, sizeof(queue));
+    HASH_MARK(STATE_HASH_MARK_QUEUE_END);
 
 #ifdef NEW_DYNAREC
     PUTDATA(curr, uint32_t, using_tlb);
@@ -2826,13 +2879,15 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
 #endif
 
     extra_state_start = curr;
+    HASH_MARK(STATE_HASH_MARK_EXTRA);
     PUTDATA(curr, uint32_t, dev->ai.last_read);
     PUTDATA(curr, uint32_t, dev->ai.delayed_carry);
 
     PUTDATA(curr, uint32_t, dev->cart.cart_rom.last_write);
     PUTDATA(curr, uint32_t, 0); /* used to be cart_rom.rom_written */
 
-    PUTDATA(curr, uint32_t, 0); /* here there used to be rsp_task_locked */
+    pif_layout = save_pif_channels(&dev->pif, pif_offsets);
+    PUTDATA(curr, uint32_t, pif_layout); /* here there used to be rsp_task_locked */
 
     PUTDATA(curr, uint16_t, dev->cart.af_rtc.control);
     PUTDATA(curr, uint16_t, 0); /* padding to keep things aligned */
@@ -2876,11 +2931,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         }
     }
 
-    for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
-       PUTDATA(curr, int8_t, (dev->pif.channels[i].tx == NULL)
-               ? (int8_t)-1
-               : (int8_t)(dev->pif.channels[i].tx - dev->pif.ram));
-    }
+    PUTARRAY(pif_offsets, curr, int8_t, PIF_CHANNELS_COUNT);
 
     PUTDATA(curr, uint8_t, dev->si.dma_dir);
 
@@ -2944,6 +2995,7 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         PUTDATA(curr, uint32_t, 0); /* was bm_track_offset */
     }
 
+    HASH_MARK(STATE_HASH_MARK_JAL);
 #ifdef NEW_DYNAREC
     PUTDATA(curr, uint32_t, stop_after_jal);
 #else
@@ -2987,28 +3039,35 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             memset(curr, 0, 4096 - extra_state_size);
             curr += 4096 - extra_state_size;
         }
+        HASH_MARK(STATE_HASH_MARK_EXTRA_END);
 
         PUTDATA(curr, uint32_t, dev->ai.fifo[0].address);
         PUTDATA(curr, uint32_t, dev->ai.fifo[1].address);
+        HASH_MARK(STATE_HASH_MARK_AI_END);
     }
     if (rollback_sram_data != NULL)
     {
         PUTARRAY(rollback_sram_data, curr, uint8_t, SRAM_SIZE);
     }
+    HASH_MARK(STATE_HASH_MARK_SRAM_END);
     if (rollback_eeprom_data != NULL)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_eeprom_size);
         PUTARRAY(rollback_eeprom_data, curr, uint8_t, rollback_eeprom_size);
     }
+    HASH_MARK(STATE_HASH_MARK_EEPROM_END);
     if (rollback_flashram_data != NULL)
     {
         PUTARRAY(rollback_flashram_data, curr, uint8_t, FLASHRAM_SIZE);
     }
+    HASH_MARK(STATE_HASH_MARK_FLASH_END);
     if (rollback_extra_ram_size != 0)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_extra_ram_size);
         PUTARRAY(dev->rdram.dram + RDRAM_MAX_SIZE/4, curr, uint32_t, rollback_extra_ram_size/4);
     }
+    HASH_MARK(STATE_HASH_MARK_END);
+    /* The RSP HLE state stays out of the state hash: what it changes shows in RDRAM. */
     if (rollback_rsp_hle_size != 0)
     {
         PUTDATA(curr, uint32_t, (uint32_t)rollback_rsp_hle_size);
@@ -3044,6 +3103,14 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         session_pak_ports_save(pak_ports);
         PUTARRAY(pak_ports, curr, uint8_t, SESSION_PAK_PORTS_SIZE);
     }
+    /* and where the video plugin goes on with a waiting display list */
+    if (rollback_gfx_list_size != 0)
+    {
+        PUTDATA(curr, uint32_t, (uint32_t)rollback_gfx_list_size);
+        if (gfx_list_state_save(curr, rollback_gfx_list_size) != rollback_gfx_list_size)
+            memset(curr, 0, (size_t)rollback_gfx_list_size);   /* the plugin's load refuses it */
+        curr += rollback_gfx_list_size;
+    }
 
     if (rollback_buffer_save)
     {
@@ -3075,7 +3142,10 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
             rollback_header[4] |= rollback_state_flag_has_session_mempaks;
         if (rollback_session_pak_ports)
             rollback_header[4] |= rollback_state_flag_has_session_pak_ports;
+        if (rollback_gfx_list_size != 0)
+            rollback_header[4] |= rollback_state_flag_has_gfx_list_state;
 
+        state_hash_set_layout(save->data, hash_marks, rollback_delta_state);
         if (rollback_save_buffer_checksum != NULL)
             *rollback_save_buffer_checksum = 0;
         if (rollback_save_buffer_len != NULL)

@@ -9,6 +9,7 @@
 
 #ifdef NETPLAY
 
+#include "CustomContent.hpp"
 #include "LobbyChallengeTray.hpp"
 #include "LobbyClient.hpp"
 #include "LobbyTheme.hpp"
@@ -66,6 +67,7 @@ class ChatTabBar;
 class ChatView;
 class ChipToggle;
 class CountryFlag;
+class CustomContentDialog;
 class DelayControl;
 class DropPanel;
 class ElidedLabel;
@@ -128,6 +130,8 @@ public:
     // so the lobby server stays in sync with the actual game lifecycle.
     void notifyEmulationStarted();
     void notifyEmulationFinished();
+    // The cheats dialog closed: a host's room hears about its custom codes.
+    void cheatsChanged();
     void refreshViewerOverlays();
 
     // Sends a room-channel chat message — used by the in-game chat overlay so
@@ -326,6 +330,8 @@ private slots:
     void setSeatLinkStatus(quint64 userId, const QString& text, LobbyTheme::Role role);
     void onPingMeasured(quint64 userId, int rttMs);
     void onPingMeasurementExpired(quint64 userId);
+    // Everyone's predicted ping may have changed (LobbyClient::pingPredictionsChanged).
+    void onPingPredictionsChanged();
     // A join's ping check (see onRoomJoinRequested) is over.
     void onPingCheckFinished(quint64 roomId, int pingMs, bool measured);
 
@@ -766,7 +772,7 @@ private:
     // switches that are on. Hidden when there's nothing to name.
     void refreshRoomSummary();
 
-    // Keep server-disabled join limits visible alongside the editable ones.
+    // Shows only the join limits the lobby allows; with neither, not the row.
     void updateJoinLimitControls();
     void updateRoomSizeControls();
     // Room name (host-only, in any state, like the join limits): shown on
@@ -867,6 +873,8 @@ private:
     // for the set (a server from before presets). Empty for custom options.
     QString gameOptionsPresetName(const QString& romMd5, const QList<LobbyClient::LobbyGameOption>& options,
                                   const LobbyClient::LobbyGameOption& preset) const;
+    // Marks a room whose host uses custom codes or patches in the lists.
+    static void markModded(const LobbyClient::LobbyRoomSummary& room, BrowseGameSettings& settings);
     // What a room's or match's game settings are called, for a tag or the
     // Game settings list: the preset, the one option, or "Custom (n)". Its
     // stage list is in gameOptionsTip(). Hidden options aren't counted or
@@ -1162,6 +1170,8 @@ private:
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
     // A late joiner's replay starts from the frame they join.
     QCheckBox* m_recordCheck  = nullptr;
+    // The same for .rmgr match recordings; shown only while that feature is on.
+    QCheckBox* m_rmgrRecordCheck = nullptr;
 
     // Host-only room option: the next match can take players mid-game.
     // Hidden on servers without the option.
@@ -1219,6 +1229,19 @@ private:
     // The change last sent, while its ROOM_STATE hasn't come: a saved set's
     // or saved stage list's name that doesn't come back was refused. Refused
     // names go without a name for the rest of the session.
+    // Host: this PC's custom GameShark codes for the room's game. They go
+    // out with the room's options, so the other players are asked.
+    void readHostCodes();
+    QList<LobbyClient::LobbyGameOption> hostCodeEntries(qsizetype gameOptions) const;
+    // Tells the room again when it shows other codes than the host's.
+    void syncHostCodes();
+    QList<CustomContent::Code> m_hostCodes;
+    QString              m_hostCodesMd5;
+    // The server didn't take their names, or not even numbers for names.
+    bool                 m_hostCodeNamesRefused = false;
+    bool                 m_hostCodesRefused = false;
+    bool                 m_hostCodesNoPlaceTold = false;
+    QStringList          m_sentCustomCodes;
     QList<LobbyClient::LobbyGameOption> m_sentGameOptions;
     LobbyClient::LobbyGameOption m_sentGameOptionsPreset;
     // The saved stage lists' names in it (label by option id).
@@ -1406,6 +1429,55 @@ private:
     };
     PendingPingCheck m_pingCheck;
     void cancelPendingPingCheck();
+    // Asking about a room's custom codes and patches: before a join, before
+    // watching its match, and in the room when the host turns some on. One
+    // question at a time; it follows the room while it's open.
+    enum class ContentUse { InRoom, Join, Watch, WatchInWindow };
+    struct ContentRequest
+    {
+        ContentUse use = ContentUse::InRoom;
+        quint64 roomId = 0;
+        // A join's, already typed (tryJoinRoom).
+        std::optional<QString> password;
+        QList<CustomContent::Item> items;
+        QPointer<CustomContentDialog> dialog;
+    };
+    ContentRequest m_contentRequest;
+    // The room's custom content as its list has it.
+    QList<CustomContent::Item> listedContent(quint64 roomId) const;
+    // The room's custom content, all of it, or none once it's all accepted.
+    QList<CustomContent::Item> contentToAccept(quint64 roomId) const;
+    // Asks if there's anything to ask about; true while the answer is open.
+    // A yes goes on with the join or the watch.
+    bool askAboutContent(ContentUse use, quint64 roomId, const std::optional<QString>& password = std::nullopt);
+    void showContentRequest(QList<CustomContent::Item> items);
+    void refreshContentRequest();
+    void closeContentRequest();
+    void onContentAnswered(bool accepted);
+    void continueAfterContent(ContentUse use, quint64 roomId, const std::optional<QString>& password);
+    // In a room, not playing: asks about what this player hasn't accepted.
+    void askAboutRoomContent();
+    // A match was refused, and may have custom content the room's list doesn't
+    // show: the host's own files have it as shipped, this PC's don't. It's
+    // asked about with the rest while the room has that list.
+    void noteSentContent(quint64 roomId, const QString& romMd5, const QString& romFile, const QByteArray& manifest);
+    struct SentContent
+    {
+        QList<CustomContent::Item> listed;
+        QList<CustomContent::Item> items; // what the list doesn't show
+    };
+    QHash<quint64, SentContent> m_sentContent;
+    // The custom codes and patches this player accepted, by room
+    // (CustomContent keys).
+    QHash<quint64, QSet<QString>> m_acceptedContent;
+    // The room of each match asked to be watched. Entries stay until the connection
+    // ends.
+    QHash<quint64, LobbyClient::LobbyRoomSummary> m_watchRequests;
+    // Matches asked to be watched while their last window was still closing
+    // (requestWatch): the room, and whether in a window of its own.
+    QHash<quint64, std::pair<quint64, bool>> m_watchOnceClosed;
+    // Whether a live replay's settings may be used on this PC.
+    LobbyClient::ManifestCheck checkSpectateManifest(quint64 matchId, const QByteArray& manifest) const;
     // ROOM_JOIN with the host's measured ping (-1: none, so the estimate goes
     // as unmeasured).
     void sendRoomJoin(quint64 roomId, const QString& password, quint64 hostId, int measuredPingMs);
@@ -1417,6 +1489,7 @@ private:
     int      challengePingMs(const LobbyClient::Challenge& challenge, bool outgoing, bool* estimate) const;
     // Repaints what shows this user's ping outside the room's seats.
     void     refreshPingViews(quint64 userId);
+    void     refreshSpectatorRow(quint64 userId);
 
     QString m_currentRoomGame;
     QString m_currentRoomName; // as the host named it, for the app header
@@ -1472,6 +1545,7 @@ private:
         bool stateSent = false;                   // host
         bool cutReported = false;                 // player
         QByteArray manifest;                      // joiner: held until the open game closes
+        bool staged = false;                      // joiner: the match's settings are applied
         bool launched = false;                    // joiner
         bool readySent = false;                   // joiner
         qint64 readyMs = 0;                       // joiner, host: when it was ready
@@ -1546,6 +1620,8 @@ private:
     bool m_roomGameOptionParams = false;
     QList<LobbyClient::LobbyGameOption> m_roomGameOptions;
     LobbyClient::LobbyGameOption m_roomGameOptionsPreset;
+    // The host's custom GameShark codes, sent in the same list.
+    QList<LobbyClient::LobbyGameOption> m_roomCustomCodes;
     QHash<quint64, int> m_gameOptionsUserMax;
     // The match's save as every player's game agrees on it. Kept after the
     // match, for Save As, until the next one starts.
@@ -1602,6 +1678,8 @@ private:
     bool connectedToLateJoiner() const;
     void finishLateJoin(bool resumed);
     void abortLateJoin(const QString& reason, bool tellOthers);
+    void clearMatchSettings();
+    bool m_clearSettingsOnClose = false; // after a failed late join whose game was starting
     void refreshAdmitButtons();
     bool          m_roomSeatsSeen = false;
 

@@ -5,6 +5,8 @@
 #include "RSP.h"
 #include "FrameBuffer.h"
 #include "CameraSmooth.h"
+#include "Config.h"
+#include "FrameBufferTransitions.h"
 
 extern "C" {
 
@@ -79,11 +81,39 @@ EXPORT void CALL RmgkSetSkipHiddenRendering(int skip)
 	RSP_SetSkipHiddenRendering(skip != 0);
 }
 
+// RMG-K: where a waiting display list goes on, which the core keeps in rollback
+// states (see RSP_SaveListState). The size is 0 while no list waits, and a load
+// of 0 bytes says so. Save returns the bytes written, load 1 when it took the
+// state.
+EXPORT int CALL RmgkListStateSize(void)
+{
+	return static_cast<int>(RSP_ListStateSize());
+}
+
+EXPORT int CALL RmgkListStateSave(void * out, int size)
+{
+	return size > 0 && RSP_SaveListState(out, static_cast<unsigned int>(size)) ? size : 0;
+}
+
+EXPORT int CALL RmgkListStateLoad(const void * in, int size)
+{
+	return size >= 0 && RSP_LoadListState(in, static_cast<unsigned int>(size)) ? 1 : 0;
+}
+
 // RMG-K: the app's "Smash 64 camera smoothing" setting (Settings, Netplay,
 // Enhancements), 1 = on, 0 = off (see CameraSmooth.cpp). Drawing only.
 EXPORT void CALL RmgkSetCameraSmooth(int mode)
 {
 	CamSmooth_SetFromCore(mode);
+}
+
+// RMG-K: whether frame buffer emulation is on in the user's settings for the
+// ROM that is open (the per-game custom settings included), 1 = on, 0 = off.
+// The temporary forcing for Smash 64's results transition is not counted
+// (see FrameBufferTransitions.cpp). Read by the .rmgr recorder.
+EXPORT int CALL RmgkGetFrameBufferEmulation(void)
+{
+	return (config.frameBufferEmulation.enable != 0 && !FBTransitions_IsForced()) ? 1 : 0;
 }
 
 // RMG-K: on while a session has to stay in sync with other machines (netplay

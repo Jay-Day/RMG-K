@@ -22,7 +22,9 @@
 
 #include <filesystem>
 #include <algorithm>
+#include <atomic>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <format>
 #include <cstring>
@@ -31,20 +33,27 @@
 // Local Structs
 //
 
-struct l_LoadedCheat
-{
-    CoreCheat cheat;
-    CoreCheatOption cheatOption;
-};
-
-//
-// Local Variables
-//
-
 static CoreCheatFile l_SharedCheatFile;
 static CoreCheatFile l_UserCheatFile;
-static std::vector<l_LoadedCheat> l_LoadedCheats;
+static std::vector<CoreLoadedCheatEntry> l_LoadedCheats;
 static std::vector<CoreCheat> l_NetplayCheats;
+static std::mutex l_AppliedCheatsMutex;
+static std::vector<CoreAppliedCheatCode> l_AppliedCheatsSnapshot;
+static std::atomic<uint64_t> l_AppliedCheatsGeneration{0};
+
+static void publish_applied_cheats_snapshot(void)
+{
+    std::vector<CoreAppliedCheatCode> next;
+    CoreBuildAppliedCheatCodes(l_LoadedCheats, next);
+    std::lock_guard<std::mutex> lock(l_AppliedCheatsMutex);
+    l_AppliedCheatsSnapshot.swap(next);
+    l_AppliedCheatsGeneration.fetch_add(1u, std::memory_order_release);
+}
+
+struct AppliedCheatsPublishGuard
+{
+    ~AppliedCheatsPublishGuard() { publish_applied_cheats_snapshot(); }
+};
 
 static void append_u32(std::string& data, uint32_t value)
 {
@@ -575,41 +584,7 @@ static bool write_cheat_file(const CoreCheatFile& cheatFile, const std::filesyst
 
 bool combine_cheat_code_and_option(const CoreCheatCode& code, const CoreCheatOption& option, int32_t& combinedValue)
 {
-    std::string codeValueString;
-    std::string optionValueString;
-
-    // make sure the code needs an option
-    if (!code.UseOptions)
-    {
-        return false;
-    }
-
-    // make sure the size is the same
-    if (code.OptionSize != option.Size)
-    {
-        return false;
-    }
-
-    codeValueString   = std::format("{:04X}", code.Value);
-
-    // cheats can come from the netplay host, so validate the option fields
-    // before they reach std::format / std::string::replace (which throw on a
-    // negative width or an out-of-range index)
-    if (option.Size <= 0 || option.Size > 8 ||
-        code.OptionIndex < 0 ||
-        (size_t)code.OptionIndex + (size_t)code.OptionSize > codeValueString.size())
-    {
-        return false;
-    }
-
-    optionValueString = std::format("{:0{}X}", option.Value, option.Size);
-
-    // insert option
-    codeValueString.replace(code.OptionIndex, code.OptionSize, optionValueString);
-
-    // convert to int32_t
-    combinedValue = std::strtoll(codeValueString.c_str(), nullptr, 16);
-    return true;
+    return CoreCombineCheatCodeAndOption(code, option, combinedValue);
 }
 
 static std::vector<CoreCheat>::iterator find_user_cheat_using_name(std::string name)
@@ -1046,6 +1021,8 @@ CORE_EXPORT bool CoreApplyCheats(void)
         return false;
     }
 
+    AppliedCheatsPublishGuard publishGuard;
+
     for (const CoreCheat& cheat : cheats)
     {
         m64p_cheatCodes.clear();
@@ -1112,7 +1089,7 @@ CORE_EXPORT bool CoreApplyCheats(void)
     return true;
 }
 
-CORE_EXPORT bool CoreClearCheats(void)
+CORE_EXPORT bool CoreClearCheats(bool keepNetplayCheats)
 {
     std::string error;
     m64p_error ret;
@@ -1122,13 +1099,13 @@ CORE_EXPORT bool CoreClearCheats(void)
         return false;
     }
 
-    for (const l_LoadedCheat& loadedCheat : l_LoadedCheats)
+    for (const CoreLoadedCheatEntry& loadedCheat : l_LoadedCheats)
     {
-        ret = m64p::Core.CheatEnabled(loadedCheat.cheat.Name.c_str(), 0);
+        ret = m64p::Core.CheatEnabled(loadedCheat.Cheat.Name.c_str(), 0);
         if (ret != M64ERR_SUCCESS)
         {
             error = "CoreClearCheats m64p::Core.CheatEnabled(";
-            error += loadedCheat.cheat.Name.c_str();
+            error += loadedCheat.Cheat.Name.c_str();
             error += ") Failed:";
             error += m64p::Core.ErrorMessage(ret);
             CoreSetError(error);
@@ -1139,7 +1116,11 @@ CORE_EXPORT bool CoreClearCheats(void)
     l_SharedCheatFile = {};
     l_UserCheatFile = {};
     l_LoadedCheats.clear();
-    l_NetplayCheats.clear();
+    if (!keepNetplayCheats)
+    {
+        l_NetplayCheats.clear();
+    }
+    publish_applied_cheats_snapshot();
     return true;
 }
 
@@ -1354,6 +1335,34 @@ CORE_EXPORT bool CoreDeserializeReplayCheats(const std::string& data, std::vecto
     return true;
 }
 
+CORE_EXPORT bool CoreGetBundledCheats(std::filesystem::path file, std::vector<CoreCheat>& cheats)
+{
+    CoreRomHeader romHeader;
+    CoreRomSettings romSettings;
+    CoreCheatFile cheatFile;
+    std::vector<std::string> lines;
+
+    cheats.clear();
+    if (!get_romheader_and_romsettings(file, romHeader, romSettings))
+    {
+        return false;
+    }
+
+    const std::filesystem::path path = get_shared_cheat_file_path(romHeader, romSettings);
+    if (!std::filesystem::is_regular_file(path))
+    {
+        return true;
+    }
+
+    if (!read_file_lines(path, lines) || !parse_cheat_file(lines, cheatFile))
+    {
+        return false;
+    }
+
+    cheats = cheatFile.Cheats;
+    return true;
+}
+
 CORE_EXPORT bool CoreGetNetplayCheatCodes(const CoreCheat& cheat, std::vector<CoreCheatCode>& codes)
 {
     int32_t combinedValue;
@@ -1395,6 +1404,8 @@ CORE_EXPORT bool CoreApplyNetplayCheats(void)
     {
         return false;
     }
+
+    AppliedCheatsPublishGuard publishGuard;
 
     for (const CoreCheat& cheat : l_NetplayCheats)
     {
@@ -1455,5 +1466,29 @@ CORE_EXPORT bool CorePressGamesharkButton(bool enabled)
         return false;
     }
 
+    return true;
+}
+
+CORE_EXPORT uint64_t CoreGetAppliedCheatsGeneration(void)
+{
+    return l_AppliedCheatsGeneration.load(std::memory_order_acquire);
+}
+
+CORE_EXPORT bool CoreTryCopyAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes, uint64_t& generation)
+{
+    std::unique_lock<std::mutex> lock(l_AppliedCheatsMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+    {
+        return false;
+    }
+    codes = l_AppliedCheatsSnapshot;
+    generation = l_AppliedCheatsGeneration.load(std::memory_order_relaxed);
+    return true;
+}
+
+CORE_EXPORT bool CoreGetAppliedCheatCodes(std::vector<CoreAppliedCheatCode>& codes)
+{
+    std::lock_guard<std::mutex> lock(l_AppliedCheatsMutex);
+    codes = l_AppliedCheatsSnapshot;
     return true;
 }

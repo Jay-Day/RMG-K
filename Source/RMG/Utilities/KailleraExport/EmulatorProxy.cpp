@@ -146,6 +146,13 @@ bool EmulatorProxy::loadPlugin(const std::string& path, m64p_plugin_type type)
     if (type == M64PLUGIN_GFX)
     {
         m_ReadScreen2 = reinterpret_cast<ReadScreen2Fn>(GET_PROC(handle, "ReadScreen2"));
+        // The graphics plugin has to keep the timing the match had.
+        using SetNetplayTimingFn = void (*)(int);
+        const auto setNetplayTiming = reinterpret_cast<SetNetplayTimingFn>(GET_PROC(handle, "RmgkSetNetplayTiming"));
+        if (setNetplayTiming != nullptr)
+        {
+            setNetplayTiming(1);
+        }
     }
 
     m_PluginHandles[index] = handle;

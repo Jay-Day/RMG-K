@@ -9,6 +9,7 @@
  */
 #define CORE_INTERNAL
 #include "ConvertStringEncoding.hpp"
+#include "Emulation.hpp"
 #include "Screenshot.hpp"
 #include "Emulation.hpp"
 #include "Callback.hpp"
@@ -78,10 +79,13 @@ void CoreStateCallback(void*, m64p_core_param param, int value)
     {
         CoreScreenshotWritten();
     }
-    else if (param == M64CORE_STATE_LOADCOMPLETE && value != 0)
+    else if (param == M64CORE_STATE_LOADCOMPLETE)
     {
-        // 0: it failed, and the game goes on as it was
-        CoreSmashVolumesReset();
+        if (value != 0)
+        {
+            // 0: it failed, and the game goes on as it was
+            CoreSmashVolumesReset();
+        }
     }
 
     if (param == M64CORE_STATE_LOADCOMPLETE)

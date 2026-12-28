@@ -48,7 +48,7 @@ void hle_init(struct hle_t* hle,
     unsigned int* dpc_tmem,
     void* user_defined);
 
-void hle_execute(struct hle_t* hle);
+void hle_execute(struct hle_t* hle, int first_run);
 
 #endif
 

@@ -912,6 +912,7 @@ public:
         QHBoxLayout* sub = m_sub->lineLayout();
         m_watchingTag = new StatusTag(StatusTag::Kind::Purple, m_sub);
         m_watchingTag->setTag(StatusTag::Kind::Purple, tr("Watching"));
+        m_modded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_sub);
         m_game = new ElidedLabel(Role::Ink2, m_sub);
         setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
@@ -922,10 +923,11 @@ public:
         // With a game options tag on the line too, the game's name gives way first.
         m_seats->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         sub->addWidget(m_watchingTag);
+        sub->addWidget(m_modded);
         sub->addWidget(m_game);
         // Let FittingLine budget each badge separately so the game name
         // can use all the space left over after the last badge that fits.
-        QList<QWidget*> ranking = {m_watchingTag, m_noReplayTag, m_seats};
+        QList<QWidget*> ranking = {m_modded, m_watchingTag, m_noReplayTag, m_seats};
         for (auto& tag : m_settingsTags)
         {
             tag = new StatusTag(StatusTag::Kind::Accent, m_sub);
@@ -1009,6 +1011,8 @@ public:
         auto* compact = m_compact->top();
         m_compactBadge = new GameBadge(20, m_compact);
         compact->addWidget(m_compactBadge);
+        m_compactModded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_compact);
+        compact->addWidget(m_compactModded);
         m_compactPlayers = new PlayersLine(m_compact);
         compact->addWidget(m_compactPlayers, 3);
         // The game and its open seats share a column.
@@ -1151,6 +1155,10 @@ public:
             ++index;
         }
         m_compactTags->setTags(view.settings, true);
+        m_sub->setWanted(m_modded, view.settings.modded);
+        m_modded->setToolTip(view.settings.tip);
+        m_compactModded->setVisible(view.settings.modded);
+        m_compactModded->setToolTip(view.settings.tip);
         m_seats->setText(view.openSeats == 1 ? tr("1 seat open") : tr("%1 seats open").arg(view.openSeats));
         m_sub->setWanted(m_watchingTag, view.watching);
         m_sub->setWanted(m_noReplayTag, view.matchId == 0 && joinable);
@@ -1252,6 +1260,7 @@ public:
 
     struct Columns
     {
+        bool modded = false;
         int players = 110;
         int game = 84;
         int tags = 0;
@@ -1261,6 +1270,7 @@ public:
 
     void measureColumns(Columns& widths) const
     {
+        widths.modded = widths.modded || m_view.settings.modded;
         widths.players = std::max(widths.players, std::min(m_compactPlayers->fullWidth(), 260));
         int game = std::clamp(m_compactGame->sizeHint().width(), 84, 144);
         if (m_view.openSeats > 0)
@@ -1273,6 +1283,9 @@ public:
 
     void setColumns(const Columns& widths)
     {
+        auto policy = m_compactModded->sizePolicy();
+        policy.setRetainSizeWhenHidden(widths.modded);
+        m_compactModded->setSizePolicy(policy);
         m_compactTags->reserveColumn(widths.tags);
         m_compactTime->setFixedWidth(widths.time);
         const int twoDigits = m_compactViewers->fontMetrics().horizontalAdvance(QStringLiteral("00"));
@@ -1399,6 +1412,8 @@ private:
     PlayersLine* m_players = nullptr;
     FittingLine* m_sub = nullptr;
     StatusTag* m_watchingTag = nullptr;
+    IconLabel* m_modded = nullptr;
+    IconLabel* m_compactModded = nullptr;
     ElidedLabel* m_game = nullptr;
     StatusTag* m_settingsTags[3] = {};
     GameOptionTags* m_compactTags = nullptr;
@@ -1999,6 +2014,7 @@ public:
         QHBoxLayout* nameRow = m_nameLine->lineLayout();
         nameRow->setSpacing(5);
         m_lock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_nameLine);
+        m_modded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_nameLine);
         // in the accent: news about the room, not the red of something live
         m_inGame = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
         m_inGame->setTag(StatusTag::Kind::Accent, tr("In game"));
@@ -2006,10 +2022,11 @@ public:
         m_name->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
         m_name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         nameRow->addWidget(m_lock);
+        nameRow->addWidget(m_modded);
         nameRow->addWidget(m_inGame);
         nameRow->addWidget(m_name, 1);
-        // Short of room, the room's name always stays, then In game and the lock.
-        m_nameLine->setRanking({ m_name, m_inGame, m_lock });
+        // Short of room, the room's name always stays, then the wrench, In game and the lock.
+        m_nameLine->setRanking({ m_name, m_modded, m_inGame, m_lock });
         m_nameLine->setWanted(m_name, true);
         // Never shorter than the name, whatever gives way.
         m_nameLine->setMinimumHeight(m_name->sizeHint().height());
@@ -2111,12 +2128,14 @@ public:
         nameLine->setContentsMargins(0, 0, 0, 0);
         nameLine->setSpacing(5);
         m_compactLock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_compactNameBox);
+        m_compactModded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_compactNameBox);
         m_compactInGame = new StatusTag(StatusTag::Kind::Accent, m_compactNameBox);
         m_compactInGame->setTag(StatusTag::Kind::Accent, tr("In game"));
         m_compactName = new ElidedLabel(Role::Ink, m_compactNameBox);
         m_compactName->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
         nameLine->addWidget(m_compactName);
         nameLine->addWidget(m_compactLock);
+        nameLine->addWidget(m_compactModded);
         nameLine->addWidget(m_compactInGame);
         nameLine->addStretch(1);
         compact->addWidget(m_compactNameBox, 3);
@@ -2195,6 +2214,8 @@ public:
             m_pingLimit->setToolTip(tip);
         }
         m_nameLine->setWanted(m_lock, view.hasPassword);
+        m_nameLine->setWanted(m_modded, view.settings.modded);
+        m_modded->setToolTip(view.settings.tip);
         m_nameLine->setWanted(m_inGame, view.inGame);
         m_nameLine->fit();
         m_game->setText(view.game);
@@ -2215,6 +2236,8 @@ public:
         m_ping->setToolTip(pingTip);
 
         m_compactLock->setVisible(view.hasPassword);
+        m_compactModded->setVisible(view.settings.modded);
+        m_compactModded->setToolTip(view.settings.tip);
         m_compactInGame->setVisible(view.inGame);
         m_compactName->setText(view.name);
         m_compactFlag->setCountry(view.hostCountry);
@@ -2321,6 +2344,8 @@ public:
         int name = std::min(m_compactName->sizeHint().width(), 180);
         if (m_view.hasPassword)
             name += m_compactLock->width() + 5;
+        if (m_view.settings.modded)
+            name += m_compactModded->width() + 5;
         if (m_view.inGame)
             name += m_compactInGame->sizeHint().width() + 5;
         widths.name = std::max(widths.name, name);
@@ -2466,6 +2491,8 @@ private:
                 room -= m_less->width() + kGap;
             if (m_view.hasPassword)
                 room -= m_lock->width() + 5;
+            if (m_view.settings.modded)
+                room -= m_modded->width() + 5;
             if (m_view.inGame)
                 room -= m_inGame->sizeHint().width() + 5;
             tag = room >= std::min(m_name->sizeHint().width(), kNameReadable);
@@ -2534,6 +2561,7 @@ private:
     QWidget* m_full = nullptr;
     CompactRow* m_compact = nullptr;
     IconLabel* m_compactLock = nullptr;
+    IconLabel* m_compactModded = nullptr;
     StatusTag* m_compactInGame = nullptr;
     ElidedLabel* m_compactName = nullptr;
     QWidget* m_compactNameBox = nullptr;
@@ -2550,6 +2578,7 @@ private:
     IconButton* m_less = nullptr;
     FittingLine* m_nameLine = nullptr;
     IconLabel* m_lock = nullptr;
+    IconLabel* m_modded = nullptr;
     StatusTag* m_inGame = nullptr;
     ElidedLabel* m_name = nullptr;
     GameOptionTags* m_gameOptionsTag = nullptr;

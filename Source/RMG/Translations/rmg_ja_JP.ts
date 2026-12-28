@@ -1361,8 +1361,32 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>ROM の検索</translation>
         </message>
         <message>
-            <source>Record matches by default</source>
-            <translation>対戦を自動で録画する</translation>
+            <source>Record sessions by default</source>
+            <translation>セッションを自動で録画する</translation>
+        </message>
+        <message>
+            <source>Session recordings (krec)</source>
+            <translation>セッションの録画（krec）</translation>
+        </message>
+        <message>
+            <source>Match recordings (rmgr)</source>
+            <translation>対戦の記録（rmgr）</translation>
+        </message>
+        <message>
+            <source>Enable match recordings feature (experimental)</source>
+            <translation>対戦記録機能を有効にする（試験的）</translation>
+        </message>
+        <message>
+            <source>Enable for offline matches</source>
+            <translation>オフラインの対戦でも有効にする</translation>
+        </message>
+        <message>
+            <source>Records the inputs and game state of supported Smash 64 matches, frame by frame, to .rmgr files for match analysis. Separate from session recordings (krec).</source>
+            <translation>対応するスマブラ64の対戦の入力とゲームの状態を、分析用に1フレームごとに .rmgr ファイルへ記録します。セッションの録画（krec）とは別の機能です。</translation>
+        </message>
+        <message>
+            <source>Records each supported Smash 64 match played offline to a .rmgr file in the Replays folder in the user data folder (next to the program in portable mode). Netplay rooms have their own "Record match replays" toggle.</source>
+            <translation>対応するスマブラ64のオフライン対戦を1試合ごとに .rmgr ファイルへ記録し、ユーザーデータフォルダー（ポータブル版ではプログラムと同じ場所）の Replays フォルダーに保存します。ネットプレイの部屋では「対戦のリプレイを記録」で切り替えます。</translation>
         </message>
         <message>
             <source>Records per-player network stats during freezes only.</source>
@@ -1373,8 +1397,8 @@ Try connecting the adapter to a different USB port, preferably directly on your 
             <translation>入室時に前回の入力遅延を使う</translation>
         </message>
         <message>
-            <source>Replay folder</source>
-            <translation>リプレイの保存先</translation>
+            <source>Recordings folder</source>
+            <translation>録画の保存先</translation>
         </message>
         <message>
             <source>Reset page</source>
@@ -4755,8 +4779,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>カスタム</translation>
         </message>
         <message>
-            <source>Save replay</source>
-            <translation>リプレイを保存</translation>
+            <source>Record session</source>
+            <translation>セッションを録画</translation>
+        </message>
+        <message>
+            <source>Record match replays</source>
+            <translation>対戦のリプレイを記録</translation>
         </message>
         <message>
             <source>Writes a .krec on this PC</source>
@@ -8978,8 +9006,8 @@ Press any button to keep playing, or the match closes in %1.</source>
             <translation>カスタムのアクセントカラー</translation>
         </message>
         <message>
-            <source>Replays in this folder use %1.</source>
-            <translation>このフォルダーのリプレイは%1を使用しています。</translation>
+            <source>Recordings in this folder use %1.</source>
+            <translation>このフォルダーの録画は%1を使用しています。</translation>
         </message>
         <message numerus="yes">
             <source>%n minutes</source>

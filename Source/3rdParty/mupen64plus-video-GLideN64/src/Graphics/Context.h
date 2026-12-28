@@ -232,6 +232,10 @@ namespace graphics {
 
 		bool loadShadersStorage(Combiners & _combiners);
 
+		void startGeneralCombinerPrograms();
+
+		void updatePendingCombinerPrograms();
+
 		ShaderProgram * createDepthFogShader();
 
 		TexrectDrawerShaderProgram * createTexrectDrawerDrawShader();

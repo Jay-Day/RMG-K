@@ -93,6 +93,7 @@ public:
 			"IN highp vec2 aBaryCoords;							\n"
 			"													\n"
 			"OUT highp vec2 vTexCoord;							\n"
+			"OUT mediump vec2 vLodTexCoord;						\n"
 			"OUT lowp vec4 vShadeColor;							\n"
 			"OUT highp vec4 vBaryCoords;						\n"
 			;
@@ -108,6 +109,7 @@ public:
 			"  vShadeColor = uRectColor;						\n"
 			"  vShadeColorNoperspective = uRectColor;			\n"
 			"  vTexCoord = aTexCoord0;							\n"
+			"  vLodTexCoord = vec2(0.0);						\n"
 			"  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);	\n"
 			;
 	}

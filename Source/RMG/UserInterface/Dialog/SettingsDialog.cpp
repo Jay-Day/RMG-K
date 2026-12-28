@@ -52,6 +52,8 @@
 #include <QConicalGradient>
 #include <QLocale>
 #include <QThread>
+#include <QDesktopServices>
+#include <QUrl>
 
 #include <RMG-Core/CachedRomHeaderAndSettings.hpp>
 #include <RMG-Core/Directories.hpp>
@@ -60,9 +62,11 @@
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 
@@ -429,6 +433,24 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     auto* loggingHeading = new QLabel(tr("Logging"), diagnosticsPage);
     loggingHeading->setProperty("settingsHeadingOffset", 0);
     this->rollbackEnableLocalTestingCheckBox = new QCheckBox(tr("Use rollback engine for local play"), diagnosticsPage);
+    this->rollbackMatchReportsCheckBox = new QCheckBox(tr("Save match reports"), diagnosticsPage);
+    this->rollbackMatchReportsCheckBox->setToolTip(
+        tr("Saves one zip per netplay match to send to the developers: logs, the replay with the save it starts from, your settings and PC details. "
+           "IP addresses are hidden, player names aren't. For desyncs, every player needs it on."));
+    auto* matchReportsButton = new QPushButton(tr("Open Folder"), diagnosticsPage);
+    matchReportsButton->setToolTip(tr("The newest 50 reports are kept."));
+    connect(matchReportsButton, &QPushButton::clicked, this, []()
+    {
+        const std::filesystem::path directory = CoreGetMatchReportsDirectory();
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(
+            std::filesystem::absolute(directory, error).wstring())));
+    });
+    auto* matchReportsRow = new QHBoxLayout;
+    matchReportsRow->addWidget(this->rollbackMatchReportsCheckBox);
+    matchReportsRow->addWidget(matchReportsButton);
+    matchReportsRow->addStretch();
     this->rollbackVerboseStatsCheckBox = new QCheckBox(tr("Verbose rollback stats"), diagnosticsPage);
     this->rollbackStallDiagnosticsCheckBox = new QCheckBox(tr("Log netplay stalls"), diagnosticsPage);
     this->rollbackStallDiagnosticsCheckBox->setToolTip(
@@ -454,6 +476,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     rollbackLayout->addWidget(this->rollbackHideLocationCheckBox);
     diagnosticsLayout->addWidget(this->rollbackEnableLocalTestingCheckBox);
     diagnosticsLayout->addWidget(loggingHeading);
+    diagnosticsLayout->addLayout(matchReportsRow);
     diagnosticsLayout->addWidget(this->rollbackVerboseStatsCheckBox);
     diagnosticsLayout->addWidget(this->rollbackStallDiagnosticsCheckBox);
     diagnosticsLayout->addWidget(this->rollbackEmulationDiagnosticsCheckBox);
@@ -537,8 +560,10 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    // takes it off its page, and so out of the page's search terms
+    // takes it off its page, and so out of the page's search terms; without the
+    // hide() it'd show with the dialog, in its top left corner
     this->exclusiveFullscreenSection->setParent(this);
+    this->exclusiveFullscreenSection->hide();
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -737,8 +762,9 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     // These controls also apply to rollback despite their historical names.
     osdChatEnabledCheckBox->setText(tr("Show chat on-screen"));
     osdKailleraPortLabelsCheckBox->setText(tr("Show player labels"));
-    kailleraRecordByDefaultCheckBox->setText(tr("Record matches by default"));
-    kailleraRecordsFolderLabel->setText(tr("Replay folder"));
+    replaySettingsHeadingLabel->setText(tr("Session recordings (krec)"));
+    kailleraRecordByDefaultCheckBox->setText(tr("Record sessions by default"));
+    kailleraRecordsFolderLabel->setText(tr("Recordings folder"));
 
     // General application behavior is independent of the game display.
     auto* statusDuration = new QWidget(this);
@@ -806,8 +832,34 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
     // The old Netplay tab (tab_7) isn't shown: its Enhancements go last, under a
     // section heading like the overlay's (so its own inner heading is hidden).
     netplayEnhancementsHeadingLabel->hide();
+    // .rmgr match recordings. The experimental feature is off by default; with it
+    // off, netplay rooms hide their "Record match replays" toggle and the offline
+    // choice below is disabled.
+    auto* matchRecordings = new QWidget(this);
+    auto* matchRecordingsLayout = new QVBoxLayout(matchRecordings);
+    this->rmgrFeatureCheckBox = new QCheckBox(tr("Enable match recordings feature (experimental)"), matchRecordings);
+    this->rmgrFeatureCheckBox->setToolTip(
+        tr("Records the inputs and game state of supported Smash 64 matches, frame by frame, to .rmgr files "
+           "for match analysis. Separate from session recordings (krec)."));
+    this->rmgrFeatureCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+    matchRecordingsLayout->addWidget(this->rmgrFeatureCheckBox);
+    this->rmgrOfflineMatchesCheckBox = new QCheckBox(tr("Enable for offline matches"), matchRecordings);
+    this->rmgrOfflineMatchesCheckBox->setToolTip(
+        tr("Records each supported Smash 64 match played offline to a .rmgr file in the Replays folder in the "
+           "user data folder (next to the program in portable mode). Netplay rooms have their own "
+           "\"Record match replays\" toggle."));
+    this->rmgrOfflineMatchesCheckBox->setChecked(
+        CoreSettingsGetBoolValue(SettingsID::Replay_RecordOfflineMatches));
+    this->rmgrOfflineMatchesCheckBox->setEnabled(this->rmgrFeatureCheckBox->isChecked());
+    connect(this->rmgrFeatureCheckBox, &QCheckBox::toggled, this->rmgrOfflineMatchesCheckBox, &QCheckBox::setEnabled);
+    // indented under the feature switch, lined up with its text (16px box, 8px gap)
+    auto* offlineRow = new QHBoxLayout;
+    offlineRow->addSpacing(24);
+    offlineRow->addWidget(this->rmgrOfflineMatchesCheckBox);
+    matchRecordingsLayout->addLayout(offlineRow);
     page(everyday, SettingsDialogTab::Rollback,
         combine({{QString(), rollbackPage}, {QString(), replaySettings},
+                 {tr("Match recordings (rmgr)"), matchRecordings},
                  {tr("In-game overlay"), netplayOverlay}, {tr("Enhancements"), netplayEnhancements}}), tr("Netplay"),
         {SettingsDialogTab::NetplayOverlay, SettingsDialogTab::Recording});
 #endif
@@ -1994,6 +2046,7 @@ void SettingsDialog::loadInterfaceNetplaySettings(void)
 
 void SettingsDialog::loadRollbackSettings(void)
 {
+    this->rollbackMatchReportsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_MatchReports));
     this->rollbackVerboseStatsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_VerboseStats));
     this->rollbackStallDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_StallDiagnostics));
     this->rollbackEmulationDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_EmulationDiagnostics));
@@ -2116,6 +2169,13 @@ void SettingsDialog::loadDefaultRecordingSettings(void)
     }
     this->kailleraRecordByDefaultCheckBox->setChecked(
         CoreSettingsGetDefaultBoolValue(SettingsID::Kaillera_RecordingEnabled));
+    if (this->rmgrFeatureCheckBox != nullptr)
+    {
+        this->rmgrFeatureCheckBox->setChecked(
+            CoreSettingsGetDefaultBoolValue(SettingsID::Replay_MatchRecordingEnabled));
+        this->rmgrOfflineMatchesCheckBox->setChecked(
+            CoreSettingsGetDefaultBoolValue(SettingsID::Replay_RecordOfflineMatches));
+    }
     this->kailleraRecordsDirectoryLineEdit->setProperty("rawPath", recordsDirectoryRaw);
     this->kailleraRecordsDirectoryLineEdit->setText(getDisplayDirectoryPath(recordsDirectoryRaw));
     this->kailleraRecordingCapEnabledCheckBox->setChecked(
@@ -2231,6 +2291,7 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
 
 void SettingsDialog::loadDefaultDiagnosticsSettings(void)
 {
+    this->rollbackMatchReportsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_MatchReports));
     this->rollbackVerboseStatsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_VerboseStats));
     this->rollbackStallDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_StallDiagnostics));
     this->rollbackEmulationDiagnosticsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_EmulationDiagnostics));
@@ -2422,6 +2483,11 @@ void SettingsDialog::save64DDSettings(void)
     std::string recordsDirectory = recordsDirectoryRaw.toStdString();
 
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingEnabled, this->kailleraRecordByDefaultCheckBox->isChecked());
+    if (this->rmgrFeatureCheckBox != nullptr)
+    {
+        CoreSettingsSetValue(SettingsID::Replay_MatchRecordingEnabled, this->rmgrFeatureCheckBox->isChecked());
+        CoreSettingsSetValue(SettingsID::Replay_RecordOfflineMatches, this->rmgrOfflineMatchesCheckBox->isChecked());
+    }
     CoreSettingsSetValue(SettingsID::Kaillera_Port, this->kailleraPortSpinBox->value());
     CoreSettingsSetValue(SettingsID::Kaillera_RecordsDirectory, recordsDirectory);
     CoreSettingsSetValue(SettingsID::Kaillera_RecordingCapEnabled, this->kailleraRecordingCapEnabledCheckBox->isChecked());
@@ -2528,6 +2594,7 @@ void SettingsDialog::saveInterfaceNetplaySettings(void)
 
 void SettingsDialog::saveRollbackSettings(void)
 {
+    CoreSettingsSetValue(SettingsID::Rollback_MatchReports, this->rollbackMatchReportsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_VerboseStats, this->rollbackVerboseStatsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_StallDiagnostics, this->rollbackStallDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_EmulationDiagnostics, this->rollbackEmulationDiagnosticsCheckBox->isChecked());
@@ -2845,7 +2912,7 @@ void SettingsDialog::updateReplayFolderUsage(void)
     }
     if (!this->kailleraRecordingCapEnabledCheckBox->isChecked())
     {
-        this->replayFolderUsage->setText(tr("Replays in this folder use %1.").arg(dataSize(this->replayFolderSize)));
+        this->replayFolderUsage->setText(tr("Recordings in this folder use %1.").arg(dataSize(this->replayFolderSize)));
         return;
     }
     // "About": a match with a starting save, or a PAL game at 50 frames a

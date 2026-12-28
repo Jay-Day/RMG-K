@@ -33,6 +33,8 @@ struct BrowseGameSettings
     };
     QList<Tag> tags;
     bool hasRoster = false;
+    // Codes or patches that don't come with RMG-K: a wrench beside the name.
+    bool modded = false;
     QString tip;
 };
 

@@ -114,6 +114,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
@@ -1550,6 +1551,19 @@ std::array<std::string, 4> GetLiveKailleraPortLabelNames()
     return playerNames;
 }
 #endif // NETPLAY
+
+// The window a match runs in, for its match report.
+void SetMatchReportScreen(const QWidget* window)
+{
+    if (window->screen() == nullptr)
+    {
+        return;
+    }
+    const QSize size = window->screen()->size() * window->screen()->devicePixelRatio();
+    CoreMatchReportSetScreen(QString("%1x%2, %3 Hz, %4").arg(size.width()).arg(size.height())
+        .arg(window->screen()->refreshRate(), 0, 'f', 2)
+        .arg(window->isFullScreen() ? "fullscreen" : "window").toStdString());
+}
 } // namespace
 
 MainWindow::MainWindow() : QMainWindow(nullptr)
@@ -1857,6 +1871,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
         Qt::ToolBarArea toolbarArea = this->toolBarArea(this->toolBar);
         CoreSettingsSetValue(SettingsID::GUI_ToolbarArea, this->getToolbarSettingAreaFromArea(toolbarArea));
     }
+
+#ifdef SCRIPTING_ENABLED
+    // before the wait below: a script can be holding the emulation thread
+    if (this->scriptingConsoleDialog != nullptr)
+    {
+        this->scriptingConsoleDialog->StopScriptsForExit();
+    }
+#endif // SCRIPTING_ENABLED
 
     // attempt to shutdown emulation
     this->ui_NoSwitchToRomBrowser = true;
@@ -2722,6 +2744,21 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         return;
     }
 
+    // Graphics settings left open would still skip the match's graphics tasks
+    // (see updateActions), so they are closed before it starts.
+    if (netplay && this->ui_GraphicsSettingsOpen)
+    {
+        if (QWidget* window = QApplication::activeModalWidget())
+        {
+            window->close();
+        }
+        QTimer::singleShot(50, this, [this, cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop]()
+        {
+            this->launchEmulationThread(cartRom, diskRom, refreshRomListAfterEmulation, slot, netplay, dragdrop);
+        });
+        return;
+    }
+
     if (!netplay)
     {
         this->ui_AutoStartNetplayOnStartupPending = false;
@@ -2954,7 +2991,13 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->updateSaveStateSlotActions(inEmulation, isPaused);
 
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_GraphicsSettings));
-    this->action_Settings_Graphics->setEnabled(CorePluginsHasConfig(CorePluginType::Gfx));
+    // GLideN64 skips the game's graphics tasks while its settings are open,
+    // which the other players' games don't.
+    bool synchronizedGame = inEmulation && synchronizedNetplayActive;
+#ifdef NETPLAY
+    synchronizedGame = synchronizedGame || (inEmulation && this->ui_RollbackNetplayLaunchActive);
+#endif // NETPLAY
+    this->action_Settings_Graphics->setEnabled(CorePluginsHasConfig(CorePluginType::Gfx) && !synchronizedGame);
     this->action_Settings_Graphics->setShortcut(QKeySequence(keyBinding));
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_AudioSettings));
     this->action_Settings_Audio->setEnabled(CorePluginsHasConfig(CorePluginType::Audio));
@@ -4510,6 +4553,12 @@ void MainWindow::on_Action_System_Cheats(void)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRunning && !isPaused)
     {
@@ -4532,7 +4581,9 @@ void MainWindow::on_Action_System_GSButton(void)
 
 void MainWindow::on_Action_Settings_Graphics(void)
 {
+    this->ui_GraphicsSettingsOpen = true;
     CorePluginsOpenConfig(CorePluginType::Gfx, this);
+    this->ui_GraphicsSettingsOpen = false;
 }
 
 void MainWindow::on_Action_Settings_Audio(void)
@@ -5648,6 +5699,8 @@ void MainWindow::on_Rollback_SessionRequested(QString gameName, QString remoteAd
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         "Lobby→Session: launching emulation thread (rollback session)");
+    CoreMatchReportPrepare();
+    n02::recordingOpenReport(("RMG-K " + CoreGetVersion()).c_str(), gameName.toStdString().c_str(), localPlayer, 2);
     OnScreenDisplaySetKailleraPortLabels(2, GetLiveKailleraPortLabelNames());
     this->emulationThread->SetGekkoNetplay(remoteAddress, localPort, remotePort, localPlayer, frameDelay, predictionWindow);
     this->launchEmulationThread(romFile, "", false, -1, true);
@@ -5780,6 +5833,8 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         if (slot > seatCount)
             seatCount = slot;
     }
+
+    CoreMatchReportPrepare();
 
     // A match that starts from save data keeps it in the replay file, and
     // so does one played with game options.
@@ -6434,6 +6489,7 @@ void MainWindow::on_Emulation_Started(void)
 
     this->ui_MessageBoxList.clear();
     this->ui_DebugCallbackErrors.clear();
+    SetMatchReportScreen(this);
 
 #ifdef NETPLAY
     if (this->rollbackLobbyDialog != nullptr)
@@ -6490,6 +6546,8 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
         n02::recordingClose();
     }
     this->ui_LobbyNetplaySession = false;
+    // Now that the replay is complete.
+    CoreMatchReportFinish();
 
     if (this->rollbackLobbyDialog != nullptr)
     {
@@ -6718,6 +6776,12 @@ void MainWindow::on_RomBrowser_Cheats(QString file)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRefreshingRomList)
     {
@@ -6857,6 +6921,7 @@ void MainWindow::on_VidExt_SetWindowedMode(int width, int height, int bps, int f
     {
         this->on_VidExt_ResizeWindow(width, height);
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int flags)
@@ -6871,6 +6936,7 @@ void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int
 #endif
         this->showFullScreen();
     }
+    SetMatchReportScreen(this);
 
     if (!this->menuBar()->isHidden())
     {
@@ -7057,6 +7123,7 @@ void MainWindow::on_VidExt_ToggleFS(bool fullscreen)
             this->removeActions();
         }
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_Core_DebugCallback(QList<CoreCallbackMessage> messages)
@@ -7328,6 +7395,11 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             {
                 OnScreenDisplaySetMessage(tr("Screenshot available again in %1 s.").arg(value).toStdString());
             }
+        } break;
+        case CoreStateCallbackType::NetplayDesync:
+        {
+            // Not whose game went wrong: with three or more players the first one noticed may be right.
+            OnScreenDisplaySetMessage(tr("Desync: the players' games no longer match. It's in your match report.").toStdString());
         } break;
     }
 }

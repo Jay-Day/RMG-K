@@ -133,6 +133,14 @@ typedef int (*ptr_RmgkHleStateLoad)(const void* in, int size);
 extern ptr_RmgkHleStateSize rsp_hle_state_size;
 extern ptr_RmgkHleStateSave rsp_hle_state_save;
 extern ptr_RmgkHleStateLoad rsp_hle_state_load;
+/* RMG-K: optional video plugin exports (GLideN64): where a waiting display list
+ * goes on. Size 0: none waits, and a load of 0 bytes says so */
+typedef int (*ptr_RmgkListStateSize)(void);
+typedef int (*ptr_RmgkListStateSave)(void* out, int size);
+typedef int (*ptr_RmgkListStateLoad)(const void* in, int size);
+extern ptr_RmgkListStateSize gfx_list_state_size;
+extern ptr_RmgkListStateSave gfx_list_state_save;
+extern ptr_RmgkListStateLoad gfx_list_state_load;
 
 #endif
 

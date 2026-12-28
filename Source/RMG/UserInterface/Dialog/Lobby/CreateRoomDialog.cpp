@@ -224,10 +224,18 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_passwordError->setObjectName("RoomPasswordError");
     body->addWidget(m_passwordError);
 
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+
     // Who the room takes, by connection. The server checks both on every join.
-    auto* limits = new QHBoxLayout;
+    // A lobby can turn either off (setJoinLimitsAllowed): its field goes and
+    // the other has the row; with both off, the row goes, its gap with it.
+    m_limitsRow = new QWidget(this);
+    auto* limits = new QHBoxLayout(m_limitsRow);
+    limits->setContentsMargins(0, 0, 0, catalog.isEmpty() ? 0 : kFieldGap);
     limits->setSpacing(14);
-    auto* pingBox = new QVBoxLayout;
+    m_maxPingBox = new QWidget(m_limitsRow);
+    auto* pingBox = new QVBoxLayout(m_maxPingBox);
+    pingBox->setContentsMargins(0, 0, 0, 0);
     pingBox->setSpacing(6);
     pingBox->addWidget(makeFieldLabel(tr("Max ping")));
     m_maxPingCombo = new LobbyComboBox(this);
@@ -236,9 +244,11 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     fillPingLimitCombo(m_maxPingCombo);
     m_maxPingCombo->setToolTip(tr("Uses their measured ping to you, or an estimate from where they are."));
     pingBox->addWidget(m_maxPingCombo);
-    limits->addLayout(pingBox, 1);
+    limits->addWidget(m_maxPingBox, 1);
 
-    auto* wifiBox = new QVBoxLayout;
+    m_connectionBox = new QWidget(m_limitsRow);
+    auto* wifiBox = new QVBoxLayout(m_connectionBox);
+    wifiBox->setContentsMargins(0, 0, 0, 0);
     wifiBox->setSpacing(6);
     wifiBox->addWidget(makeFieldLabel(tr("Connection")));
     auto* wifiSeg = new SegmentedControl(this);
@@ -259,16 +269,14 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_wiredOnlyButton->setIcon(LobbyTheme::segmentIcon(wiredIcon(LobbyTheme::tokens().ink2),
                                                        wiredIcon(LobbyTheme::tokens().ink)));
     wifiBox->addWidget(wifiSeg);
-    limits->addLayout(wifiBox, 1);
-    body->addLayout(limits);
+    limits->addWidget(m_connectionBox, 1);
+    body->addWidget(m_limitsRow);
 
     // What the game options packs offer for this game: a preset, a set saved
     // under a name, or one made in the Custom view, the same list and button
     // as the room's. The room starts with it; the room's own list changes it later.
-    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
     if (!catalog.isEmpty())
     {
-        body->addSpacing(kFieldGap);
         auto* settingsBox = new QVBoxLayout;
         settingsBox->setSpacing(6);
         settingsBox->addWidget(makeFieldLabel(tr("Game settings")));
@@ -492,26 +500,22 @@ void CreateRoomDialog::showCreateFailure(const QString& reason)
 
 void CreateRoomDialog::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
 {
-    // Keep selected defaults for servers that do allow these restrictions.
-    if (m_maxPingAllowed && !maxPing)
-        m_maxPing = m_maxPingCombo->currentData().toInt();
-    if (m_wiredOnlyAllowed && !wiredOnly)
-        m_wiredOnly = m_wiredOnlyButton->isChecked();
-    if (maxPing != m_maxPingAllowed)
-        m_maxPingCombo->setCurrentIndex(m_maxPingCombo->findData(maxPing ? m_maxPing : 0));
-    if (wiredOnly != m_wiredOnlyAllowed)
-        (wiredOnly && m_wiredOnly ? m_wiredOnlyButton : m_anyConnectionButton)->setChecked(true);
-    m_maxPingAllowed = maxPing;
+    if (wiredOnly == m_wiredOnlyAllowed && maxPing == m_maxPingAllowed)
+        return;
     m_wiredOnlyAllowed = wiredOnly;
-    updateJoinLimitControls();
-}
-
-void CreateRoomDialog::updateJoinLimitControls()
-{
-    const bool enabled = m_nameEdit->isEnabled();
-    m_maxPingCombo->setEnabled(enabled && m_maxPingAllowed);
-    m_anyConnectionButton->setEnabled(enabled && m_wiredOnlyAllowed);
-    m_wiredOnlyButton->setEnabled(enabled && m_wiredOnlyAllowed);
+    m_maxPingAllowed = maxPing;
+    // Hidden, a field keeps what's picked in it.
+    m_maxPingBox->setVisible(maxPing);
+    m_connectionBox->setVisible(wiredOnly);
+    m_limitsRow->setVisible(maxPing || wiredOnly);
+    // Open, the window fits the form again, measured with the fields as they
+    // are now (the layout only catches up later on its own); on its way to
+    // being shown, it does that anyway.
+    if (isVisible())
+    {
+        layout()->activate();
+        adjustSize();
+    }
 }
 
 void CreateRoomDialog::setFormEnabled(bool enabled)
@@ -527,8 +531,10 @@ void CreateRoomDialog::setFormEnabled(bool enabled)
         m_gameSettingsButton->setEnabled(enabled);
     }
     m_passwordEdit->setEnabled(enabled && m_passwordButton->isChecked());
+    m_maxPingCombo->setEnabled(enabled);
+    m_anyConnectionButton->setEnabled(enabled);
+    m_wiredOnlyButton->setEnabled(enabled);
     m_createButton->setEnabled(enabled);
-    updateJoinLimitControls();
 }
 
 void CreateRoomDialog::loadDefaults()

@@ -23,6 +23,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "alist.h"
 #include "common.h"
@@ -39,7 +40,12 @@ enum {
     NAUDIO_DRY_LEFT  = 0x9d0,
     NAUDIO_DRY_RIGHT = 0xb40,
     NAUDIO_WET_LEFT  = 0xcb0,
-    NAUDIO_WET_RIGHT = 0xe20
+    NAUDIO_WET_RIGHT = 0xe20,
+    NAUDIO_STATE     = 0xfa0,
+
+    /* the MP3 ucode has all the buffers 0x10 earlier, the state isn't moved */
+    MP3_BASE         = 0x10,
+    MP3_STATE        = NAUDIO_STATE - MP3_BASE
 };
 
 
@@ -84,6 +90,7 @@ static void NAUDIO_14(struct hle_t* hle, uint32_t w1, uint32_t w2)
         alist_polef(
                 hle,
                 flags & A_INIT,
+                0,
                 dmem,
                 dmem,
                 NAUDIO_COUNT,
@@ -126,7 +133,13 @@ static void SETVOL(struct hle_t* hle, uint32_t w1, uint32_t w2)
     }
 }
 
-static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+/* The envelope stays where RESAMPLE has its state, which saves what is left of it there. */
+static void keep_envelope(struct hle_t* hle, uint16_t dmem_state, uint32_t address)
+{
+    memcpy(hle->alist_buffer + dmem_state, hle->dram + (address & ~7), 16);
+}
+
+static void envmixer(struct hle_t* hle, uint32_t w1, uint32_t w2, uint16_t dmem_state)
 {
     uint8_t  flags   = (w1 >> 16);
     uint32_t address = (w2 & 0xffffff);
@@ -142,12 +155,23 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
             NAUDIO_WET_RIGHT,
             NAUDIO_MAIN,
             NAUDIO_COUNT,
-            hle->alist_naudio.dry,
-            hle->alist_naudio.wet,
+            &hle->alist_naudio.dry,
+            &hle->alist_naudio.wet,
             hle->alist_naudio.vol,
             hle->alist_naudio.target,
             hle->alist_naudio.rate,
             address);
+    keep_envelope(hle, dmem_state, address);
+}
+
+static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    envmixer(hle, w1, w2, NAUDIO_STATE);
+}
+
+static void ENVMIXER_MP3(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    envmixer(hle, w1, w2, MP3_STATE);
 }
 
 static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
@@ -228,7 +252,7 @@ static void ADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
             address);
 }
 
-static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void resample(struct hle_t* hle, uint32_t w1, uint32_t w2, uint16_t dmem_state)
 {
     uint32_t address = (w1 & 0xffffff);
     uint8_t  flags   = (w2 >> 30);
@@ -238,13 +262,24 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
 
     alist_resample(
             hle,
-            flags & A_INIT,
-            false,          /* TODO: check which ABI supports it */
+            RESAMPLE_NAUDIO,
+            flags,
+            dmem_state,
             dmemo,
             dmemi,
             NAUDIO_COUNT,
             pitch << 1,
             address);
+}
+
+static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    resample(hle, w1, w2, NAUDIO_STATE);
+}
+
+static void RESAMPLE_MP3(struct hle_t* hle, uint32_t w1, uint32_t w2)
+{
+    resample(hle, w1, w2, MP3_STATE);
 }
 
 static void INTERLEAVE(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t UNUSED(w2))
@@ -339,13 +374,13 @@ void alist_process_naudio_dk(struct hle_t* hle)
 void alist_process_naudio_mp3(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x10] = {
-        OVERLOAD,       ADPCM,          CLEARBUFF,      ENVMIXER,
-        LOADBUFF,       RESAMPLE,       SAVEBUFF,       MP3,
+        OVERLOAD,       ADPCM,          CLEARBUFF,      ENVMIXER_MP3,
+        LOADBUFF,       RESAMPLE_MP3,   SAVEBUFF,       MP3,
         MP3ADDY,        SETVOL,         DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE,     NAUDIO_14,      SETLOOP
     };
 
-    alist_process(hle, ABI, 0x10);
+    alist_process_at(hle, MP3_BASE, ABI, 0x10);
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 

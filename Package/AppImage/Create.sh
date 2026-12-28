@@ -21,27 +21,32 @@ export OUTPUT="$bin_dir/../RMG-K-Portable-Linux64-$VERSION.AppImage"
 export LD_LIBRARY_PATH="$toplvl_dir/Build/AppImage/Source/RMG-Core" # hack
 export SHARUN="$script_dir/sharun"
 
+# without --fail, curl saves an HTTP error page as if it were the requested file
+download() {
+	curl -L --fail --retry 5 --retry-all-errors "$1" -o "$2"
+}
+
 if [[ ! -f "$script_dir/lib4bin" ]]
 then
-	curl -L "$LIB4BIN_URL" -o "$script_dir/lib4bin"
+	download "$LIB4BIN_URL" "$script_dir/lib4bin"
 	chmod +x "$script_dir/lib4bin"
 fi
 
 if [[ ! -f "$script_dir/appimagetool" ]]
 then
-	curl -L "$APPIMAGETOOL_URL" -o "$script_dir/appimagetool"
+	download "$APPIMAGETOOL_URL" "$script_dir/appimagetool"
 	chmod +x "$script_dir/appimagetool"
 fi
 
 # appimagetool would download this itself without retrying, which can fail the build
 if [[ ! -f "$script_dir/runtime" ]]
 then
-	curl -L --fail --retry 5 --retry-all-errors "$RUNTIME_URL" -o "$script_dir/runtime"
+	download "$RUNTIME_URL" "$script_dir/runtime"
 fi
 
 if [[ ! -f "$script_dir/sharun" ]]
 then
-	curl -L "$SHARUN_URL" -o "$script_dir/sharun"
+	download "$SHARUN_URL" "$script_dir/sharun"
 	chmod +x "$script_dir/sharun"
 fi
 
@@ -74,6 +79,12 @@ qtbase_translation="$($qtpaths --query QT_INSTALL_TRANSLATIONS)/qtbase_ja.qm"
 if [[ ! -f "$qtbase_translation" ]]
 then
 	echo "qtbase_ja.qm is required to build a Japanese-localized AppImage" >&2
+	exit 1
+fi
+# the scripting console copies these into the user's Scripts folder
+if ! ls "$bin_dir"/usr/share/RMG/DefaultScripts/*.js >/dev/null 2>&1
+then
+	echo "the default scripts are missing from the install, is SCRIPTING enabled?" >&2
 	exit 1
 fi
 mkdir -p "$bin_dir/usr/share/RMG/Translations"
@@ -121,3 +132,5 @@ cp "$script_dir/AppRun" "$bin_dir"
 "$script_dir/appimagetool" --runtime-file "$script_dir/runtime" --comp zstd \
 	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
 	-n "$bin_dir" "$OUTPUT"
+
+chmod +x "$OUTPUT"

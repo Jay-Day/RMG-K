@@ -8,6 +8,7 @@
 #include "uCodes/F3D.h"
 #include "uCodes/Turbo3D.h"
 #include "uCodes/T3DUX.h"
+#include "uCodes/ZSortBOSS.h"
 #include "VI.h"
 #include "Combiner.h"
 #include "FrameBuffer.h"
@@ -276,6 +277,8 @@ void RSP_ProcessDList()
 		RSP.PC[0] = *(u32*)&DMEM[0x0FF0];
 		RSP.PCi = 0;
 		RSP.count = -1;
+		RSP.segmentsSet = 0;
+		gDP.half_1 = 0;
 
 		RSP.halt = false;
 		RSP.busy = true;
@@ -374,6 +377,109 @@ void RSP_ProcessDList()
 	gDP.changed |= CHANGED_COLORBUFFER;
 }
 
+// RMG-K: a display list can wait at a branch to itself until the CPU writes the
+// next commands there. The task goes on running, and the next call resumes the
+// list where it stopped (RSP.infloop). A savestate knows only that the task is
+// running, so without this a rollback resumed the list of a later frame. The
+// segments it set are kept as well: they decide where the next commands are read.
+// What only changes the picture is left out, and so are values of earlier lists,
+// which can differ between players. Without a waiting list the state is
+// empty: a new list starts from DMEM.
+struct ListState {
+	u32 version;
+	u32 PC[18], PCi;
+	u32 F5DL[10];
+	s32 count;
+	u32 uc_start, uc_dstart, uc_dsize;
+	u32 half_1;
+	u32 segmentsSet;
+	u32 segment[16];
+};
+static const u32 listStateVersion = 1;
+
+u32 RSP_ListStateSize()
+{
+	return RSP.infloop ? static_cast<u32>(sizeof(ListState)) + ZSortBOSS_StateSize() : 0;
+}
+
+bool RSP_SaveListState(void * _out, u32 _size)
+{
+	if (_out == nullptr || _size == 0 || _size != RSP_ListStateSize())
+		return false;
+	ListState s = {};
+	static_assert(sizeof(s.PC) == sizeof(RSP.PC) && sizeof(s.F5DL) == sizeof(RSP.F5DL) &&
+		sizeof(s.segment) == sizeof(gSP.segment), "ListState doesn't fit RSPInfo");
+	s.version = listStateVersion;
+	s.PCi = RSP.PCi;
+	const bool boss = GBI.getMicrocodeType() == ZSortBOSS; // its second list is in PC[1]
+	for (u32 i = 0; (i <= RSP.PCi || boss) && i < sizeof(s.PC) / sizeof(s.PC[0]); ++i)
+		s.PC[i] = RSP.PC[i];
+	for (u32 i = 0; i <= RSP.PCi && i < sizeof(s.F5DL) / sizeof(s.F5DL[0]); ++i)
+		s.F5DL[i] = RSP.F5DL[i];
+	s.count = RSP.count;
+	s.uc_start = RSP.uc_start;
+	s.uc_dstart = RSP.uc_dstart;
+	s.uc_dsize = RSP.uc_dsize;
+	s.half_1 = gDP.half_1;
+	s.segmentsSet = RSP.segmentsSet;
+	for (u32 i = 0; i < 16; ++i) {
+		if ((RSP.segmentsSet & (1u << i)) != 0)
+			s.segment[i] = gSP.segment[i];
+	}
+	memcpy(_out, &s, sizeof(s));
+	ZSortBOSS_SaveState(static_cast<u8*>(_out) + sizeof(s));
+	return true;
+}
+
+// Called with the state's RDRAM in place. Changes nothing when it returns false.
+bool RSP_LoadListState(const void * _in, u32 _size)
+{
+	if (_size == 0) {
+		RSP.infloop = false;
+		return true;
+	}
+	ListState s;
+	if (_in == nullptr || _size != sizeof(s) + ZSortBOSS_StateSize())
+		return false;
+	memcpy(&s, _in, sizeof(s));
+	if (s.version != listStateVersion)
+		return false;
+
+	// The list goes on from here, and a state can come from another machine.
+	if (s.PCi >= sizeof(s.PC) / sizeof(s.PC[0]) || (s.count != -1 && s.PCi == 0))
+		return false;
+	for (u32 i = 0; i <= s.PCi; ++i) {
+		if (s.PC[i] > RDRAMSize)
+			return false;
+	}
+	// A new list loads its own microcode, this one needs the one it had.
+	if (s.uc_start != RSP.uc_start || s.uc_dstart != RSP.uc_dstart || s.uc_dsize != RSP.uc_dsize) {
+		if (s.uc_dsize > 0xFFFF || (s.uc_start & 0x1FFFFFFF) + 4096 > RDRAMSize ||
+			(s.uc_dstart & 0x1FFFFFFF) + s.uc_dsize > RDRAMSize)
+			return false;
+		GBI.loadMicrocode(s.uc_start, s.uc_dstart, static_cast<u16>(s.uc_dsize));
+		RSP.uc_start = s.uc_start;
+		RSP.uc_dstart = s.uc_dstart;
+		RSP.uc_dsize = s.uc_dsize;
+	}
+
+	memcpy(RSP.PC, s.PC, sizeof(s.PC));
+	RSP.PCi = s.PCi;
+	memcpy(RSP.F5DL, s.F5DL, sizeof(s.F5DL));
+	RSP.count = s.count;
+	RSP.busy = true;
+	RSP.halt = true;
+	RSP.infloop = true;
+	gDP.half_1 = s.half_1;
+	RSP.segmentsSet = s.segmentsSet;
+	for (u32 i = 0; i < 16; ++i) {
+		if ((s.segmentsSet & (1u << i)) != 0)
+			gSP.segment[i] = s.segment[i];
+	}
+	ZSortBOSS_LoadState(static_cast<const u8*>(_in) + sizeof(s));
+	return true;
+}
+
 static
 void RSP_SetDefaultState()
 {
@@ -441,7 +547,7 @@ void RSP_Init()
 #endif // OS_WINDOWS
 	}
 
-	RSP.uc_start = RSP.uc_dstart = 0;
+	RSP.uc_start = RSP.uc_dstart = RSP.uc_dsize = 0;
 	RSP.LLE = false;
 	RSP.infloop = false;
 

@@ -476,11 +476,12 @@ static int16_t (*run_voice(struct hle_t* hle))[SAMPLES]
     memcpy(l_voice.alist_buffer + DMEM_MAIN, hle->alist_buffer + DMEM_MAIN, SUBFRAME);
     memset(l_voice.alist_buffer + DMEM_DRY_LEFT, 0, BUSES * SUBFRAME);
     l_voice.dram = (unsigned char*)l_envelope;
+    l_voice.alist_naudio = hle->alist_naudio;
     alist_envmix_lin(&l_voice, l_voice_init,
                      DMEM_DRY_LEFT, DMEM_DRY_RIGHT, DMEM_WET_LEFT, DMEM_WET_RIGHT,
                      DMEM_MAIN, SUBFRAME,
-                     hle->alist_naudio.dry, hle->alist_naudio.wet,
-                     hle->alist_naudio.vol, hle->alist_naudio.target, hle->alist_naudio.rate, 0);
+                     &l_voice.alist_naudio.dry, &l_voice.alist_naudio.wet,
+                     l_voice.alist_naudio.vol, l_voice.alist_naudio.target, l_voice.alist_naudio.rate, 0);
     return (int16_t (*)[SAMPLES])(l_voice.alist_buffer + DMEM_DRY_LEFT);
 }
 
