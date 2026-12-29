@@ -6337,7 +6337,9 @@ void MainWindow::showMatchNotice(const QString& text)
     const bool running = this->emulationThread != nullptr && this->emulationThread->isRunning();
     // A second window could end exclusive fullscreen.
     if (text.isEmpty() || !running || !this->isVisible() || this->isMinimized() ||
+#ifdef _WIN32
         (this->ui_ExclusiveFullscreen && this->isFullScreen()) ||
+#endif
         !CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled))
     {
         if (this->ui_MatchNotice != nullptr)
