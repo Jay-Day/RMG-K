@@ -54,6 +54,8 @@
 #define get_addr                                recomp_dbg_get_addr
 #define get_addr_32                             recomp_dbg_get_addr_32
 #define get_addr_ht                             recomp_dbg_get_addr_ht
+#define get_jump_addr                           recomp_dbg_get_jump_addr
+#define jump_cache                              recomp_dbg_jump_cache
 #define invalidate_all_pages                    recomp_dbg_invalidate_all_pages
 #define invalidate_block                        recomp_dbg_invalidate_block
 #define invalidate_cached_code_new_dynarec      recomp_dbg_invalidate_cached_code_new_dynarec

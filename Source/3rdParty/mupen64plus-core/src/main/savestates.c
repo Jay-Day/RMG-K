@@ -1047,7 +1047,7 @@ static int savestates_load_m64p(struct device* dev, char *filepath)
     if (rollback_rdram_delta)
     {
         /* The token names a save in this machine's RDRAM history. */
-        if (rollback_delta_load((unsigned char*)dev->rdram.dram, curr, rollback_changed_rdram_pages) < 0)
+        if (!rollback_delta_load((unsigned char*)dev->rdram.dram, curr, rollback_changed_rdram_pages))
         {
             main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Rollback state could not be restored");
             if (free_savestate_data)

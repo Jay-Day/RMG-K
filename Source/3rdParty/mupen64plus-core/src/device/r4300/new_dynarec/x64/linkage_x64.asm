@@ -104,6 +104,8 @@ cglobal dyna_linker_ds
 cextern base_addr
 cextern new_recompile_block
 cextern get_addr_ht
+cextern get_jump_addr
+cextern jump_cache
 cextern get_addr
 cextern dynarec_gen_interrupt
 cextern clean_blocks
@@ -116,6 +118,8 @@ cextern cop1_unusable
 cextern SYSCALL_new
 cextern dynamic_linker
 cextern dynamic_linker_ds
+
+%define JUMP_CACHE_SIZE 1024 ;Same as in new_dynarec.c
 
 section .bss
 align 4
@@ -159,7 +163,16 @@ jump_vaddr_ecx:
     mov     ARG1_REG,    ecx
 
 jump_vaddr:
-    call    get_addr_ht
+    ;Look in jump_cache first (see new_dynarec.c)
+    mov     eax,    ARG1_REG
+    shl     eax,    2
+    and     eax,    (JUMP_CACHE_SIZE-1)<<4
+    lea     r10,    [rel jump_cache]
+    cmp     QWORD[r10+rax],    ARG1_REG64 ;64 bits: an empty entry matches no address
+    jne     _J1
+    jmp     QWORD[r10+rax+8]
+_J1:
+    call    get_jump_addr
     jmp     rax
 
 verify_code:

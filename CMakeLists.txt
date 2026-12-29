@@ -285,13 +285,13 @@ install(FILES ${MUPEN64PLUS_PLUGIN_GFX_PARALLEL}
 )
 
 if (INSTALL_DESKTOP_FILE)
-    install(FILES Package/com.github.Rosalie241.RMG.desktop
+    install(FILES Package/io.github.jay_day.RMG_K.desktop
         DESTINATION ${DESKTOP_INSTALL_PATH}
     )
-    install(FILES Package/com.github.Rosalie241.RMG.svg
+    install(FILES Package/io.github.jay_day.RMG_K.svg
         DESTINATION ${ICON_INSTALL_PATH}
     )
-    install(FILES Package/com.github.Rosalie241.RMG.metainfo.xml
+    install(FILES Package/io.github.jay_day.RMG_K.metainfo.xml
         DESTINATION ${METAINFO_INSTALL_PATH}
     )
 endif(INSTALL_DESKTOP_FILE)
