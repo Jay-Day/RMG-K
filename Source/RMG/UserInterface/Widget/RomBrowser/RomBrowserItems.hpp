@@ -195,6 +195,10 @@ class RomListDelegate : public QStyledItemDelegate
                    const QModelIndex& index) override;
 };
 
+// The grid's picture for a game without a cover: the lobby's Game Pak with the
+// game's initials, drawn at the size and in the theme it's shown in.
+QIcon RomCartridgeIcon(const QString& gameName);
+
 // The grid's covers, with the lobby's selection and a star on favorites.
 class RomGridDelegate : public QStyledItemDelegate
 {
@@ -204,6 +208,7 @@ class RomGridDelegate : public QStyledItemDelegate
     using QStyledItemDelegate::QStyledItemDelegate;
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     // The name as a tooltip only where the tile cuts it short.
     bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
                    const QModelIndex& index) override;

@@ -1,7 +1,6 @@
 <RCC>
 <qresource>
   <file>Resource/RMG.png</file>
-  <file>Resource/CoverFallback.png</file>
   <file alias="Resource/Controller_NoAnalogStick.svg">../../RMG-Input/UserInterface/Resource/Controller_NoAnalogStick.svg</file>
   <file alias="Resource/Controller_AnalogStick.svg">../../RMG-Input/UserInterface/Resource/Controller_AnalogStick.svg</file>
   <file alias="Resource/Controller_Pressed_A.svg">../../RMG-Input/UserInterface/Resource/Controller_Pressed_A.svg</file>

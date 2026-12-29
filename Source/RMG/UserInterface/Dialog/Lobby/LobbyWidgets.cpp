@@ -122,7 +122,7 @@ namespace
     {
         const qreal stepW = std::max(1.0, 0.02 * r.width());
         const qreal stepH = 0.16 * r.height();
-        const qreal foot = std::min(2.0, 0.05 * r.height());
+        const qreal foot = std::max(std::min(2.0, 0.05 * r.height()), 0.035 * r.height());
         QPainterPath path = n64CrownPath(r);
         path.lineTo(r.right(), r.bottom() - stepH);
         path.lineTo(r.right() - stepW, r.bottom() - stepH);
@@ -1524,12 +1524,22 @@ void CartridgeTile::setTileSize(Size size)
 void CartridgeTile::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
+    paintCartridge(painter, QRectF(rect()), m_game, m_coverPath.isEmpty() ? QPixmap() : QPixmap(m_coverPath));
+}
+
+void CartridgeTile::paintCartridge(QPainter& painter, const QRectF& rect, const QString& gameName, const QPixmap& cover)
+{
+    painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const Tokens& t = LobbyTheme::tokens();
-    const bool small = m_size == Size::Small;
 
-    const QRectF body = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -1.5);
+    const QRectF body = rect.adjusted(0.5, 0.5, -0.5, -1.5);
+    const qreal h = body.height();
+    // The tiles' own sizes use fixed pixel sizes; past Large, everything grows
+    // with the Game Pak.
+    const bool small = h < 36;
+    const qreal line = std::max(1.0, std::round(h / 54));
     const QPainterPath shell = n64CartridgePath(body);
     QLinearGradient plastic(body.topLeft(), body.bottomLeft());
     plastic.setColorAt(0, t.cartA);
@@ -1540,27 +1550,27 @@ void CartridgeTile::paintEvent(QPaintEvent*)
     const qreal creaseL = std::round(body.left() + 0.195 * body.width()) + 0.5;
     const qreal creaseR = std::round(body.right() - 0.195 * body.width()) - 0.5;
     painter.save();
-    painter.setClipPath(shell);
-    painter.strokePath(n64CrownPath(body).translated(0, 1), QPen(QColor(255, 255, 255, 40), 1.0));
-    painter.fillRect(QRectF(body.left(), body.bottom() - 3, body.width(), 3), QColor(0, 0, 0, 60));
+    painter.setClipPath(shell, Qt::IntersectClip);
+    painter.strokePath(n64CrownPath(body).translated(0, line), QPen(QColor(255, 255, 255, 40), line));
+    const qreal shade = std::max(3.0, 0.055 * h);
+    painter.fillRect(QRectF(body.left(), body.bottom() - shade, body.width(), shade), QColor(0, 0, 0, 60));
     for (const qreal x : {creaseL, creaseR})
     {
-        painter.fillRect(QRectF(x - 0.5, body.top(), 1, body.height()), QColor(0, 0, 0, 70));
-        painter.fillRect(QRectF(x + 0.5, body.top(), 1, body.height()), QColor(255, 255, 255, 26));
+        painter.fillRect(QRectF(x - 0.5, body.top(), line, h), QColor(0, 0, 0, 70));
+        painter.fillRect(QRectF(x - 0.5 + line, body.top(), line, h), QColor(255, 255, 255, 26));
     }
     painter.restore();
 
-    const qreal inset = small ? 2 : 3;
-    const QRectF label(QPointF(creaseL + inset, body.top() + std::round(0.14 * body.height())),
-                       QPointF(creaseR - inset, body.bottom() - (small ? 3 : 5)));
-    const QPainterPath labelPath = n64LabelPath(label, 0.075 * body.height(), small ? 1.5 : 2.5);
+    const qreal inset = small ? 2 : std::max(3.0, 0.055 * h);
+    const QRectF label(QPointF(creaseL + inset, body.top() + std::round(0.14 * h)),
+                       QPointF(creaseR - inset, body.bottom() - (small ? 3 : std::max(5.0, 0.09 * h))));
+    const QPainterPath labelPath = n64LabelPath(label, 0.075 * h, small ? 1.5 : std::max(2.5, 0.045 * h));
 
-    const QPixmap cover = m_coverPath.isEmpty() ? QPixmap() : QPixmap(m_coverPath);
     if (!cover.isNull())
     {
         // The art is the label, cropped to fill it.
         painter.save();
-        painter.setClipPath(labelPath);
+        painter.setClipPath(labelPath, Qt::IntersectClip);
         const QRectF art = labelPath.boundingRect();
         const QSizeF scaled = QSizeF(cover.size()).scaled(art.size(), Qt::KeepAspectRatioByExpanding);
         const QRectF target(art.center().x() - scaled.width() / 2, art.center().y() - scaled.height() / 2,
@@ -1570,22 +1580,23 @@ void CartridgeTile::paintEvent(QPaintEvent*)
     }
     else
     {
-        const QColor hue = LobbyTheme::gameHue(m_game);
+        const QColor hue = LobbyTheme::gameHue(gameName);
         QLinearGradient labelFill(label.topLeft(), label.bottomRight());
         labelFill.setColorAt(0, LobbyTheme::mix(hue, Qt::white, 0.88));
         labelFill.setColorAt(1, LobbyTheme::mix(hue, Qt::black, 0.72));
         painter.fillPath(labelPath, labelFill);
 
-        const QString initials = LobbyTheme::gameInitials(m_game);
-        int px = small ? 10 : m_size == Size::Normal ? 14 : 18;
+        const QString initials = LobbyTheme::gameInitials(gameName);
+        int px = small ? 10 : static_cast<int>(std::lround(h / 3));
         if (initials.size() > 2)
-            px -= small ? 2 : 4;
+            px -= small ? 2 : std::max(4, static_cast<int>(std::lround(0.22 * px)));
         painter.setFont(LobbyTheme::pixelFont(px));
         painter.setPen(Qt::white);
-        painter.drawText(QRectF(label).translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, initials);
+        painter.drawText(label.translated(0, LobbyTheme::pixelTextDrop(painter.font())), Qt::AlignCenter, initials);
     }
-    painter.strokePath(labelPath, QPen(QColor(0, 0, 0, 70), 1.0));
-    painter.strokePath(shell, QPen(QColor(0, 0, 0, t.dark ? 110 : 70), 1.0));
+    painter.strokePath(labelPath, QPen(QColor(0, 0, 0, 70), line));
+    painter.strokePath(shell, QPen(QColor(0, 0, 0, t.dark ? 110 : 70), line));
+    painter.restore();
 }
 
 // ── GameBadge ────────────────────────────────────────────────────────

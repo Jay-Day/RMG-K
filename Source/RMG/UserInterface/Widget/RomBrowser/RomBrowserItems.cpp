@@ -2,6 +2,7 @@
 #include "RomLibrary.hpp"
 
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -9,9 +10,12 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QHelpEvent>
+#include <QIconEngine>
+#include <QListView>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyleOption>
+#include <QTextLayout>
 #include <QTimer>
 #include <QToolTip>
 
@@ -668,8 +672,120 @@ bool RomListDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, cons
 }
 
 //
+// RomCartridgeIcon
+//
+
+namespace
+{
+class CartridgeIconEngine : public QIconEngine
+{
+  public:
+    explicit CartridgeIconEngine(const QString& gameName) : gameName(gameName)
+    {
+    }
+
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode, QIcon::State) override
+    {
+        // the Game Pak's own shape, whatever the shape of the icon's room,
+        // clear of the selection's edge and the next tile
+        const int margin = rect.width() / 24;
+        const QSize room = rect.size().shrunkBy(QMargins(margin, margin, margin, margin));
+        const QSize size = CartridgeShape.scaled(room, Qt::KeepAspectRatio);
+        QRect tile(QPoint(), size);
+        tile.moveCenter(rect.center());
+        UserInterface::Dialog::CartridgeTile::paintCartridge(*painter, QRectF(tile), this->gameName, QPixmap());
+    }
+
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap pixmap(size);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        this->paint(&painter, QRect(QPoint(), size), mode, state);
+        return pixmap;
+    }
+
+    QIconEngine* clone() const override
+    {
+        return new CartridgeIconEngine(*this);
+    }
+
+  private:
+    // the lobby's small tile
+    static constexpr QSize CartridgeShape = QSize(42, 29);
+
+    QString gameName;
+};
+} // namespace
+
+QIcon UserInterface::Widget::RomCartridgeIcon(const QString& gameName)
+{
+    return QIcon(new CartridgeIconEngine(gameName));
+}
+
+//
 // RomGridDelegate
 //
+
+namespace
+{
+// Around a tile's cover and name, and between the two.
+constexpr int kTilePadding = 5;
+constexpr int kTileNameGap = 3;
+// The lines a name gets when every tile has the same size.
+constexpr int kTileNameLines = 2;
+
+// 0 when tiles grow to show their whole name instead.
+int tileNameLimit(const QWidget* widget)
+{
+    const QListView* view = qobject_cast<const QListView*>(widget);
+    return view != nullptr && view->uniformItemSizes() ? kTileNameLines : 0;
+}
+
+// The name in lines no wider than width. It breaks between words, or inside
+// one too long for a line (a file name). Past limit lines (0 for no limit) the
+// last one ends in an ellipsis.
+QStringList tileNameLines(const QString& name, const QFont& font, int width, int limit, bool* cut = nullptr)
+{
+    QStringList lines;
+    QTextLayout layout(name, font);
+    QTextOption wrap;
+    wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(wrap);
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+    {
+        line.setLineWidth(width);
+        if (limit > 0 && lines.size() == limit - 1)
+        {
+            // the last line there's room for takes all that's left
+            const QString rest = name.mid(line.textStart()).trimmed();
+            lines.append(QFontMetrics(font).elidedText(rest, Qt::ElideRight, width));
+            if (cut != nullptr)
+            {
+                *cut = lines.last() != rest;
+            }
+            break;
+        }
+        lines.append(name.mid(line.textStart(), line.textLength()).trimmed());
+    }
+    layout.endLayout();
+    return lines;
+}
+} // namespace
+
+QSize RomGridDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const
+{
+    QStyleOptionViewItem opt(option);
+    this->initStyleOption(&opt, index);
+    // the view's icon size: a cover of another shape is centered in it
+    const QSize room = option.decorationSize;
+    const int limit = tileNameLimit(option.widget);
+    const int lines = limit > 0 ? limit
+                                : static_cast<int>(tileNameLines(opt.text, opt.font, room.width(), 0).size());
+    return QSize(room.width() + 2 * kTilePadding,
+                 room.height() + kTileNameGap + lines * opt.fontMetrics.lineSpacing() + 2 * kTilePadding);
+}
 
 void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
@@ -694,13 +810,25 @@ void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     }
     painter->restore();
 
-    // The cover and the name as the style lays them out, without its own
-    // selection and hover.
     QStyleOptionViewItem opt(option);
-    opt.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus);
-    opt.palette.setColor(QPalette::Text, t.ink);
-    opt.palette.setColor(QPalette::HighlightedText, t.ink);
-    QStyledItemDelegate::paint(painter, opt, index);
+    this->initStyleOption(&opt, index);
+    const QRect room(QPoint(option.rect.left() + (option.rect.width() - option.decorationSize.width()) / 2,
+                            option.rect.top() + kTilePadding), option.decorationSize);
+    // initStyleOption makes this the cover's own size
+    QRect cover(QPoint(), opt.decorationSize);
+    cover.moveCenter(room.center());
+    opt.icon.paint(painter, cover);
+
+    painter->save();
+    painter->setFont(opt.font);
+    painter->setPen(t.ink);
+    QRect line(room.left(), room.bottom() + 1 + kTileNameGap, room.width(), opt.fontMetrics.lineSpacing());
+    for (const QString& text : tileNameLines(opt.text, opt.font, room.width(), tileNameLimit(option.widget)))
+    {
+        painter->drawText(line, Qt::AlignHCenter | Qt::AlignTop | Qt::TextSingleLine | Qt::TextDontClip, text);
+        line.translate(0, line.height());
+    }
+    painter->restore();
 
     if (!index.data(RomBrowserFavoriteRole).toBool())
     {
@@ -708,16 +836,6 @@ void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     }
 
     // A star badge on the cover's top right corner.
-    QStyleOptionViewItem laidOut(opt);
-    this->initStyleOption(&laidOut, index);
-    const QWidget* widget = option.widget;
-    QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
-    const QRect cover = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &laidOut, widget);
-    if (!cover.isValid())
-    {
-        return;
-    }
-
     const qreal side = 20.0;
     const QRectF badge(cover.right() - side - 3.0, cover.top() + 3.0, side, side);
     painter->save();
@@ -739,7 +857,7 @@ bool RomGridDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, cons
                                 const QModelIndex& index)
 {
     // The name as a tooltip only when the tile cuts it short (same-size tiles
-    // give every name one tile's room).
+    // give every name the same two lines).
     if (event == nullptr || event->type() != QEvent::ToolTip || !index.isValid())
     {
         return QStyledItemDelegate::helpEvent(event, view, option, index);
@@ -747,14 +865,9 @@ bool RomGridDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, cons
 
     QStyleOptionViewItem laidOut(option);
     this->initStyleOption(&laidOut, index);
-    const QWidget* widget = option.widget;
-    QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
-    const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &laidOut, widget);
-    const bool wrap = laidOut.features.testFlag(QStyleOptionViewItem::WrapText);
-    const int flags = int(Qt::AlignHCenter) | int(Qt::AlignTop) | (wrap ? int(Qt::TextWordWrap) : 0);
-    // the style keeps a small margin either side of the text
-    const QRect needed = laidOut.fontMetrics.boundingRect(textRect.adjusted(3, 0, -3, 0), flags, laidOut.text);
-    if (!laidOut.text.isEmpty() && (needed.height() > textRect.height() || needed.width() > textRect.width()))
+    bool cut = false;
+    tileNameLines(laidOut.text, laidOut.font, option.decorationSize.width(), tileNameLimit(option.widget), &cut);
+    if (cut)
     {
         QToolTip::showText(event->globalPos(), laidOut.text, view->viewport(), option.rect);
     }
