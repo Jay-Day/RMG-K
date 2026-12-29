@@ -10,6 +10,7 @@
 #include "DirectOutput.hpp"
 
 #include <RMG-Core/Callback.hpp>
+#include <RMG-Core/Core.hpp>
 #include <RMG-Core/Directories.hpp>
 
 #include <QOpenGLContext>
@@ -28,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -147,6 +149,7 @@ enum class PresenterState
 constexpr int NewPicture    = 4;
 constexpr int StampCount    = 8;
 constexpr int TrialPictures = 10;
+constexpr DWORD TrialIdleMs = 500;
 
 struct Presenter
 {
@@ -173,12 +176,12 @@ struct Presenter
     std::atomic<bool> Stop            = false;
     std::atomic<PresenterState> State = PresenterState::Starting;
     std::string Error;                         // valid once State is Failed
+    std::atomic<uint32_t> Handed      = 0;     // the newest picture of the plugin's thread
     std::atomic<uint32_t> Drawing     = 0;     // the picture the graphics chip has to finish first, or 0
     std::atomic<uint32_t> Shown       = 0;     // the newest picture that was shown, or compared
     std::atomic<int> CompositionMode  = -1;
 
     // The plugin's thread
-    uint32_t Handed     = 0; // the newest picture
     uint32_t TestNumber = 0; // the newest test picture
     int TestedWidth     = 0;
     int TestedHeight    = 0;
@@ -206,7 +209,9 @@ static std::atomic<bool> l_PluginAsked     = false;
 static bool l_LoggedStart                  = false;
 static int l_LoggedMode                    = -1;
 static int l_LoggedModes                   = 0;
-static HANDLE l_TrialFile                  = INVALID_HANDLE_VALUE;
+static std::mutex l_TrialMutex;
+static HANDLE l_TrialFile                  = INVALID_HANDLE_VALUE; // guarded by l_TrialMutex
+static std::atomic<bool> l_PluginBusy      = false; // the plugin's thread is in here, and maybe in the driver
 static uint32_t l_TrialEnd                 = 0; // the trial ends once this picture was shown
 
 //
@@ -293,6 +298,7 @@ static void log_message(CoreDebugMessageType type, const std::string& message)
 // A graphics driver can crash or hang over what it has to do here. So a file lies in
 // the cache folder while it does something for the first time, and while everything
 // is taken down. If it's still there when RMG-K starts, it didn't get past that.
+// A viewer window writes no files, and the main window would take the blame for it.
 static std::filesystem::path get_trial_file(void)
 {
     return CoreGetUserCacheDirectory() / "low-latency-display.trial";
@@ -300,14 +306,15 @@ static std::filesystem::path get_trial_file(void)
 
 static void start_trial(void)
 {
-    if (l_TrialFile == INVALID_HANDLE_VALUE)
+    const std::lock_guard<std::mutex> lock(l_TrialMutex);
+    if (l_TrialFile == INVALID_HANDLE_VALUE && !CoreUserFilesReadOnly())
     {
         l_TrialFile = CreateFileW(get_trial_file().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
     }
 }
 
-static void end_trial(void)
+static void close_trial_file(void)
 {
     if (l_TrialFile != INVALID_HANDLE_VALUE)
     {
@@ -316,6 +323,31 @@ static void end_trial(void)
         l_TrialFile = INVALID_HANDLE_VALUE;
     }
 }
+
+static void end_trial(void)
+{
+    const std::lock_guard<std::mutex> lock(l_TrialMutex);
+    close_trial_file();
+}
+
+// For the presenter, when no picture came for a while: the game is paused or loads
+// something. If the graphics chip has finished everything it was given, the driver
+// got past it, and whatever happens now has nothing to do with this.
+static void end_idle_trial(const Presenter& presenter)
+{
+    const std::lock_guard<std::mutex> lock(l_TrialMutex);
+    if (!l_PluginBusy && presenter.Handed == presenter.Shown)
+    {
+        close_trial_file();
+    }
+}
+
+// While the plugin's thread is in one of the exported functions
+struct PluginCall
+{
+    PluginCall(void) { l_PluginBusy = true; }
+    ~PluginCall(void) { l_PluginBusy = false; }
+};
 
 // The test picture has a colour of its own in every tile
 constexpr int TileSize = 64;
@@ -627,7 +659,11 @@ static std::string present_pictures(Presenter& presenter)
     int shownCount = 0;
     while (true)
     {
-        WaitForSingleObject(presenter.Wake, INFINITE);
+        if (WaitForSingleObject(presenter.Wake, TrialIdleMs) == WAIT_TIMEOUT)
+        {
+            end_idle_trial(presenter);
+            continue;
+        }
         if (presenter.Stop)
         {
             return "";
@@ -1024,6 +1060,8 @@ void DirectOutputInit(QWindow* window, bool verticalSync)
 
 void DirectOutputShutdown(void)
 {
+    const PluginCall call;
+
     l_GivenOut = 0;
     if (l_Presenter != nullptr)
     {
@@ -1052,6 +1090,8 @@ bool DirectOutputShowPicture(void)
     {
         return false;
     }
+
+    const PluginCall call;
 
     if (l_FirstPicture)
     {
