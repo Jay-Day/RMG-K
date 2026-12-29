@@ -677,6 +677,9 @@ bool RomListDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, cons
 
 namespace
 {
+// Tells the grid's delegate a cartridge from a cover (QIcon::name).
+const QString kCartridgeIconName = QStringLiteral("rom-cartridge");
+
 class CartridgeIconEngine : public QIconEngine
 {
   public:
@@ -684,14 +687,22 @@ class CartridgeIconEngine : public QIconEngine
     {
     }
 
+    // The Game Pak's own shape, whatever the shape of the icon's room. (No
+    // margin here: QIcon::paint asks for this size again, which would take it
+    // off twice.)
+    QSize actualSize(const QSize& size, QIcon::Mode, QIcon::State) override
+    {
+        return CartridgeShape.scaled(size, Qt::KeepAspectRatio);
+    }
+
+    QString iconName() override
+    {
+        return kCartridgeIconName;
+    }
+
     void paint(QPainter* painter, const QRect& rect, QIcon::Mode, QIcon::State) override
     {
-        // the Game Pak's own shape, whatever the shape of the icon's room,
-        // clear of the selection's edge and the next tile
-        const int margin = rect.width() / 24;
-        const QSize room = rect.size().shrunkBy(QMargins(margin, margin, margin, margin));
-        const QSize size = CartridgeShape.scaled(room, Qt::KeepAspectRatio);
-        QRect tile(QPoint(), size);
+        QRect tile(QPoint(), CartridgeShape.scaled(rect.size(), Qt::KeepAspectRatio));
         tile.moveCenter(rect.center());
         UserInterface::Dialog::CartridgeTile::paintCartridge(*painter, QRectF(tile), this->gameName, QPixmap());
     }
@@ -814,8 +825,11 @@ void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
     this->initStyleOption(&opt, index);
     const QRect room(QPoint(option.rect.left() + (option.rect.width() - option.decorationSize.width()) / 2,
                             option.rect.top() + kTilePadding), option.decorationSize);
-    // initStyleOption makes this the cover's own size
-    QRect cover(QPoint(), opt.decorationSize);
+    // the cover's own size; a cartridge stays clear of the selection's edge and
+    // the next tile
+    const bool cartridge = opt.icon.name() == kCartridgeIconName;
+    const int margin = cartridge ? room.width() / 24 : 0;
+    QRect cover(QPoint(), opt.icon.actualSize(room.size().shrunkBy(QMargins(margin, margin, margin, margin))));
     cover.moveCenter(room.center());
     opt.icon.paint(painter, cover);
 
@@ -835,9 +849,15 @@ void RomGridDelegate::paint(QPainter* painter, const QStyleOptionViewItem& optio
         return;
     }
 
-    // A star badge on the cover's top right corner.
+    // A star badge on the cover's top right corner. A cartridge's shoulder is
+    // rounded, more so the larger it is, so the badge moves in with it.
     const qreal side = 20.0;
-    const QRectF badge(cover.right() - side - 3.0, cover.top() + 3.0, side, side);
+    qreal inset = 3.0;
+    if (cartridge)
+    {
+        inset = std::max(inset, 0.114 * cover.height() - side / 2.0);
+    }
+    const QRectF badge(cover.right() - side - inset, cover.top() + inset, side, side);
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     QColor fill = t.panel2;
