@@ -3407,8 +3407,16 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>グローバル</translation>
         </message>
         <message>
-            <source>Move room chat</source>
-            <translation>ルームチャットを移動</translation>
+            <source>Global Chat</source>
+            <translation>グローバルチャット</translation>
+        </message>
+        <message>
+            <source>Room Chat</source>
+            <translation>ルームチャット</translation>
+        </message>
+        <message>
+            <source>Return chat to the room</source>
+            <translation>チャットをルームに戻す</translation>
         </message>
         <message>
             <source>Left of the seats</source>
@@ -3527,8 +3535,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>対戦進行中です。ルームに参加すると、ホストがあなたをゲームに追加できます。</translation>
         </message>
         <message>
-            <source>A match is in progress. The host can add you to the game; it starts on its own when they do.</source>
-            <translation>対戦が進行中です。ホストがあなたをゲームに追加できます。追加されると自動的に始まります。</translation>
+            <source>A match is in progress. Waiting for the host to add you to the game.</source>
+            <translation>対戦が進行中です。ホストがあなたをゲームに追加するのを待っています。</translation>
         </message>
         <message>
             <source>%1 is waiting to join. Click Add to Game on their seat to bring them in.</source>
@@ -4695,10 +4703,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ゲスト</translation>
         </message>
         <message>
-            <source>Change username…</source>
-            <translation>ユーザー名を変更…</translation>
-        </message>
-        <message>
             <source>Search your games</source>
             <translation>ゲームを検索</translation>
         </message>
@@ -5291,6 +5295,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>通知</translation>
         </message>
         <message>
+            <source>Sound and taskbar alerts for DMs, mentions, challenges and room joins.
+When off, challenges and invites appear only in history. In-game chat stays visible.</source>
+            <translation>DM、メンション、対戦申し込み、入室を音とタスクバーで通知します。
+オフにすると対戦申し込みと招待は履歴にのみ表示されます。ゲーム内チャットは引き続き表示されます。</translation>
+        </message>
+        <message>
             <source>Ignored players…</source>
             <translation>無視中のプレイヤー…</translation>
         </message>
@@ -5630,10 +5640,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>パスワード</translation>
         </message>
         <message>
-            <source>Allow spectators</source>
-            <translation>観戦を許可</translation>
-        </message>
-        <message>
             <source>Cancel</source>
             <translation>キャンセル</translation>
         </message>
@@ -5651,6 +5657,17 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Cancel</source>
             <translation>キャンセル</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::FrameStepper</name>
+        <message>
+            <source>%1 Frame</source>
+            <translation>%1フレーム</translation>
+        </message>
+        <message>
+            <source>%1 Frames</source>
+            <translation>%1フレーム</translation>
         </message>
     </context>
     <context>
@@ -6898,17 +6915,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
     </message>
 </context>
 <context>
-    <name>UserInterface::Dialog::LobbyConnectDialog</name>
-    <message>
-        <source>Change</source>
-        <translation>変更</translation>
-    </message>
-    <message>
-        <source>Change Username</source>
-        <translation>ユーザー名を変更</translation>
-    </message>
-</context>
-<context>
     <name>UserInterface::Dialog::RollbackLobbyDialog</name>
     <message>
         <source>%1 isn&apos;t taking challenges</source>
@@ -6921,10 +6927,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
     <message>
         <source>&quot;%1&quot; takes players within %2 ms of the host. Your ping to them is %3 ms.</source>
         <translation>「%1」はホストへのPingが%2 ms以下のプレイヤーのみ参加できます。あなたのPingは%3 msです。</translation>
-    </message>
-    <message>
-        <source>Changing your name reconnects you, so you&apos;ll leave your room.</source>
-        <translation>名前を変えると再接続するため、今いるルームから退出します。</translation>
     </message>
     <message>
         <source>Every region</source>
@@ -6949,6 +6951,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
     <message>
         <source>Players on Wi-Fi can&apos;t join.</source>
         <translation>Wi-Fiのプレイヤーは参加できません。</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>設定</translation>
     </message>
     <message>
         <source>Room settings</source>
@@ -7742,8 +7748,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>名前を付けて保存</translation>
         </message>
         <message>
-            <source>A name, like Friday rules</source>
-            <translation>名前（例: 金曜ルール）</translation>
+            <source>Ruleset name</source>
+            <translation>ルールセット名</translation>
         </message>
         <message>
             <source>Name for these settings</source>
@@ -8731,24 +8737,12 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>チャットを表示</translation>
         </message>
         <message>
-            <source>Split chat, stacked</source>
-            <translation>チャットを上下に分割</translation>
-        </message>
-        <message>
-            <source>Split chat, side by side</source>
-            <translation>チャットを左右に分割</translation>
-        </message>
-        <message>
             <source>List view</source>
             <translation>リスト表示</translation>
         </message>
         <message>
             <source>Card view</source>
             <translation>カード表示</translation>
-        </message>
-        <message>
-            <source>Cancel split</source>
-            <translation>分割をキャンセル</translation>
         </message>
         <message>
             <source>Spectator chat is hidden. Turn on Show chat to read it.</source>
@@ -8787,10 +8781,6 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>国旗・国名を隠す</translation>
         </message>
         <message>
-            <source>Remember input delay</source>
-            <translation>入力遅延を記憶する</translation>
-        </message>
-        <message>
             <source>Show spectator count in game</source>
             <translation>ゲーム中に観戦者数を表示</translation>
         </message>
@@ -8799,48 +8789,12 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>外観</translation>
         </message>
         <message>
-            <source>Rejoin lobby</source>
-            <translation>ロビーに再接続</translation>
-        </message>
-        <message>
             <source>Open settings</source>
             <translation>設定を開く</translation>
         </message>
         <message>
             <source>Settings can&apos;t be opened right now.</source>
             <translation>今は設定を開けません。</translation>
-        </message>
-        <message>
-            <source>You&apos;re not connected.</source>
-            <translation>接続されていません。</translation>
-        </message>
-        <message>
-            <source>Finish your match first.</source>
-            <translation>先に対戦を終了してください。</translation>
-        </message>
-        <message>
-            <source>Leave your room first.</source>
-            <translation>先にルームを退出してください。</translation>
-        </message>
-        <message>
-            <source>Stop watching first.</source>
-            <translation>先に観戦を終了してください。</translation>
-        </message>
-        <message>
-            <source>Stop searching first.</source>
-            <translation>先に検索をやめてください。</translation>
-        </message>
-        <message>
-            <source>You&apos;re joining a room.</source>
-            <translation>ルームに参加しています。</translation>
-        </message>
-        <message>
-            <source>Cancel your challenge first.</source>
-            <translation>先に対戦の申し込みを取り消してください。</translation>
-        </message>
-        <message>
-            <source>Remove the other players on this PC first.</source>
-            <translation>先にこのPCの他のプレイヤーを外してください。</translation>
         </message>
         <message>
             <source>Ignoring %1&apos;s challenges</source>
@@ -8867,9 +8821,9 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>%1の入力遅延を共有します。このPCのプレイヤー全員で同じ値です。</translation>
         </message>
         <message>
-            <source>Spectators</source>
-            <comment>room summary: spectators are allowed</comment>
-            <translation>観戦可</translation>
+            <source>No spectators</source>
+            <comment>room summary: spectators are disabled</comment>
+            <translation>観戦不可</translation>
         </message>
         <message>
             <source>Late joins</source>
@@ -8882,9 +8836,9 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>セーブ同期</translation>
         </message>
         <message>
-            <source>Your replay saved</source>
-            <comment>room summary: this player saves a replay file</comment>
-            <translation>リプレイを保存</translation>
+            <source>No replay</source>
+            <comment>room summary: this player is not saving a replay</comment>
+            <translation>リプレイ保存なし</translation>
         </message>
         <message>
             <source>I&apos;m still here</source>
@@ -8958,10 +8912,6 @@ Press any button to keep playing, or the match closes in %1.</source>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>
         <message>
-            <source>Back to lobby</source>
-            <translation>ロビーに戻る</translation>
-        </message>
-        <message>
             <source>Put room back in the lobby window</source>
             <translation>ルームをロビーのウィンドウに戻す</translation>
         </message>
@@ -8974,8 +8924,12 @@ Press any button to keep playing, or the match closes in %1.</source>
             <translation>ルームを別ウィンドウに</translation>
         </message>
         <message>
-            <source>Move room</source>
-            <translation>ルームを移動</translation>
+            <source>Show room alongside the room lists</source>
+            <translation>ルーム一覧と並べて表示</translation>
+        </message>
+        <message>
+            <source>Hide room lists while in a room</source>
+            <translation>ルーム参加中はルーム一覧を非表示</translation>
         </message>
     </context>
     <context>

@@ -84,7 +84,7 @@ public:
     enum Panel
     {
         Stage,
-        // The room as a panel of its own; over the lists it's in no splitter.
+        // Hidden while the room covers the lists, retaining its position.
         RoomPanel,
         Players,
         Chat,
@@ -118,7 +118,7 @@ public:
     // Builds the saved arrangement, or today's when there's none or it can't be used.
     void restore();
     void save();
-    // Today's arrangement, sizes and order of Live and Open rooms, side by side.
+    // Restore the default layout with Open rooms above Playing.
     void reset();
 
     // Live and Open rooms beside each other or one above the other, as they
@@ -142,7 +142,7 @@ public:
     // places to its header's menu.
     void setRoomPanel(QWidget* host, std::function<void(bool apart)> place, std::function<void(LobbyMenu&)> menu);
     bool roomApart() const;
-    // From over the lists, above them; back, its space goes to them.
+    // The first split puts the room to the right of the lists.
     void setRoomApart(bool apart);
     // Shows where the room's panel is for a moment.
     void flashRoom();
@@ -169,6 +169,7 @@ protected:
 public:
     struct Node;
     enum class Zone { Left, Top, Right, Bottom, Center };
+    static constexpr Zone kDefaultRoomChatSide = Zone::Bottom;
     struct Target
     {
         // Room: into the room, on the zone's side of its seats (the room chat).
@@ -244,8 +245,7 @@ private:
     QWidget* hostedRoomChat() const;
     // A drag of the room chat (its tab, or its card in the room by its header).
     bool draggingRoomChat() const;
-    // Where in this widget a dragged room chat can go into the room, or empty.
-    QRect roomDropArea() const;
+    Target roomChatTarget(const QRect& area, const QPoint& pos) const;
     // Takes the room chat out of the room, before it goes somewhere else.
     void releaseRoomChat();
 
@@ -253,6 +253,7 @@ private:
     QWidget* m_rootBox = nullptr;
     std::unique_ptr<Node> m_root;
     PanelDropOverlay* m_overlay = nullptr;
+    QPointer<PanelDropOverlay> m_popoutOverlay;
 
     QPointer<QWidget> m_stage;
     QPointer<QWidget> m_roomHeader;
@@ -272,10 +273,12 @@ private:
     bool m_roomsFirst[2] = { false, true };
 
     bool m_roomChatInRoom = true;
-    Zone m_roomChatSide = Zone::Bottom;
+    Zone m_roomChatSide = kDefaultRoomChatSide;
     QPointer<QWidget> m_roomChatArea;
     std::function<void(QWidget*, Zone)> m_roomChatHost;
 
+    // Keep the room's splitter slot and sizes even while the room covers the lists.
+    bool m_roomOver = false;
     QPointer<QWidget> m_roomHost;
     std::function<void(bool)> m_roomPlace;
     std::function<void(LobbyMenu&)> m_roomMenu;

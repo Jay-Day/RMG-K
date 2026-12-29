@@ -702,19 +702,16 @@ void RollbackLobbyDialog::showPlayerMenuOn(QWidget* owner, quint64 userId, const
 void RollbackLobbyDialog::showUserMenu()
 {
     LobbyMenu menu(this);
-    QAction* rename = menu.addItem(QStringLiteral("edit-line"), tr("Change username…"));
-    rename->setEnabled(!matchTransportInProgress());
-    // Queued: the prompt opens once this menu has closed.
-    connect(rename, &QAction::triggered, this, &RollbackLobbyDialog::changeUsername, Qt::QueuedConnection);
+    menu.setAttribute(Qt::WA_AlwaysShowToolTips);
     if (m_client->socialSupported())
     {
         connect(menu.addItem(QStringLiteral("forbid-line"), tr("Ignored players…")), &QAction::triggered,
                 this, &RollbackLobbyDialog::showIgnoredPlayers);
+        menu.addSeparator();
     }
 
     // The switches: an icon, the words and the switch in the menu's columns.
     // They're the menu's rows, so the arrow keys reach them and Space flips one.
-    menu.addSeparator();
     const auto addToggle = [&menu](const char* objectName, const QString& iconName, const QString& text,
                                    const QString& tip, bool checked, bool enabled) {
         auto* toggle = new ToggleSwitch(text, &menu);
@@ -761,7 +758,10 @@ void RollbackLobbyDialog::showUserMenu()
         }
 
         ToggleSwitch* notifications = addToggle("LobbyNotifications", QStringLiteral("notification-line"),
-                                                tr("Notifications"), QString(), !m_doNotDisturb, true);
+                                                tr("Notifications"),
+                                                tr("Sound and taskbar alerts for DMs, mentions, challenges and room joins.\n"
+                                                   "When off, challenges and invites appear only in history. In-game chat stays visible."),
+                                                !m_doNotDisturb, true);
         connect(notifications, &QCheckBox::toggled, this, [this](bool on) {
             m_doNotDisturb = !on;
             QSettings settings("RMG-K", "n02");
@@ -793,10 +793,6 @@ void RollbackLobbyDialog::showUserMenu()
                    "Players in your game still exchange IP addresses — this hides the flag, not your traffic.\n"
                    "Applies the next time you connect."),
                SettingsID::Rollback_HideLocation, true, false);
-    addSetting("RememberInputDelaySwitch", QStringLiteral("time-line"), tr("Remember input delay"),
-               QCoreApplication::translate(settingsContext,
-                   "Includes Quick Match. When off, each new room starts on Auto."),
-               SettingsID::Rollback_RememberInputDelay, true, false);
     menu.addSeparator();
     addSetting("FullscreenOnStartSwitch", QStringLiteral("header-fullscreen"), tr("Fullscreen on start"),
                QString(), SettingsID::GUI_AutomaticFullscreen, true, false);
@@ -840,12 +836,7 @@ void RollbackLobbyDialog::showUserMenu()
     });
     menu.addLiveWidget(layout);
     menu.addSeparator();
-    QAction* rejoin = menu.addItem(QStringLiteral("refresh-line"), tr("Rejoin lobby"));
-    const QString rejoinBlock = rejoinBlocked();
-    rejoin->setEnabled(rejoinBlock.isEmpty());
-    rejoin->setToolTip(rejoinBlock);
     menu.setToolTipsVisible(true);
-    connect(rejoin, &QAction::triggered, this, &RollbackLobbyDialog::rejoinLobby, Qt::QueuedConnection);
     m_panelLayout->addMenuItems(menu);
 
     if (m_client->isModerator())

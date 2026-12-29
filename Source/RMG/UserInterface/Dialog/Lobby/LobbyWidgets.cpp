@@ -1,6 +1,7 @@
 #include "LobbyWidgets.hpp"
 
 #include <QAbstractItemView>
+#include <QButtonGroup>
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <QScreen>
@@ -546,6 +547,19 @@ QSize LayoutButton::minimumSizeHint() const
 
 namespace
 {
+// Windows' "Animation effects" setting (Accessibility > Visual effects).
+bool systemAnimationsOn()
+{
+#ifdef _WIN32
+    BOOL on = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0))
+        return on != FALSE;
+#endif
+    return true;
+}
+
+constexpr int kToggleSlideMs = 150;
+
 // Icon to word, ink to ink: the gap of the lobby's buttons (LobbyButton's
 // Medium, Customize...) and of the app's push buttons.
 constexpr qreal kSegmentIconGap = 7.0;
@@ -553,6 +567,79 @@ constexpr qreal kSegmentIconGap = 7.0;
 // box and the text.
 constexpr int kQtIconSpacing = 4;
 } // namespace
+
+SegmentedControl::SegmentedControl(QWidget* parent)
+    : QFrame(parent), m_row(new QHBoxLayout(this)), m_group(new QButtonGroup(this)),
+      m_slide(new QVariantAnimation(this))
+{
+    setObjectName("Seg");
+    setProperty("seg", true);
+    m_row->setContentsMargins(3, 3, 3, 3);
+    m_row->setSpacing(3);
+    m_slide->setDuration(kToggleSlideMs);
+    m_slide->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_slide, &QVariantAnimation::valueChanged, this, [this]() { update(); });
+}
+
+SegmentButton* SegmentedControl::addButton(const QString& text, int id)
+{
+    auto* button = new SegmentButton(text, this);
+    button->setProperty("seg", true);
+    button->setCheckable(true);
+    button->setAutoDefault(false);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
+    m_group->addButton(button, id);
+    m_row->addWidget(button, 1);
+    connect(button, &QPushButton::toggled, this, [this, button](bool checked) {
+        if (!checked)
+            return;
+        m_slide->stop();
+        const QRectF target = button->geometry();
+        if (isVisible() && !m_indicator.isEmpty() && m_indicator != target && systemAnimationsOn())
+        {
+            // A second click starts from the last painted position.
+            m_slide->setStartValue(m_indicator);
+            m_slide->setEndValue(target);
+            m_slide->start();
+        }
+        update();
+    });
+    return button;
+}
+
+void SegmentedControl::hideEvent(QHideEvent* event)
+{
+    m_slide->stop();
+    m_indicator = QRectF();
+    QFrame::hideEvent(event);
+}
+
+void SegmentedControl::paintEvent(QPaintEvent* event)
+{
+    QFrame::paintEvent(event);
+    const auto* checked = m_group->checkedButton();
+    if (!checked || checked->isHidden())
+        return;
+
+    // Paint one continuous highlight behind the transparent buttons, including
+    // the spaces between them. A relayout takes precedence over an old target.
+    const QRectF target = checked->geometry();
+    m_indicator = m_slide->state() == QAbstractAnimation::Running && m_slide->endValue().toRectF() == target
+                    ? m_slide->currentValue().toRectF() : target;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(LobbyTheme::tokens().segmentTint());
+    painter.drawRoundedRect(m_indicator, 6, 6);
+
+    if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
+    {
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(LobbyTheme::tokens().ink, 1.0, Qt::DotLine));
+        painter.drawRoundedRect(target.adjusted(2, 2, -2, -2), 4, 4);
+    }
+}
 
 QSize SegmentButton::sizeHint() const
 {
@@ -1650,6 +1737,8 @@ void FrameStepper::setCompact(int side)
         button->setFixedSize(side, side);
     m_valueLabel->setFont(LobbyTheme::pixelFont(side >= 20 ? 16 : 14));
     centerDisplayCaps(m_valueLabel);
+    // Spelling out the unit must never raise the minimum width of a seat.
+    m_valueLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_valueLabel->setMinimumWidth(20);
     // The chip, the gap before it and the stretch after it go: the number
     // takes the room between the buttons.
@@ -1670,14 +1759,38 @@ void FrameStepper::changeEvent(QEvent* event)
         refresh();
 }
 
-void FrameStepper::refresh()
+void FrameStepper::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    if (m_compact)
+        refreshValue();
+}
+
+void FrameStepper::refreshValue()
 {
     const Tokens& t = LobbyTheme::tokens();
     const QColor ink = isEnabled() ? t.ink : t.faint;
+    if (m_compact)
+    {
+        const QString frames = (m_value == 1 ? tr("%1 Frame") : tr("%1 Frames")).arg(m_value);
+        const int available = width() - m_minus->width() - m_plus->width() - 2 * layout()->spacing();
+        if (m_valueLabel->fontMetrics().horizontalAdvance(frames) + 6 <= available)
+        {
+            m_valueLabel->setText(QStringLiteral("<span style='color:%1;'>%2</span>")
+                                  .arg(ink.name(), frames.toHtmlEscaped()));
+            return;
+        }
+    }
     const QColor unit = isEnabled() ? t.muted : t.faint;
     m_valueLabel->setText(QString("<span style='color:%1;'>%2</span>"
                                   "<span style='font-size:%4px; color:%3;'>F</span>")
                               .arg(ink.name()).arg(m_value).arg(unit.name()).arg(m_compact ? 10 : 12));
+}
+
+void FrameStepper::refresh()
+{
+    refreshValue();
+    const Tokens& t = LobbyTheme::tokens();
     m_chip->setText((m_automatic ? m_automaticLabel : m_manualLabel).toUpper());
     m_chip->setStyleSheet(QString(
         "QPushButton#StepperChip { min-height: 20px; max-height: 20px; padding: 0 7px; border-radius: 5px;"
@@ -1742,6 +1855,7 @@ namespace
     // Inside the box: the label's left, and the controls' room from the edges.
     constexpr int kDelayTitleLeft = 7;
     constexpr int kDelayInset = 5;
+    constexpr int kDelayInlineInset = 3;
     constexpr int kDelayGap = 4;
 }
 
@@ -1752,6 +1866,7 @@ DelayControl::DelayControl(const QString& title, const QString& autoText, QWidge
     // As wide as its seat gives it, and never narrower than its controls.
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_stepper = new FrameStepper(0, 9, this);
+    m_stepper->setCompact(20);
     m_auto = new ChipToggle(autoText, this);
     m_slim = -1;
     setSlim(0);
@@ -1781,8 +1896,6 @@ void DelayControl::setSlim(int height)
     m_slim = height;
     m_stacked = false;
     m_auto->setChipHeight(height > 0 ? 16 : 14);
-    m_stepper->setCompact(height > 0 ? std::min(20, height - 6) : 20);
-    m_stepper->adjustSize();
     refit();
 }
 
@@ -1806,7 +1919,7 @@ void DelayControl::refit()
 
 int DelayControl::lineWidth() const
 {
-    return kDelayInset + m_auto->sizeHint().width() + kDelayGap + stepperWidth() + kDelayInset;
+    return 2 * kDelayInlineInset + m_auto->sizeHint().width() + kDelayGap + stepperWidth();
 }
 
 int DelayControl::stackedWidth() const
@@ -1822,8 +1935,10 @@ QSize DelayControl::minimumSizeHint() const
 
 QSize DelayControl::sizeHint() const
 {
-    const QSize least = minimumSizeHint();
-    return oneLine() ? QSize(least.width() + titleWidth() + kDelayGap + 2, least.height()) : least;
+    if (!oneLine())
+        return minimumSizeHint();
+    const int controls = m_auto->sizeHint().width() + kDelayGap + stepperWidth();
+    return QSize(kDelayTitleLeft + titleWidth() + kDelayGap + controls + kDelayInset, height());
 }
 
 bool DelayControl::titleShown() const
@@ -1833,13 +1948,16 @@ bool DelayControl::titleShown() const
 
 void DelayControl::place()
 {
+    const bool framed = titleShown();
+    if (m_slim > 0)
+        m_auto->setChipHeight(framed ? 16 : 20);
     const QSize chip = m_auto->sizeHint();
     if (oneLine())
     {
         // Right to left: the stepper, the chip, then the label if there's room.
         const int stepper = stepperWidth();
         const int side = m_stepper->minimumSizeHint().height();
-        const int stepperLeft = width() - kDelayInset - stepper;
+        const int stepperLeft = width() - (framed ? kDelayInset : kDelayInlineInset) - stepper;
         m_stepper->setGeometry(stepperLeft, (height() - side) / 2, stepper, side);
         m_auto->setGeometry(stepperLeft - kDelayGap - chip.width(), (height() - chip.height()) / 2,
                             chip.width(), chip.height());
@@ -1865,6 +1983,8 @@ void DelayControl::changeEvent(QEvent* event)
 
 void DelayControl::paintEvent(QPaintEvent*)
 {
+    if (!titleShown())
+        return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
@@ -1876,8 +1996,6 @@ void DelayControl::paintEvent(QPaintEvent*)
     painter.setBrush(live ? LobbyTheme::mix(t.accentTint, t.stat, 0.6) : t.stat);
     const qreal radius = m_slim > 0 ? 5 : 3;
     painter.drawRoundedRect(box, radius, radius);
-    if (!titleShown())
-        return;
     painter.setFont(titleFont());
     painter.setPen(t.muted);
     const QRect area = oneLine() ? QRect(kDelayTitleLeft, 0, titleWidth() + 2, height())
@@ -1894,22 +2012,6 @@ static constexpr int kMenuRowIconLeft = 11;
 static constexpr int kMenuRowIconSize = 15;
 static constexpr int kMenuRowTextLeft = 36;
 static constexpr int kMenuRowHeight = 28;
-
-namespace
-{
-    // Windows' "Animation effects" setting (Accessibility > Visual effects).
-    bool systemAnimationsOn()
-    {
-#ifdef _WIN32
-        BOOL on = TRUE;
-        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0))
-            return on != FALSE;
-#endif
-        return true;
-    }
-
-    constexpr int kToggleSlideMs = 150;
-}
 
 ToggleSwitch::ToggleSwitch(const QString& title, QWidget* parent)
     : QCheckBox(title, parent)
@@ -2125,217 +2227,129 @@ void ToggleSwitch::paintEvent(QPaintEvent*)
 
 // ── SegmentedChoice ──────────────────────────────────────────────────
 
-namespace
-{
-    constexpr int kSegmentFrameHeight = 30;
-    constexpr int kSegmentInset = 3;
-    constexpr qreal kFrameRadius = 8;
-    constexpr qreal kSegmentRadius = kFrameRadius - kSegmentInset + 0.5; // frame has a 1px stroke
-    constexpr int kSegmentIconSize = 14;
-    constexpr int kSegmentRowMargin = 3; // above and below, in the menu
-} // namespace
-
 SegmentedChoice::SegmentedChoice(QWidget* parent)
-    : QWidget(parent)
+    : QWidget(parent), m_control(new SegmentedControl(this))
 {
-    setFocusPolicy(Qt::StrongFocus);
-    setMouseTracking(true);
-    setAttribute(Qt::WA_Hover);
-    setCursor(Qt::PointingHandCursor);
+    auto* row = new QHBoxLayout(this);
+    row->setContentsMargins(kMenuRowIconLeft, 2, kMenuRowIconLeft, 2);
+    row->addWidget(m_control);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_control->setFocusPolicy(Qt::StrongFocus);
+    setFocusProxy(m_control);
+    connect(m_control->group(), &QButtonGroup::idToggled, this, [this](int id, bool checked) {
+        if (checked)
+        {
+            setAccessibleName(m_control->group()->button(id)->text());
+            emit picked(m_keys.at(id));
+        }
+    });
 }
 
 void SegmentedChoice::addChoice(const QString& key, const QString& iconName, const QString& text)
 {
-    m_choices.append({ key, iconName, text });
-    if (m_current < 0)
-        m_current = 0;
-    setAccessibleName(text);
-    updateGeometry();
-    update();
+    const int id = int(m_keys.size());
+    m_keys.append(key);
+    auto* button = m_control->addButton(text, id);
+    button->setFocusPolicy(Qt::NoFocus);
+    if (!iconName.isEmpty())
+    {
+        button->setProperty("segmentIcon", iconName);
+        button->setIconSize(QSize(14, 14));
+        button->setIcon(LobbyTheme::segmentIcon(iconName, 14, devicePixelRatioF()));
+    }
+    if (id == 0)
+        setCurrent(key);
+}
+
+void SegmentedChoice::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+    {
+        // Switching light/dark repaints this menu while it is still open.
+        for (auto* button : m_control->group()->buttons())
+        {
+            const QString iconName = button->property("segmentIcon").toString();
+            if (!iconName.isEmpty())
+                button->setIcon(LobbyTheme::segmentIcon(iconName, 14, devicePixelRatioF()));
+        }
+    }
 }
 
 void SegmentedChoice::setCurrent(const QString& key)
 {
-    for (int i = 0; i < m_choices.size(); ++i)
+    auto* group = m_control->group();
+    if (auto* button = group->button(m_keys.indexOf(key)))
     {
-        if (m_choices.at(i).key == key)
-        {
-            m_current = i;
-            setAccessibleName(m_choices.at(i).text);
-            update();
-            return;
-        }
+        const QSignalBlocker blocker(group);
+        button->setChecked(true);
+        setAccessibleName(button->text());
     }
 }
 
 QString SegmentedChoice::current() const
 {
-    return m_current >= 0 && m_current < m_choices.size() ? m_choices.at(m_current).key : QString();
+    return m_keys.value(m_control->group()->checkedId());
 }
 
 QSize SegmentedChoice::sizeHint() const
 {
-    const QFontMetrics fm(LobbyTheme::uiFont(12));
+    // Give the menu enough room for equal widths even when the first label
+    // is longer than the others. Qt still owns the margins and spacing.
+    QSize size = QWidget::sizeHint();
     int widest = 0;
-    for (const Choice& choice : m_choices)
-        widest = std::max(widest, (choice.icon.isEmpty() ? 0 : kSegmentIconSize + 6) + fm.horizontalAdvance(choice.text));
-    const int segments = int(m_choices.size());
-    return QSize(kMenuRowIconLeft * 2 + 2 * kSegmentInset + segments * (widest + 20), kSegmentFrameHeight + 2 * kSegmentRowMargin);
-}
-
-QSize SegmentedChoice::minimumSizeHint() const
-{
-    return QSize(int(m_choices.size()) * 40 + 2 * kMenuRowIconLeft, sizeHint().height());
-}
-
-QRect SegmentedChoice::segmentRect(int index) const
-{
-    const QRect frame(kMenuRowIconLeft, kSegmentRowMargin, width() - 2 * kMenuRowIconLeft, kSegmentFrameHeight);
-    const QRect inner = frame.adjusted(kSegmentInset, kSegmentInset, -kSegmentInset, -kSegmentInset);
-    const int count = std::max(1, int(m_choices.size()));
-    const int left = inner.left() + inner.width() * index / count;
-    const int right = inner.left() + inner.width() * (index + 1) / count;
-    return QRect(left, inner.top(), right - left, inner.height());
-}
-
-int SegmentedChoice::segmentAt(const QPoint& pos) const
-{
-    for (int i = 0; i < m_choices.size(); ++i)
+    int total = 0;
+    for (auto* button : m_control->group()->buttons())
     {
-        if (segmentRect(i).adjusted(0, -kSegmentInset, 0, kSegmentInset).contains(pos))
-            return i;
+        const int width = button->sizeHint().width();
+        widest = std::max(widest, width);
+        total += width;
     }
-    return -1;
-}
-
-void SegmentedChoice::pick(int index)
-{
-    if (index < 0 || index >= m_choices.size() || index == m_current)
-        return;
-    m_current = index;
-    setAccessibleName(m_choices.at(index).text);
-    update();
-    emit picked(m_choices.at(index).key);
-}
-
-void SegmentedChoice::paintEvent(QPaintEvent*)
-{
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    const Tokens& t = LobbyTheme::tokens();
-    const QRectF frame = QRectF(kMenuRowIconLeft, kSegmentRowMargin, width() - 2 * kMenuRowIconLeft, kSegmentFrameHeight)
-                             .adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setPen(QPen(t.line2, 1.0));
-    painter.setBrush(t.well);
-    painter.drawRoundedRect(frame, kFrameRadius, kFrameRadius);
-
-    const QFont font = LobbyTheme::uiFont(12);
-    const QFontMetrics fm(font);
-    painter.setFont(font);
-    for (int i = 0; i < m_choices.size(); ++i)
-    {
-        const Choice& choice = m_choices.at(i);
-        const QRect segment = segmentRect(i);
-        const bool current = i == m_current;
-        if (current)
-        {
-            const QRectF box(segment);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(t.accentTint);
-            painter.drawRoundedRect(box, kSegmentRadius, kSegmentRadius);
-            if (hasFocus() && m_keyFocus)
-            {
-                painter.setPen(QPen(t.accentInk, 1.0, Qt::DotLine));
-                painter.setBrush(Qt::NoBrush);
-                painter.drawRoundedRect(box.adjusted(3, 3, -3, -3), kSegmentRadius - 3, kSegmentRadius - 3);
-            }
-        }
-        const QColor ink = !isEnabled() ? (current ? t.muted : t.faint) : current || i == m_hover ? t.ink : t.muted;
-        if (choice.icon.isEmpty())
-        {
-            painter.setPen(ink);
-            painter.drawText(segment, Qt::AlignCenter, fm.elidedText(choice.text, Qt::ElideRight, segment.width() - 6));
-            continue;
-        }
-        const QString text = fm.elidedText(choice.text, Qt::ElideRight, segment.width() - kSegmentIconSize - 14);
-        const int contentWidth = kSegmentIconSize + 5 + fm.horizontalAdvance(text);
-        const int x = segment.left() + std::max(4, (segment.width() - contentWidth) / 2);
-        painter.drawPixmap(x, segment.center().y() - kSegmentIconSize / 2 + 1,
-                           LobbyTheme::icon(choice.icon, ink, kSegmentIconSize, devicePixelRatioF()));
-        painter.setPen(ink);
-        painter.drawText(QRect(x + kSegmentIconSize + 5, segment.top(), segment.right() - x - kSegmentIconSize - 4, segment.height()),
-                         Qt::AlignLeft | Qt::AlignVCenter, text);
-    }
+    size.rwidth() += int(m_keys.size()) * widest - total;
+    return size;
 }
 
 void SegmentedChoice::mousePressEvent(QMouseEvent* event)
 {
+    // Include the frame's top and bottom padding in each button's hit area.
     if (event->button() == Qt::LeftButton)
-        pick(segmentAt(event->position().toPoint()));
+    {
+        const QPoint pos = m_control->mapFrom(this, event->position().toPoint());
+        for (auto* button : m_control->group()->buttons())
+        {
+            if (button->geometry().contains(pos.x(), button->geometry().center().y()))
+            {
+                button->click();
+                break;
+            }
+        }
+    }
     event->accept();
 }
 
 void SegmentedChoice::mouseReleaseEvent(QMouseEvent* event)
 {
-    // Left to the menu, it would count as choosing this row, and close the menu.
+    // A release in the padding would otherwise dismiss the menu.
     event->accept();
-}
-
-void SegmentedChoice::mouseMoveEvent(QMouseEvent* event)
-{
-    const int hover = segmentAt(event->position().toPoint());
-    if (hover != m_hover)
-    {
-        m_hover = hover;
-        update();
-    }
-    QWidget::mouseMoveEvent(event);
-}
-
-void SegmentedChoice::leaveEvent(QEvent* event)
-{
-    m_hover = -1;
-    update();
-    QWidget::leaveEvent(event);
 }
 
 void SegmentedChoice::keyPressEvent(QKeyEvent* event)
 {
     const bool rtl = layoutDirection() == Qt::RightToLeft;
+    auto* group = m_control->group();
+    int id = group->checkedId();
     switch (event->key())
     {
-    case Qt::Key_Left:
-        pick(m_current + (rtl ? 1 : -1));
-        return;
-    case Qt::Key_Right:
-        pick(m_current + (rtl ? -1 : 1));
-        return;
-    case Qt::Key_Home:
-        pick(0);
-        return;
-    case Qt::Key_End:
-        pick(int(m_choices.size()) - 1);
-        return;
+    case Qt::Key_Left:  id += rtl ? 1 : -1; break;
+    case Qt::Key_Right: id += rtl ? -1 : 1; break;
+    case Qt::Key_Home:  id = 0; break;
+    case Qt::Key_End:   id = int(m_keys.size()) - 1; break;
     default:
-        // Up, Down, Escape and the rest are the menu's.
         event->ignore();
         return;
     }
-}
-
-void SegmentedChoice::focusInEvent(QFocusEvent* event)
-{
-    QWidget::focusInEvent(event);
-    m_keyFocus = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason;
-    update();
-}
-
-void SegmentedChoice::focusOutEvent(QFocusEvent* event)
-{
-    QWidget::focusOutEvent(event);
-    m_keyFocus = false;
-    update();
+    if (auto* button = group->button(id))
+        button->click();
 }
 
 // ── PortCard ─────────────────────────────────────────────────────────

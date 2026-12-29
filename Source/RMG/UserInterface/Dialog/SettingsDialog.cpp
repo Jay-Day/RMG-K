@@ -14,6 +14,7 @@
 #include "SettingsDialog.hpp"
 #include <Qt/ClippedFieldToolTip.hpp>
 #include "Lobby/LobbyTheme.hpp"
+#include "Lobby/LobbyWidgets.hpp"
 #include "UserInterface/AppTheme.hpp"
 
 #include <QAction>
@@ -1151,40 +1152,21 @@ void SettingsDialog::setupAppearanceControls(void)
     grid->setVerticalSpacing(12);
     grid->setColumnStretch(1, 1);
 
-    const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
-                                      const QList<std::pair<QString, int>>& choices) {
-        auto* name = new QLabel(label, this->appearanceSection);
-        grid->addWidget(name, row, 0);
-        auto* seg = new QFrame(this->appearanceSection);
-        seg->setObjectName(QStringLiteral("Seg"));
-        seg->setProperty("seg", true);
-        seg->setAccessibleName(accessibleName);
-        auto* segLayout = new QHBoxLayout(seg);
-        segLayout->setContentsMargins(3, 3, 3, 3);
-        segLayout->setSpacing(2);
-        for (const auto& [text, id] : choices)
-        {
-            // a thin space between the icon and the label, as the sidebar's buttons have
-            auto* button = new QPushButton(QChar(0x2009) + text, seg);
-            button->setAccessibleName(text);
-            button->setProperty("seg", true);
-            button->setCheckable(true);
-            button->setAutoDefault(false);
-            button->setCursor(Qt::PointingHandCursor);
-            button->setIconSize(QSize(16, 16));
-            group->addButton(button, id);
-            segLayout->addWidget(button);
-        }
-        name->setBuddy(group->buttons().value(0));
-        grid->addWidget(seg, row, 1, Qt::AlignRight);
+    auto* name = new QLabel(tr("Appearance"), this->appearanceSection);
+    grid->addWidget(name, 0, 0);
+    auto* seg = new SegmentedControl(this->appearanceSection);
+    seg->setAccessibleName(name->text());
+    this->appearanceGroup = seg->group();
+    const auto addAppearance = [seg](const QString& text, AppTheme::Appearance appearance) {
+        auto* button = seg->addButton(text, static_cast<int>(appearance));
+        button->setIconSize(QSize(16, 16));
     };
+    addAppearance(tr("System"), AppTheme::Appearance::System);
+    addAppearance(tr("Dark"), AppTheme::Appearance::Dark);
+    addAppearance(tr("Light"), AppTheme::Appearance::Light);
+    name->setBuddy(this->appearanceGroup->buttons().first());
+    grid->addWidget(seg, 0, 1, Qt::AlignRight);
 
-    this->appearanceGroup = new QButtonGroup(this);
-    this->appearanceGroup->setExclusive(true);
-    addRow(0, tr("Appearance"), tr("Appearance"), this->appearanceGroup,
-           { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
-             { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
-             { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
     // The accent: a list (each color as it shows in this light or dark), and
     // for Custom the color picked, which picks another when clicked. It shows
     // to the left of the list, so the list stays put.

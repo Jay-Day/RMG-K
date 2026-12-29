@@ -227,6 +227,8 @@ void LobbyMenu::addLiveWidget(QWidget* widget)
 {
     auto* action = new QWidgetAction(this);
     action->setDefaultWidget(widget);
+    // QMenu can receive the tooltip event instead of the embedded row.
+    action->setToolTip(widget->toolTip());
     addAction(action);
 }
 

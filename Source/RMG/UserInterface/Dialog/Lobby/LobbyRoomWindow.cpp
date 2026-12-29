@@ -42,10 +42,6 @@ namespace
     constexpr int kCardMargins = 16;
     // Shorter than this, a wide card is a tight one.
     constexpr int kWideHeight = 170;
-    // The room's chat, until the player drags its divider: this wide beside
-    // the seats, this tall above or below them.
-    constexpr int kChatWidth = 300;
-    constexpr int kChatHeight = 190;
 }
 
 // ── RoomSummary ──────────────────────────────────────────────────────
@@ -171,29 +167,16 @@ RoomWindow::RoomWindow(QWidget* parent)
     title->addWidget(rule);
     title->addSpacing(4);
 
-    // Over the room lists or a panel of its own: its icon is where it is now
-    // (setApart), its menu the dialog's.
-    m_place = new IconButton(QStringLiteral("window-maximize"), kHeaderIconSide, m_header);
+    m_place = new IconButton(QStringLiteral("room-alongside"), kHeaderIconSide, m_header);
     m_place->setObjectName("RoomPlaceButton");
-    m_place->setToolTip(tr("Move room"));
-    m_place->setAccessibleName(m_place->toolTip());
+    m_place->setCheckable(true);
     title->addWidget(m_place);
-
-    m_minimize = new IconButton(QStringLiteral("subtract-line"), kHeaderIconSide, m_header);
-    m_minimize->setObjectName("RoomMinimizeButton");
-    m_minimize->setToolTip(tr("Back to lobby"));
-    m_minimize->setAccessibleName(m_minimize->toolTip());
-    connect(m_minimize, &QToolButton::clicked, this, &RoomWindow::backToLobbyRequested);
-    title->addWidget(m_minimize);
+    setApart(false);
 
     m_popOut = new IconButton(QStringLiteral("external-link-line"), kHeaderIconSide, m_header);
     m_popOut->setObjectName("RoomPopOutButton");
     connect(m_popOut, &QToolButton::clicked, this, [this]() { emit popOutRequested(!m_poppedOut); });
     title->addWidget(m_popOut);
-
-    m_close = new IconButton(QStringLiteral("close-line"), kHeaderIconSide, m_header);
-    m_close->setObjectName("RoomCloseButton");
-    title->addWidget(m_close);
 
     m_root->addWidget(m_header);
 
@@ -266,14 +249,14 @@ int RoomWindow::chatBeside() const
 {
     if (!m_chat || !chatAcross())
         return 0;
-    return (m_chatWidth > 0 ? m_chatWidth : kChatWidth) + m_bodySplit->handleWidth();
+    return (m_chatWidth > 0 ? m_chatWidth : kDefaultChatExtent.width()) + m_bodySplit->handleWidth();
 }
 
 int RoomWindow::chatAbove() const
 {
     if (!m_chat || chatAcross())
         return 0;
-    return std::max(m_chatHeight > 0 ? m_chatHeight : kChatHeight, m_chat->minimumSizeHint().height()) +
+    return std::max(m_chatHeight > 0 ? m_chatHeight : kDefaultChatExtent.height(), m_chat->minimumSizeHint().height()) +
            m_bodySplit->handleWidth();
 }
 
@@ -286,7 +269,7 @@ void RoomWindow::applyChatExtent()
     if (total <= 0)
         return;
     // As much as it asks for, as long as the body keeps what it needs.
-    const int want = across ? (m_chatWidth > 0 ? m_chatWidth : kChatWidth) : (m_chatHeight > 0 ? m_chatHeight : kChatHeight);
+    const int want = (across ? chatBeside() : chatAbove()) - m_bodySplit->handleWidth();
     const QSize chatLeast = m_chat->minimumSizeHint().expandedTo(m_chat->minimumSize());
     const QSize bodyLeast = m_scroll->minimumSizeHint().expandedTo(m_scroll->minimumSize());
     const int least = across ? chatLeast.width() : chatLeast.height();
@@ -305,17 +288,15 @@ void RoomWindow::applyChatExtent()
 
 void RoomWindow::setApart(bool apart)
 {
-    m_apart = apart;
-    // A panel of its own is always up: there's no lobby to go back to.
-    m_minimize->setVisible(!m_poppedOut && !apart);
-    m_place->setIconName(apart ? QStringLiteral("panels-cards") : QStringLiteral("window-maximize"));
+    m_place->setChecked(apart);
+    m_place->setToolTip(apart ? tr("Hide room lists while in a room") : tr("Show room alongside the room lists"));
+    m_place->setAccessibleName(m_place->toolTip());
 }
 
 void RoomWindow::setPoppedOut(bool poppedOut)
 {
     m_poppedOut = poppedOut;
     updatePageMargins();
-    m_minimize->setVisible(!poppedOut && !m_apart);
     // Out of the lobby, it goes back with its own button to where it was.
     m_place->setVisible(!poppedOut);
     m_popOut->setIconName(poppedOut ? QStringLiteral("arrow-go-back-line") : QStringLiteral("external-link-line"));
@@ -715,21 +696,20 @@ DropPanel::DropPanel(QWidget* parent)
     setVisible(false);
 }
 
-void DropPanel::addTrigger(QWidget* trigger)
+void DropPanel::addTrigger(QAbstractButton* trigger)
 {
     m_triggers.append(trigger);
+    connect(trigger, &QAbstractButton::clicked, this, [this, trigger]() { toggle(trigger); });
 }
 
 bool DropPanel::isTrigger(QWidget* widget) const
 {
-    if (m_anchor && (widget == m_anchor || m_anchor->isAncestorOf(widget)))
-        return true;
     return std::any_of(m_triggers.begin(), m_triggers.end(), [widget](const QPointer<QWidget>& trigger) {
         return trigger && (widget == trigger || trigger->isAncestorOf(widget));
     });
 }
 
-void DropPanel::toggleBelow(QWidget* anchor)
+void DropPanel::toggle(QWidget* anchor)
 {
     if (isVisible())
     {
@@ -776,13 +756,16 @@ void DropPanel::place()
     const int bodyWidth = width() - frame.left() - frame.right();
     const int wrapped = m_body->heightForWidth(bodyWidth);
     const int want = (wrapped >= 0 ? wrapped : m_body->sizeHint().height()) + frame.top() + frame.bottom();
-    // Down to the parent's foot; past that, it scrolls.
-    const QPoint corner = m_anchor->mapTo(host, QPoint(m_anchor->width(), m_anchor->height() + 4));
-    const int room = std::max(80, host->height() - corner.y() - 4);
-    resize(width(), std::min(want, room));
-    const int x = std::clamp(corner.x() - width(), 4, std::max(4, host->width() - width() - 4));
-    const int y = std::clamp(corner.y(), 4, std::max(4, host->height() - height() - 4));
-    move(x, y);
+    // Open into the room from either the summary or the action bar.
+    constexpr int gap = 4;
+    const QRect anchor(m_anchor->mapTo(host, QPoint()), m_anchor->size());
+    const bool below = anchor.center().y() < host->height() / 2;
+    const int edge = below ? anchor.bottom() + 1 + gap : anchor.top() - gap;
+    const int room = (below ? host->height() - edge : edge) - gap;
+    resize(width(), std::clamp(want, 0, std::max(0, room)));
+    const int x = below ? anchor.left() : anchor.right() + 1 - width();
+    move(std::clamp(x, gap, std::max(gap, host->width() - width() - gap)),
+         std::max(gap, below ? edge : edge - height()));
     m_placing = false;
 }
 
@@ -810,7 +793,8 @@ bool DropPanel::eventFilter(QObject* watched, QEvent* event)
             QTimer::singleShot(0, this, [this]() { place(); });
         return false;
     }
-    if (event->type() == QEvent::Resize && watched == parentWidget() && isVisible())
+    if (isVisible() && ((event->type() == QEvent::Resize && watched == parentWidget()) ||
+                        (watched == m_anchor && (event->type() == QEvent::Move || event->type() == QEvent::Resize))))
     {
         place();
         return false;
