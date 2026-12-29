@@ -26,4 +26,12 @@ inline constexpr char CoreReadOnlyUserFilesVariable[] = "RMGK_READ_ONLY_USER_FIL
 void CoreSetUserFilesReadOnly(void);
 bool CoreUserFilesReadOnly(void);
 
+// Whether this build can run the Enhanced frame buffer setting: with netplay,
+// on Windows, and on Linux with the x86-64 dynamic recompiler. After CoreInit.
+bool CoreEnhancedFrameBufferAvailable(void);
+
+// Drops the Enhanced frame buffer switches that the RMG-K that started this one
+// passed on. CoreInit does it too; for what runs without CoreInit (MP4 export).
+void CoreClearInheritedEnhancedFrameBuffer(void);
+
 #endif // CORE_HPP

@@ -126,7 +126,7 @@ struct new_dynarec_lk_where
   int index;           /* instruction (its code or, for a delay slot, its branch's), -1 if before the first */
   unsigned int pc;     /* start + 4 * index */
   int ccadj;           /* cycles of the block before that instruction not yet in the cycle counter */
-  int ccreg;           /* 1: the cycle counter is in HOST_CCREG there */
+  int ccreg;           /* the host register (its x64 number) that holds the cycle counter there, -1 none */
 };
 int new_dynarec_lk_resolve(uintptr_t host, struct new_dynarec_lk_where* where);
 struct new_dynarec_lk_fault

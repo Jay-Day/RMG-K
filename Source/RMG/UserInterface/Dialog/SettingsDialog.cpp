@@ -59,6 +59,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Settings.hpp>
+#include <RMG-Core/Core.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Rom.hpp>
 #include <RMG-Core/Kaillera.hpp>
@@ -550,11 +551,12 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->autoStartNetplayOnStartupCheckBox->setHidden(true);
 #endif // !NETPLAY
 
-#if !defined(_WIN32) || !defined(NETPLAY)
-    // Windows builds with netplay only; off its page, and so out of its search terms
-    this->enhancedFrameBufferCheckBox->setParent(this);
-    this->enhancedFrameBufferCheckBox->hide();
-#endif // !_WIN32 || !NETPLAY
+    if (!CoreEnhancedFrameBufferAvailable())
+    {
+        // off its page, and so out of its search terms
+        this->enhancedFrameBufferCheckBox->setParent(this);
+        this->enhancedFrameBufferCheckBox->hide();
+    }
 
 #ifdef _WIN32
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)

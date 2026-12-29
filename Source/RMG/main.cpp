@@ -434,6 +434,8 @@ int main(int argc, char **argv)
     if (parser.isSet(exportKrecOption))
     {
 #if defined(NETPLAY)
+        // Started by the Replays window, it inherits that window's setting
+        CoreClearInheritedEnhancedFrameBuffer();
         return KailleraExport::RunReplayExportFromCommandLine(parser);
 #else
         std::cerr << "Replay export is supported only when built with netplay features enabled" << std::endl;

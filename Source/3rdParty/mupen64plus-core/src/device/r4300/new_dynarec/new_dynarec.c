@@ -44,6 +44,7 @@
 #include "device/rcp/mi/mi_controller.h"
 #include "device/rcp/rsp/rsp_core.h"
 #include "main/fblock.h"
+#include "osal/pagefault.h"
 
 #if !defined(WIN32)
 #include <sys/mman.h>
@@ -9344,7 +9345,7 @@ static int lk_enabled(void)
   if (lk_on < 0) {
     const char *block = getenv("RMGK_FBLOCK");
     const char *split = getenv("RMGK_FBSPLIT");
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     lk_on = block != NULL && block[0] == '1' && split != NULL && split[0] == '1';
 #else
     (void)block; (void)split;
@@ -9615,7 +9616,7 @@ int new_dynarec_lk_resolve(uintptr_t host, struct new_dynarec_lk_where *where)
   where->index = found ? (int)best : -1;
   where->pc = found ? b->start + best * 4 : b->start;
   where->ccadj = found ? b->ccadj[best] : 0;
-  where->ccreg = found ? b->ccreg[best] : 0;
+  where->ccreg = found && b->ccreg[best] ? HOST_CCREG : -1;
   return 1;
 }
 

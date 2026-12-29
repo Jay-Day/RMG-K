@@ -18,6 +18,7 @@
 #include "plugin/plugin.h"
 
 #include "osal/files.h"
+#include "osal/pagefault.h"
 
 #include "device/r4300/cp0.h"
 #if defined(NEW_DYNAREC)
@@ -50,7 +51,7 @@ struct lk_event
     uint32_t count;      /* CP0 Count at the access (approximate inside a block) */
     unsigned long long exceptions;
     uint32_t rip_mod;    /* via 1: host address minus its module's base */
-    void* module;        /* via 1: that module */
+    uintptr_t module;    /* via 1: that module */
     uint8_t kind;
     uint8_t via;         /* 0 recompiled code, 1 C memory handler (stub), 2 neither */
 };
@@ -70,7 +71,7 @@ static int lk_on(void)
         const char* block = getenv("RMGK_FBLOCK");
         const char* split = getenv("RMGK_FBSPLIT");
         const char* path = getenv("RMGK_FBLOCK_LOG");
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
         l_lk_on = block != NULL && block[0] == '1' && split != NULL && split[0] == '1';
 #else
         l_lk_on = 0;
@@ -128,8 +129,8 @@ static void lk_aggregate(const struct lk_event* e)
     if (e->offset > a->off_max) a->off_max = e->offset;
 }
 
-#ifdef _WIN32
-static void lk_note(const CONTEXT* ctx, uint32_t offset, int kind)
+#ifdef OSAL_PAGEFAULT
+static void lk_note(void* ctx, uint32_t offset, int kind)
 {
     struct lk_event local;
     struct lk_event* e = &local;
@@ -145,10 +146,9 @@ static void lk_note(const CONTEXT* ctx, uint32_t offset, int kind)
         struct new_dynarec_lk_where where;
         const struct new_dynarec_hot_state* hot = &g_dev.r4300.new_dynarec_hot_state;
         const unsigned int next = *r4300_cp0_next_interrupt(&g_dev.r4300.cp0);
-        if (new_dynarec_lk_resolve((uintptr_t)ctx->Rip, &where))
+        if (new_dynarec_lk_resolve(osal_context_ip(ctx), &where))
         {
-            /* HOST_CCREG is RSI on Windows x64 (assem_x64.h) */
-            const int cc = where.ccreg ? (int)(uint32_t)ctx->Rsi : hot->cycle_count;
+            const int cc = where.ccreg >= 0 ? (int)(uint32_t)*osal_context_reg(ctx, where.ccreg) : hot->cycle_count;
             e->via = 0;
             e->pc = where.pc;
             e->block = where.start;
@@ -159,18 +159,12 @@ static void lk_note(const CONTEXT* ctx, uint32_t offset, int kind)
         {
             /* C code: a memory handler called from a read stub (the stub stored
              * the pc), or a DMA; rip_mod tells them apart offline */
-            HMODULE module = NULL;
+            const uintptr_t module = l_lk_log != NULL ? osal_code_module(osal_context_ip(ctx)) : 0;
             e->via = 1;
             e->pc = hot->pcaddr;
             e->count = next + (uint32_t)hot->cycle_count;
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   (LPCSTR)(uintptr_t)ctx->Rip, &module) && module != NULL)
-            {
-                e->rip_mod = (uint32_t)((uintptr_t)ctx->Rip - (uintptr_t)module);
-                e->module = (void*)module;
-            }
-            else
-                e->rip_mod = 0xffffffffu;
+            e->rip_mod = module != 0 ? (uint32_t)(osal_context_ip(ctx) - module) : 0xffffffffu;
+            e->module = module;
         }
     }
 #else
@@ -186,7 +180,7 @@ static void lk_note(const CONTEXT* ctx, uint32_t offset, int kind)
 }
 #endif
 
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
 static void lk_frame_counters(FILE* f);
 #endif
 
@@ -415,14 +409,14 @@ static long long l_lk_sres[4][2][2];
 static long long l_lk_sf_seen = 0, l_lk_sf_nosite = 0, l_lk_sf_mapped = 0, l_lk_sf_other = 0, l_lk_sf_full = 0;
 
 
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
 static unsigned char l_armed[TW_PAGES];
 static uint8_t* l_shadow;
 #endif
 
 const void* fblock_lk_read_ptr(uint32_t offset)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     if (l_shadow != NULL && offset < RDRAM_MAX_SIZE && l_armed[offset / TW_PAGE])
         return l_shadow + offset;
 #endif
@@ -436,7 +430,7 @@ static uint32_t lk_word(uint32_t pc)
     const uint32_t off = pc & UINT32_C(0x1ffffffc);
     if (off >= RDRAM_MAX_SIZE || g_dev.rdram.dram == NULL)
         return 0;
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     if (l_shadow != NULL && l_armed[off / TW_PAGE])
         return *(const uint32_t*)(l_shadow + off);
 #endif
@@ -2216,8 +2210,8 @@ struct lk_job
     uint8_t dw[LK_MAX_DSITES * 2];
 };
 static struct lk_job* l_lk_job = NULL;      /* the worker's job (owned by it while it runs) */
-#ifdef _WIN32
-static HANDLE l_lk_job_thread = NULL;
+#ifdef OSAL_PAGEFAULT
+static int l_lk_job_thread = 0;             /* the worker runs, or ran and wasn't joined yet */
 #endif
 static volatile long l_lk_job_state = 0;   /* 0 none, 1 running, 2 written, 3 failed */
 static long long l_lk_n_writes = 0;
@@ -2301,25 +2295,23 @@ static int lk_persist_job(struct lk_job* j)
     return ok;
 }
 
-#ifdef _WIN32
-static DWORD WINAPI lk_persist_thread(LPVOID arg)
+#ifdef OSAL_PAGEFAULT
+static void lk_persist_thread(void* arg)
 {
-    InterlockedExchange(&l_lk_job_state, lk_persist_job((struct lk_job*)arg) ? 2 : 3);
-    return 0;
+    osal_atomic_set(&l_lk_job_state, lk_persist_job((struct lk_job*)arg) ? 2 : 3);
 }
 #endif
 
 /* the worker's end: its job freed; a failed write makes the set dirty again (wait: block until it ends) */
 static void lk_persist_reap(int wait)
 {
-#ifdef _WIN32
-    if (l_lk_job_thread == NULL)
+#ifdef OSAL_PAGEFAULT
+    if (!l_lk_job_thread)
         return;
     if (!wait && l_lk_job_state == 1)
         return;
-    WaitForSingleObject(l_lk_job_thread, INFINITE);
-    CloseHandle(l_lk_job_thread);
-    l_lk_job_thread = NULL;
+    osal_worker_join();
+    l_lk_job_thread = 0;
     if (l_lk_job_state == 3)
         l_lk_file_dirty = 1;
     l_lk_job_state = 0;
@@ -2369,13 +2361,13 @@ static void lk_persist_save_ex(int background)
         }
     }
     ++l_lk_n_writes;
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     if (background)
     {
         l_lk_job = j;
         l_lk_job_state = 1;
-        l_lk_job_thread = CreateThread(NULL, 64 * 1024, lk_persist_thread, j, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-        if (l_lk_job_thread != NULL)
+        l_lk_job_thread = osal_worker_start(lk_persist_thread, j);
+        if (l_lk_job_thread)
             return;
         l_lk_job = NULL;
         l_lk_job_state = 0;
@@ -2450,16 +2442,13 @@ static void lk_learn_frame(void)
         l_lk_saved_frame = l_lk_frame;   /* the first change starts the clock; nothing is written at once */
     else if (l_lk_file_dirty && l_lk_frame - l_lk_saved_frame >= 1800)
     {
-#ifdef _WIN32
-        LARGE_INTEGER t0, t1, fq;
-        QueryPerformanceCounter(&t0);
+#ifdef OSAL_PAGEFAULT
+        const long long t0 = osal_ticks();
 #endif
         lk_persist_save_ex(1);   /* on a worker thread: the frame does not wait for the disk */
         l_lk_saved_frame = l_lk_frame;
-#ifdef _WIN32
-        QueryPerformanceCounter(&t1);
-        QueryPerformanceFrequency(&fq);
-        l_lk_write_us = (t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart;
+#ifdef OSAL_PAGEFAULT
+        l_lk_write_us = osal_ticks_us(osal_ticks() - t0);
         if (l_lk_log != NULL)
             fprintf(l_lk_log, "persist write frame=%d entries=%d frame_end_us=%lld\n", l_lk_frame, l_lk_file_count,
                     l_lk_write_us);
@@ -2493,12 +2482,10 @@ static void lk_faults_line(void)
     if (l_lk_log != NULL)
     {
         long long us = 0, step_us = 0, rearm_us = 0;
-#ifdef _WIN32
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        us = l_lkf_ticks * 1000000 / f.QuadPart;
-        step_us = l_lkf_step_ticks * 1000000 / f.QuadPart;
-        rearm_us = l_lkf_rearm_ticks * 1000000 / f.QuadPart;
+#ifdef OSAL_PAGEFAULT
+        us = osal_ticks_us(l_lkf_ticks);
+        step_us = osal_ticks_us(l_lkf_step_ticks);
+        rearm_us = osal_ticks_us(l_lkf_rearm_ticks);
 #endif
         fprintf(l_lk_log, "faults frame=%d reads=%lld resumed=%lld rejected=%lld opened=%lld repatch=%lld local=%lld us=%lld "
                           "stepped=%lld step_us=%lld unknown=%lld dropped=%lld rearm=%lld rearm_calls=%lld rearm_us=%lld "
@@ -2755,7 +2742,7 @@ EXPORT int CALL RmgkLockFrameEnd(void)
     int i, n = l_lk_event_count;
     if (!lk_on())
         return 0;
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     if (l_lk_log != NULL)
     {
         lk_frame_counters(l_lk_log);
@@ -2778,14 +2765,14 @@ EXPORT int CALL RmgkLockFrameEnd(void)
         {
             const struct lk_event* e = &l_lk_events[i];
             char name[260] = "-";
-#ifdef _WIN32
-            if (e->module != NULL)
+#ifdef OSAL_PAGEFAULT
+            if (e->module != 0)
             {
                 char full[260];
                 const char* slash;
-                if (GetModuleFileNameA((HMODULE)e->module, full, sizeof(full)) > 0)
+                if (osal_module_name(e->module, full, sizeof(full)))
                 {
-                    slash = strrchr(full, '\\');
+                    slash = strrchr(full, OSAL_DIR_SEPARATORS[0]);
                     snprintf(name, sizeof(name), "%s", slash != NULL ? slash + 1 : full);
                 }
             }
@@ -2848,7 +2835,7 @@ int fblock_enabled(void)
 {
     if (l_enabled < 0)
     {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
         const char* split = getenv("RMGK_FBSPLIT");
         const char* block = getenv("RMGK_FBLOCK");
         /* the read detector and the plugin brackets serve lockstep */
@@ -2867,10 +2854,10 @@ int fblock_enabled(void)
  * call that opened it ends. The plugin reads armed pages from a shadow copy taken when they were armed
  * (RmgkLockView), so it never faults. */
 
-#ifdef _WIN32
-static volatile LONG l_host_depth = 0;
-static DWORD l_emu_tid = 0;
-static PVOID l_veh = NULL;
+#ifdef OSAL_PAGEFAULT
+static volatile long l_host_depth = 0;
+static uintptr_t l_emu_tid = 0;
+static int l_installed = 0;                /* tw_fault_any is installed */
 static unsigned char l_want[TW_PAGES];     /* watched */
 static unsigned char l_armed[TW_PAGES];    /* watched and inaccessible now */
 /* pages excluded from the detector (none: games also write their frame buffers
@@ -2884,8 +2871,7 @@ static int l_host_open_count = 0;
 static uint16_t l_list[TW_PAGES];
 static int l_armed_now = 0;
 /* A page's l_armed, its protection and the lists of open pages change together under this lock: another thread,
- * e.g. a script's, may read RDRAM at any time (tw_veh). It exists while l_veh is registered. */
-static CRITICAL_SECTION l_page_lock;
+ * e.g. a script's, may read RDRAM at any time (tw_fault_any). It exists while l_installed is set. */
 /* 1 from RmgkLockArm (a shown frame starts) to RmgkLockTakeStats (it ended):
  * only game reads in that window count; a fault outside it (code between
  * frames) just opens the page until the next shown frame */
@@ -2909,26 +2895,26 @@ enum { TW_HOST_BULK = 8 };
 
 static void tw_lock(void)
 {
-    if (l_veh != NULL)
-        EnterCriticalSection(&l_page_lock);
+    if (l_installed)
+        osal_fault_lock();
 }
 
 static void tw_unlock(void)
 {
-    if (l_veh != NULL)
-        LeaveCriticalSection(&l_page_lock);
+    if (l_installed)
+        osal_fault_unlock();
 }
 
-static void tw_protect(uint32_t page, uint32_t count, DWORD protect)
+static int tw_protect(uint32_t page, uint32_t count, int protect)
 {
-    DWORD old;
     uint8_t* ram = (uint8_t*)g_dev.rdram.dram;
-    VirtualProtect(ram + (size_t)page * TW_PAGE, (size_t)count * TW_PAGE, protect, &old);
+    const int done = osal_page_protect(ram + (size_t)page * TW_PAGE, (size_t)count * TW_PAGE, protect);
     ++l_protect_calls;
     l_lk_pages_changed += count;
     /* not for a fault on another thread: the lock is for the emulation thread only */
-    if (protect == PAGE_READWRITE && GetCurrentThreadId() == l_emu_tid)
+    if (protect == OSAL_PAGE_READWRITE && osal_thread_id() == l_emu_tid)
         mem_base_rdram_relock(g_mem_base, page, count);
+    return done;
 }
 
 /* lockstep log: the trigger's own cost over the frame (shown frame start to
@@ -2987,7 +2973,15 @@ static void tw_arm_pages(uint16_t* pages, int count)
         }
         memcpy(l_shadow + (size_t)first * TW_PAGE, ram + (size_t)first * TW_PAGE, (size_t)(end - first) * TW_PAGE);
         memset(l_armed + first, 1, end - first);
-        tw_protect(first, end - first, PAGE_NOACCESS);
+        if (!tw_protect(first, end - first, OSAL_PAGE_NONE))
+        {
+            /* not watched in this frame, tried again at the next arm */
+            uint32_t page;
+            memset(l_armed + first, 0, end - first);
+            tw_protect(first, end - first, OSAL_PAGE_READWRITE);
+            for (page = first; page < end && l_open_count < TW_PAGES; ++page)
+                l_open[l_open_count++] = (uint16_t)page;
+        }
     }
 }
 
@@ -3010,7 +3004,7 @@ static void tw_open_all(uint16_t* list, int* count)
             ++j;
         }
         memset(l_armed + i, 0, j - i);
-        tw_protect(i, j - i, PAGE_READWRITE);
+        tw_protect(i, j - i, OSAL_PAGE_READWRITE);
         i = j;
     }
 }
@@ -3054,31 +3048,28 @@ static long long l_lk_fault_resumes = 0;
  * classified with the static scan and the rules known so far (lk_verify applies the frame-end ones).
  * Learned: its sites and its siblings' are patched and the load resumes at its own stub (an address xor
  * between the jcc and the load is undone here). The page stays armed. Returns 1 if it resumes at its stub. */
-static int lk_fault_body(CONTEXT* ctx, uint32_t offset, int kind);
-static int lk_fault(CONTEXT* ctx, uint32_t offset, int kind)
+static int lk_fault_body(void* ctx, uint32_t offset, int kind);
+static int lk_fault(void* ctx, uint32_t offset, int kind)
 {
-    LARGE_INTEGER t0, t1;
+    const long long t0 = osal_ticks();
     int r;
-    QueryPerformanceCounter(&t0);
     ++l_lkf_reads;
     r = lk_fault_body(ctx, offset, kind);
     if (r)
         ++l_lkf_resumed;
     else
         ++l_lkf_opened;
-    QueryPerformanceCounter(&t1);
-    l_lkf_ticks += t1.QuadPart - t0.QuadPart;
+    l_lkf_ticks += osal_ticks() - t0;
     return r;
 }
 
-static int lk_fault_body(CONTEXT* ctx, uint32_t offset, int kind)
+static int lk_fault_body(void* ctx, uint32_t offset, int kind)
 {
     struct new_dynarec_lk_fault f;
     uint32_t code;
     int k, known = 0, j;
-    LARGE_INTEGER t0, t1, fq;
-    QueryPerformanceCounter(&t0);
-    if (!l_lk_session || !new_dynarec_lk_fault_site((uintptr_t)ctx->Rip, &f))
+    const long long t0 = osal_ticks();
+    if (!l_lk_session || !new_dynarec_lk_fault_site(osal_context_ip(ctx), &f))
         return 0;
     if ((f.pc & UINT32_C(0xc0000000)) != UINT32_C(0x80000000))
         return 0;
@@ -3131,7 +3122,7 @@ static int lk_fault_body(CONTEXT* ctx, uint32_t offset, int kind)
     {
         /* known or rejected: only this block, no walk of the code cache. Afterwards the
          * load is on its stub and this block faults no more. */
-        new_dynarec_lk_patch_at((uintptr_t)ctx->Rip);
+        new_dynarec_lk_patch_at(osal_context_ip(ctx));
         ++l_lkf_local;
     }
     if (!new_dynarec_lk_jcc_patched(f.jcc))
@@ -3139,17 +3130,15 @@ static int lk_fault_body(CONTEXT* ctx, uint32_t offset, int kind)
     lk_note(ctx, offset, kind);
     if (f.xreg >= 0 && f.xreg < 16)
     {
-        DWORD64* r = &ctx->Rax + f.xreg;   /* CONTEXT: Rax Rcx Rdx Rbx Rsp Rbp Rsi Rdi R8-R15, the x64 numbering */
-        *r = (DWORD64)(uint32_t)((uint32_t)*r ^ f.xmask);
+        uint64_t* r = osal_context_reg(ctx, f.xreg);
+        *r = (uint32_t)((uint32_t)*r ^ f.xmask);
     }
-    ctx->Rip = (DWORD64)f.stub;
+    osal_context_set_ip(ctx, f.stub);
     ++l_lk_fault_resumes;
     if (l_lk_log != NULL && known == 0)   /* a learn: one line; the others count on the frame's faults line */
     {
-        QueryPerformanceCounter(&t1);
-        QueryPerformanceFrequency(&fq);
         fprintf(l_lk_log, "fault resume pc=0x%08x frame=%d run=%d off=0x%06x known=%d us=%lld\n", f.pc, l_lk_frame,
-                l_lk_run_frame, offset, known, (long long)((t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart));
+                l_lk_run_frame, offset, known, osal_ticks_us(osal_ticks() - t0));
     }
     return 1;
 }
@@ -3186,14 +3175,14 @@ static void lk_store_cpath(uint32_t page)
  * KSEG0/KSEG1 pc. The site (and every compiled copy of it) goes on its stub and the store resumes there (an
  * address xor between the jcc and the store is undone after the patch is checked); the stub's C function
  * writes RDRAM as the fast path would, which opens the page. Returns 1 if it resumes. */
-static int lk_store_fault(CONTEXT* ctx, uint32_t offset)
+static int lk_store_fault(void* ctx, uint32_t offset)
 {
     struct new_dynarec_lk_fault f;
     uint32_t code, w;
     int k, d = -1, width, op;
     (void)offset;
     ++l_lk_sf_seen;
-    if (!l_lk_session || !new_dynarec_lk_fault_store_site((uintptr_t)ctx->Rip, &f))
+    if (!l_lk_session || !new_dynarec_lk_fault_store_site(osal_context_ip(ctx), &f))
     {
         ++l_lk_sf_nosite;
         return 0;
@@ -3232,7 +3221,7 @@ static int lk_store_fault(CONTEXT* ctx, uint32_t offset)
             /* The block's other store sites at once (a site that always stores after this one on the
              * same page would never fault: the page is open by then) */
             unsigned int pcs[64];
-            const int np = new_dynarec_lk_block_store_pcs((uintptr_t)ctx->Rip, pcs, 64);
+            const int np = new_dynarec_lk_block_store_pcs(osal_context_ip(ctx), pcs, 64);
             int j, m;
             for (j = 0; j < np; ++j)
             {
@@ -3252,15 +3241,15 @@ static int lk_store_fault(CONTEXT* ctx, uint32_t offset)
         new_dynarec_lk_repatch();
     }
     else
-        new_dynarec_lk_patch_at((uintptr_t)ctx->Rip);   /* a known site in a block not patched yet */
+        new_dynarec_lk_patch_at(osal_context_ip(ctx));   /* a known site in a block not patched yet */
     if (!new_dynarec_lk_jcc_patched(f.jcc))
         return 0;
     if (f.xreg >= 0 && f.xreg < 16)
     {
-        DWORD64* r = &ctx->Rax + f.xreg;   /* CONTEXT: Rax Rcx Rdx Rbx Rsp Rbp Rsi Rdi R8-R15, the x64 numbering */
-        *r = (DWORD64)(uint32_t)((uint32_t)*r ^ f.xmask);
+        uint64_t* r = osal_context_reg(ctx, f.xreg);
+        *r = (uint32_t)((uint32_t)*r ^ f.xmask);
     }
-    ctx->Rip = (DWORD64)f.stub;
+    osal_context_set_ip(ctx, f.stub);
     op = width == 1 ? 0 : width == 2 ? 1 : width == 4 ? 2 : 3;
     ++l_lk_sres[op][f.xreg >= 0 ? 1 : 0][f.tlb ? 1 : 0];
     return 1;
@@ -3271,13 +3260,13 @@ static int lk_store_fault(CONTEXT* ctx, uint32_t offset)
 static void tw_open_page(uint32_t page)
 {
     l_armed[page] = 0;
-    tw_protect(page, 1, PAGE_READWRITE);
+    tw_protect(page, 1, OSAL_PAGE_READWRITE);
     if (l_open_count < TW_PAGES)
         l_open[l_open_count++] = (uint16_t)page;
 }
 
 /* The emulation thread's access to an armed page, at an RDRAM offset */
-static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, int write)
+static void tw_fault(void* ctx, uint32_t offset, uint32_t page, int write)
 {
     if (l_host_depth > 0)
     {
@@ -3286,7 +3275,7 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
         ++l_host_faults;
         if (l_lk_plugin_depth > 0)
             ++l_lk_plugin_faults;
-        lk_note(info->ContextRecord, offset, l_lk_plugin_depth > 0 ? LK_HOST_PLUGIN : LK_HOST_SAVE);
+        lk_note(ctx, offset, l_lk_plugin_depth > 0 ? LK_HOST_PLUGIN : LK_HOST_SAVE);
         /* Not a journaled writer. A plugin read in a shown frame writes nothing and its pages are
          * armed again when the call returns (fblock_host_leave), before any game code runs: no mark */
         const int mark = write || l_lk_plugin_depth == 0 || !l_counting;
@@ -3303,7 +3292,7 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
         else
         {
             l_armed[page] = 0;
-            tw_protect(page, 1, PAGE_READWRITE);
+            tw_protect(page, 1, OSAL_PAGE_READWRITE);
             l_host_open[l_host_open_count++] = (uint16_t)page;
         }
         return;
@@ -3312,10 +3301,10 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
     /* the gate first; off, nothing below is looked up and the page opens normally */
     if (write && l_lk_store_learn &&
-        lk_in_code((uintptr_t)info->ContextRecord->Rip) && lk_store_fault(info->ContextRecord, offset))
+        lk_in_code(osal_context_ip(ctx)) && lk_store_fault(ctx, offset))
         return;   /* the page stays armed: the stub's write opens it */
     if (!write &&
-        lk_fault(info->ContextRecord, offset,
+        lk_fault(ctx, offset,
                  !l_counting ? LK_OUTSIDE : (main_rollback_hidden_frame_active() ? LK_HIDDEN_READ : LK_GAME_READ)))
         return;   /* the page stays armed */
 #endif
@@ -3331,13 +3320,13 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
             l_lk_stepc_run[page] = l_lk_run_id;
             l_lk_stepc[page] = 0;
         }
-        if (l_lk_fault_fast && l_lk_step_page < 0 && lk_in_code((uintptr_t)info->ContextRecord->Rip) &&
+        if (l_lk_fault_fast && l_lk_step_page < 0 && lk_in_code(osal_context_ip(ctx)) &&
             (l_lk_ro_run[page] == l_lk_run_id || l_lk_ro_count < TW_PAGES))
         {
             /* A load rejected and put back on the fast path reads at full speed from
              * here on, but the page stays write-protected: the game's later writes to it are still seen,
              * so copies from it keep their verdicts (opening it made them unknown for the run) */
-            tw_protect(page, 1, PAGE_READONLY);
+            tw_protect(page, 1, OSAL_PAGE_READ);
             if (l_lk_ro_run[page] != l_lk_run_id)
             {
                 l_lk_ro_run[page] = l_lk_run_id;   /* listed once per run */
@@ -3347,18 +3336,16 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
             goto counted;
         }
         if (l_lk_step_page < 0 && l_lk_src_page[page] && !l_lk_fault_fast &&
-            lk_in_code((uintptr_t)info->ContextRecord->Rip) && l_lk_step_n < LK_STEP_MAX &&
+            lk_in_code(osal_context_ip(ctx)) && l_lk_step_n < LK_STEP_MAX &&
             l_lk_stepc[page] < LK_STEP_PAGE_MAX)
         {
-            LARGE_INTEGER t0;
-            QueryPerformanceCounter(&t0);
-            l_lk_step_t0 = t0.QuadPart;
+            l_lk_step_t0 = osal_ticks();
             ++l_lk_step_n;
             ++l_lk_stepc[page];
             ++l_lkf_steps;
             l_lk_step_page = page;
-            tw_protect(page, 1, PAGE_READONLY);
-            info->ContextRecord->EFlags |= 0x100;   /* trap flag: a single-step exception after it */
+            tw_protect(page, 1, OSAL_PAGE_READ);
+            osal_context_step(ctx, 1);
             goto counted;
         }
         if (l_lk_pu_run[page] != l_lk_run_id)
@@ -3369,14 +3356,14 @@ static void tw_fault(PEXCEPTION_POINTERS info, uint32_t offset, uint32_t page, i
      * the hook journaled it), later stores there are not seen; opened by anything else, the page path shows
      * it. A C memory function's fault with the store gate on: the stub's store (hot pcaddr) is learned too. */
     if (l_lk_store_learn && (int)page == l_lk_draw_page &&
-        !lk_in_code((uintptr_t)info->ContextRecord->Rip))
+        !lk_in_code(osal_context_ip(ctx)))
         l_lk_draw_page = -1;
     else
     {
         l_lk_pp_seq[page] = ++l_lk_mark_seq;
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
         if (l_lk_store_gate && l_lk_store_learn &&
-            !lk_in_code((uintptr_t)info->ContextRecord->Rip))
+            !lk_in_code(osal_context_ip(ctx)))
             lk_store_cpath(page);
 #endif
     }
@@ -3391,7 +3378,7 @@ counted:
             l_lk_wrote[page] = 1;
             l_lk_wrote_any = 1;
         }
-        lk_note(info->ContextRecord, offset, LK_OUTSIDE);
+        lk_note(ctx, offset, LK_OUTSIDE);
     }
     else if (write)
     {
@@ -3399,17 +3386,17 @@ counted:
         lk_page_wrote(page);
         l_lk_wrote[page] = 1;
         l_lk_wrote_any = 1;
-        lk_note(info->ContextRecord, offset, LK_WRITE);
+        lk_note(ctx, offset, LK_WRITE);
     }
     else if (main_rollback_hidden_frame_active())
     {
         /* a frame a rollback runs again: its first run already decided */
         ++l_hidden_reads;
-        lk_note(info->ContextRecord, offset, LK_HIDDEN_READ);
+        lk_note(ctx, offset, LK_HIDDEN_READ);
     }
     else
     {
-        lk_note(info->ContextRecord, offset, LK_GAME_READ);
+        lk_note(ctx, offset, LK_GAME_READ);
         if (l_game_reads == 0)
             l_first_read = (long long)offset;
         ++l_game_reads;
@@ -3418,49 +3405,39 @@ counted:
     }
 }
 
-/* The page can be accessed: it was opened after the access had failed */
-static int tw_is_open(uintptr_t address)
+/* Any thread's fault, or the end of the read stepped over. 0: not the detector's. */
+static int tw_fault_any(struct osal_fault* fault)
 {
-    MEMORY_BASIC_INFORMATION m;
-    return VirtualQuery((const void*)address, &m, sizeof(m)) != 0 && m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE;
-}
-
-static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
-{
-    const EXCEPTION_RECORD* rec = info->ExceptionRecord;
-    const int emulation = GetCurrentThreadId() == l_emu_tid;
-    uintptr_t base, address;
+    const int emulation = osal_thread_id() == l_emu_tid;
+    uintptr_t base;
     uint32_t page;
-    LONG result = EXCEPTION_CONTINUE_EXECUTION;
-    if (rec->ExceptionCode == EXCEPTION_SINGLE_STEP && emulation && l_lk_step_page >= 0)
+    int result = 1;
+    if (fault->step)
     {
         /* The read stepped over is done; the page is inaccessible again unless a write
          * opened it meanwhile (a read-modify-write faults as a write on the read-only page) */
         const uint32_t p = (uint32_t)l_lk_step_page;
-        LARGE_INTEGER t1;
+        if (!emulation || l_lk_step_page < 0)
+            return 0;
         l_lk_step_page = -1;
-        info->ContextRecord->EFlags &= ~(DWORD)0x100;   /* the trap flag off explicitly */
-        EnterCriticalSection(&l_page_lock);
+        osal_context_step(fault->context, 0);
+        osal_fault_lock();
         if (l_armed[p])
-            tw_protect(p, 1, PAGE_NOACCESS);
-        LeaveCriticalSection(&l_page_lock);
-        QueryPerformanceCounter(&t1);
-        l_lkf_step_ticks += t1.QuadPart - l_lk_step_t0;
-        return EXCEPTION_CONTINUE_EXECUTION;
+            tw_protect(p, 1, OSAL_PAGE_NONE);
+        osal_fault_unlock();
+        l_lkf_step_ticks += osal_ticks() - l_lk_step_t0;
+        return 1;
     }
-    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2 || rec->ExceptionInformation[0] > 1)
-        return EXCEPTION_CONTINUE_SEARCH;
     base = (uintptr_t)g_dev.rdram.dram;
-    address = (uintptr_t)rec->ExceptionInformation[1];
-    if (base == 0 || address < base || address >= base + RDRAM_MAX_SIZE)
-        return EXCEPTION_CONTINUE_SEARCH;
-    page = (uint32_t)((address - base) / TW_PAGE);
-    EnterCriticalSection(&l_page_lock);
+    if (base == 0 || fault->address < base || fault->address >= base + RDRAM_MAX_SIZE)
+        return 0;
+    page = (uint32_t)((fault->address - base) / TW_PAGE);
+    osal_fault_lock();
     if (!l_armed[page])
         /* two threads wanted the page at the same moment and the other one was first: the access is tried again */
-        result = tw_is_open(address) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+        result = osal_page_is_open((void*)fault->address);
     else if (emulation)
-        tw_fault(info, (uint32_t)(address - base), page, rec->ExceptionInformation[0] == 1);
+        tw_fault(fault->context, (uint32_t)(fault->address - base), page, fault->write);
     else
     {
         /* another thread, e.g. a script's. No events: the log belongs to the emulation thread */
@@ -3468,12 +3445,12 @@ static LONG CALLBACK tw_veh(PEXCEPTION_POINTERS info)
         l_lk_pp_seq[page] = ++l_lk_mark_seq;
         tw_open_page(page);
     }
-    LeaveCriticalSection(&l_page_lock);
+    osal_fault_unlock();
     return result;
 }
 #endif
 
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
 /* The read-only pages of fast rejected loads are inaccessible again. A page a write
  * opened meanwhile is no longer armed and is listed for the next arm as usual. */
 static void lk_ro_close(void)
@@ -3497,7 +3474,7 @@ static void lk_ro_close(void)
             ++end;
             ++i;
         }
-        tw_protect(first, end - first, PAGE_NOACCESS);
+        tw_protect(first, end - first, OSAL_PAGE_NONE);
     }
     l_lk_ro_count = 0;
 }
@@ -3506,14 +3483,14 @@ static void lk_ro_close(void)
 /* No step pending (run start, session start and end, disarm, rollback load) */
 static void lk_step_reset(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     tw_lock();
     if (l_lk_step_page >= 0)
     {
         const uint32_t p = (uint32_t)l_lk_step_page;
         l_lk_step_page = -1;
         if (l_armed[p])
-            tw_protect(p, 1, PAGE_NOACCESS);
+            tw_protect(p, 1, OSAL_PAGE_NONE);
     }
     lk_ro_close();
     tw_unlock();
@@ -3524,14 +3501,13 @@ static void lk_step_reset(void)
 /* At a re-run's start, the open pages that held a copy's source this session are armed again */
 static void lk_rearm_sources(void)
 {
-#ifdef _WIN32
-    LARGE_INTEGER t0, t1;
+#ifdef OSAL_PAGEFAULT
+    long long t0, calls;
     int i, n = 0, keep = 0;
-    long long calls;
     if (l_open_count <= 0 || !l_armed_now)
         return;
     tw_lock();
-    QueryPerformanceCounter(&t0);
+    t0 = osal_ticks();
     calls = l_protect_calls;
     for (i = 0; i < l_open_count && i < TW_PAGES; ++i)
     {
@@ -3548,8 +3524,7 @@ static void lk_rearm_sources(void)
         l_lkf_rearm += n;
         l_lkf_rearm_calls += l_protect_calls - calls;
     }
-    QueryPerformanceCounter(&t1);
-    l_lkf_rearm_ticks += t1.QuadPart - t0.QuadPart;
+    l_lkf_rearm_ticks += osal_ticks() - t0;
     tw_unlock();
 #endif
 }
@@ -3557,28 +3532,28 @@ static void lk_rearm_sources(void)
 
 static void lk_plugin_enter(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     ++l_lk_plugin_depth;
 #endif
 }
 
 static void lk_plugin_leave(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     --l_lk_plugin_depth;
 #endif
 }
 
 void fblock_host_enter(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     ++l_host_depth;
 #endif
 }
 
 void fblock_host_leave(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     if (--l_host_depth != 0)
         return;
     if (l_lk_step_page >= 0)
@@ -3605,26 +3580,37 @@ void fblock_host_leave(void)
 #endif
 }
 
+EXPORT int CALL RmgkLockAvailable(void)
+{
+#if defined(OSAL_PAGEFAULT) && defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     static unsigned char next[TW_PAGES];
     int i, n = 0;
     if (!fblock_enabled() || g_dev.rdram.dram == NULL)
         return 0;
-    if (l_veh == NULL)
+    if (!l_installed && !osal_fault_lock_init())
+        return 0;
+    if (!osal_fault_install(tw_fault_any))
     {
-        InitializeCriticalSection(&l_page_lock);
-        l_veh = AddVectoredExceptionHandler(1, tw_veh);
-        if (l_veh == NULL)
-            DeleteCriticalSection(&l_page_lock);
+        if (!l_installed)
+            osal_fault_lock_free();
+        return 0;
     }
+    l_installed = 1;
     if (l_shadow == NULL)
         l_shadow = (uint8_t*)malloc(RDRAM_MAX_SIZE);
-    if (l_veh == NULL || l_shadow == NULL)
+    if (l_shadow == NULL)
         return 0;
     tw_lock();
-    l_emu_tid = GetCurrentThreadId();
+    l_emu_tid = osal_thread_id();
     lk_ro_close();
     /* the listed buffers' byte ranges: draws are journaled inside them only */
     l_lk_buf_count = 0;
@@ -3683,7 +3669,7 @@ EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
             while (q < TW_PAGES && l_armed[q] && !next[q])
                 ++q;
             memset(l_armed + p, 0, q - p);
-            tw_protect(p, q - p, PAGE_READWRITE);
+            tw_protect(p, q - p, OSAL_PAGE_READWRITE);
             p = q;
         }
         memcpy(l_want, next, sizeof(next));
@@ -3718,7 +3704,7 @@ EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count)
 
 EXPORT void CALL RmgkLockDisarm(void)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     lk_step_reset();
     if (!l_armed_now)
         return;
@@ -3739,9 +3725,10 @@ EXPORT void CALL RmgkLockDisarm(void)
  * then its bytes are at shadow + its RDRAM offset. */
 EXPORT int CALL RmgkLockView(const unsigned char** armed, const unsigned char** shadow)
 {
-#ifdef _WIN32
-    /* the game's copies are found in the recompiler's code only */
-    if (g_dev.r4300.emumode != EMUMODE_DYNAREC)
+#ifdef OSAL_PAGEFAULT
+    /* the game's copies are found in the recompiler's code only; the compressed memory
+     * base (init_mem_base) need not start on a page */
+    if (g_dev.r4300.emumode != EMUMODE_DYNAREC || ((uintptr_t)g_dev.rdram.dram & (TW_PAGE - 1)) != 0)
         return 0;
     if (l_shadow == NULL)
         l_shadow = (uint8_t*)malloc(RDRAM_MAX_SIZE);
@@ -3825,7 +3812,7 @@ EXPORT void CALL RmgkRspWrote(unsigned int start, unsigned int length)
 
 EXPORT int CALL RmgkLockTakeStats(long long* stats, int count, uint32_t* pages, int maxPages)
 {
-#ifdef _WIN32
+#ifdef OSAL_PAGEFAULT
     int i;
     long long armedPages = 0;
     const long long reads = l_game_reads;
@@ -3929,16 +3916,16 @@ void fblock_wrap_gfx(void)
 
 void fblock_shutdown(void)
 {
-#ifdef _WIN32
-    if (l_veh == NULL)
+#ifdef OSAL_PAGEFAULT
+    if (!l_installed)
         return;
-    RemoveVectoredExceptionHandler(l_veh);
-    l_veh = NULL;
-    DeleteCriticalSection(&l_page_lock);
+    osal_fault_remove();
+    l_installed = 0;
+    osal_fault_lock_free();
 #endif
 }
 
-#ifndef _WIN32
+#ifndef OSAL_PAGEFAULT
 const uint8_t* fblock_save_view(uint32_t page)
 {
     (void)page;
