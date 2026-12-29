@@ -714,7 +714,8 @@ ifneq ($(DYNAREC), )
     else ifeq ($(DYNAREC), arm64)
       CFLAGS += -DNEW_DYNAREC=4
       SOURCE += \
-       $(SRCDIR)/device/r4300/new_dynarec/arm64/linkage_arm64.S
+       $(SRCDIR)/device/r4300/new_dynarec/arm64/linkage_arm64.S \
+       $(SRCDIR)/device/r4300/x87_compat.c
     else
         $(error NEW_DYNAREC is not supported on this architecture)
     endif

@@ -83,6 +83,28 @@ static void invalidate_addr(u_int addr);
 static uintptr_t literals[1024][2];
 static unsigned int needs_clear_cache[1<<(TARGET_SIZE_2-17)];
 
+/* COP1 arithmetic and conversions with the results of the x86-64 recompiler,
+ * which uses the x87 unit: netplay peers on both processors have to agree to
+ * the bit (device/r4300/x87_compat.h). The rounding mode is the one the last
+ * CTC1 noted, see set_rounding_mode(). */
+#include "device/r4300/x87_compat.h"
+
+static void x87c_float_s(u_int op,const uint32_t *a,const uint32_t *b,uint32_t *dst)
+{
+  x87c_arith_s(op,g_dev.r4300.new_dynarec_hot_state.rounding_modes[0],a,b,dst);
+}
+
+static void x87c_float_d(u_int op,const uint64_t *a,const uint64_t *b,uint64_t *dst)
+{
+  x87c_arith_d(op,g_dev.r4300.new_dynarec_hot_state.rounding_modes[0],a,b,dst);
+}
+
+/* fmt_funct: the instruction's format field, times 256, plus its function code */
+static void x87c_fconv(u_int fmt_funct,const void *src,void *dst)
+{
+  x87c_conv(fmt_funct>>8,fmt_funct&0xff,g_dev.r4300.new_dynarec_hot_state.rounding_modes[0],src,dst);
+}
+
 static const uintptr_t jump_vaddr_reg[32] = {
   (intptr_t)jump_vaddr_x0,
   (intptr_t)jump_vaddr_x1,
@@ -258,7 +280,10 @@ static uintptr_t jump_table_symbols[] = {
   (intptr_t)SWR_new,
   (intptr_t)SDL_new,
   (intptr_t)SDR_new,
-  (intptr_t)breakpoint
+  (intptr_t)breakpoint,
+  (intptr_t)x87c_float_s,
+  (intptr_t)x87c_float_d,
+  (intptr_t)x87c_fconv
 };
 
 #if defined(__APPLE__)
@@ -3288,13 +3313,12 @@ static void generate_map_const(u_int addr,int tr) {
 static void set_rounding_mode(int s,int temp)
 {
   assert(temp>=0);
+  // The mode is only noted, for x87_compat.c, which does the rounding itself.
+  // The processor's own mode stays at nearest, for everything else that runs
+  // on this thread: the x86-64 recompiler only changes the x87 unit's mode,
+  // which the rest of the program doesn't use.
   emit_andimm(s,3,temp);
-  emit_addimm64(FP,fp_rounding_modes,HOST_TEMPREG);
-  emit_readword_dualindexedx4(HOST_TEMPREG,temp,temp);
-  output_w32(0xd53b4400|HOST_TEMPREG); /*Read FPCR*/
-  emit_andimm(HOST_TEMPREG,~0xc00000,HOST_TEMPREG); /*Clear RMode*/
-  emit_or(temp,HOST_TEMPREG,HOST_TEMPREG); /*Set RMode*/
-  output_w32(0xd51b4400|HOST_TEMPREG); /*Write FPCR*/
+  emit_writeword(temp,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.rounding_modes[0]);
 }
 
 /* Special assem */
@@ -3562,6 +3586,33 @@ static void fconv_assemble_arm64(int i,struct regstat *i_regs)
     cop1_usable=1;
   }
 
+  {
+    // The x86-64 recompiler's results: a conversion to a whole number that
+    // doesn't fit gives the lowest one there, where this processor's own
+    // instructions give the nearest, and the rounding mode is the noted one.
+    // See device/r4300/x87_compat.h.
+    u_int funct=source[i]&0x3f;
+    u_int from=(source[i]>>11)&0x1f;
+    u_int to=(source[i]>>6)&0x1f;
+    int from_64=(opcode2[i]==0x11||opcode2[i]==0x15);
+    int to_64=(funct==0x21||funct==0x25||(funct>=0x08&&funct<=0x0b));
+    u_int hr,reglist=0;
+    for(hr=0;hr<HOST_REGS;hr++) {
+      if(i_regs->regmap[hr]>=0) reglist|=1<<hr;
+    }
+    save_regs(reglist);
+    emit_movimm((opcode2[i]<<8)|funct,ARG1_REG);
+    if(from_64) emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[from],ARG2_REG);
+    else emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[from],ARG2_REG);
+    if(to_64) emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[to],ARG3_REG);
+    else emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[to],ARG3_REG);
+    emit_call((intptr_t)x87c_fconv);
+    restore_regs(reglist);
+    return;
+  }
+
+  // What follows isn't reached: this processor's own instructions, and the
+  // interpreter's functions.
 #ifndef INTERPRET_FCONV
   /*Single-precision to Integer*/
 
@@ -3981,12 +4032,14 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
     if((source[i]&0x3f)==0x35) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ult_s
     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_s
     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_s
-    if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_s
-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_s
-    if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_s
-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_s
-    if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_s
-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_s
+    // The x86-64 recompiler has these six true when an operand is a NaN
+    // (it leaves out the test for it), and netplay peers have to agree.
+    if((source[i]&0x3f)==0x3a) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_seq_s
+    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_s
+    if((source[i]&0x3f)==0x3c) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_lt_s
+    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_s
+    if((source[i]&0x3f)==0x3e) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_le_s
+    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_s
     return;
   }
   if(opcode2[i]==0x11) {
@@ -4004,12 +4057,14 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
     if((source[i]&0x3f)==0x35) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ult_d
     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_d
     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_d
-    if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_d
-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_d
-    if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_d
-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_d
-    if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_d
-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_d
+    // The x86-64 recompiler has these six true when an operand is a NaN
+    // (it leaves out the test for it), and netplay peers have to agree.
+    if((source[i]&0x3f)==0x3a) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_seq_d
+    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_d
+    if((source[i]&0x3f)==0x3c) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_lt_d
+    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_d
+    if((source[i]&0x3f)==0x3e) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_le_d
+    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_d
     return;
   }
 #endif
@@ -4084,6 +4139,41 @@ static void float_assemble(int i,struct regstat *i_regs)
     cop1_usable=1;
   }
 
+  {
+    // The x86-64 recompiler's results: it rounds a double twice, and its NaNs
+    // differ from this processor's. See device/r4300/x87_compat.h.
+    u_int op=source[i]&0x3f;
+    u_int first=(source[i]>>11)&0x1f;
+    u_int second=(op<4)?((source[i]>>16)&0x1f):first;
+    u_int to=(source[i]>>6)&0x1f;
+    u_int hr,reglist=0;
+    if(op==6&&first==to) return; // mov to itself
+    for(hr=0;hr<HOST_REGS;hr++) {
+      if(i_regs->regmap[hr]>=0) reglist|=1<<hr;
+    }
+    if(opcode2[i]==0x10) { // Single precision
+      save_regs(reglist);
+      emit_movimm(op,ARG1_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[first],ARG2_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[second],ARG3_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[to],ARG4_REG);
+      emit_call((intptr_t)x87c_float_s);
+      restore_regs(reglist);
+    }
+    if(opcode2[i]==0x11) { // Double precision
+      save_regs(reglist);
+      emit_movimm(op,ARG1_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[first],ARG2_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[second],ARG3_REG);
+      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[to],ARG4_REG);
+      emit_call((intptr_t)x87c_float_d);
+      restore_regs(reglist);
+    }
+    return;
+  }
+
+  // What follows isn't reached: this processor's own instructions, and the
+  // interpreter's functions.
 #ifndef INTERPRET_FLOAT
   if((source[i]&0x3f)==6) // mov
   {
@@ -4625,10 +4715,12 @@ static void invalidate_addr(u_int addr)
 static void arch_init(void) {
 
   assert((fp_memory_map&7)==0);
-  g_dev.r4300.new_dynarec_hot_state.rounding_modes[0]=0x0<<22; // round
-  g_dev.r4300.new_dynarec_hot_state.rounding_modes[1]=0x3<<22; // trunc
-  g_dev.r4300.new_dynarec_hot_state.rounding_modes[2]=0x1<<22; // ceil
-  g_dev.r4300.new_dynarec_hot_state.rounding_modes[3]=0x2<<22; // floor
+  // The first holds the current rounding mode, FCR31's two lowest bits as of
+  // the last CTC1 (see set_rounding_mode); the others aren't used here.
+  g_dev.r4300.new_dynarec_hot_state.rounding_modes[0]=0; // to nearest
+  g_dev.r4300.new_dynarec_hot_state.rounding_modes[1]=0;
+  g_dev.r4300.new_dynarec_hot_state.rounding_modes[2]=0;
+  g_dev.r4300.new_dynarec_hot_state.rounding_modes[3]=0;
 
   #ifdef RAM_OFFSET
   g_dev.r4300.new_dynarec_hot_state.ram_offset=((intptr_t)g_dev.rdram.dram-(intptr_t)0x80000000)>>2;

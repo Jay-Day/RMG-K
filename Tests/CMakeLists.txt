@@ -225,3 +225,20 @@ rmgk_add_replay_test(test_replay_session
     LIBS ZLIB::ZLIB Threads::Threads
     DEFS RMGK_HAVE_P2P_TRANSPORT
 )
+
+# x87_compat.c gives a recompiler on another processor the floating point
+# results of the x86-64 one. This compares it with the x87 unit itself, which
+# only x86-64 has.
+if (UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
+    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set(X87C ${CMAKE_SOURCE_DIR}/Source/3rdParty/mupen64plus-core/src/device/r4300)
+    add_executable(test_x87_compat
+        X87Compat/x87_compat_test.c
+        ${X87C}/x87_compat.c
+    )
+    target_include_directories(test_x87_compat PRIVATE ${X87C})
+    target_compile_options(test_x87_compat PRIVATE -Wall -Wextra -ffp-contract=off)
+    target_link_libraries(test_x87_compat PRIVATE m)
+    add_dependencies(replay_tests test_x87_compat)
+    add_test(NAME test_x87_compat COMMAND test_x87_compat 500000)
+endif()
