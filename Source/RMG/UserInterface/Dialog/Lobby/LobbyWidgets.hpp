@@ -591,6 +591,9 @@ public:
     void setGame(const QString& gameName, const QString& coverPath = QString());
     void setTileSize(Size size);
 
+    // The same Game Pak at any size (the ROM grid draws it large).
+    static void paintCartridge(QPainter& painter, const QRectF& rect, const QString& gameName, const QPixmap& cover);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
 

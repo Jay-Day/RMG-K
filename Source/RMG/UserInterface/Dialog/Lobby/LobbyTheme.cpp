@@ -1122,6 +1122,10 @@ QString gameInitials(const QString& gameName)
     // is MK. Words split on case changes too, so GoldenEye gives GE.
     QString name = gameName;
     name.remove(QRegularExpression(QStringLiteral("[\\(\\[].*$")));
+    // Nor is the extension, when an unknown game goes by its file name.
+    static const QRegularExpression extension(QStringLiteral("\\.(z64|n64|v64|ndd|d64|zip|7z)$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    name.remove(extension);
     QString initials;
     static const QRegularExpression word(QStringLiteral("[A-Z]?[a-z0-9']+|[A-Z]+"));
     auto it = word.globalMatch(name);
