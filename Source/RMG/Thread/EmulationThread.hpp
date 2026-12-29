@@ -10,9 +10,7 @@
 #ifndef EMULATIONTHREAD_HPP
 #define EMULATIONTHREAD_HPP
 
-#ifdef __APPLE__
-#include <IOKit/pwr_mgt/IOPMLib.h>
-#elif !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <QDBusInterface>
 #endif
 #include <QStringList>
@@ -62,7 +60,9 @@ class EmulationThread : public QThread
     int port   = -1;
     int player = -1;
 #ifdef __APPLE__
-    IOPMAssertionID powerAssertionId = kIOPMNullAssertionID;
+    // an IOPMAssertionID, 0 is none (kIOPMNullAssertionID); the
+    // system headers stay out of this header, they are in the .cpp
+    uint32_t powerAssertionId = 0;
 #elif !defined(_WIN32)
     uint32_t dbusCookieId = 0;
     QDBusInterface* dbusInterface = nullptr;

@@ -16,6 +16,7 @@
 #include <Windows.h>
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #else // Linux
 #include <QDBusConnection>
 #include <QDBusReply>
@@ -189,7 +190,7 @@ void EmulationThread::inhibitScreensaver(void)
 
     IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
                                 kIOPMAssertionLevelOn,
-                                CFSTR("RMG is running a game"),
+                                CFSTR("RMG-K is running a game"),
                                 &this->powerAssertionId);
 #else
     this->dbusCookieId = 0;
