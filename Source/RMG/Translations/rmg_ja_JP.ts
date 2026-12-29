@@ -712,12 +712,12 @@
             <translation>ウィンドウ表示</translation>
         </message>
         <message>
-            <source>Low-latency display</source>
-            <translation>低遅延表示</translation>
+            <source>Low-latency display (Intel graphics)</source>
+            <translation>低遅延表示 (Intelグラフィックス)</translation>
         </message>
         <message>
-            <source>Finished pictures don&apos;t wait for the Windows desktop: less input delay in a window, and on laptops with two graphics chips in fullscreen too. Applies from the next game start. Turn it off if a recording program shows a black picture.</source>
-            <translation>完成した画面を、Windowsのデスクトップを待たずに表示します。ウィンドウ表示での入力遅延が減り、グラフィックチップを2つ搭載したノートPCでは全画面表示でも減ります。次にゲームを起動したときから反映されます。録画ソフトの映像が黒くなる場合はオフにしてください。</translation>
+            <source>Only for Intel graphics: finished pictures in a window don&apos;t wait for the Windows desktop, which means less input delay. Makes no difference in fullscreen or with other graphics cards. Applies from the next game start. Turn it off if a recording program shows a black picture.</source>
+            <translation>Intelグラフィックス専用です。ウィンドウ表示で、完成した画面をWindowsのデスクトップを待たずに表示し、入力遅延を減らします。全画面表示や他のグラフィックカードでは変わりません。次にゲームを起動したときから反映されます。録画ソフトの映像が黒くなる場合はオフにしてください。</translation>
         </message>
         <message>
             <source>Shows screen effects that need frame buffer emulation, online too, without desyncs. Replaces GLideN64&apos;s own frame buffer setting. Takes effect after a restart.</source>

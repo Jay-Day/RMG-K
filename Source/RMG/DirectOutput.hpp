@@ -15,10 +15,11 @@
 class QWindow;
 
 // Windows copies the pictures of an OpenGL window to the desktop before it shows
-// them, which takes one to two refreshes. Here the plugin draws into a framebuffer
-// of ours, and a thread of its own shows the finished pictures through a Direct3D
-// swap chain, which Windows can put on the screen without that copy. Wherever that
-// isn't possible, the pictures go to the window as before.
+// them, which takes one to two refreshes with Intel graphics. Here the plugin draws
+// into a framebuffer of ours, and a thread of its own shows the finished pictures
+// through a Direct3D swap chain, which Windows can put on the screen without that
+// copy. Wherever that isn't possible, in fullscreen and with other graphics cards,
+// the pictures go to the window as before.
 //
 // All functions are called on the thread that has the plugin's OpenGL context,
 // except DirectOutputGetFramebuffer, which can be called on any.

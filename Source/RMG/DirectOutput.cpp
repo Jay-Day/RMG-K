@@ -206,6 +206,7 @@ static int l_Width                         = 0;
 static int l_Height                        = 0;
 static bool l_VerticalSync                 = false;
 static bool l_FirstPicture                 = false;
+static bool l_Started                      = false; // the presenter, at the first picture in a window
 static std::atomic<uint32_t> l_GivenOut    = 0; // the framebuffer the plugin gets when it asks
 static std::atomic<bool> l_PluginAsked     = false;
 static bool l_LoggedStart                  = false;
@@ -278,6 +279,17 @@ static void get_window_size(int& width, int& height)
         width  = rect.right;
         height = rect.bottom;
     }
+}
+
+// In fullscreen the driver goes straight to the screen by itself
+static bool covers_screen(void)
+{
+    RECT rect           = {};
+    MONITORINFO monitor = {};
+    monitor.cbSize      = sizeof(monitor);
+    return GetWindowRect(l_PluginWindow, &rect) &&
+           GetMonitorInfoW(MonitorFromWindow(l_PluginWindow, MONITOR_DEFAULTTONEAREST), &monitor) &&
+           EqualRect(&rect, &monitor.rcMonitor);
 }
 
 static void set_framebuffer_size(int width, int height)
@@ -432,15 +444,6 @@ class SwapChain
             dxgiDevice->SetMaximumFrameLatency(1);
         }
 
-        ComPtr<IDXGIFactory5> factory5;
-        BOOL tearing = FALSE;
-        if (SUCCEEDED(factory.As(&factory5)) &&
-            SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) &&
-            tearing)
-        {
-            this->flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-        }
-
         DXGI_SWAP_CHAIN_DESC1 desc = {};
         desc.Width                 = 16;
         desc.Height                = 16;
@@ -451,7 +454,6 @@ class SwapChain
         desc.Scaling               = DXGI_SCALING_STRETCH;
         desc.SwapEffect            = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         desc.AlphaMode             = DXGI_ALPHA_MODE_IGNORE;
-        desc.Flags                 = this->flags;
         if (FAILED(factory->CreateSwapChainForHwnd(this->device.Get(), window, &desc, nullptr, nullptr, &this->swapChain)))
         {
             return "couldn't create a swap chain";
@@ -485,7 +487,7 @@ class SwapChain
         {
             this->backBuffer.Reset();
             ComPtr<ID3D11Texture2D> buffer;
-            if (FAILED(this->swapChain->ResizeBuffers(0, slot.Width, slot.Height, DXGI_FORMAT_UNKNOWN, this->flags)) ||
+            if (FAILED(this->swapChain->ResizeBuffers(0, slot.Width, slot.Height, DXGI_FORMAT_UNKNOWN, 0)) ||
                 FAILED(this->swapChain->GetBuffer(0, IID_PPV_ARGS(&buffer))) ||
                 FAILED(this->device->CreateRenderTargetView(buffer.Get(), nullptr, &this->backBuffer)))
             {
@@ -508,9 +510,7 @@ class SwapChain
         this->context->PSSetShaderResources(0, 1, &noPicture);
         this->context->End(this->drawn.Get());
 
-        // A window never tears, a desktop screen in fullscreen does without vertical sync, as with SwapBuffers
-        const bool tearing = !this->verticalSync && this->flags != 0 && this->coversScreen();
-        return SUCCEEDED(this->swapChain->Present(this->verticalSync ? 1 : 0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0));
+        return SUCCEEDED(this->swapChain->Present(this->verticalSync ? 1 : 0, 0));
     }
 
     // Whether the graphics chip is done with the slot that was shown last
@@ -568,16 +568,6 @@ class SwapChain
     }
 
   private:
-    bool coversScreen(void)
-    {
-        RECT rect = {};
-        MONITORINFO monitor = {};
-        monitor.cbSize = sizeof(monitor);
-        return GetWindowRect(this->window, &rect) &&
-               GetMonitorInfoW(MonitorFromWindow(this->window, MONITOR_DEFAULTTONEAREST), &monitor) &&
-               EqualRect(&rect, &monitor.rcMonitor);
-    }
-
     // The window follows Qt's resize events, but Qt doesn't send one for every new
     // size, for example when only the scale of the screen changes.
     void fitWindow(void)
@@ -595,7 +585,6 @@ class SwapChain
 
     HWND window       = nullptr;
     bool verticalSync = false;
-    UINT flags        = 0;
     int width         = 0;
     int height        = 0;
     ComPtr<ID3D11Device> device;
@@ -716,14 +705,14 @@ static std::string present_pictures(Presenter& presenter)
         presenter.Shown = slot.Number;
         SetEvent(presenter.Progress);
 
-        // The window appears with the first picture in it. Until it has shown
-        // one, the plugin's thread keeps on using its own.
+        // The window appears with the first picture in it, and with the first one after
+        // fullscreen. Until it has shown one, the plugin's thread keeps on using its own.
         shownCount++;
-        if (shownCount == 1)
+        if (!IsWindowVisible(presenter.Window))
         {
             ShowWindowAsync(presenter.Window, SW_SHOWNA);
         }
-        else if (presenter.State == PresenterState::Testing && IsWindowVisible(presenter.Window))
+        else if (presenter.State == PresenterState::Testing)
         {
             presenter.State = PresenterState::Showing;
         }
@@ -1017,6 +1006,14 @@ void DirectOutputInit(QWindow* window, bool verticalSync)
         return;
     }
 
+    // On NVIDIA the pictures of a window came later with it, on AMD it made no difference
+    const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    if (vendor == nullptr || std::strstr(vendor, "Intel") == nullptr)
+    {
+        log_message(CoreDebugMessageType::Info, "off, it's only for Intel graphics");
+        return;
+    }
+
     GLint samples = 0;
     glGetIntegerv(GL_SAMPLES, &samples);
     if (samples > 1 || QOpenGLContext::currentContext()->isOpenGLES() || !load_functions())
@@ -1037,6 +1034,7 @@ void DirectOutputInit(QWindow* window, bool verticalSync)
     l_PluginWindow = WindowFromDC(wglGetCurrentDC());
     l_VerticalSync = verticalSync;
     l_FirstPicture = true;
+    l_Started      = false;
     l_LoggedStart  = false;
     l_LoggedMode   = -1;
     l_LoggedModes  = 0;
@@ -1105,11 +1103,26 @@ bool DirectOutputShowPicture(void)
             DirectOutputShutdown();
             return false;
         }
+    }
+
+    const bool fullscreen = covers_screen();
+    if (!l_Started && !fullscreen)
+    {
+        l_Started = true;
         start_presenter();
     }
 
     bool shown = false;
-    if (l_Presenter != nullptr)
+    if (l_Presenter != nullptr && fullscreen)
+    {
+        // The presenter shows it again with the next picture it gets. One that was
+        // still on its way can do that too, so look every time.
+        if (IsWindowVisible(l_Presenter->Window))
+        {
+            ShowWindowAsync(l_Presenter->Window, SW_HIDE);
+        }
+    }
+    else if (l_Presenter != nullptr)
     {
         std::string error;
         if (l_Presenter->State == PresenterState::Failed)
