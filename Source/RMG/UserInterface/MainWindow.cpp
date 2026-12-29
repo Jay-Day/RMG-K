@@ -5574,6 +5574,8 @@ void MainWindow::ensureRollbackLobbyDialog()
             });
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::overlayCenterMessage,
             this, [](const QString& message) { OnScreenDisplaySetCenterMessage(message.toStdString()); });
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::matchNoticeChanged,
+            this, &MainWindow::showMatchNotice);
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::portLabelsChanged,
             this, []() { OnScreenDisplaySetKailleraPortLabelNames(GetLiveKailleraPortLabelNames()); });
 
@@ -6325,6 +6327,48 @@ void MainWindow::on_InputMethodFilter_Event(QInputMethodEvent *event)
     this->ui_NetplayChatPreedit = event->preeditString();
     this->updateNetplayChatPrompt();
     event->accept();
+}
+
+// The on-screen display is part of the game's picture, and a match that waits
+// for a player draws no new one. So this is a small window of its own over the
+// game; it takes neither the focus nor any clicks.
+void MainWindow::showMatchNotice(const QString& text)
+{
+    const bool running = this->emulationThread != nullptr && this->emulationThread->isRunning();
+    // A second window could end exclusive fullscreen.
+    if (text.isEmpty() || !running || !this->isVisible() || this->isMinimized() ||
+        (this->ui_ExclusiveFullscreen && this->isFullScreen()) ||
+        !CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled))
+    {
+        if (this->ui_MatchNotice != nullptr)
+            this->ui_MatchNotice->window()->hide();
+        return;
+    }
+
+    if (this->ui_MatchNotice == nullptr)
+    {
+        QWidget* window = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint |
+            Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        window->setAttribute(Qt::WA_ShowWithoutActivating);
+        window->setAttribute(Qt::WA_TranslucentBackground);
+        this->ui_MatchNotice = new QLabel(window);
+        this->ui_MatchNotice->setAlignment(Qt::AlignCenter);
+    }
+
+    // As large as the on-screen display's own banner.
+    const QWidget* surface = this->ui_Widgets->currentWidget();
+    const double scale = std::max(1.0, std::min(surface->width() * 0.75, double(surface->height())) / 240.0);
+    const QString style = QString("QLabel { background-color: rgba(0, 0, 0, 170); color: white;"
+        " border-radius: %1px; padding: %2px %3px; font-size: %4px; }")
+            .arg(qRound(4 * scale)).arg(qRound(6 * scale)).arg(qRound(9 * scale)).arg(qRound(7 * scale));
+    if (this->ui_MatchNotice->styleSheet() != style)
+        this->ui_MatchNotice->setStyleSheet(style);
+    this->ui_MatchNotice->setText(text);
+    this->ui_MatchNotice->adjustSize();
+    QWidget* window = this->ui_MatchNotice->window();
+    window->resize(this->ui_MatchNotice->size());
+    window->move(surface->mapToGlobal(surface->rect().center()) - window->rect().center());
+    window->show();
 }
 
 void MainWindow::showLagReportOverlay(bool wholeMatch)

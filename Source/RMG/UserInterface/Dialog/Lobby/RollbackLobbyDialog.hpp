@@ -229,6 +229,8 @@ signals:
     // recording_player_names for a match emulating `seats` ports.
     void overlayMessage(QString message);
     void overlayCenterMessage(QString message);
+    // Who the running match is waiting for (empty: nobody).
+    void matchNoticeChanged(QString text);
     void portLabelsChanged();
 
 protected:
@@ -1658,7 +1660,15 @@ private:
     QTimer* m_matchWatchTimer = nullptr;
     int m_matchWatchEpoch = -1;
     QSet<int> m_matchWatchSeenSlots;   // remotes connected in that session
+    QSet<int> m_matchWatchDroppedSlots; // those GekkoNet has dropped since
     void onMatchWatchTick();
+    void stopMatchWatch();
+    QString m_matchNotice;
+    void setMatchNotice(const QString& text);
+    QString waitingNotice(const RollbackLagStats& stats, bool lobbyUp) const;
+    // Seats are named by who sits in them: a PC with several players has one
+    // connection, whose id names only the first of them.
+    QString matchPlayerName(int slot, quint64 peerId) const;
     QString lobbyUserName(quint64 userId) const;
     // The build a user's client gave the lobby (empty when unknown).
     QString lobbyClientVersion(quint64 userId) const;

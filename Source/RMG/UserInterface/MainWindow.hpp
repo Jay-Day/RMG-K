@@ -245,6 +245,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // When the last lobby notice (someone waiting to join, joining, ...) went
     // to the overlay. Notices closer together than that are skipped.
     qint64 ui_LobbyOverlayNoticeMs = 0;
+    // Tells who a match is waiting for, see showMatchNotice().
+    QLabel* ui_MatchNotice = nullptr;
     // Spectating a broadcast match via streaming krec playback (distinct from the
     // lobby *match* flow above — the spectator runs playback, not GekkoNet).
     bool    ui_SpectateActive  = false;
@@ -411,6 +413,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_InputMethodFilter_Event(QInputMethodEvent *event);
     // /lagstat typed in the in-game chat: the lag report on the overlay.
     void showLagReportOverlay(bool wholeMatch);
+    void showMatchNotice(const QString& text);
 #endif // NETPLAY
 
     void on_QGuiApplication_applicationStateChanged(Qt::ApplicationState state);

@@ -172,6 +172,11 @@ namespace
     // Lines a stream's spectator chat keeps while another's is on screen.
     constexpr int kSpectateChatKeep = 500;
 
+    // How often a running match is looked at. While a notice over the game
+    // shows, that's every frame, so it's gone as soon as the game goes on.
+    constexpr int kMatchWatchMs = 250;
+    constexpr int kMatchWatchNoticeMs = 16;
+
     constexpr int MARGIN_STAGE       = 14;  // around the stage and the sidebar
 
     constexpr int MARQUEE_HEIGHT     = 52;
@@ -8823,11 +8828,12 @@ void RollbackLobbyDialog::notifyEmulationStarted()
     if (!m_matchWatchTimer)
     {
         m_matchWatchTimer = new QTimer(this);
-        m_matchWatchTimer->setInterval(1000);
+        m_matchWatchTimer->setInterval(kMatchWatchMs);
         connect(m_matchWatchTimer, &QTimer::timeout, this, &RollbackLobbyDialog::onMatchWatchTick);
     }
     m_matchWatchEpoch = -1;
     m_matchWatchSeenSlots.clear();
+    m_matchWatchDroppedSlots.clear();
     m_matchWatchTimer->start();
     refreshAdmitButtons();
     if (m_lateJoin.role == LateJoinRole::Joiner)
@@ -8861,8 +8867,7 @@ void RollbackLobbyDialog::notifyEmulationFinished()
     const quint64 matchId = m_currentMatchId;
     m_emulationActive = false;
     m_awaitingEmulationStart = false;
-    if (m_matchWatchTimer)
-        m_matchWatchTimer->stop();
+    stopMatchWatch();
     stopIdleReports();
     endLiveRollbackSettings();
     clearMatchSettings();
@@ -8920,15 +8925,19 @@ void RollbackLobbyDialog::notifyEmulationFinished()
 //    itself restarts, everyone keeps playing.)
 //  - Every other player has gone, after GekkoNet's long silence timeout,
 //    without the lobby saying so. The host can play on and add players.
+// Also tells who the match is waiting for, and who was dropped.
 void RollbackLobbyDialog::onMatchWatchTick()
 {
     if (!m_emulationActive)
     {
-        m_matchWatchTimer->stop();
+        stopMatchWatch();
         return;
     }
     if (m_lateJoin.role != LateJoinRole::None)
+    {
+        setMatchNotice(QString());
         return;
+    }
 
     RollbackLagStats stats;
     rmgk_gekko::lag_stats(stats);
@@ -8942,6 +8951,7 @@ void RollbackLobbyDialog::onMatchWatchTick()
     {
         m_matchWatchEpoch = epoch;
         m_matchWatchSeenSlots.clear();
+        m_matchWatchDroppedSlots.clear();
     }
     bool anyConnected = false;
     for (const auto& peer : stats.peers)
@@ -8956,6 +8966,25 @@ void RollbackLobbyDialog::onMatchWatchTick()
     constexpr int kOfflineDroppedStallMs = 10000;
     const bool lobbyUp = m_client && m_client->state() == LobbyClient::ConnectionState::Connected;
     const bool iAmHost = m_client && m_currentRoomHostId == m_client->selfUserId();
+    setMatchNotice(waitingNotice(stats, lobbyUp));
+
+    // Nothing came from them for GekkoNet's whole timeout. The lobby doesn't
+    // know about it, so there was no notice yet.
+    for (const auto& peer : stats.peers)
+    {
+        const bool inRoster = std::any_of(m_matchRoster.cbegin(), m_matchRoster.cend(),
+            [&peer](const MatchSeat& seat) { return seat.slot == peer.slot; });
+        if (peer.connected || !inRoster || !m_matchWatchSeenSlots.contains(peer.slot) ||
+            m_matchWatchDroppedSlots.contains(peer.slot))
+            continue;
+        m_matchWatchDroppedSlots.insert(peer.slot);
+        const QString who = matchPlayerName(peer.slot, peer.userId);
+        appendChatSystemLine(CHANNEL_ROOM,
+            tr("%1 (P%2) dropped (%3) — controller %2 will go idle.").arg(who).arg(peer.slot).arg(tr("no connection")));
+        emit overlayMessage(tr("%1 lost the connection to the match").arg(who));
+        CoreMatchReportPlayerLost(rmgk_gekko::session_epoch(), peer.slot, who.toStdString());
+    }
+
     if (lobbyUp && !(everyoneGone && !iAmHost))
         return;
     if (!lobbyUp && !everyoneGone && stats.stalledMs < kOfflineDroppedStallMs)
@@ -8967,7 +8996,7 @@ void RollbackLobbyDialog::onMatchWatchTick()
             int(lobbyUp), int(everyoneGone), stats.stalledMs);
         CoreAddCallbackMessage(CoreDebugMessageType::Info, buf);
     }
-    m_matchWatchTimer->stop();
+    stopMatchWatch();
     if (lobbyUp)
     {
         appendChatSystemLine(CHANNEL_ROOM,
@@ -8983,6 +9012,41 @@ void RollbackLobbyDialog::onMatchWatchTick()
                "Reconnect and the host can add you back.");
     }
     emit closeMatchRequested();
+}
+
+void RollbackLobbyDialog::stopMatchWatch()
+{
+    if (m_matchWatchTimer)
+        m_matchWatchTimer->stop();
+    setMatchNotice(QString());
+}
+
+void RollbackLobbyDialog::setMatchNotice(const QString& text)
+{
+    if (text.isEmpty() && m_matchNotice.isEmpty())
+        return;
+    if (text.isEmpty() != m_matchNotice.isEmpty())
+        m_matchWatchTimer->setInterval(text.isEmpty() ? kMatchWatchMs : kMatchWatchNoticeMs);
+    m_matchNotice = text;
+    emit matchNoticeChanged(text);
+}
+
+QString RollbackLobbyDialog::waitingNotice(const RollbackLagStats& stats, bool lobbyUp) const
+{
+    if (stats.stalledMs < RollbackLagStats::NoticeStallMs)
+        return QString();
+
+    const auto peer = std::find_if(stats.peers.begin(), stats.peers.end(),
+        [&stats](const RollbackLagPeer& p) { return p.slot == stats.stalledOnSlot; });
+    const QString waiting = peer != stats.peers.end()
+        ? tr("Waiting for %1…").arg(matchPlayerName(peer->slot, peer->userId))
+        : tr("Waiting for the other players…");
+    if (!lobbyUp)
+        return waiting + '\n' + tr("Check your internet connection.");
+    // A player who still answers is only behind, or waiting too.
+    if (stats.stalledDropMs < 0)
+        return waiting;
+    return waiting + '\n' + tr("Dropping them from the match in %1s").arg((stats.stalledDropMs + 999) / 1000);
 }
 
 void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int slot, const QString& reason)
@@ -9035,6 +9099,9 @@ void RollbackLobbyDialog::onMatchPeerLeft(quint64 matchId, quint64 userId, int s
     // match at once; the room's closing (ROOM_LEFT "idle") says why, so a
     // "dropped (idle)" line about the host would only confuse.
     if (reason == QLatin1String("idle"))
+        return;
+    // onMatchWatchTick has already said so.
+    if (m_matchWatchDroppedSlots.contains(slot))
         return;
 
     QString who = QString::number(userId);
@@ -9895,15 +9962,18 @@ void RollbackLobbyDialog::sendSpectatorChatTo(quint64 matchId, const QString& me
     m_client->sendChat(CHANNEL_SPECTATE, text, matchId);
 }
 
+QString RollbackLobbyDialog::matchPlayerName(int slot, quint64 peerId) const
+{
+    if (slot >= 1 && slot <= 4 && !m_seats[slot - 1].username.isEmpty())
+        return m_seats[slot - 1].username;
+    return lobbyUserName(peerId);
+}
+
 LagReport RollbackLobbyDialog::lagReport(bool wholeMatch) const
 {
     const quint64 selfId = m_client ? m_client->selfUserId() : 0;
-    // Seats are named by who sits in them: a PC with several players has one
-    // connection, so its user id names only the first of them.
     const QList<LagPlayer> players = m_lagStats->players(selfId, [this](int slot, quint64 userId) {
-        if (slot >= 1 && slot <= 4 && !m_seats[slot - 1].username.isEmpty())
-            return m_seats[slot - 1].username;
-        return lobbyUserName(userId);
+        return matchPlayerName(slot, userId);
     });
     return LagStats::build(players, wholeMatch);
 }
