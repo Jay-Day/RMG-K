@@ -4,11 +4,13 @@
 #include <malloc.h>
 #endif
 #include <assert.h>
+#include <algorithm>
 #include "Combiner.h"
 #include "FrameBuffer.h"
 #include "DepthBuffer.h"
 #include "VI.h"
 #include "Config.h"
+#include "FrameBufferSplit.h"
 #include "DebugDump.h"
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -192,7 +194,7 @@ void DepthBuffer::_initDepthBufferRenderbuffer(FrameBuffer * _pBuffer)
 void DepthBuffer::setDepthAttachment(ObjectHandle _fbo, BufferTargetParam _target)
 {
 	Context::FrameBufferRenderTarget params;
-	params.attachment = bufferAttachment::DEPTH_ATTACHMENT;
+	params.attachment = gfxContext.getFramebufferTextureFormats().depthAttachment;
 	params.bufferHandle = _fbo;
 	params.bufferTarget = _target;
 	if (Context::DepthFramebufferTextures) {
@@ -387,6 +389,9 @@ void DepthBufferList::init()
 void DepthBufferList::destroy()
 {
 	m_pCurrent = nullptr;
+	// frame buffers may stay (a change of the screen's width)
+	for (DepthBuffer & b : m_list)
+		frameBufferList().clearDepthBuffer(&b);
 	m_list.clear();
 }
 
@@ -394,6 +399,15 @@ void DepthBufferList::setCleared(bool _cleared)
 {
 	for (DepthBuffers::iterator iter = m_list.begin(); iter != m_list.end(); ++iter)
 		iter->m_cleared = _cleared;
+}
+
+void DepthBufferList::fbsForgetFrames(int _frame)
+{
+	for (DepthBuffer & b : m_list)
+		if (b.m_fbsFrame >= _frame) {
+			b.m_fbsFrame = -1;
+			b.m_fbsFromClear = false;
+		}
 }
 
 DepthBuffer * DepthBufferList::findBuffer(u32 _address)
@@ -412,6 +426,28 @@ void DepthBufferList::removeBuffer(u32 _address )
 			m_list.erase(iter);
 			return;
 		}
+}
+
+// A game may take new memory for a depth image all the time (Vigilante 8: 2nd Offense: one for each car it shows, every
+// frame), so only those used last are kept. A game clears a depth image it comes back to after so many others.
+void DepthBufferList::_removeOldest()
+{
+	const auto bytes = [](const DepthBuffer & _b) {
+		return _b.m_pDepthBufferTexture != nullptr ? static_cast<u64>(_b.m_pDepthBufferTexture->width) * _b.m_pDepthBufferTexture->height * 4 : 0; };
+	const size_t minBuffers = 4, maxBuffers = 16;
+	const u64 maxBytes = 128U << 20;
+	u64 total = 0;
+	for (const DepthBuffer & b : m_list)
+		total += bytes(b);
+	for (auto iter = m_list.end(); iter != m_list.begin() &&
+			(m_list.size() >= maxBuffers || (m_list.size() >= minBuffers && total > maxBytes));) {
+		--iter;
+		if (&(*iter) == m_pCurrent)
+			continue;
+		total -= bytes(*iter);
+		frameBufferList().clearDepthBuffer(&(*iter));
+		iter = m_list.erase(iter);
+	}
 }
 
 void DepthBufferList::_createScreenSizeBuffer(u32 _address)
@@ -457,6 +493,7 @@ void DepthBufferList::saveBuffer(u32 _address)
 	}
 
 	if (pDepthBuffer == nullptr) {
+		_removeOldest();
 		m_list.emplace_front();
 		DepthBuffer & buffer = m_list.front();
 
@@ -466,6 +503,10 @@ void DepthBufferList::saveBuffer(u32 _address)
 		buffer.initDepthBufferTexture(pFrameBuffer);
 
 		pDepthBuffer = &buffer;
+	} else if (pDepthBuffer != &m_list.front()) {
+		const auto iter = std::find_if(m_list.begin(), m_list.end(),
+			[pDepthBuffer](const DepthBuffer & _b) { return &_b == pDepthBuffer; });
+		m_list.splice(m_list.begin(), m_list, iter);
 	}
 
 	DepthBuffer * pCurrent = m_pCurrent;
@@ -479,8 +520,11 @@ void DepthBufferList::saveBuffer(u32 _address)
 
 void DepthBufferList::clearBuffer()
 {
-	if (m_pCurrent != nullptr)
+	if (m_pCurrent != nullptr) {
 		m_pCurrent->m_cleared = true;
+		if (g_fbSplitWatchDraws)
+			FBSplit_BeforeDepth(true);
+	}
 
 	if (config.frameBufferEmulation.enable == 0 || config.frameBufferEmulation.N64DepthCompare == Config::dcDisable) {
 		gfxContext.clearDepthBuffer();

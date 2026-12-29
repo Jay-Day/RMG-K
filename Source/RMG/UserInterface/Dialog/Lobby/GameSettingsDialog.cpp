@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScreen>
@@ -1438,7 +1439,11 @@ class UserInterface::Dialog::GameOptionBox : public QCheckBox
     QSize minimumSizeHint() const override { return QSize(std::min(100, sizeHint().width()), sizeHint().height()); }
 
   protected:
-    bool hitButton(const QPoint& pos) const override { return !m_readOnly && QCheckBox::hitButton(pos); }
+    bool hitButton(const QPoint& pos) const override
+    {
+        return !m_readOnly && (sizePolicy().horizontalPolicy() == QSizePolicy::Expanding
+            ? rect().contains(pos) : QCheckBox::hitButton(pos));
+    }
 
     void nextCheckState() override
     {
@@ -1518,9 +1523,7 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     sections->setContentsMargins(0, 4, 10, 4);
     sections->setSpacing(0);
 
-    // One form: Smash Remix's choices of one, then the pack's groups of
-    // options in its order and the ones without a group, each a row with
-    // its check boxes one under the other.
+    // The pack supplies the options. Smash Remix groups them below its selectors.
     m_form = new QGridLayout;
     m_form->setHorizontalSpacing(kFormColumnGap);
     m_form->setVerticalSpacing(kFormRowGap);
@@ -1534,23 +1537,33 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
     }
     for (int row = 0; row < SelectorCount; ++row)
     {
-        if (!m_selectors[row].Field)
+        auto* field = m_selectors[row].Field;
+        if (!field)
             continue;
-        QLabel* label = addFormRow(content, m_selectors[row].Label, m_selectors[row].Field, false);
-        if (row != StageListRow)
-            continue;
-        // Shown while Stage select is Custom (refreshStageRows).
-        m_stageListLabel = label;
-        for (const StageRow& stage : m_stageRows)
+        if (row == StageListRow)
         {
-            if (stage.Id == QLatin1String("stage-list"))
-                label->setBuddy(stage.Combo);
+            // Switching Custom on or off must not move the options or footer.
+            auto policy = field->sizePolicy();
+            policy.setRetainSizeWhenHidden(true);
+            field->setSizePolicy(policy);
+            m_form->addWidget(field, m_formRows++, 1);
         }
+        else
+            addFormRow(content, m_selectors[row].Label, field, false);
     }
     // The choices of one set apart from the boxes. Every option left is in
     // a group's row or in Other's.
     if (m_formRows > 0 && !options.empty())
         m_form->addWidget(rule(content), m_formRows++, 0, 1, 2);
+    if (m_catalog.isSmashRemix() && !options.empty())
+    {
+        m_optionColumns = new QWidget(content);
+        m_optionColumns->setObjectName("GameSettingsColumns");
+        auto* groups = new QBoxLayout(QBoxLayout::LeftToRight, m_optionColumns);
+        groups->setContentsMargins(0, 4, 0, 0);
+        groups->setSpacing(20);
+        m_form->addWidget(m_optionColumns, m_formRows++, 0, 1, 2);
+    }
     for (const CoreGameOptionGroupInfo& group : m_catalog.Groups)
         addSection(content, group.Id, QString::fromStdString(group.Label), options);
     addSection(content, std::string(), m_formRows ? tr("Other", "game options without a group") : QString(), options);
@@ -1622,25 +1635,16 @@ GameSettingsDialog::GameSettingsDialog(const QString& gameName, GameSettingsCata
 QButtonGroup* GameSettingsDialog::addSelectMode(QWidget* parent, Selector row, const QString& label,
                                                 const QList<std::pair<QString, QString>>& choices)
 {
-    auto* frame = new QFrame(parent);
-    frame->setObjectName("Seg");
-    auto* layout = new QHBoxLayout(frame);
-    layout->setContentsMargins(3, 3, 3, 3);
-    layout->setSpacing(3);
-    auto* group = new QButtonGroup(frame);
+    auto* frame = new SegmentedControl(parent);
+    auto* group = frame->group();
     for (const auto& [label, help] : choices)
     {
-        auto* button = new QPushButton(label, frame);
-        button->setCursor(m_editable ? Qt::PointingHandCursor : Qt::ArrowCursor);
-        button->setProperty("seg", true);
-        button->setCheckable(true);
-        button->setAutoDefault(false);
-        button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
+        auto* button = frame->addButton(label, int(group->buttons().size()));
+        if (!m_editable)
+            button->setCursor(Qt::ArrowCursor);
         button->setMinimumWidth(button->fontMetrics().horizontalAdvance(label) + 14);
         button->setEnabled(m_editable);
         setHelp(button, help);
-        group->addButton(button, int(group->buttons().size()));
-        layout->addWidget(button, 1);
     }
     m_selectors[row] = { label, frame };
     return group;
@@ -1725,13 +1729,25 @@ void GameSettingsDialog::addSection(QWidget* parent, const std::string& group, c
             section->setObjectName("GameSettingsGroup");
             column = new QVBoxLayout(section);
             column->setContentsMargins(0, 0, 0, 0);
-            column->setSpacing(kOptionSpacing);
-            addFormRow(parent, heading, section, true);
+            if (m_optionColumns)
+            {
+                column->setSpacing(1);
+                auto* title = new QLabel(heading, section);
+                title->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
+                title->setContentsMargins(8, 0, 0, 4);
+                column->addWidget(title);
+                static_cast<QBoxLayout*>(m_optionColumns->layout())->addWidget(section, 1, Qt::AlignTop);
+            }
+            else
+            {
+                column->setSpacing(kOptionSpacing);
+                addFormRow(parent, heading, section, true);
+            }
         }
         if (option->StageList)
             column->addWidget(buildStageListRow(section, *option));
         else
-            column->addWidget(buildOptionBox(section, *option), 0, Qt::AlignLeft);
+            column->addWidget(buildOptionBox(section, *option), 0, m_optionColumns ? Qt::Alignment() : Qt::AlignLeft);
     }
 }
 
@@ -1767,7 +1783,8 @@ void GameSettingsDialog::fitFormLabels()
         label->ensurePolished();
         widest = std::max(widest, label->fontMetrics().horizontalAdvance(label->text()));
     }
-    const int width = widest > 0 ? std::min(widest + 1, kLabelMaxWidth) : kLabelMaxWidth;
+    const int width = m_optionColumns ? std::clamp(widest + 1, 116, kLabelMaxWidth)
+                                   : widest > 0 ? std::min(widest + 1, kLabelMaxWidth) : kLabelMaxWidth;
     for (QLabel* label : std::as_const(m_formLabels))
     {
         label->setWordWrap(true);
@@ -1818,7 +1835,7 @@ void GameSettingsDialog::fitToContent()
     {
         // First shown: as wide as it opens, wider for a long name up to a
         // point (past it the name is cut short), and as tall as its form.
-        const int width = std::clamp(hint.width(), kDialogWidth, kMaxDialogWidth);
+        const int width = std::clamp(hint.width(), m_optionColumns ? 600 : kDialogWidth, kMaxDialogWidth);
         resize(std::min(width, screen.width()), wanted);
         m_fittedHeight = height();
         m_fittedWanted = wanted;
@@ -1844,7 +1861,16 @@ void GameSettingsDialog::showEvent(QShowEvent* event)
 {
     // Before QDialog's, which centers it on its parent at this size.
     if (m_fittedHeight == 0)
+    {
+        // Measure the two-column layout before responding to the scroll
+        // area's provisional (often much narrower) size during construction.
         fitToContent();
+        if (m_optionColumns)
+        {
+            m_optionColumns->installEventFilter(this);
+            fitOptionColumns();
+        }
+    }
     QDialog::showEvent(event);
 }
 
@@ -1852,6 +1878,8 @@ QWidget* GameSettingsDialog::buildOptionBox(QWidget* parent, const CoreGameOptio
 {
     const QString id = QString::fromStdString(option.Id);
     auto* box = new GameOptionBox(id, QString::fromStdString(option.Label), !m_editable, parent);
+    if (m_optionColumns)
+        box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     if (m_editable)
         connect(box, &QCheckBox::toggled, this, [this, id](bool checked) { toggle(id, checked); });
     else // Accessibility can still flip it; it shows the room's state, so it goes back.
@@ -1866,8 +1894,22 @@ void GameSettingsDialog::setHelp(QWidget* widget, const QString& text)
     widget->installEventFilter(this);
 }
 
+void GameSettingsDialog::fitOptionColumns()
+{
+    auto* groups = static_cast<QBoxLayout*>(m_optionColumns->layout());
+    const bool stack = m_optionColumns->width() < 2 * 230 + 20;
+    groups->setDirection(stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    groups->setSpacing(stack ? 12 : 20);
+}
+
 bool GameSettingsDialog::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_optionColumns)
+    {
+        if (event->type() == QEvent::Resize)
+            fitOptionColumns();
+        return QDialog::eventFilter(watched, event);
+    }
     auto* widget = qobject_cast<QWidget*>(watched);
     switch (event->type())
     {
@@ -2014,16 +2056,15 @@ void GameSettingsDialog::refreshStageRows()
         const bool underMode = m_stageMode && stage.Id == QLatin1String("stage-list");
         CoreStageListInfo info;
         const bool known = m_catalog.stageList(stage.Id, info);
-        QString code = on || (underMode && m_editable) ? m_lists.value(stage.Id) : QString();
-        if (underMode && m_editable && code.isEmpty())
-            code = m_catalog.stageListPresetCode(stage.Id, "competitive"); // what Custom would use
+        const bool active = !underMode || on;
+        const QString code = on ? m_lists.value(stage.Id) : QString();
         const CoreStageList entries = known ? stageListFor(info, code) : CoreStageList();
         // The list: every choice for the host, the room's for anyone else.
         const QList<SavedStageList> saved = known ? m_catalog.savedStageLists(stage.Id) : QList<SavedStageList>();
         const StageListChoice choice = m_catalog.stageListChoiceFor(stage.Id, code, saved);
         QList<GameSettingsListItem> items;
         int current = 0;
-        if (m_editable)
+        if (m_editable && active)
         {
             items = m_catalog.stageListItems(stage.Id, saved, choice, &current);
         }
@@ -2046,7 +2087,7 @@ void GameSettingsDialog::refreshStageRows()
         const bool blocked = !m_listsUnavailable.isEmpty() && !on;
         if (underMode)
         {
-            if (m_editable && !items.isEmpty())
+            if (m_editable && on && !items.isEmpty())
             {
                 items.removeFirst(); // Off: Remix and Vanilla are picked above.
                 --current;
@@ -2059,7 +2100,6 @@ void GameSettingsDialog::refreshStageRows()
             const QSignalBlocker blocker(stage.Combo);
             stage.Combo->setCurrentIndex(current);
         }
-        const bool active = !underMode || on;
         if (const bool roomList = !m_editable && on; stage.Combo->property("roomList").toBool() != roomList)
         {
             stage.Combo->setProperty("roomList", roomList);
@@ -2070,14 +2110,8 @@ void GameSettingsDialog::refreshStageRows()
         stage.Button->setEnabled(active && known && (m_editable ? m_listsUnavailable.isEmpty() : !entries.empty()));
         setHelp(stage.Combo, blocked ? m_listsUnavailable : QString());
         setHelp(stage.Button, m_listsUnavailable);
-        // Under Stage select, its row is there only while it's Custom.
-        if (underMode && m_selectors[StageListRow].Field && m_selectors[StageListRow].Field->isVisibleTo(this) != on)
-        {
+        if (underMode && m_selectors[StageListRow].Field)
             m_selectors[StageListRow].Field->setVisible(on);
-            if (m_stageListLabel)
-                m_stageListLabel->setVisible(on);
-            queueFit();
-        }
     }
 }
 
@@ -2498,7 +2532,7 @@ void GameSettingsDialog::enableSavedSets(const QString& romMd5, const QString& o
     m_saveName->setObjectName("GameSettingsSaveName");
     m_saveName->setMaxLength(GameSettingsCatalog::MaxSavedNameLength);
     m_saveName->setMinimumHeight(30);
-    m_saveName->setPlaceholderText(tr("A name, like Friday rules"));
+    m_saveName->setPlaceholderText(tr("Ruleset name"));
     m_saveName->setAccessibleName(tr("Name for these settings"));
     fieldRow->addWidget(m_saveName, 1);
     m_saveConfirm = new LobbyButton(tr("Save"), LobbyButton::Kind::Primary, m_saveBar);

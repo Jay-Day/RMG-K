@@ -20,6 +20,7 @@
 #include "FrameBuffer.h"
 #include "DepthBuffer.h"
 #include "DepthBufferRender.h"
+#include "FrameBufferSplit.h"
 
 static vertexi * max_vtx;                   // Max y vertex (ending vertex)
 static vertexi * start_vtx, *end_vtx;      // First and last vertex in array
@@ -201,6 +202,9 @@ void Rasterize(vertexi * vtx, int vertices, int dzdx)
 		LeftSection();
 	} while (left_height <= 0);
 
+	// RMG-K split mode: no depth in RDRAM (copyDepthToRDRAM is off there anyway)
+	if (FBSplit_Active())
+		return;
 	u16 * destptr = (u16*)(RDRAM + gDP.depthImageAddress);
 	int y1 = iceil(min_y);
 	if (y1 >= (int)gDP.scissor.lry)

@@ -98,6 +98,14 @@ struct gDPTile
 	u16 loadHeight;
 	u32 imageAddress;
 	u32 frameBufferAddress;
+	// RMG-K lockstep: frameBufferAddress names a copy of the picture (FBLock_TileBuffer)
+	u32 fbFromCopy;
+	// RMG-K exact load mapping (FBLoadMap.h): the buffer (FrameBuffer::m_lmId, 0: by frameBufferAddress) and the
+	// buffer texel (texture texel of a copy) of the tile's texel (0, 0)
+	u32 fbBufId;
+	f32 fbOffsetS, fbOffsetT;
+	// RMG-K destination fetch (FBLoadMap_DstFetch): the texture rectangle being drawn reads, at each pixel, that pixel
+	u32 dstFetch;
 };
 
 struct gDPLoadTileInfo {
@@ -270,6 +278,7 @@ struct gDPInfo
 	gDPLoadTileInfo loadInfo[512];
 	gDPTexrectInfo lastTexRectInfo;
 	texCoordBounds m_texCoordBounds;
+	f32 m_cutOutAlpha;	// the rectangle being drawn is a cut-out: pixels below this alpha are left out (0: the usual test)
 	bool m_subscreen{ false };
 };
 
@@ -299,8 +308,10 @@ void gDPSetTexturePersp( u32 enable );
 void gDPSetTextureLUT( u32 mode );
 void gDPSetCombine( u32 muxs0, u32 muxs1 );
 void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address );
+void gDPSetColorImageAt(u32 _format, u32 _size, u32 _width, u32 _physical);
 void gDPSetTextureImage( u32 format, u32 size, u32 width, u32 address );
 void gDPSetDepthImage( u32 address );
+void gDPSetDepthImageAt(u32 _physical);
 void gDPSetEnvColor( u32 r, u32 g, u32 b, u32 a );
 void gDPSetBlendColor( u32 r, u32 g, u32 b, u32 a );
 void gDPSetFogColor( u32 r, u32 g, u32 b, u32 a );
@@ -318,6 +329,7 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry );
 void gDPSetConvert( s32 k0, s32 k1, s32 k2, s32 k3, s32 k4, s32 k5 );
 void gDPSetKeyR( u32 cR, u32 sR, u32 wR );
 void gDPSetKeyGB(u32 cG, u32 sG, u32 wG, u32 cB, u32 sB, u32 wB );
+bool gDPIsCutOutTriangle();
 void gDPTextureRectangle( f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s16 t, f32 dsdx, f32 dtdy, bool flip );
 void gDPFullSync();
 void gDPTileSync();

@@ -57,7 +57,7 @@ static void _fillFullscreenRefreshRateList(QStringList &_listRefreshRates, int &
 	free(rates);
 }
 
-void fillFullscreenResolutionsList(QStringList &_listResolutions, int &_resolutionIdx, QStringList &_listRefreshRates, int &_rateIdx)
+void fillFullscreenResolutionsList(const Config & config, QStringList &_listResolutions, int &_resolutionIdx, QStringList &_listRefreshRates, int &_rateIdx)
 {
 	fullscreen.selected.width = config.video.fullscreenWidth;
 	fullscreen.selected.height = config.video.fullscreenHeight;

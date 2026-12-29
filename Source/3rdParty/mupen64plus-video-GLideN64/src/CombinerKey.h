@@ -24,6 +24,11 @@ public:
 
 	u32 getBilerp() const;
 
+	// RMG-K Enhanced frame buffer: shaders of their own, all others are the same as without it
+	bool isOwnPixelsKey() const;
+
+	bool isPixelNoiseKey() const;
+
 	u64 getMux() const { return m_key.mux; }
 
 	void read(std::istream & _is);

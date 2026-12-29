@@ -38,6 +38,7 @@
 #include "CRC.h"
 #include "Log.h"
 #include "DebugDump.h"
+#include "FrameBufferSplit.h"
 #include "Graphics/Context.h"
 #include "Graphics/Parameters.h"
 
@@ -355,6 +356,15 @@ void GBIInfo::_makeCurrent(MicrocodeInfo * _pCurrent)
 			gfxContext.setClampMode(graphics::ClampMode::ClippingEnabled);
 	}
 	m_pCurrent = _pCurrent;
+	FBSplit_NoteUcode();
+}
+
+u32 GBIInfo::findMicrocodeType(u32 uc_start, u32 uc_dstart, u16 uc_dsize) const
+{
+	for (const MicrocodeInfo & info : m_list)
+		if (info.address == uc_start && info.dataAddress == uc_dstart && info.dataSize == uc_dsize)
+			return info.type;
+	return NONE;
 }
 
 bool GBIInfo::_makeExistingMicrocodeCurrent(u32 uc_start, u32 uc_dstart, u32 uc_dsize)

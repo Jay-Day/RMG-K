@@ -118,6 +118,7 @@ static void dma_pi_write(struct pi_controller* pi)
     }
     unsigned int cycles = handler->dma_write(opaque, dram, dram_addr, cart_addr, length);
 
+    rmgk_dma_note(dram_addr, length);	/* RMG-K: picture only (fb.h) */
     post_framebuffer_write(&pi->dp->fb, dram_addr, length);
 
     /* Mark DMA as busy */

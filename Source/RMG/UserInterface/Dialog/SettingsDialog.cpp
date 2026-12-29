@@ -14,6 +14,7 @@
 #include "SettingsDialog.hpp"
 #include <Qt/ClippedFieldToolTip.hpp>
 #include "Lobby/LobbyTheme.hpp"
+#include "Lobby/LobbyWidgets.hpp"
 #include "UserInterface/AppTheme.hpp"
 
 #include <QAction>
@@ -549,6 +550,12 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     this->autoStartNetplayOnStartupCheckBox->setHidden(true);
 #endif // !NETPLAY
 
+#if !defined(_WIN32) || !defined(NETPLAY)
+    // Windows builds with netplay only; off its page, and so out of its search terms
+    this->enhancedFrameBufferCheckBox->setParent(this);
+    this->enhancedFrameBufferCheckBox->hide();
+#endif // !_WIN32 || !NETPLAY
+
 #ifdef _WIN32
     connect(this->exclusiveMonitorComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
@@ -559,8 +566,10 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
         this->populateExclusiveFullscreenModes();
     });
 #else
-    // takes it off its page, and so out of the page's search terms
+    // takes it off its page, and so out of the page's search terms; without the
+    // hide() it'd show with the dialog, in its top left corner
     this->exclusiveFullscreenSection->setParent(this);
+    this->exclusiveFullscreenSection->hide();
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -1143,40 +1152,21 @@ void SettingsDialog::setupAppearanceControls(void)
     grid->setVerticalSpacing(12);
     grid->setColumnStretch(1, 1);
 
-    const auto addRow = [this, grid](int row, const QString& label, const QString& accessibleName, QButtonGroup* group,
-                                      const QList<std::pair<QString, int>>& choices) {
-        auto* name = new QLabel(label, this->appearanceSection);
-        grid->addWidget(name, row, 0);
-        auto* seg = new QFrame(this->appearanceSection);
-        seg->setObjectName(QStringLiteral("Seg"));
-        seg->setProperty("seg", true);
-        seg->setAccessibleName(accessibleName);
-        auto* segLayout = new QHBoxLayout(seg);
-        segLayout->setContentsMargins(3, 3, 3, 3);
-        segLayout->setSpacing(2);
-        for (const auto& [text, id] : choices)
-        {
-            // a thin space between the icon and the label, as the sidebar's buttons have
-            auto* button = new QPushButton(QChar(0x2009) + text, seg);
-            button->setAccessibleName(text);
-            button->setProperty("seg", true);
-            button->setCheckable(true);
-            button->setAutoDefault(false);
-            button->setCursor(Qt::PointingHandCursor);
-            button->setIconSize(QSize(16, 16));
-            group->addButton(button, id);
-            segLayout->addWidget(button);
-        }
-        name->setBuddy(group->buttons().value(0));
-        grid->addWidget(seg, row, 1, Qt::AlignRight);
+    auto* name = new QLabel(tr("Appearance"), this->appearanceSection);
+    grid->addWidget(name, 0, 0);
+    auto* seg = new SegmentedControl(this->appearanceSection);
+    seg->setAccessibleName(name->text());
+    this->appearanceGroup = seg->group();
+    const auto addAppearance = [seg](const QString& text, AppTheme::Appearance appearance) {
+        auto* button = seg->addButton(text, static_cast<int>(appearance));
+        button->setIconSize(QSize(16, 16));
     };
+    addAppearance(tr("System"), AppTheme::Appearance::System);
+    addAppearance(tr("Dark"), AppTheme::Appearance::Dark);
+    addAppearance(tr("Light"), AppTheme::Appearance::Light);
+    name->setBuddy(this->appearanceGroup->buttons().first());
+    grid->addWidget(seg, 0, 1, Qt::AlignRight);
 
-    this->appearanceGroup = new QButtonGroup(this);
-    this->appearanceGroup->setExclusive(true);
-    addRow(0, tr("Appearance"), tr("Appearance"), this->appearanceGroup,
-           { { tr("System"), static_cast<int>(AppTheme::Appearance::System) },
-             { tr("Dark"), static_cast<int>(AppTheme::Appearance::Dark) },
-             { tr("Light"), static_cast<int>(AppTheme::Appearance::Light) } });
     // The accent: a list (each color as it shows in this light or dark), and
     // for Custom the color picked, which picks another when clicked. It shows
     // to the left of the list, so the list stays put.
@@ -2073,6 +2063,7 @@ void SettingsDialog::loadRollbackSettings(void)
     this->rollbackPingDiagnosticsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_PingDiagnostics));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->enhancedFrameBufferCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer));
     this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
     this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
@@ -2301,6 +2292,7 @@ void SettingsDialog::loadDefaultRollbackSettings(void)
     this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
     this->rollbackHideLocationCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_HideLocation));
     this->rollbackRememberInputDelayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Rollback_RememberInputDelay));
+    this->enhancedFrameBufferCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Core_EnhancedFrameBuffer));
     this->netplayCameraSmoothingCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_SmashCameraSmoothing));
     this->netplayUseInputSuggestionsCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::Netplay_UseInputSuggestions));
 }
@@ -2621,6 +2613,7 @@ void SettingsDialog::saveRollbackSettings(void)
     CoreSettingsSetValue(SettingsID::Rollback_PingDiagnostics, this->rollbackPingDiagnosticsCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_HideLocation, this->rollbackHideLocationCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Rollback_RememberInputDelay, this->rollbackRememberInputDelayCheckBox->isChecked());
+    CoreSettingsSetValue(SettingsID::Core_EnhancedFrameBuffer, this->enhancedFrameBufferCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::Netplay_SmashCameraSmoothing, this->netplayCameraSmoothingCheckBox->isChecked());
     // Read when the next match starts (LobbyButtonHints::reset), never mid-match.
     CoreSettingsSetValue(SettingsID::Netplay_UseInputSuggestions, this->netplayUseInputSuggestionsCheckBox->isChecked());

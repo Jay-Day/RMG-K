@@ -75,6 +75,13 @@ struct Tokens
     QColor bandA, bandB;
     QColor cartA, cartB;
     QColor stat, scan;
+
+    QColor segmentTint() const
+    {
+        QColor tintColor = accentTint;
+        tintColor.setAlphaF(dark ? 0.30 : 0.22);
+        return tintColor;
+    }
 };
 
 // Text colours a widget can follow across a theme change.
@@ -210,6 +217,9 @@ QBrush verticalGradientBrush(const QColor& top, const QColor& bottom, qreal y, q
 // Initials and label colour for a game with no cover art ("SR" for Smash Remix).
 QString gameInitials(const QString& gameName);
 QColor gameHue(const QString& gameName);
+
+// Shared by the application and the lobby's window-level stylesheet.
+QString segmentStyleSheet(const Tokens& t);
 
 // The stylesheet covering everything that isn't custom painted.
 QString styleSheet();

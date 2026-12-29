@@ -511,6 +511,7 @@ struct GBIInfo
 	void init();
 	void destroy();
 	void loadMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize);
+	u32 findMicrocodeType(u32 uc_start, u32 uc_dstart, u16 uc_dsize) const;	// NONE unless it ran before
 	u32 getMicrocodeType() const {return m_pCurrent != nullptr ? m_pCurrent->type : NONE;}
 	bool isHWLSupported() const;
 	void setHWLSupported(bool _supported);

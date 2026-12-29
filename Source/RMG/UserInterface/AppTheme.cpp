@@ -1066,7 +1066,7 @@ QString buildStyleSheet(const Tokens& t)
             subcontrol-origin: padding; subcontrol-position: center right; right: 4px;
         }
 
-        /* the lobby's chips and segmented controls */
+        /* the lobby's chips */
         QPushButton[chip="true"] {
             min-height: 22px; max-height: 22px; padding: 0 9px; border-radius: 6px;
             border: 1px solid @line2; background: transparent; color: @muted;
@@ -1074,16 +1074,6 @@ QString buildStyleSheet(const Tokens& t)
         QPushButton[chip="true"]:hover { color: @ink; }
         QPushButton[chip="true"]:checked { background-color: @raise; color: @ink; }
         QPushButton[chip="true"]:disabled { color: @faint; }
-        QFrame[seg="true"] { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
-        QPushButton[seg="true"] {
-            min-height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
-            background: transparent; color: @muted;
-        }
-        QPushButton[seg="true"]:hover { color: @ink; }
-        QPushButton[seg="true"]:disabled { color: @faint; }
-        /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
-        QPushButton[seg="true"]:checked:disabled { color: @muted; }
 
         /* a value set by clicking (a key or button binding): an input's well,
            the way Settings shows shortcuts; listed after :default and kind so
@@ -1360,7 +1350,7 @@ QString buildStyleSheet(const Tokens& t)
         last = match.capturedEnd();
     }
     sheet += QStringView(qss).mid(last);
-    return sheet;
+    return sheet + LobbyTheme::segmentStyleSheet(t);
 }
 
 void notifyWindows(void)

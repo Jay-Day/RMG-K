@@ -1239,6 +1239,7 @@ void CombinerProgramBuilderAccurate::_writeFragmentGlobalVariablesTex(std::strin
 void CombinerProgramBuilderAccurate::_writeFragmentHeaderReadMSTex(std::stringstream& ssShader) const
 {
 	m_fragmentHeaderReadMSTex->write(ssShader);
+	_writeHeaderReadOwnPixel(ssShader);
 }
 
 void CombinerProgramBuilderAccurate::_writeFragmentHeaderReadTex(std::stringstream& ssShader) const
@@ -1269,16 +1270,19 @@ void CombinerProgramBuilderAccurate::_writeFragmentClampWrapMirrorEngineTex1(std
 void CombinerProgramBuilderAccurate::_writeFragmentReadTex0(std::stringstream& ssShader) const
 {
 	m_fragmentReadTex0->write(ssShader);
+	_writeReadOwnPixel(ssShader, 0);
 }
 
 void CombinerProgramBuilderAccurate::_writeFragmentReadTex1(std::stringstream& ssShader) const
 {
 	m_fragmentReadTex1->write(ssShader);
+	_writeReadOwnPixel(ssShader, 1);
 }
 
 void CombinerProgramBuilderAccurate::_writeFragmentReadTexCopyMode(std::stringstream& ssShader) const
 {
 	m_fragmentReadTexCopyMode->write(ssShader);
+	_writeReadOwnPixel(ssShader, 0);
 }
 
 void CombinerProgramBuilderAccurate::_writeShaderClampWrapMirrorEngine(std::stringstream& ssShader) const

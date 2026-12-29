@@ -20,7 +20,6 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QSettings>
 #include <QStylePainter>
 #include <QStyleOptionComboBox>
 #include <QVBoxLayout>
@@ -236,7 +235,7 @@ ChallengeDialog::ChallengeDialog(const ChallengeDialogPlayer& self, const Challe
 
     m_liveReplay = new ToggleSwitch(tr("Allow spectators"), this);
     m_liveReplay->setObjectName("LiveReplaySwitch");
-    m_liveReplay->setChecked(QSettings("RMG-K", "n02").value("RollbackLobby/LiveReplayEnabled", true).toBool());
+    m_liveReplay->setChecked(true);
     body->addWidget(m_liveReplay);
     root->addLayout(body);
     // a taller window keeps the form together, its buttons at the bottom
@@ -262,10 +261,7 @@ ChallengeDialog::ChallengeDialog(const ChallengeDialogPlayer& self, const Challe
     root->addLayout(footer);
 
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-    connect(m_send, &QPushButton::clicked, this, [this]() {
-        QSettings("RMG-K", "n02").setValue("RollbackLobby/LiveReplayEnabled", m_liveReplay->isChecked());
-        accept();
-    });
+    connect(m_send, &QPushButton::clicked, this, &QDialog::accept);
     connect(m_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshGame(); });
 
     fillCombo(selectedMd5);
@@ -410,24 +406,13 @@ SanctionDialog::SanctionDialog(Kind kind, const QString& target, QWidget* parent
     auto* durationBox = new QVBoxLayout;
     durationBox->setSpacing(6);
     durationBox->addWidget(fieldLabel(tr("For how long"), this));
-    auto* seg = new QFrame(this);
-    seg->setObjectName("Seg");
-    auto* segLay = new QHBoxLayout(seg);
-    segLay->setContentsMargins(3, 3, 3, 3);
-    segLay->setSpacing(3);
-    m_durations = new QButtonGroup(this);
+    auto* seg = new SegmentedControl(this);
+    m_durations = seg->group();
     int index = 0;
     for (const DurationChoice& choice : kDurations)
     {
-        auto* button = new QPushButton(tr(choice.label), seg);
-        button->setProperty("seg", true);
-        button->setCheckable(true);
-        button->setAutoDefault(false);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
+        auto* button = seg->addButton(tr(choice.label), index);
         button->setObjectName(QString("SanctionDuration%1").arg(index));
-        m_durations->addButton(button, index);
-        segLay->addWidget(button, 1);
         ++index;
     }
     m_durations->button(ban ? 2 : 1)->setChecked(true);

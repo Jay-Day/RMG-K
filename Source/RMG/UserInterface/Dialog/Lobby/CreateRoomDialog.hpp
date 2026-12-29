@@ -34,7 +34,6 @@ class CartridgeTile;
 class GameSettingsCombo;
 class GameSettingsDialog;
 class LobbyButton;
-class ToggleSwitch;
 struct GameSettingsChoice;
 
 // Modal form for creating a lobby room. Returns the chosen settings to the
@@ -167,9 +166,6 @@ private:
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;
-    bool         m_wiredOnlyAllowed = true;
-    bool         m_maxPingAllowed   = true;
-    ToggleSwitch* m_liveReplaySwitch = nullptr;
     // Default, the game options packs' presets, the host's saved sets,
     // "Custom (n)" while it's the choice, and "Last unsaved (n)"; null for a game without a pack.
     // The choice is its entry's data; a custom set's options are kept apart.
@@ -208,6 +204,8 @@ private:
     int     m_delay      = 2;
     int     m_prediction = 7;
     QString m_password;
+    bool    m_maxPingAllowed = true;
+    bool    m_wiredOnlyAllowed = true;
     int     m_maxPing    = 0;
     bool    m_wiredOnly  = false;
 };

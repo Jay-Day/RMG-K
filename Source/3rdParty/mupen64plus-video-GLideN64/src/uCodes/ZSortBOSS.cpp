@@ -10,6 +10,7 @@
 #include "ZSort.h"
 #include "3DMath.h"
 #include "DisplayWindow.h"
+#include "FBLoadMap.h"
 
 #define CLAMP(x, min, max) ((x > max) ? max : ((x < min) ? min: x))
 #define SATURATES8(x) ((x > 127) ? 127 : ((x < -128) ? -128: x))
@@ -234,6 +235,7 @@ void ZSortBOSS_MoveMem( u32 _w0, u32 _w1 )
 	if(flag == 0) {
 		memcpy((DMEM + (_w0 & 0xfff)), (RDRAM + addr), len);
 	} else {
+		FBLoadMap_SettleTmem();
 		memcpy((RDRAM + addr), (DMEM + (_w0 & 0xfff)), len);
 	}
 }
@@ -643,6 +645,7 @@ void ZSortBOSS_Audio1( u32 _w0, u32 _w1 )
 	u32 addr = RSP_SegmentToPhysical(_w1);
 	u32 val = ((u32*)DMEM)[(_w0 & 0xfff) >> 2];
 	((u32*)DMEM)[0] = val;
+	FBLoadMap_SettleTmem();
 	memcpy(RDRAM+addr, DMEM, 0x8);
 	LOG(LOG_VERBOSE, "ZSortBOSS_Audio1 (0x%08x, 0x%08x)", _w0, _w1);
 }

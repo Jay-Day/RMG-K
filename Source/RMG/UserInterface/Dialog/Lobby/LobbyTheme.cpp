@@ -1159,6 +1159,26 @@ QColor gameHue(const QString& gameName)
     return hues[hash % (sizeof(hues) / sizeof(hues[0]))];
 }
 
+QString segmentStyleSheet(const Tokens& t)
+{
+    return QStringLiteral(R"(
+        QFrame[seg="true"] { background-color: %1; border: 1px solid %2; border-radius: 9px; }
+        QPushButton[seg="true"] {
+            min-height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
+            background: transparent; color: %3;
+        }
+        QPushButton[seg="true"]:hover { color: %4; }
+        QPushButton[seg="true"]:disabled { color: %5; }
+        QPushButton[seg="true"]:checked { background-color: %6; color: %4; }
+        QPushButton[seg="true"]:checked:disabled { color: %3; }
+        /* A SegmentedControl (#Seg) draws its own sliding fill. Buttons in a
+           plain frame, as in the audio settings, keep theirs. */
+        QFrame#Seg > QPushButton[seg="true"]:checked { background-color: transparent; }
+        QMenu#LobbyMenu QPushButton[seg="true"] { min-height: 22px; padding: 0 5px; }
+        QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
+    )").arg(css(t.well), css(t.line2), css(t.muted), css(t.ink), css(t.faint), css(t.segmentTint()));
+}
+
 QString styleSheet()
 {
     const Tokens& t = tokens();
@@ -1322,17 +1342,10 @@ QString styleSheet()
             background-color: @accentTint; color: @ink; border-color: @accent;
         }
 
-        QFrame#Seg { background-color: @well; border: 1px solid @line2; border-radius: 9px; }
-        QPushButton[seg="true"] {
-            min-height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
-            background: transparent; color: @muted;
+        QWidget#GameSettingsColumns QCheckBox#GameOptionBox {
+            spacing: 9px; padding: 7px 8px; border-radius: 7px;
         }
-        QPushButton[seg="true"]:hover { color: @ink; }
-        QPushButton[seg="true"]:disabled { color: @faint; }
-        /* last: one that can't be changed still shows which is picked */
-        QPushButton[seg="true"]:checked { background-color: @accentTint; color: @ink; }
-        QPushButton[seg="true"]:checked:disabled { color: @muted; }
-        QScrollArea#GameSettingsScroll QPushButton[seg="true"] { padding: 0 5px; }
+        QWidget#GameSettingsColumns QCheckBox#GameOptionBox:enabled:hover { background-color: @raise; }
         /* a game option that can't go on (the limit), or is on because another is */
         QCheckBox#GameOptionBox:disabled { color: @faint; }
         QCheckBox#GameOptionBox:checked:disabled { color: @muted; }
@@ -1376,7 +1389,9 @@ QString styleSheet()
     qss.replace(QStringLiteral("@chevron"), chevron);
     for (const auto& [name, color] : colors)
         qss.replace(QLatin1String(name), css(color));
-    return qss;
+    // Window rules outrank application rules in Qt. Keep the general QWidget
+    // color above from masking the buttons' hover and disabled states.
+    return qss + segmentStyleSheet(t);
 }
 
 } // namespace LobbyTheme

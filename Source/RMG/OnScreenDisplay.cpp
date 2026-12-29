@@ -12,6 +12,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Plugins.hpp>
+#include <RMG-Core/RomHeader.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/VulkanOverlay.h>
 
@@ -104,6 +105,7 @@ static const float l_BaseFontSize    = 13.0f;
 // window, -1 when unknown). Both are written by the UI thread.
 static std::atomic<bool>  l_AlignToPicture = false;
 static std::atomic<float> l_PictureAspect  = -1.0f;
+static std::atomic<bool>  l_SmashBorder = false;
 // The overlay's fonts, read when it starts: the messages' and chat's, and the
 // labels'. ImGui uses this memory without owning it.
 static std::vector<char> l_BundledFontData;
@@ -792,7 +794,22 @@ static OnScreenDisplayArea OnScreenDisplayCenteredArea(float aspect)
 static OnScreenDisplayArea OnScreenDisplayMessageArea(void)
 {
     const float aspect = l_PictureAspect.load(std::memory_order_relaxed);
-    return OnScreenDisplayCenteredArea(l_AlignToPicture.load(std::memory_order_relaxed) && aspect > 0.0f ? aspect : 0.0f);
+    if (!l_AlignToPicture.load(std::memory_order_relaxed) || aspect < 0.0f)
+        return OnScreenDisplayCenteredArea(0.0f);
+
+    OnScreenDisplayArea area = OnScreenDisplayCenteredArea(aspect);
+    if (l_SmashBorder.load(std::memory_order_relaxed))
+    {
+        // Smash draws a 300x220 picture inside its 320x240 frame. Apply chat
+        // padding from the visible picture, after the plugin's letterboxing.
+        const float insetX = area.width * (10.0f / 320.0f);
+        const float insetY = area.height * (10.0f / 240.0f);
+        area.x += insetX;
+        area.y += insetY;
+        area.width -= 2.0f * insetX;
+        area.height -= 2.0f * insetY;
+    }
+    return area;
 }
 
 // In a game with names, a port without one is an empty seat: one a late join
@@ -1377,6 +1394,9 @@ void OnScreenDisplayLoadSettings(void)
     // change there shows from the next game (or the next save of these settings).
     l_AlignToPicture = CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayAlignToPicture);
     l_PictureAspect = CorePluginsGetGfxPictureAspect();
+    CoreRomHeader rom{};
+    l_SmashBorder = l_AlignToPicture && l_PictureAspect >= 0.0f && CoreGetCurrentRomHeader(rom) &&
+                    (rom.GameID == "NALE" || rom.GameID == "NALJ" || rom.Name.rfind("SMASH REMIX", 0) == 0);
     float newMessageScale = CoreSettingsGetFloatValue(SettingsID::GUI_OnScreenDisplayScale);
     if (newMessageScale <= 0.1f)
     {

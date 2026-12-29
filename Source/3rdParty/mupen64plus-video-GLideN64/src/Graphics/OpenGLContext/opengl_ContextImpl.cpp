@@ -177,6 +177,22 @@ void ContextImpl::setBlendColor(f32 _red, f32 _green, f32 _blue, f32 _alpha)
 	m_cachedFunctions->getCachedBlendColor()->setBlendColor(_red, _green, _blue, _alpha);
 }
 
+void ContextImpl::clearColorAlpha(s32 _x, s32 _y, s32 _width, s32 _height, f32 _alpha)
+{
+	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
+	enableScissor->enable(true);
+	m_cachedFunctions->getCachedScissor()->setScissor(_x, _y, _width, _height);
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+	if (m_glInfo.isGLES2) {
+		m_cachedFunctions->getCachedClearColor()->setClearColor(0.0f, 0.0f, 0.0f, _alpha);
+		glClear(GL_COLOR_BUFFER_BIT);
+	} else {
+		GLfloat values[4] = {0.0f, 0.0f, 0.0f, _alpha};
+		glClearBufferfv(GL_COLOR, 0, values);
+	}
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
 void ContextImpl::clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha)
 {
 	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
@@ -200,7 +216,8 @@ void ContextImpl::clearDepthBuffer()
 	enableScissor->enable(false);
 
 	depthMask->setDepthMask(true);
-	glClear(GL_DEPTH_BUFFER_BIT);
+	// (the stencil with it: they share their memory, and many cards are slower at clearing only one of them)
+	glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
 	enableScissor->enable(true);
 }
@@ -208,6 +225,20 @@ void ContextImpl::clearDepthBuffer()
 void ContextImpl::setPolygonOffset(f32 _factor, f32 _units)
 {
 	glPolygonOffset(_factor, _units);
+}
+
+void ContextImpl::startStencilMask()
+{
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	glStencilFunc(GL_ALWAYS, 1, 0xFF);
+	glStencilOp(GL_KEEP, GL_ZERO, GL_REPLACE);
+}
+
+void ContextImpl::useStencilMask()
+{
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glStencilFunc(GL_EQUAL, 0, 0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 }
 
 /*---------------Texture-------------*/
@@ -574,6 +605,12 @@ s32 ContextImpl::getMaxMSAALevel()
 bool ContextImpl::isError() const
 {
 	return Utils::isGLError();
+}
+
+bool ContextImpl::isFramebufferComplete(graphics::ObjectHandle _fbo) const
+{
+	m_cachedFunctions->getCachedBindFramebuffer()->bind(graphics::bufferTarget::DRAW_FRAMEBUFFER, _fbo);
+	return glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
 bool ContextImpl::isFramebufferError() const

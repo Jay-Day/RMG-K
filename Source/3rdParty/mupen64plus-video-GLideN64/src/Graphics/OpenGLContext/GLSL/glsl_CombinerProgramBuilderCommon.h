@@ -18,6 +18,11 @@ public:
 
 	bool isObsolete() const override;
 
+protected:
+	// RMG-K destination fetch: a tile that reads the pixels it covers, written after its usual read
+	void _writeHeaderReadOwnPixel(std::stringstream& ssShader) const;
+	void _writeReadOwnPixel(std::stringstream& ssShader, u32 _tile) const;
+
 private:
 
 	GLuint _getVertexShaderRect() const override;
@@ -93,6 +98,7 @@ private:
 	ShaderPartPtr m_shaderFragmentMainEnd;
 
 	ShaderPartPtr m_shaderNoise;
+	ShaderPartPtr m_shaderPixelNoise;
 	ShaderPartPtr m_shaderDither;
 	ShaderPartPtr m_shaderWriteDepth;
 	ShaderPartPtr m_shaderCalcLight;
