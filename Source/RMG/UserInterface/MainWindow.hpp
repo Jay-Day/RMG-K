@@ -185,6 +185,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     bool ui_ForceClose = false;
     bool ui_GraphicsSettingsOpen = false;
+    int  ui_EmulationRequest = 0; // counts starts and stops, see stopEmulationThread
 
     QList<QAction*> ui_Actions;
     bool ui_AddedActions = false;
@@ -360,6 +361,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void connectEmulationThreadSignals(void);
     void launchEmulationThread(QString cartRom, QString address, int port, int player);
     void launchEmulationThread(QString cartRom, QString diskRom = "", bool refreshRomListAfterEmulation = false, int slot = -1, bool netplay = false, bool dragdrop = false);
+    bool stopEmulationThread(void);
 
     QString getSaveStateSlotDateTimeText(QAction* action);
     QString getSaveStateSlotText(QAction* action, int slot);

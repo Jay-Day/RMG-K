@@ -73,6 +73,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QShowEvent>
 #include <QDialog>
 #include <QDir>
@@ -1880,14 +1881,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
 #endif // SCRIPTING_ENABLED
 
-    // attempt to shutdown emulation
+    // shut down emulation, and again if another game starts meanwhile
     this->ui_NoSwitchToRomBrowser = true;
-    this->on_Action_System_Shutdown();
-
-    // wait until emulation has shut down
-    while (this->emulationThread->isRunning())
+    while (!this->stopEmulationThread())
     {
-        QCoreApplication::processEvents();
     }
 
 #ifdef _WIN32
@@ -2721,14 +2718,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString address, int por
 {
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->emulationThread->SetNetplay(address, port, player);
@@ -2773,14 +2765,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->ui_RefreshRomListAfterEmulation = refreshRomListAfterEmulation || this->ui_Widget_RomBrowser->IsRefreshingRomList();
@@ -2847,7 +2834,39 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     this->emulationThread->SetRomFile(cartRom);
     this->emulationThread->SetDiskFile(diskRom);
+    this->ui_EmulationRequest++;
     this->emulationThread->start();
+}
+
+// Stops the running game and waits for its end. Returns false when something
+// newer happened during the wait: another game was started or the window was
+// closed. The caller's own request is then out of date.
+bool MainWindow::stopEmulationThread(void)
+{
+    const int request = ++this->ui_EmulationRequest;
+
+    this->on_Action_System_Shutdown();
+
+    QElapsedTimer timer;
+    timer.start();
+    while (this->emulationThread->isRunning())
+    {
+        QCoreApplication::processEvents();
+
+        if (request != this->ui_EmulationRequest)
+        {
+            return false;
+        }
+
+        // a game that is still starting misses the request, so repeat it
+        if (timer.hasExpired(250) && (CoreIsEmulationRunning() || CoreIsEmulationPaused()))
+        {
+            this->on_Action_System_Shutdown();
+            timer.restart();
+        }
+    }
+
+    return true;
 }
 
 void MainWindow::updateActions(bool inEmulation, bool isPaused)
