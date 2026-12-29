@@ -174,7 +174,6 @@ struct Presenter
     GLuint StampBuffer = 0;
     GLuint StampQueries[StampCount] = {};
     volatile uint64_t* Stamps       = nullptr;
-    bool HasStamps                  = true; // false: the plugin's thread waits for each picture itself
 
     std::atomic<bool> Stop            = false;
     std::atomic<PresenterState> State = PresenterState::Starting;
@@ -814,16 +813,11 @@ static bool create_picture(Slot& slot, ID3D11Device* device, int width, int heig
             l_GL.CreateMemoryObjects(1, &slot.Memory);
             l_GL.MemoryObjectParameteriv(slot.Memory, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
             l_GL.ImportMemoryWin32Handle(slot.Memory, bytes, type, handle);
-            // AMD's driver answers glGetError before its own thread has done the import.
-            // The handle is closed below, and the driver crashed over an import that
-            // came after that.
-            glFinish();
             // Intel's driver crashes over a texture whose memory couldn't be imported
             if (glGetError() == GL_NO_ERROR)
             {
                 l_GL.CreateTextures(GL_TEXTURE_2D, 1, &slot.Texture);
                 l_GL.TextureStorageMem2D(slot.Texture, 1, GL_RGBA8, width, height, slot.Memory, 0);
-                glFinish();
                 shared = glGetError() == GL_NO_ERROR;
             }
             if (!shared)
@@ -866,27 +860,7 @@ static bool create_stamps(Presenter& presenter)
     l_GL.NamedBufferStorage(presenter.StampBuffer, sizeof(stamps), stamps, flags);
     presenter.Stamps = static_cast<uint64_t*>(l_GL.MapNamedBufferRange(presenter.StampBuffer, 0, sizeof(stamps), flags));
     l_GL.CreateQueries(GL_TIMESTAMP, StampCount, presenter.StampQueries);
-    if (glGetError() != GL_NO_ERROR || presenter.Stamps == nullptr)
-    {
-        return false;
-    }
-
-    // Not every driver writes the stamps: AMD's (25.9.1) never does. So one is tried
-    // here, with everything finished before the driver is asked for it and after.
-    // Without stamps the plugin's thread waits for each picture itself.
-    presenter.Stamps[0] = 0;
-    l_GL.QueryCounter(presenter.StampQueries[0], GL_TIMESTAMP);
-    glFinish();
-    l_GL.GetQueryBufferObjectui64v(presenter.StampQueries[0], presenter.StampBuffer, GL_QUERY_RESULT, 0);
-    glFinish();
-    for (int i = 0; i < 100 && presenter.Stamps[0] == 0; i++)
-    {
-        Sleep(1);
-    }
-    presenter.HasStamps = presenter.Stamps[0] != 0;
-    presenter.Stamps[0] = 1;
-    clear_errors();
-    return true;
+    return glGetError() == GL_NO_ERROR && presenter.Stamps != nullptr;
 }
 
 static void stop_presenter(void)
@@ -928,10 +902,6 @@ static void start_presenter(void)
         log_message(CoreDebugMessageType::Info, "off, the graphics driver can't say when a picture is finished");
         stop_presenter();
         return;
-    }
-    if (!l_Presenter->HasStamps)
-    {
-        log_message(CoreDebugMessageType::Info, "the graphics driver writes no time stamps, the game waits for each picture instead");
     }
     l_Presenter->Thread = std::thread(presenter_main, l_Presenter);
 }
@@ -994,18 +964,10 @@ static bool hand_over_picture(void)
         Sleep(1);
     }
     presenter.Stamps[stamp] = 0;
-    if (presenter.HasStamps)
-    {
-        l_GL.QueryCounter(presenter.StampQueries[stamp], GL_TIMESTAMP);
-        l_GL.GetQueryBufferObjectui64v(presenter.StampQueries[stamp], presenter.StampBuffer, GL_QUERY_RESULT,
-                                       stamp * sizeof(uint64_t));
-        glFlush();
-    }
-    else
-    {
-        glFinish();
-        presenter.Stamps[stamp] = 1;
-    }
+    l_GL.QueryCounter(presenter.StampQueries[stamp], GL_TIMESTAMP);
+    l_GL.GetQueryBufferObjectui64v(presenter.StampQueries[stamp], presenter.StampBuffer, GL_QUERY_RESULT,
+                                   stamp * sizeof(uint64_t));
+    glFlush();
 
     presenter.WriteSlot = presenter.Mailbox.exchange(presenter.WriteSlot | NewPicture) & ~NewPicture;
     SetEvent(presenter.Wake);
