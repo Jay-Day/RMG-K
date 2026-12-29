@@ -321,6 +321,7 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
             uint32_t slot;
             if (memcmp(rd_shadow(page), now, RD_PAGE_SIZE) == 0)
                 continue;
+            mem_base_rdram_page_changed(page);
             if (!rd_take_slot(&slot))
             {
                 l_rd.synced = 0;
