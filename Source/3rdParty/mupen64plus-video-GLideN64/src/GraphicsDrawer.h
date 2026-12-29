@@ -215,6 +215,7 @@ private:
 	void _updateDepthCompare() const;
 	void _updateTextures() const;
 	void _updateStates(DrawingState _drawingState) const;
+	u32 _cutOutQuarters() const;
 	void _prepareDrawTriangle(DrawingState _drawingState);
 	bool _canDraw() const;
 	void _drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag);

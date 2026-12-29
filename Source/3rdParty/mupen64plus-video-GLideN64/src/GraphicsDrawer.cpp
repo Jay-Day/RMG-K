@@ -657,6 +657,41 @@ static void _syncTiles()
 	FBLoadMap_SyncTile(gSP.textureTile[1]);
 }
 
+// How much of the colour of its transparent texels the cut-out about to be drawn loses. The console's edges are about a
+// pixel wide and show only a part of it. An enlarged texture has wider edges and shows all of it, e.g. as a dark rim.
+u32 GraphicsDrawer::_cutOutQuarters() const
+{
+	const bool indexed = triangles.num != 0;
+	const SPVertex * vertices = indexed ? triangles.vertices.data() : m_dmaVertices.data();
+	const u32 num = indexed ? triangles.num : m_dmaVerticesNum;
+	const f32 scaleS = gSP.texture.scales * calcShiftScaleS(*gSP.textureTile[0]);
+	const f32 scaleT = gSP.texture.scalet * calcShiftScaleT(*gSP.textureTile[0]);
+	f32 pixels = 0.0f, texels = 0.0f;
+	for (u32 i = 0; i + 2 < num; i += 3) {
+		f32 x[3], y[3], s[3], t[3];
+		u32 j = 0;
+		for (; j < 3; ++j) {
+			const SPVertex & v = vertices[indexed ? triangles.elements[i + j] : i + j];
+			const bool onScreen = (v.modify & MODIFY_XY) != 0;
+			if (!onScreen && v.w <= 0.0f)
+				break;
+			x[j] = onScreen ? v.x : v.x / v.w * gSP.viewport.vscale[0];
+			y[j] = onScreen ? v.y : v.y / v.w * gSP.viewport.vscale[1];
+			const f32 half = gDP.otherMode.texturePersp == 0 && (v.modify & MODIFY_ST) == 0 ? 0.5f : 1.0f;
+			s[j] = v.s * scaleS * half;
+			t[j] = v.t * scaleT * half;
+		}
+		if (j != 3)
+			continue;
+		pixels += std::fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+		texels += std::fabs((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
+	}
+	// in steps, so that nothing jumps while a camera zooms
+	if (pixels < 2.0f * texels)
+		return 2;
+	return pixels < 3.0f * texels ? 1 : 0;
+}
+
 void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 {
 	_syncTiles();
@@ -678,7 +713,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 		_updateViewport();
 
 	if (_drawingState == DrawingState::Triangle || _drawingState == DrawingState::ScreenSpaceTriangle)
-		textureCache().setCutOut(gDPIsCutOutTriangle());
+		textureCache().setCutOut(gDPIsCutOutTriangle() ? _cutOutQuarters() : 0);
 
 	if ((gSP.changed & CHANGED_TEXTURE) ||
 		(gDP.changed & (CHANGED_TILE | CHANGED_TMEM)) ||
