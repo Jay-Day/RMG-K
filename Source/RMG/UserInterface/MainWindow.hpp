@@ -163,6 +163,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     std::wstring ui_DisplayModeDevice;
     void restoreDisplayMode(void);
     bool applyExclusiveFullscreen(void);
+#else
+    bool ui_CompositorBypassed = false;
+    void updateCompositorBypass(void);
 #endif
     bool ui_NoSwitchToRomBrowser = false;
     bool ui_VidExtForceSetMode   = false;

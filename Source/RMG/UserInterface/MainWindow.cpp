@@ -44,6 +44,8 @@
 #include "VidExt.hpp"
 #ifdef _WIN32
 #include "DirectOutput.hpp"
+#else
+#include "Utilities/CompositorBypass.hpp"
 #endif // _WIN32
 
 #ifdef SCRIPTING_ENABLED
@@ -2288,7 +2290,29 @@ void MainWindow::changeEvent(QEvent* event)
     {
         this->applyChromeStyle();
     }
+
+#ifndef _WIN32
+    // also when the desktop's own shortcut did it
+    if (event->type() == QEvent::WindowStateChange)
+    {
+        this->updateCompositorBypass();
+    }
+#endif // _WIN32
 }
+
+#ifndef _WIN32
+// Only for a game in fullscreen: the desktop loses its own effects meanwhile.
+void MainWindow::updateCompositorBypass(void)
+{
+    const bool bypass = this->ui_VidExtRenderMode != VidExtRenderMode::Invalid && this->isFullScreen() &&
+        CoreSettingsGetBoolValue(SettingsID::GUI_LowLatencyDisplay);
+    if (bypass != this->ui_CompositorBypassed)
+    {
+        this->ui_CompositorBypassed = bypass;
+        Utilities::SetCompositorBypass(this, bypass);
+    }
+}
+#endif // _WIN32
 
 void MainWindow::configureTheme(QApplication* app)
 {
@@ -6899,6 +6923,9 @@ void MainWindow::on_VidExt_Init(VidExtRenderMode renderMode)
 {
     this->ui_VidExtRenderMode   = renderMode;
     this->ui_VidExtForceSetMode = true;
+#ifndef _WIN32
+    this->updateCompositorBypass();
+#endif // _WIN32
 
     if (CoreSettingsGetBoolValue(SettingsID::GUI_OpenGLES))
     {
@@ -7813,6 +7840,9 @@ void MainWindow::on_VidExt_Quit(void)
     }
 
     this->ui_VidExtRenderMode = VidExtRenderMode::Invalid;
+#ifndef _WIN32
+    this->updateCompositorBypass();
+#endif // _WIN32
 }
 
 #ifdef _WIN32

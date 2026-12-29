@@ -54,6 +54,7 @@ if (WIN32)
     pkg_check_modules(HIDAPI REQUIRED hidapi)
 else()
     pkg_check_modules(HIDAPI REQUIRED hidapi-hidraw)
+    pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
 endif()
 pkg_check_modules(LIBUSB1 REQUIRED libusb-1.0)
 
@@ -197,6 +198,8 @@ endif(NETPLAY)
 
 if (WIN32)
     list(APPEND RMG_SOURCES DirectOutput.cpp)
+else(WIN32)
+    list(APPEND RMG_SOURCES Utilities/CompositorBypass.cpp)
 endif(WIN32)
 
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES GENERATED TRUE)
@@ -284,7 +287,7 @@ endif(WIN32)
 
 if (NOT WIN32)
     find_package(Fontconfig REQUIRED)
-    target_link_libraries(RMG Qt6::DBus Fontconfig::Fontconfig)
+    target_link_libraries(RMG Qt6::DBus Fontconfig::Fontconfig PkgConfig::XCB)
 endif(NOT WIN32)
 
 if (UPDATER)

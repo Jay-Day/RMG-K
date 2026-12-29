@@ -570,8 +570,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString file) : QDialog(parent)
     // hide() it'd show with the dialog, in its top left corner
     this->exclusiveFullscreenSection->setParent(this);
     this->exclusiveFullscreenSection->hide();
-    this->lowLatencyDisplayCheckBox->setParent(this);
-    this->lowLatencyDisplayCheckBox->hide();
+    this->lowLatencyDisplayCheckBox->setToolTip(tr("Asks the desktop not to draw the screen itself while a game is in fullscreen, which can reduce the input delay. KDE Plasma on X11 does so. Other desktops decide for themselves, and on Wayland this does nothing. The picture can tear; turn this off if that bothers you. Applies from the next time a game goes to fullscreen."));
 #endif
     this->setupNavigation(rollbackTab, diagnosticsPage);
 }
@@ -875,6 +874,8 @@ void SettingsDialog::setupNavigation(QWidget* rollbackPage, QWidget* diagnostics
         combine({
 #ifdef _WIN32
             {tr("Windowed"), lowLatencyDisplayCheckBox}, {tr("Fullscreen"), exclusiveFullscreenSection},
+#else
+            {tr("Fullscreen"), lowLatencyDisplayCheckBox},
 #endif
             {tr("Theme"), appearanceSection}, {tr("On-Screen Display"), overlay}}),
         tr("Display"), {SettingsDialogTab::InterfaceOSD});
