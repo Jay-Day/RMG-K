@@ -1701,6 +1701,30 @@ static u16 _getLevelSize(u16 _firstSize, u32 _firstShift, u32 _shift)
 	return shift > firstShift ? static_cast<u16>(((_firstSize - 1) >> (shift - firstShift)) + 1) : _firstSize;
 }
 
+// What a smaller level takes from its tile: for _loadAccurate, which decodes the level, and for
+// _calculateTmemKey, which has to hash exactly the texels it is decoded from.
+template <class Level>
+static void _setLevel(Level & _level, u32 _tile, u16 _firstWidth, u16 _firstHeight)
+{
+	TileSizes sizes;
+	_calcTileSizes(_tile, sizes, nullptr);
+	const gDPTile & tile = gDP.tiles[_tile];
+	const gDPTile & firstTile = gDP.tiles[gSP.texture.tile + 1];
+	_level.line = tile.line;
+	_level.tMem = tile.tmem;
+	_level.palette = tile.palette;
+	_level.format = tile.format;
+	_level.size = tile.size;
+	_level.maskS = tile.masks;
+	_level.maskT = tile.maskt;
+	_level.clampS = tile.clamps != 0 || tile.masks == 0;
+	_level.clampT = tile.clampt != 0 || tile.maskt == 0;
+	_level.width = _getLevelSize(_firstWidth, firstTile.shifts, tile.shifts);
+	_level.height = _getLevelSize(_firstHeight, firstTile.shiftt, tile.shiftt);
+	_level.clampWidth = sizes.clampWidth;
+	_level.clampHeight = sizes.clampHeight;
+}
+
 void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 {
 	u64 ricecrc = 0;
@@ -1795,25 +1819,8 @@ void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 			if (mipLevel == _pTexture->max_level)
 				break;
 			++mipLevel;
-			const u32 tileMipLevel = gSP.texture.tile + mipLevel + 1;
-			gDPTile & mipTile = gDP.tiles[tileMipLevel];
-			gDPTile & prevMipTile = gDP.tiles[tileMipLevel - 1];
-			line = mipTile.line;
-			tmptex.tMem = mipTile.tmem;
-			tmptex.palette = mipTile.palette;
-			tmptex.maskS = mipTile.masks;
-			tmptex.maskT = mipTile.maskt;
-			tmptex.format = mipTile.format;
-			tmptex.size = mipTile.size;
-			TileSizes sizes;
-			_calcTileSizes(tileMipLevel, sizes, nullptr);
-			const gDPTile & firstTile = gDP.tiles[gSP.texture.tile + 1];
-			tmptex.width = _getLevelSize(_pTexture->width, firstTile.shifts, mipTile.shifts);
-			tmptex.height = _getLevelSize(_pTexture->height, firstTile.shiftt, mipTile.shiftt);
-			tmptex.clampWidth = sizes.clampWidth;
-			tmptex.clampHeight = sizes.clampHeight;
-			tmptex.clampS = mipTile.clamps != 0 || mipTile.masks == 0;
-			tmptex.clampT = mipTile.clampt != 0 || mipTile.maskt == 0;
+			_setLevel(tmptex, gSP.texture.tile + mipLevel + 1, _pTexture->width, _pTexture->height);
+			line = tmptex.line;
 			_pTexture->textureBytes += (tmptex.width * tmptex.height) << sizeShift;
 		}
 
@@ -2134,7 +2141,8 @@ u64 _calculateTmemKey(u32 _t, const gDPTile & _tile, u32 _flags, u16 _width, u16
 	l.mirrorS = static_cast<u8>(_tile.mirrors);
 	l.mirrorT = static_cast<u8>(_tile.mirrort);
 
-	// the mipmap levels _loadAccurate decodes, and the tile shifts it stores with each
+	// the mipmap levels _loadAccurate decodes, the tile shifts it stores with each,
+	// and what _flags says of the first level only
 	u32 maxLevel = 0;
 	if (currentCombiner()->usesLOD() && gSP.texture.level > 1 && _t > 0)
 		maxLevel = gDP.otherMode.textureDetail == G_TD_DETAIL ? gSP.texture.level : gSP.texture.level - 1;
@@ -2143,28 +2151,15 @@ u64 _calculateTmemKey(u32 _t, const gDPTile & _tile, u32 _flags, u16 _width, u16
 		if (maxLevel == 0)
 			break;
 		const gDPTile & st = gDP.tiles[(gSP.texture.tile + level + 1) & 7];
-		const u32 shifts[2] = { st.shifts, st.shiftt };
-		key.bytes(shifts, sizeof(shifts));
+		const u32 own[] = { st.shifts, st.shiftt, l.maskS, l.maskT, l.clampS, l.clampT, l.format, l.size };
+		key.bytes(own, sizeof(own));
 		if (level == maxLevel)
 			break;
 		++level;
 		const u32 tileMipLevel = gSP.texture.tile + level + 1;
 		if (tileMipLevel > 7)
 			break;
-		const gDPTile & mipTile = gDP.tiles[tileMipLevel];
-		l.line = static_cast<u16>(mipTile.line);
-		l.tMem = mipTile.tmem;
-		l.palette = mipTile.palette;
-		l.maskS = static_cast<u8>(mipTile.masks);
-		l.maskT = static_cast<u8>(mipTile.maskt);
-		l.format = mipTile.format;
-		l.size = mipTile.size;
-		TileSizes sizes;
-		_calcTileSizes(tileMipLevel, sizes, nullptr);
-		l.width = std::min(l.width, static_cast<u16>(sizes.width));
-		l.height = std::min(l.height, static_cast<u16>(sizes.height));
-		l.clampWidth = static_cast<u16>(sizes.clampWidth);
-		l.clampHeight = static_cast<u16>(sizes.clampHeight);
+		_setLevel(l, tileMipLevel, _width, _height);
 	}
 
 	u64 crc = key.done();
