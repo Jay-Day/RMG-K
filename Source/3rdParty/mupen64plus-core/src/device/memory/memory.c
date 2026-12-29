@@ -42,16 +42,30 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#ifdef _WIN32
+#if defined(_WIN32)
+#define MB_WRITE_TRACKING
 #include <malloc.h>
 #include <string.h>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#define MB_WRITE_TRACKING
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <linux/userfaultfd.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
-/* Set when the full mem base was allocated with MEM_WRITE_WATCH: the OS then
- * notes every page of it that any code in this process writes (CPU stores,
+#ifdef MB_WRITE_TRACKING
+/* Set when the full mem base was allocated with write tracking: the OS then
+ * notes every page of RDRAM that any code in this process writes (CPU stores,
  * DMA copies, plugins, state loads). Rollback delta saves rely on that. A GPU
  * writing an imported RDRAM is not seen (see CorePluginsGfxRdramWritesTracked). */
 static int l_mem_base_write_watch = 0;
@@ -70,6 +84,209 @@ static uint32_t l_stamp_reset = 0;
 static uint8_t l_owed[MB_STAMP_PAGES];
 static uint8_t l_rearmed[MB_STAMP_PAGES];
 static uint32_t l_owed_count = 0;
+
+/* What each OS provides:
+ * mb_os_alloc: size bytes, 64 KB aligned and zeroed, with the writes to the RDRAM at their
+ * start tracked. NULL if this machine can't.
+ * mb_os_written: lists the RDRAM pages of the range written since they were last reset, in
+ * ascending order, and resets them too if asked. Returns 0 on failure.
+ * mb_os_reset: resets all of RDRAM. Returns 0 on failure. */
+#ifdef _WIN32
+static void* mb_os_alloc(size_t size)
+{
+    /* VirtualAlloc memory is 64 KB aligned. Untracked pages cost nothing extra: only a
+     * write after a tracking reset (rollback sessions) takes a fault. */
+    return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+}
+
+static int mb_os_written(uint8_t* rdram, uint32_t first, uint32_t count, int reset, uint16_t* pages, uint32_t* found)
+{
+    static void* addresses[MB_STAMP_PAGES];
+    ULONG_PTR written = count;
+    ULONG_PTR i;
+    DWORD granularity = 0;
+    if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, rdram + (size_t)first * 4096, (SIZE_T)count * 4096,
+                      addresses, &written, &granularity) != 0 ||
+        granularity != 4096 || written > count)
+        return 0;
+    for (i = 0; i < written; ++i)
+        pages[i] = (uint16_t)((size_t)((uint8_t*)addresses[i] - rdram) / 4096);
+    *found = (uint32_t)written;
+    return 1;
+}
+
+static int mb_os_reset(uint8_t* rdram)
+{
+    return ResetWriteWatch(rdram, RDRAM_MAX_SIZE) == 0;
+}
+#else
+/* Linux 6.7: RDRAM is registered with a userfaultfd whose write protection the kernel lifts by
+ * itself at a page's first write (the kernel's own writes too), and PAGEMAP_SCAN lists the pages
+ * without it, and protects them again. Older kernel headers lack some of the names. */
+#ifndef UFFD_USER_MODE_ONLY
+#define UFFD_USER_MODE_ONLY 1
+#endif
+#ifndef UFFD_FEATURE_WP_UNPOPULATED
+#define UFFD_FEATURE_WP_UNPOPULATED (1 << 13)
+#endif
+#ifndef UFFD_FEATURE_WP_ASYNC
+#define UFFD_FEATURE_WP_ASYNC (1 << 15)
+#endif
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+#ifndef PAGEMAP_SCAN
+#define PAGEMAP_SCAN _IOWR('f', 16, struct pm_scan_arg)
+#define PAGE_IS_WRITTEN (1 << 1)
+#define PM_SCAN_WP_MATCHING (1 << 0)
+#define PM_SCAN_CHECK_WPASYNC (1 << 1)
+struct page_region
+{
+    __u64 start;
+    __u64 end;
+    __u64 categories;
+};
+struct pm_scan_arg
+{
+    __u64 size;
+    __u64 flags;
+    __u64 start;
+    __u64 end;
+    __u64 walk_end;
+    __u64 vec;
+    __u64 vec_len;
+    __u64 max_pages;
+    __u64 category_inverted;
+    __u64 category_mask;
+    __u64 category_anyof_mask;
+    __u64 return_mask;
+};
+#endif
+
+static int l_uffd = -1;
+static int l_pagemap = -1;
+
+/* Returns the number of regions (runs of written pages), or -1. */
+static int mb_os_scan(uint8_t* rdram, uint32_t first, uint32_t count, int reset, struct page_region* regions)
+{
+    struct pm_scan_arg scan;
+    memset(&scan, 0, sizeof(scan));
+    scan.size = sizeof(scan);
+    scan.flags = PM_SCAN_CHECK_WPASYNC | (reset ? PM_SCAN_WP_MATCHING : 0);
+    scan.start = (uintptr_t)rdram + (size_t)first * 4096;
+    scan.end = scan.start + (size_t)count * 4096;
+    scan.vec = (uintptr_t)regions;
+    scan.vec_len = regions != NULL ? count : 0;
+    scan.category_mask = PAGE_IS_WRITTEN;
+    scan.return_mask = PAGE_IS_WRITTEN;
+    /* walk_end is not checked: a complete scan of more than 512 regions can leave it short of the
+     * end. There is room for every region, so the scan only stops early on an error. */
+    return ioctl(l_pagemap, PAGEMAP_SCAN, &scan);
+}
+
+static int mb_os_written(uint8_t* rdram, uint32_t first, uint32_t count, int reset, uint16_t* pages, uint32_t* found)
+{
+    static struct page_region regions[MB_STAMP_PAGES];
+    const int runs = mb_os_scan(rdram, first, count, reset, regions);
+    uint32_t written = 0;
+    int i;
+    if (runs < 0)
+        return 0;
+    for (i = 0; i < runs; ++i)
+    {
+        uint32_t page = (uint32_t)((regions[i].start - (uintptr_t)rdram) / 4096);
+        const uint32_t end = (uint32_t)((regions[i].end - (uintptr_t)rdram) / 4096);
+        for (; page < end; ++page)
+            pages[written++] = (uint16_t)page;
+    }
+    *found = written;
+    return 1;
+}
+
+static int mb_os_reset(uint8_t* rdram)
+{
+    return mb_os_scan(rdram, 0, MB_STAMP_PAGES, 1, NULL) >= 0;
+}
+
+/* Returns what this machine lacks, NULL if RDRAM is tracked now. */
+static const char* mb_os_track(uint8_t* rdram)
+{
+    struct uffdio_api api;
+    struct uffdio_register range;
+    uint16_t page = 0;
+    uint32_t found = 0;
+    if (sysconf(_SC_PAGESIZE) != 4096)
+        return "4 KB pages";
+    l_uffd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+    if (l_uffd < 0)
+        return "userfaultfd";
+    memset(&api, 0, sizeof(api));
+    api.api = UFFD_API;
+    api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP | UFFD_FEATURE_WP_UNPOPULATED | UFFD_FEATURE_WP_ASYNC;
+    if (ioctl(l_uffd, UFFDIO_API, &api) != 0)
+        return "UFFD_FEATURE_WP_ASYNC";
+    /* A huge page would be tracked as one. All pages are there from the start: a page that is
+     * first read, not written, would count as written. */
+    madvise(rdram, RDRAM_MAX_SIZE, MADV_NOHUGEPAGE);
+    if (madvise(rdram, RDRAM_MAX_SIZE, MADV_POPULATE_WRITE) != 0)
+        return "MADV_POPULATE_WRITE";
+    memset(&range, 0, sizeof(range));
+    range.range.start = (uintptr_t)rdram;
+    range.range.len = RDRAM_MAX_SIZE;
+    range.mode = UFFDIO_REGISTER_MODE_WP;
+    if (ioctl(l_uffd, UFFDIO_REGISTER, &range) != 0)
+        return "UFFDIO_REGISTER";
+    l_pagemap = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (l_pagemap < 0)
+        return "/proc/self/pagemap";
+    if (!mb_os_written(rdram, 0, 1, 1, &page, &found))
+        return "PAGEMAP_SCAN";
+    if (!mb_os_written(rdram, 0, 1, 0, &page, &found) || found != 0)
+        return "a tracking reset";
+    *(volatile uint8_t*)rdram = 0;
+    if (!mb_os_written(rdram, 0, 1, 0, &page, &found) || found != 1)
+        return "a tracked write";
+    return NULL;
+}
+
+static void mb_os_untrack(void)
+{
+    if (l_pagemap >= 0)
+        close(l_pagemap);
+    if (l_uffd >= 0)
+        close(l_uffd); /* unregisters RDRAM */
+    l_pagemap = -1;
+    l_uffd = -1;
+}
+
+static void* mb_os_alloc(size_t size)
+{
+    const size_t align = 64 * 1024;
+    const char* missing;
+    uint8_t* block = (uint8_t*)mmap(NULL, size + align, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t* base;
+    if (block == MAP_FAILED)
+        return NULL;
+    base = (uint8_t*)(((uintptr_t)block + align - 1) & ~(uintptr_t)(align - 1));
+    if (base != block)
+        munmap(block, (size_t)(base - block));
+    if (base != block + align)
+        munmap(base + size, (size_t)(block + align - base));
+    errno = 0;
+    missing = mb_os_track(base);
+    if (missing != NULL)
+    {
+        /* Not every check that fails sets errno. */
+        const int error = errno;
+        DebugMessage(M64MSG_INFO, "RDRAM writes can't be tracked here: %s failed%s%s%s", missing,
+                     error != 0 ? " (" : "", error != 0 ? strerror(error) : "", error != 0 ? ")" : "");
+        mb_os_untrack();
+        munmap(base, size);
+        return NULL;
+    }
+    return base;
+}
+#endif
 
 static void mb_owed_clear(void)
 {
@@ -100,9 +317,9 @@ static uint32_t mb_busy_run_end(uint32_t page, int busy)
 
 /* Lists the pages written since the last call (all busy ones included), in ascending order, and
  * starts a new period. Returns 0 on failure, with those listed so far. */
-static int mb_fetch_written(uint8_t* rdram, void** addresses, ULONG_PTR* count)
+static int mb_fetch_written(uint8_t* rdram, uint16_t* pages, uint32_t* count)
 {
-    ULONG_PTR total = 0;
+    uint32_t total = 0;
     uint32_t page, end;
     ++l_period;
     for (page = 0; page < MB_STAMP_PAGES; ++page)
@@ -110,8 +327,7 @@ static int mb_fetch_written(uint8_t* rdram, void** addresses, ULONG_PTR* count)
             l_busy[page] = 0;
     for (page = 0; page < MB_STAMP_PAGES; page = end)
     {
-        ULONG_PTR found, i;
-        DWORD granularity = 0;
+        uint32_t found, i;
         int listed = l_busy[page];
         end = mb_busy_run_end(page, listed);
         if (!listed && page > 0 && end < MB_STAMP_PAGES && end - page < MB_BUSY_GAP)
@@ -125,20 +341,17 @@ static int mb_fetch_written(uint8_t* rdram, void** addresses, ULONG_PTR* count)
         if (listed)
         {
             for (i = page; i < end; ++i)
-                addresses[total++] = rdram + i * 4096;
+                pages[total++] = (uint16_t)i;
             continue;
         }
-        found = end - page;
-        if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, rdram + (size_t)page * 4096, (SIZE_T)(end - page) * 4096,
-                          addresses + total, &found, &granularity) != 0 ||
-            granularity != 4096 || found > end - page)
+        if (!mb_os_written(rdram, page, end - page, 1, pages + total, &found))
         {
             *count = total;
             return 0;
         }
         for (i = total; i < total + found; ++i)
         {
-            const size_t written = (size_t)((uint8_t*)addresses[i] - rdram) / 4096;
+            const uint32_t written = pages[i];
             l_busy[written] = !l_asked[written] && l_period - l_written_in[written] <= MB_BUSY_NEAR;
             l_written_in[written] = l_period;
         }
@@ -148,6 +361,7 @@ static int mb_fetch_written(uint8_t* rdram, void** addresses, ULONG_PTR* count)
     return 1;
 }
 
+#ifdef _WIN32
 /* RDRAM is locked in memory while the stamps are in use. The OS reports an all-zero page it took
  * out of the working set as written as soon as something reads it, so without the lock a page
  * nothing wrote could get a new stamp at any time. */
@@ -216,15 +430,16 @@ static void mb_lock_rdram(uint8_t* rdram)
         at += size;
     }
 }
+#endif
 
-static void mb_stamp_reset_pages(const uint8_t* rdram, void* const* addresses, ULONG_PTR count)
+static void mb_stamp_reset_pages(const uint16_t* pages, uint32_t count)
 {
-    ULONG_PTR i;
+    uint32_t i;
     ++l_stamp_seq;
     for (i = 0; i < count; ++i)
     {
-        const size_t page = (size_t)((const uint8_t*)addresses[i] - rdram) / 4096;
-        if (page < MB_STAMP_PAGES && (l_page_stamp[page] <= l_stamp_reset || l_rearmed[page]))
+        const uint32_t page = pages[i];
+        if (l_page_stamp[page] <= l_stamp_reset || l_rearmed[page])
             l_page_stamp[page] = l_stamp_seq;
     }
     l_stamp_reset = l_stamp_seq;
@@ -431,18 +646,20 @@ void* init_mem_base(void)
     void* mem_base;
 
     /* First try the full mem base alloc */
-#ifdef _WIN32
-    /* With write tracking, for delta rollback saves. VirtualAlloc memory is
-     * 64 KB aligned. Untracked pages cost nothing extra: only a write after a
-     * tracking reset (rollback sessions) takes a fault. */
-    mem_base = VirtualAlloc(NULL, MB_MAX_SIZE_FULL, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+#ifdef MB_WRITE_TRACKING
+    /* With write tracking, for delta rollback saves */
+    mem_base = mb_os_alloc(MB_MAX_SIZE_FULL);
     l_mem_base_write_watch = mem_base != NULL;
     if (mem_base == NULL)
+#endif
+    {
+#ifdef _WIN32
         mem_base = _aligned_malloc(MB_MAX_SIZE_FULL, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT);
 #else
-    if (posix_memalign(&mem_base, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT, MB_MAX_SIZE_FULL) != 0)
-        mem_base = NULL;
+        if (posix_memalign(&mem_base, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT, MB_MAX_SIZE_FULL) != 0)
+            mem_base = NULL;
 #endif
+    }
     if (mem_base == NULL) {
         /* if it failed, try the compressed mem base alloc */
         mem_base = malloc(MB_MAX_SIZE);
@@ -464,16 +681,24 @@ void* init_mem_base(void)
 
 void release_mem_base(void* mem_base)
 {
-#ifdef _WIN32
+#ifdef MB_WRITE_TRACKING
     if (MEM_BASE_MODE(mem_base) == 0 && l_mem_base_write_watch)
     {
+#ifdef _WIN32
         VirtualFree(MEM_BASE_PTR(mem_base), 0, MEM_RELEASE);
-        l_mem_base_write_watch = 0;
         l_rdram_locked = MB_UNLOCKED;
+#else
+        mb_os_untrack();
+        munmap(MEM_BASE_PTR(mem_base), MB_MAX_SIZE_FULL);
+#endif
+        l_mem_base_write_watch = 0;
         memset(l_busy, 0, sizeof(l_busy));
         memset(l_asked, 0, sizeof(l_asked));
+        return;
     }
-    else if (MEM_BASE_MODE(mem_base) == 0)
+#endif
+#ifdef _WIN32
+    if (MEM_BASE_MODE(mem_base) == 0)
         _aligned_free(MEM_BASE_PTR(mem_base));
     else
 #endif
@@ -487,7 +712,7 @@ int mem_base_has_extra_rdram(void* mem_base)
 
 int mem_base_rdram_tracked(void* mem_base)
 {
-#ifdef _WIN32
+#ifdef MB_WRITE_TRACKING
     return l_mem_base_write_watch && MEM_BASE_MODE(mem_base) == 0;
 #else
     (void)mem_base;
@@ -497,57 +722,39 @@ int mem_base_rdram_tracked(void* mem_base)
 
 int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset)
 {
-#ifdef _WIN32
-    enum { PAGES = RDRAM_MAX_SIZE / 4096 };
-    static void* addresses[PAGES];
-    ULONG_PTR count = PAGES;
-    DWORD granularity = 0;
+#ifdef MB_WRITE_TRACKING
     uint8_t* rdram;
-    ULONG_PTR i;
+    uint32_t count = 0;
+    uint32_t i;
     if (!mem_base_rdram_tracked(mem_base))
         return -1;
     rdram = (uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
     if (reset)
     {
-        if (!mb_fetch_written(rdram, addresses, &count))
-        {
-            if (l_stamp_seq != 0)
-                mb_stamp_reset_pages(rdram, addresses, count);
+        const int fetched = mb_fetch_written(rdram, pages, &count);
+        if (l_stamp_seq != 0)
+            mb_stamp_reset_pages(pages, count);
+        if (!fetched)
             return -1;
-        }
     }
-    else if (GetWriteWatch(0, rdram, RDRAM_MAX_SIZE, addresses, &count, &granularity) != 0 ||
-             granularity != 4096 || count > PAGES)
+    else if (!mb_os_written(rdram, 0, MB_STAMP_PAGES, 0, pages, &count))
         return -1;
-    if (l_owed_count == 0)
-    {
-        for (i = 0; i < count; ++i)
-            pages[i] = (uint16_t)(((const uint8_t*)addresses[i] - rdram) / 4096);
-    }
-    else
+    if (l_owed_count != 0)
     {
         /* with the pages marks took out of the tracking: the same set, in the same
          * (ascending) order, as the tracking alone would give without marks */
-        static uint8_t any[PAGES];
-        ULONG_PTR n = 0;
+        static uint8_t any[MB_STAMP_PAGES];
+        uint32_t n = 0;
         memcpy(any, l_owed, sizeof(any));
         for (i = 0; i < count; ++i)
-        {
-            const size_t page = (size_t)((const uint8_t*)addresses[i] - rdram) / 4096;
-            if (page < PAGES)
-                any[page] = 1;
-        }
-        for (i = 0; i < PAGES; ++i)
+            any[pages[i]] = 1;
+        for (i = 0; i < MB_STAMP_PAGES; ++i)
             if (any[i])
                 pages[n++] = (uint16_t)i;
-        if (reset && l_stamp_seq != 0)
-            mb_stamp_reset_pages(rdram, addresses, count);
         if (reset)
             mb_owed_clear();
         return (int)n;
     }
-    if (reset && l_stamp_seq != 0)
-        mb_stamp_reset_pages(rdram, addresses, count);
     return (int)count;
 #else
     (void)mem_base;
@@ -559,7 +766,7 @@ int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset)
 
 void mem_base_rdram_page_changed(uint32_t page)
 {
-#ifdef _WIN32
+#ifdef MB_WRITE_TRACKING
     l_written_in[page] = l_period;
 #else
     (void)page;
@@ -568,20 +775,19 @@ void mem_base_rdram_page_changed(uint32_t page)
 
 int mem_base_rdram_reset_written(void* mem_base)
 {
-#ifdef _WIN32
+#ifdef MB_WRITE_TRACKING
+    uint8_t* rdram;
     if (!mem_base_rdram_tracked(mem_base))
         return 0;
+    rdram = (uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
     memset(l_busy, 0, sizeof(l_busy));
     if (l_stamp_seq != 0)
     {
         /* write stamps: the pages this reset forgets, read without a reset first */
-        static void* addresses[MB_STAMP_PAGES];
-        ULONG_PTR count = MB_STAMP_PAGES;
-        DWORD granularity = 0;
-        const uint8_t* rdram = (const uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
-        if (GetWriteWatch(0, (PVOID)rdram, RDRAM_MAX_SIZE, addresses, &count, &granularity) == 0 &&
-            granularity == 4096 && count <= MB_STAMP_PAGES)
-            mb_stamp_reset_pages(rdram, addresses, count);
+        static uint16_t pages[MB_STAMP_PAGES];
+        uint32_t count = 0;
+        if (mb_os_written(rdram, 0, MB_STAMP_PAGES, 0, pages, &count))
+            mb_stamp_reset_pages(pages, count);
         else
         {
             int i;
@@ -592,7 +798,7 @@ int mem_base_rdram_reset_written(void* mem_base)
         }
     }
     mb_owed_clear();
-    return ResetWriteWatch((uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM, RDRAM_MAX_SIZE) == 0;
+    return mb_os_reset(rdram);
 #else
     (void)mem_base;
     return 0;
@@ -601,12 +807,10 @@ int mem_base_rdram_reset_written(void* mem_base)
 
 static uint32_t mb_pages_stamp(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out, int mark)
 {
-#ifdef _WIN32
-    static void* addresses[MB_STAMP_PAGES];
-    ULONG_PTR found;
-    DWORD granularity = 0;
-    const uint8_t* rdram;
-    uint32_t now, i;
+#ifdef MB_WRITE_TRACKING
+    static uint16_t pages[MB_STAMP_PAGES];
+    uint8_t* rdram;
+    uint32_t found, now, i;
     if (!mem_base_rdram_tracked(mem_base) || first >= MB_STAMP_PAGES || count == 0)
         return 0;
     if (count > MB_STAMP_PAGES - first)
@@ -624,22 +828,19 @@ static uint32_t mb_pages_stamp(void* mem_base, uint32_t first, uint32_t count, u
         l_stamp_reset = 1;
         l_stamp_seq = 1;
     }
-    rdram = (const uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
+    rdram = (uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
+#ifdef _WIN32
     if (l_rdram_locked == MB_UNLOCKED)
-        mb_lock_rdram((uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM);
-    found = count;
+        mb_lock_rdram(rdram);
+#endif
     /* a mark reads and resets the range's tracking in one call (nothing writes RDRAM between the two):
      * the pages it finds are owed to the next delta save, and a write after the mark shows again */
-    if (GetWriteWatch(mark ? WRITE_WATCH_FLAG_RESET : 0, (PVOID)(rdram + (size_t)first * 4096), (SIZE_T)count * 4096,
-                      addresses, &found, &granularity) != 0 ||
-        granularity != 4096 || found > count)
+    if (!mb_os_written(rdram, first, count, mark, pages, &found))
         return 0;
     now = ++l_stamp_seq;
-    for (i = 0; i < (uint32_t)found; ++i)
+    for (i = 0; i < found; ++i)
     {
-        const size_t page = (size_t)((const uint8_t*)addresses[i] - rdram) / 4096;
-        if (page >= MB_STAMP_PAGES)
-            continue;
+        const uint32_t page = pages[i];
         /* first sighting since the newest reset, or since a mark took the page out of the tracking */
         if (l_page_stamp[page] <= l_stamp_reset || l_rearmed[page])
             l_page_stamp[page] = now;
