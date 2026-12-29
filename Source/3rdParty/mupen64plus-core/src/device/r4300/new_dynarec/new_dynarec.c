@@ -304,6 +304,17 @@ static unsigned char shared_page[4096]; // Has part of a block which is entered 
 // since it was last invalidated (rollback_page_code_unchanged).
 static unsigned short jump_in_first[RDRAM_MAX_SIZE>>12];
 static unsigned short jump_in_last[RDRAM_MAX_SIZE>>12];
+// Register jumps the return-address cache (mini_ht) missed: guest address and
+// clean entry point. A hit reads one cache line; get_addr_ht reads two that
+// are seldom cached. Read by jump_vaddr (linkage_x64.asm).
+#define JUMP_CACHE_SIZE 1024 // Same as in linkage_x64.asm
+struct jump_cache_entry { uint64_t vaddr; void *addr; };
+struct jump_cache_entry jump_cache[JUMP_CACHE_SIZE];
+// Entries stored since the last clear. Games that use the TLB clear many times
+// a frame, so a few entries are cleared one by one. Starts with a full clear.
+#define JUMP_CACHE_LISTED 64
+static unsigned short jump_cache_stored[JUMP_CACHE_LISTED];
+static u_int jump_cache_count=JUMP_CACHE_LISTED+1;
 #endif
 static struct new_dynarec_rollback_stats rollback_stats;
 
@@ -1901,6 +1912,20 @@ static void remove_hash(u_int vaddr)
   }
 }
 
+// Forget the cached targets of register jumps. Needed whenever compiled code
+// may have been removed, replaced or overwritten.
+static void clear_jump_caches(void)
+{
+  #if defined(USE_MINI_HT) || NEW_DYNAREC == NEW_DYNAREC_X64
+  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  #endif
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(jump_cache_count>JUMP_CACHE_LISTED) memset(jump_cache,-1,sizeof(jump_cache));
+  else for(u_int i=0;i<jump_cache_count;i++) jump_cache[jump_cache_stored[i]].vaddr=(uint64_t)-1;
+  jump_cache_count=0;
+  #endif
+}
+
 /**** Interpreted opcodes ****/
 /* RMG-K lockstep: a learned load or its paired store took its stub (or any
  * slow access while loads are learned): fblock.c journals copies. */
@@ -2109,6 +2134,7 @@ static void TLBWI_new(int pcaddr, int count)
     }
   }
   cached_interp_TLBWI();
+  clear_jump_caches(); // The new entry can map over an address another entry maps
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: index=%d",state->cp0_regs[CP0_INDEX_REG]);
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: start_even=%x end_even=%x phys_even=%x v=%d d=%d",r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].phys_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].v_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].d_even);
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: start_odd=%x end_odd=%x phys_odd=%x v=%d d=%d",r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].phys_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].v_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].d_odd);
@@ -2199,6 +2225,7 @@ static void TLBWR_new(int pcaddr, int count)
     }
   }
   cached_interp_TLBWR();
+  clear_jump_caches(); // The new entry can map over an address another entry maps
   /* Combine r4300->cp0.tlb.LUT_r, r4300->cp0.tlb.LUT_w, and invalid_code into a single table
      for fast look up. */
   for (i=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].start_even>>12; i<=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].end_even>>12; i++)
@@ -3049,6 +3076,24 @@ void *get_addr_ht(u_int vaddr)
   ROLLBACK_COUNT_RETURN_PTR(get_addr_ht_count, get_addr(vaddr));
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+// As get_addr_ht, for a register jump that jump_cache doesn't have. Only clean
+// entry points are kept: a dirty one has to compare its source each time.
+void *get_jump_addr(u_int vaddr)
+{
+  void *addr=get_addr_ht(vaddr);
+  const struct ll_entry *head=hash_table[((vaddr>>16)^vaddr)&0xFFFF][0];
+  if(head&&head->vaddr==vaddr&&head->addr==head->clean_addr&&head->addr==addr) {
+    u_int index=(vaddr>>2)&(JUMP_CACHE_SIZE-1);
+    jump_cache[index].vaddr=vaddr;
+    jump_cache[index].addr=addr;
+    if(jump_cache_count<JUMP_CACHE_LISTED) jump_cache_stored[jump_cache_count]=index;
+    if(jump_cache_count<=JUMP_CACHE_LISTED) jump_cache_count++;
+  }
+  return addr;
+}
+#endif
+
 void *get_addr_32(u_int vaddr,u_int flags)
 {
   struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
@@ -3390,7 +3435,7 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_
   }
 
   // Return-address cache entries can bypass the checked block/link lists.
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht, -1, sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  clear_jump_caches();
 }
 #endif
 
@@ -3443,9 +3488,7 @@ void invalidate_block(u_int block)
     if(real_block>=0x80000&&real_block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[real_block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
   }
   else if(block>=0x80000&&block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
-  #ifdef USE_MINI_HT
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
-  #endif
+  clear_jump_caches();
 }
 
 // memory_map's entry for a page, from the TLB lookup tables and invalid_code.
@@ -3477,9 +3520,7 @@ static void invalidate_all_pages(void)
   #if NEW_DYNAREC >= NEW_DYNAREC_ARM
   cache_flush((char *)base_addr_rx,(char *)base_addr_rx+(1<<TARGET_SIZE_2));
   #endif
-  #ifdef USE_MINI_HT
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
-  #endif
+  clear_jump_caches();
   // TLB
   for(page=0;page<0x100000;page++) {
     remap_tlb_page(page);
@@ -9770,7 +9811,7 @@ void new_dynarec_init(void)
     g_dev.r4300.cached_interp.invalid_code[n]=1;
   for(n=0;n<65536;n++)
     hash_table[n][0]=hash_table[n][1]=NULL;
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  clear_jump_caches();
   #if NEW_DYNAREC == NEW_DYNAREC_X64
   for(n=0;n<RDRAM_MAX_SIZE>>12;n++)
     clear_code_pages(n);
@@ -12993,5 +13034,7 @@ int new_recompile_block(int addr)
     }
     expirep=(expirep+1)&65535;
   }
+  // Cached jump targets may be in replaced or expired blocks
+  clear_jump_caches();
   return 0;
 }
