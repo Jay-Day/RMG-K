@@ -24,6 +24,11 @@
   <file alias="icons/black/svg/arrow-down-s-line.svg">Resource/icons/black/svg/arrow-down-s-line.svg</file>
   <file alias="icons/black/svg/arrow-up-s-line.svg">Resource/icons/black/svg/arrow-up-s-line.svg</file>
   <file alias="icons/black/svg/arrow-bar-right-line.svg">Resource/icons/black/svg/arrow-bar-right-line.svg</file>
+  <file alias="icons/black/svg/bug-line.svg">Resource/icons/black/svg/bug-line.svg</file>
+  <file alias="icons/black/svg/step-into-line.svg">Resource/icons/black/svg/step-into-line.svg</file>
+  <file alias="icons/black/svg/step-over-line.svg">Resource/icons/black/svg/step-over-line.svg</file>
+  <file alias="icons/black/svg/crosshair-line.svg">Resource/icons/black/svg/crosshair-line.svg</file>
+  <file alias="icons/black/svg/return-line.svg">Resource/icons/black/svg/return-line.svg</file>
   <file alias="icons/black/svg/aed-electrodes-fill.svg">Resource/icons/black/svg/aed-electrodes-fill.svg</file>
   <file alias="icons/black/svg/aed-electrodes-line.svg">Resource/icons/black/svg/aed-electrodes-line.svg</file>
   <file alias="icons/black/svg/brush-line.svg">Resource/icons/black/svg/brush-line.svg</file>
@@ -33,6 +38,7 @@
   <file alias="icons/black/svg/clapperboard-line.svg">Resource/icons/black/svg/clapperboard-line.svg</file>
   <file alias="icons/black/svg/close-line.svg">Resource/icons/black/svg/close-line.svg</file>
   <file alias="icons/black/svg/code-box-line.svg">Resource/icons/black/svg/code-box-line.svg</file>
+  <file alias="icons/black/svg/database-2-line.svg">Resource/icons/black/svg/database-2-line.svg</file>
   <file alias="icons/black/svg/copy-check-line.svg">Resource/icons/black/svg/copy-check-line.svg</file>
   <file alias="icons/black/svg/copy-line.svg">Resource/icons/black/svg/copy-line.svg</file>
   <file alias="icons/black/svg/delete-back-line.svg">Resource/icons/black/svg/delete-back-line.svg</file>
@@ -90,6 +96,11 @@
   <file alias="icons/white/svg/arrow-down-s-line.svg">Resource/icons/white/svg/arrow-down-s-line.svg</file>
   <file alias="icons/white/svg/arrow-up-s-line.svg">Resource/icons/white/svg/arrow-up-s-line.svg</file>
   <file alias="icons/white/svg/arrow-bar-right-line.svg">Resource/icons/white/svg/arrow-bar-right-line.svg</file>
+  <file alias="icons/white/svg/bug-line.svg">Resource/icons/white/svg/bug-line.svg</file>
+  <file alias="icons/white/svg/step-into-line.svg">Resource/icons/white/svg/step-into-line.svg</file>
+  <file alias="icons/white/svg/step-over-line.svg">Resource/icons/white/svg/step-over-line.svg</file>
+  <file alias="icons/white/svg/crosshair-line.svg">Resource/icons/white/svg/crosshair-line.svg</file>
+  <file alias="icons/white/svg/return-line.svg">Resource/icons/white/svg/return-line.svg</file>
   <file alias="icons/white/svg/aed-electrodes-fill.svg">Resource/icons/white/svg/aed-electrodes-fill.svg</file>
   <file alias="icons/white/svg/aed-electrodes-line.svg">Resource/icons/white/svg/aed-electrodes-line.svg</file>
   <file alias="icons/white/svg/brush-line.svg">Resource/icons/white/svg/brush-line.svg</file>
@@ -99,6 +110,7 @@
   <file alias="icons/white/svg/clapperboard-line.svg">Resource/icons/white/svg/clapperboard-line.svg</file>
   <file alias="icons/white/svg/close-line.svg">Resource/icons/white/svg/close-line.svg</file>
   <file alias="icons/white/svg/code-box-line.svg">Resource/icons/white/svg/code-box-line.svg</file>
+  <file alias="icons/white/svg/database-2-line.svg">Resource/icons/white/svg/database-2-line.svg</file>
   <file alias="icons/white/svg/copy-check-line.svg">Resource/icons/white/svg/copy-check-line.svg</file>
   <file alias="icons/white/svg/copy-line.svg">Resource/icons/white/svg/copy-line.svg</file>
   <file alias="icons/white/svg/delete-back-line.svg">Resource/icons/white/svg/delete-back-line.svg</file>

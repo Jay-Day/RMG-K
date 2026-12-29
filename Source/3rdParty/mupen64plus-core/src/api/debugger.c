@@ -112,6 +112,28 @@ EXPORT m64p_error CALL DebugSetCallbacks(void (*dbg_frontend_init)(void), void (
 #endif
 }
 
+EXPORT m64p_error CALL DebugSetInstructionFilter(int (*filter)(unsigned int pc))
+{
+#ifdef DBG
+    g_InstructionFilter = filter;
+    return M64ERR_SUCCESS;
+#else
+    return M64ERR_UNSUPPORTED;
+#endif
+}
+
+EXPORT m64p_error CALL DebugAttach(void)
+{
+#ifdef DBG
+    if (get_r4300_emumode(&g_dev.r4300) == EMUMODE_DYNAREC)
+        return M64ERR_INCOMPATIBLE;
+    attach_debugger();
+    return g_DebuggerActive ? M64ERR_SUCCESS : M64ERR_INVALID_STATE;
+#else
+    return M64ERR_UNSUPPORTED;
+#endif
+}
+
 EXPORT m64p_error CALL DebugSetRunState(m64p_dbg_runstate runstate)
 {
 #ifdef DBG

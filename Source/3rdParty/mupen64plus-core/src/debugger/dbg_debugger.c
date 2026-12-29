@@ -20,7 +20,14 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#ifdef USE_SDL3
+#include <SDL3/SDL.h>
+#define SDL_sem SDL_Semaphore
+#define SDL_SemWait SDL_WaitSemaphore
+#define SDL_SemPost SDL_SignalSemaphore
+#else
 #include <SDL.h>
+#endif
 
 #include "api/callbacks.h"
 #include "api/debugger.h"
@@ -42,6 +49,10 @@ uint32_t previousPC;
 uint32_t breakpointAccessed;
 uint32_t breakpointFlag;
 
+/* Set by the front-end to halt on things a breakpoint can't describe, such as
+ * which registers the next instruction uses. */
+int (*g_InstructionFilter)(unsigned int pc) = NULL;
+
 //]=-=-=-=-=-=-=-=-=-=-=[ Initialisation du Debugger ]=-=-=-=-=-=-=-=-=-=-=-=[
 
 void init_debugger()
@@ -60,6 +71,20 @@ void init_debugger()
     init_host_disassembler();
 
     sem_pending_steps = SDL_CreateSemaphore(0);
+}
+
+/* Switches the debugger on in a game that is already running (the interpreters
+ * only: they read g_DebuggerActive on every instruction). The semaphore must
+ * exist before the flag is set, and the game keeps running. */
+void attach_debugger(void)
+{
+    if (g_DebuggerActive || !DebuggerCallbacksAreSet())
+        return;
+
+    init_host_disassembler();
+    sem_pending_steps = SDL_CreateSemaphore(0);
+    g_dbg_runstate = M64P_DBG_RUNSTATE_RUNNING;
+    g_DebuggerActive = 1;
 }
 
 void destroy_debugger()
@@ -87,6 +112,12 @@ void update_debugger(uint32_t pc)
             breakpointFlag = M64P_BKP_FLAG_EXEC;
             if (BPT_CHECK_FLAG(g_Breakpoints[bpt], M64P_BKP_FLAG_LOG))
                 log_breakpoint(pc, M64P_BKP_FLAG_EXEC, 0);
+        }
+        else if (g_dbg_runstate == M64P_DBG_RUNSTATE_RUNNING && g_InstructionFilter != NULL && g_InstructionFilter(pc)) {
+            g_dbg_runstate = M64P_DBG_RUNSTATE_PAUSED;
+
+            breakpointAccessed = 0;
+            breakpointFlag = 0;
         }
     }
 

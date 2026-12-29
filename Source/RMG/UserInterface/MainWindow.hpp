@@ -35,6 +35,10 @@
 #ifdef SCRIPTING_ENABLED
 #include "Dialog/ScriptingConsoleDialog.hpp"
 #endif
+#ifdef DEBUGGER_ENABLED
+#include "Dialog/DebuggerDialog.hpp"
+#include "Dialog/MemoryViewerDialog.hpp"
+#endif
 
 #include <string>
 #ifdef UPDATER
@@ -225,6 +229,10 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     Dialog::LogDialog logDialog;
 #ifdef SCRIPTING_ENABLED
     Dialog::ScriptingConsoleDialog* scriptingConsoleDialog = nullptr;
+#endif
+#ifdef DEBUGGER_ENABLED
+    Dialog::DebuggerDialog*      debuggerDialog      = nullptr;
+    Dialog::MemoryViewerDialog*  memoryViewerDialog  = nullptr;
 #endif
 #ifdef NETPLAY
     Dialog::NetplaySessionDialog* netplaySessionDialog = nullptr;
@@ -473,6 +481,11 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_Action_View_Log(void);
 #ifdef SCRIPTING_ENABLED
     void on_Action_View_ScriptingConsole(void);
+#endif
+#ifdef DEBUGGER_ENABLED
+    void createDebuggerWindows(void);
+    void on_Action_View_Debugger(void);
+    void on_Action_View_MemoryViewer(void);
 #endif
     void on_Action_View_Search(void);
 

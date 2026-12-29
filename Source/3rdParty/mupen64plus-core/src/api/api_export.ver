@@ -41,6 +41,8 @@ CoreGetRomSettings;
 CoreOverrideVidExt;
 CoreShutdown;
 CoreStartup;
+DebugAttach;
+DebugSetInstructionFilter;
 DebugBreakpointCommand;
 DebugBreakpointLookup;
 DebugBreakpointTriggeredBy;
