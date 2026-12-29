@@ -1,5 +1,5 @@
 /* RMG-K frame buffer read detector (lockstep; on with the Enhanced frame buffer
- * setting, which sets RMGK_FBLOCK=1 and RMGK_FBSPLIT=1; Windows only;
+ * setting, which sets RMGK_FBLOCK=1 and RMGK_FBSPLIT=1; where osal/pagefault.h works;
  * see rmgk_gekko.cpp, "Lockstep frame buffer copies"):
  * the RDRAM pages of the colour buffers the frontend names are kept
  * inaccessible; the first access to a page faults once, is classified (game
@@ -15,13 +15,13 @@
 
 #include "api/m64p_types.h"
 
-/* The switch, read once: RMGK_FBLOCK=1 and RMGK_FBSPLIT=1, on Windows. */
+/* The switch, read once: RMGK_FBLOCK=1 and RMGK_FBSPLIT=1. */
 int fblock_enabled(void);
 
 /* plugin.c: wraps the graphics plugin's display list and screen update calls. */
 void fblock_wrap_gfx(void);
 
-/* frontend.c, core shutdown: the exception handler goes before the core's code does. */
+/* frontend.c, core shutdown: the fault handler goes before the core's code does. */
 void fblock_shutdown(void);
 
 /* Host code (savestates, the frontend) that reads RDRAM while pages may be armed. */
@@ -59,6 +59,8 @@ EXPORT void CALL RmgkLockSession(int on, int horizon);
 EXPORT void CALL RmgkLockHorizon(int horizon);
 /* Lockstep: the match goes on in a new session, whose frames start again at 0. */
 EXPORT void CALL RmgkLockRestartFrames(void);
+/* 1 if this build can keep the pages inaccessible and find the game's reads (its system and recompiler). */
+EXPORT int CALL RmgkLockAvailable(void);
 EXPORT int CALL RmgkLockArm(const uint32_t* ranges, int count);
 EXPORT void CALL RmgkLockDisarm(void);
 /* For the graphics plugin: armed[page] 1 = the page is inaccessible; its bytes are

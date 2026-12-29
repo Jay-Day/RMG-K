@@ -2674,7 +2674,7 @@ using SetViewFn = void (*)(const unsigned char*, const unsigned char*, int);
 constexpr int kMaxBuffers = 16;
 } // namespace lockapi
 
-// ---- Lockstep frame buffer copies (RMGK_FBLOCK=1 with RMGK_FBSPLIT=1, Windows) ----
+// ---- Lockstep frame buffer copies (RMGK_FBLOCK=1 with RMGK_FBSPLIT=1) ----
 // The core watches the main colour buffers during shown frames, learns the game loads behind
 // the reads at their first read and journals the copies they make (fblock.c, log in
 // RMGK_FBLOCK_LOG). The journal's rectangles become copies the plugin draws from a snapshot of
@@ -2801,7 +2801,6 @@ bool enabled()
         return false;
     }
     g_State = 0;
-#ifdef _WIN32
     const char* lockEnv = std::getenv("RMGK_FBLOCK");
     const char* splitEnv = std::getenv("RMGK_FBSPLIT");
     if (lockEnv == nullptr || lockEnv[0] != '1' || splitEnv == nullptr || splitEnv[0] != '1')
@@ -2880,9 +2879,6 @@ bool enabled()
         g_SetDListHook(dl_start);
     }
     return true;
-#else
-    return false;
-#endif
 }
 
 // The journal's rectangles that changed: a copy each, drawn from the picture as

@@ -341,7 +341,7 @@ void list_settings(const std::filesystem::path& path, const std::vector<std::pai
 std::vector<std::string> settings_lines()
 {
     std::vector<std::string> out;
-#if defined(_WIN32) && defined(NETPLAY)
+#ifdef NETPLAY
     // As it is in this run: a change of the setting takes a restart (CoreInit).
     const char* enhancedFrameBuffer = std::getenv("RMGK_FBSPLIT");
     out.push_back(std::string("Enhanced frame buffer: ") +

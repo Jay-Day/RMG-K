@@ -33,6 +33,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 //
@@ -81,13 +83,26 @@ static bool config_override_user_dirs(void)
 
 // The Enhanced frame buffer is switched on by variables that the core and the
 // graphics plugin read once. If any of them is already set, all stay as they are.
-// Only builds with netplay pass the copies on to the plugin.
 static void apply_enhanced_frame_buffer_setting(void)
 {
-#if defined(_WIN32) && defined(NETPLAY)
+#ifdef NETPLAY
     static const char* const names[] = {"RMGK_FBSPLIT", "RMGK_FBLOCK", "RMGK_FBLIGHT"};
+#ifndef _WIN32
+    // Programs started from here inherit these: a value with another process's
+    // number is that one's setting, not a choice made for this one. The readers
+    // look at the first character only.
+    const std::string value = "1 " + std::to_string(getpid());
+    for (const char* name : names)
+    {
+        const char* now = std::getenv(name);
+        if (now != nullptr && std::strncmp(now, "1 ", 2) == 0 && value != now)
+        {
+            unsetenv(name);
+        }
+    }
+#endif // !_WIN32
 
-    if (!CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer))
+    if (!CoreEnhancedFrameBufferAvailable() || !CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer))
     {
         return;
     }
@@ -102,12 +117,16 @@ static void apply_enhanced_frame_buffer_setting(void)
 
     for (const char* name : names)
     {
+#ifdef _WIN32
         _putenv_s(name, "1");
         // Programs started from here don't inherit it: the setting is theirs to
         // read. getenv() still finds it, it keeps a list of its own.
         SetEnvironmentVariableA(name, nullptr);
+#else
+        setenv(name, value.c_str(), 1);
+#endif // _WIN32
     }
-#endif // _WIN32 && NETPLAY
+#endif // NETPLAY
 }
 
 //
@@ -218,6 +237,19 @@ CORE_EXPORT bool CoreInit(void)
     CoreReadRomHeaderAndSettingsCache();
     apply_enhanced_frame_buffer_setting();
     return true;
+}
+
+CORE_EXPORT bool CoreEnhancedFrameBufferAvailable(void)
+{
+#if !defined(NETPLAY)
+    // only builds with netplay pass the copies on to the plugin
+    return false;
+#elif defined(_WIN32)
+    return true;
+#else
+    const auto available = reinterpret_cast<int (*)(void)>(CoreGetLibrarySymbol(l_CoreLibHandle, "RmgkLockAvailable"));
+    return available != nullptr && available() != 0;
+#endif
 }
 
 CORE_EXPORT void CoreSetUserFilesReadOnly(void)
