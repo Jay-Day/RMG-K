@@ -74,6 +74,20 @@ constexpr SignatureWord kControllerScan[] = {
 };
 constexpr size_t kControllerScanWords = sizeof(kControllerScan) / sizeof(kControllerScan[0]);
 
+// One word a fix for a single release changes.
+struct RomWordPatch
+{
+    uint32_t Offset;
+    uint32_t Word;
+    uint32_t Was;
+};
+
+#include "GameFixesSmashRemix.inc"
+
+// Smash Remix 2.0.1's header
+constexpr uint32_t kSmashRemixCrc1 = 0x34ee4749;
+constexpr uint32_t kSmashRemixCrc2 = 0x1833c64c;
+
 // The fixes the next synced session plays with (CoreSetNetplayGameFixes).
 std::atomic<uint32_t> l_StagedFixes{0};
 // The fixes in the open ROM (CoreApplyGameFixes).
@@ -126,15 +140,17 @@ public:
                (uint32_t(Byte(offset + 2)) << 8) | uint32_t(Byte(offset + 3));
     }
 
-    // the header's game ID, like CoreRomHeader::GameID ("NALE")
-    std::string GameId(void) const
+    // what CoreGameFixesForHeader reads of the header
+    CoreRomHeader Header(void) const
     {
-        std::string id;
+        CoreRomHeader header{};
+        header.CRC1 = Word(0x10);
+        header.CRC2 = Word(0x14);
         for (size_t i = 0x3b; i < 0x3f; i++)
         {
-            id.push_back(static_cast<char>(Byte(i)));
+            header.GameID.push_back(static_cast<char>(Byte(i)));
         }
-        return id;
+        return header;
     }
 
 private:
@@ -210,12 +226,53 @@ std::vector<CoreGameOptionPatch> controller_scan_patches(const RomWords& rom, si
     };
 }
 
+// A single release's fix, one patch for each run of words, or none when the ROM
+// doesn't have every word it replaces.
+template <size_t N>
+std::vector<CoreGameOptionPatch> word_patches(const RomWords& rom, const RomWordPatch (&words)[N])
+{
+    std::vector<CoreGameOptionPatch> patches;
+    for (const RomWordPatch& word : words)
+    {
+        if (word.Offset + 4 > rom.Size() || rom.Word(word.Offset) != word.Was)
+        {
+            return {};
+        }
+        CoreGameOptionPatch patch = word_patch(word.Offset, word.Word, word.Was);
+        if (!patches.empty() && patches.back().Offset + patches.back().Bytes.size() == word.Offset)
+        {
+            CoreGameOptionPatch& run = patches.back();
+            run.Bytes.insert(run.Bytes.end(), patch.Bytes.begin(), patch.Bytes.end());
+            run.Expect.insert(run.Expect.end(), patch.Expect.begin(), patch.Expect.end());
+        }
+        else
+        {
+            patches.push_back(std::move(patch));
+        }
+    }
+    return patches;
+}
+
+template <size_t N>
+void find_release_fix(const RomWords& rom, uint32_t id, const RomWordPatch (&words)[N], std::vector<CoreGameFix>& found)
+{
+    std::vector<CoreGameOptionPatch> patches = word_patches(rom, words);
+    if (!patches.empty())
+    {
+        found.push_back({ id, words[0].Offset, std::move(patches) });
+    }
+}
+
 std::string fix_name(uint32_t id)
 {
     switch (id)
     {
     case CoreGameFixSmashControllerScan:
         return "Smash 64 VS character select controller scan";
+    case CoreGameFixRemixCargoStale:
+        return "Smash Remix 2.0.1 DK cargo pick-up staling";
+    case CoreGameFixRemixJapanese:
+        return "Smash Remix 2.0.1 Japanese characters and rules";
     default:
         return "game fix " + std::to_string(id);
     }
@@ -244,7 +301,7 @@ CORE_EXPORT std::vector<CoreGameFix> CoreFindGameFixes(const void* image, size_t
 
     // Only games that may have a fix get searched: opening a ROM to list it
     // comes through here too.
-    fixes &= CoreGameFixesForGameId(rom.GameId());
+    fixes &= CoreGameFixesForHeader(rom.Header());
     if ((fixes & CoreGameFixSmashControllerScan) != 0)
     {
         const size_t length = kControllerScanWords * 4;
@@ -261,6 +318,14 @@ CORE_EXPORT std::vector<CoreGameFix> CoreFindGameFixes(const void* image, size_t
                 found.push_back({ CoreGameFixSmashControllerScan, static_cast<uint32_t>(offset), std::move(patches) });
             }
         }
+    }
+    if ((fixes & CoreGameFixRemixCargoStale) != 0)
+    {
+        find_release_fix(rom, CoreGameFixRemixCargoStale, kRemixCargoStale, found);
+    }
+    if ((fixes & CoreGameFixRemixJapanese) != 0)
+    {
+        find_release_fix(rom, CoreGameFixRemixJapanese, kRemixJapanese, found);
     }
     return found;
 }
@@ -285,14 +350,19 @@ CORE_EXPORT std::vector<CoreGameFix> CoreFindGameFixes(const std::filesystem::pa
     return CoreFindGameFixes(image.data(), image.size(), fixes);
 }
 
-CORE_EXPORT uint32_t CoreGameFixesForGameId(const std::string& gameId)
+CORE_EXPORT uint32_t CoreGameFixesForHeader(const CoreRomHeader& header)
 {
     // as camera_smooth_rom_supported in Plugins.cpp
-    if (gameId.size() == 4 && gameId.compare(1, 2, "AL") == 0)
+    if (header.GameID.size() != 4 || header.GameID.compare(1, 2, "AL") != 0)
     {
-        return CoreGameFixSmashControllerScan;
+        return 0;
     }
-    return 0;
+    uint32_t fixes = CoreGameFixSmashControllerScan;
+    if (header.CRC1 == kSmashRemixCrc1 && header.CRC2 == kSmashRemixCrc2)
+    {
+        fixes |= CoreGameFixRemixCargoStale | CoreGameFixRemixJapanese;
+    }
+    return fixes;
 }
 
 CORE_EXPORT uint32_t CoreGetGameFixesSetting(void)
@@ -308,7 +378,7 @@ CORE_EXPORT uint32_t CoreGetHostGameFixes(const std::filesystem::path& rom)
     {
         return 0;
     }
-    return fixes & CoreGameFixesForGameId(header.GameID);
+    return fixes & CoreGameFixesForHeader(header);
 }
 
 CORE_EXPORT void CoreSetNetplayGameFixes(uint32_t fixes)
@@ -366,7 +436,7 @@ void CoreFindOpenRomGameFixes(const void* image, size_t size)
     const RomWords rom(image, size);
     if (rom.Valid())
     {
-        l_OpenRomCandidates = CoreGameFixesForGameId(rom.GameId());
+        l_OpenRomCandidates = CoreGameFixesForHeader(rom.Header());
         l_OpenRomFixes = CoreFindGameFixes(image, size, CoreGameFixesAll);
     }
 }
