@@ -381,10 +381,9 @@ int rollback_delta_can_load(const unsigned char* token, int frame)
 /* Puts the shadow's page back into RDRAM. */
 static void rd_restore_page(unsigned char* rdram, uint32_t page, uint64_t* changed)
 {
-    unsigned char* now = rdram + (size_t)page * RD_PAGE_SIZE;
-    if (memcmp(now, rd_shadow(page), RD_PAGE_SIZE) != 0)
+    if (memcmp(rd_page_now(rdram, page), rd_shadow(page), RD_PAGE_SIZE) != 0)
     {
-        memcpy(now, rd_shadow(page), RD_PAGE_SIZE);
+        memcpy(rdram + (size_t)page * RD_PAGE_SIZE, rd_shadow(page), RD_PAGE_SIZE);
         changed[page / 64] |= UINT64_C(1) << (page % 64);
     }
 }
