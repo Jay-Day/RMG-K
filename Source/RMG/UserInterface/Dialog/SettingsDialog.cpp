@@ -2223,8 +2223,8 @@ void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
     this->selectAppearance(static_cast<int>(appearance), static_cast<int>(LobbyTheme::ColorScheme::Green));
     LobbyTheme::setColorScheme(LobbyTheme::ColorScheme::Green, false);
     AppTheme::setAppearance(appearance, false);
-#ifdef _WIN32
     this->lowLatencyDisplayCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_LowLatencyDisplay));
+#ifdef _WIN32
     this->exclusiveMonitorComboBox->setCurrentIndex(0);
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);

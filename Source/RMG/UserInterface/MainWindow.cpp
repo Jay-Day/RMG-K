@@ -2301,11 +2301,12 @@ void MainWindow::changeEvent(QEvent* event)
 }
 
 #ifndef _WIN32
-// Only for a game in fullscreen: the desktop loses its own effects meanwhile.
+// Only for a game in fullscreen: the desktop loses its own effects meanwhile. A minimized
+// window still counts as fullscreen, but the desktop is in view then.
 void MainWindow::updateCompositorBypass(void)
 {
     const bool bypass = this->ui_VidExtRenderMode != VidExtRenderMode::Invalid && this->isFullScreen() &&
-        CoreSettingsGetBoolValue(SettingsID::GUI_LowLatencyDisplay);
+        !this->isMinimized() && CoreSettingsGetBoolValue(SettingsID::GUI_LowLatencyDisplay);
     if (bypass != this->ui_CompositorBypassed)
     {
         this->ui_CompositorBypassed = bypass;
