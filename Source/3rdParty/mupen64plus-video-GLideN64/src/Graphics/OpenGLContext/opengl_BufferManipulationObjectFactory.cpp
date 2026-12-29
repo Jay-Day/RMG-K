@@ -18,12 +18,18 @@ using namespace opengl;
 class GenFramebuffer : public CreateFramebufferObject
 {
 public:
+	~GenFramebuffer() override
+	{
+		m_names.clear([](GLsizei _n, const GLuint * _names) { glDeleteFramebuffers(_n, _names); });
+	}
+
 	graphics::ObjectHandle createFramebuffer() override
 	{
-		GLuint fbo;
-		glGenFramebuffers(1, &fbo);
-		return graphics::ObjectHandle(fbo);
+		return graphics::ObjectHandle(m_names.next([](GLsizei _n, GLuint * _names) { glGenFramebuffers(_n, _names); }));
 	}
+
+private:
+	NameBatch m_names;
 };
 
 class CreateFramebuffer : public CreateFramebufferObject

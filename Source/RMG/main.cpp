@@ -276,7 +276,10 @@ int main(int argc, char **argv)
     // ensure that the desktop file is correctly
     // specified, else the window icon will be
     // the generic wayland icon on wayland
-    QGuiApplication::setDesktopFileName("com.github.Rosalie241.RMG");
+    // this must not be the ID of the original RMG,
+    // icon themes (i.e Papirus) have an icon for that
+    // which desktops would show instead of ours
+    QGuiApplication::setDesktopFileName("io.github.jay_day.RMG_K");
 #endif
 
     QApplication app(argc, argv);
@@ -431,6 +434,8 @@ int main(int argc, char **argv)
     if (parser.isSet(exportKrecOption))
     {
 #if defined(NETPLAY)
+        // Started by the Replays window, it inherits that window's setting
+        CoreClearInheritedEnhancedFrameBuffer();
         return KailleraExport::RunReplayExportFromCommandLine(parser);
 #else
         std::cerr << "Replay export is supported only when built with netplay features enabled" << std::endl;

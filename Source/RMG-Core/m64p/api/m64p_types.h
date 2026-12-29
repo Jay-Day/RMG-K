@@ -373,8 +373,10 @@ typedef struct {
  * cartridge ROM image. Offsets count bytes in .z64 (big-endian) order. All
  * of them are checked before any is written: each must lie inside the ROM
  * (else M64ERR_INPUT_INVALID) and, when expect is set, find those bytes
- * there (else M64ERR_INCOMPATIBLE). M64CMD_ROM_OPEN copies the image afresh,
- * so patches last until the ROM is closed. */
+ * there (else M64ERR_INCOMPATIBLE). When a patch changes code that the boot
+ * code checksums (0x1000-0x101000), the header's CRC words (0x10-0x17) are
+ * updated to match, if they matched before. M64CMD_ROM_OPEN copies the image
+ * afresh, so patches last until the ROM is closed. */
 typedef struct {
   unsigned int         offset;
   unsigned int         size;

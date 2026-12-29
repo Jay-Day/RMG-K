@@ -549,7 +549,8 @@ static m64p_error VidExt_ToggleFS(void)
         return M64ERR_SYSTEM_FAIL;
     }
 
-    if (QThread::currentThread() != l_RenderThread)
+    // a plugin that draws on a thread of its own asks on the emulation thread
+    if (QThread::currentThread() == l_MainWindow->thread())
     {
         l_MainWindow->on_VidExt_ToggleFS((videoMode == CoreVideoMode::Windowed));
     }

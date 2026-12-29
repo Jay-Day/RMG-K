@@ -2,7 +2,7 @@
 <!-- Copyright 2024 Rosalie Wanders -->
 <component type="desktop-application">
   <!--Created with jdAppStreamEdit 9.1-->
-  <id>com.github.Rosalie241.RMG</id>
+  <id>io.github.jay_day.RMG_K</id>
   <name>Rosalie's Mupen GUI</name>
   <summary>Play Nintendo 64 games easily</summary>
   <developer id="com.github.rosalie241">
@@ -1038,7 +1038,7 @@
     <control>voice</control>
   </supports>
   <content_rating type="oars-1.1"/>
-  <launchable type="desktop-id">com.github.Rosalie241.RMG.desktop</launchable>
+  <launchable type="desktop-id">io.github.jay_day.RMG_K.desktop</launchable>
   <keywords>
     <keyword>mupen64plus</keyword>
     <keyword>RMG</keyword>

@@ -141,7 +141,9 @@ private:
 #else
 	const size_t m_maxCacheSize = 8000u;
 #endif
+	const u64 m_maxCacheBytes = 256u * 1024u * 1024u;
 	u64 m_hdTexCacheSize = 0u;
+	u64 m_texCacheSize = 0u;
 };
 
 void getTextureShiftScale(u32 tile, const TextureCache & cache, f32 & shiftScaleS, f32 & shiftScaleT);

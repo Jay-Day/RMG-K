@@ -185,6 +185,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     bool ui_ForceClose = false;
     bool ui_GraphicsSettingsOpen = false;
+    int  ui_EmulationRequest = 0; // counts starts and stops, see stopEmulationThread
 
     QList<QAction*> ui_Actions;
     bool ui_AddedActions = false;
@@ -244,6 +245,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     // When the last lobby notice (someone waiting to join, joining, ...) went
     // to the overlay. Notices closer together than that are skipped.
     qint64 ui_LobbyOverlayNoticeMs = 0;
+    // Tells who a match is waiting for, see showMatchNotice().
+    QLabel* ui_MatchNotice = nullptr;
     // Spectating a broadcast match via streaming krec playback (distinct from the
     // lobby *match* flow above — the spectator runs playback, not GekkoNet).
     bool    ui_SpectateActive  = false;
@@ -360,6 +363,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void connectEmulationThreadSignals(void);
     void launchEmulationThread(QString cartRom, QString address, int port, int player);
     void launchEmulationThread(QString cartRom, QString diskRom = "", bool refreshRomListAfterEmulation = false, int slot = -1, bool netplay = false, bool dragdrop = false);
+    bool stopEmulationThread(void);
 
     QString getSaveStateSlotDateTimeText(QAction* action);
     QString getSaveStateSlotText(QAction* action, int slot);
@@ -409,6 +413,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void on_InputMethodFilter_Event(QInputMethodEvent *event);
     // /lagstat typed in the in-game chat: the lag report on the overlay.
     void showLagReportOverlay(bool wholeMatch);
+    void showMatchNotice(const QString& text);
 #endif // NETPLAY
 
     void on_QGuiApplication_applicationStateChanged(Qt::ApplicationState state);

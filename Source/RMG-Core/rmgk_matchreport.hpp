@@ -33,9 +33,10 @@ std::filesystem::path CoreGetMatchReportsDirectory(void);
 void CoreMatchReportSetGraphics(const std::string& card, const std::string& driver);
 void CoreMatchReportSetScreen(const std::string& screen);
 // Who has a port from session `epoch` on, after a late join or port swap
-// (empty: nobody), and who left it.
+// (empty: nobody), and who left it or lost the connection to the match.
 void CoreMatchReportSetPlayer(int epoch, int port, const std::string& name);
 void CoreMatchReportPlayerLeft(int epoch, int port, const std::string& name);
+void CoreMatchReportPlayerLost(int epoch, int port, const std::string& name);
 
 // For the netplay session (emulation thread).
 namespace rmgk_matchreport

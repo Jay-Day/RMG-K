@@ -170,7 +170,6 @@ static int l_pagemap = -1;
 static int mb_os_scan(uint8_t* rdram, uint32_t first, uint32_t count, int reset, struct page_region* regions)
 {
     struct pm_scan_arg scan;
-    int found;
     memset(&scan, 0, sizeof(scan));
     scan.size = sizeof(scan);
     scan.flags = PM_SCAN_CHECK_WPASYNC | (reset ? PM_SCAN_WP_MATCHING : 0);
@@ -180,8 +179,9 @@ static int mb_os_scan(uint8_t* rdram, uint32_t first, uint32_t count, int reset,
     scan.vec_len = regions != NULL ? count : 0;
     scan.category_mask = PAGE_IS_WRITTEN;
     scan.return_mask = PAGE_IS_WRITTEN;
-    found = ioctl(l_pagemap, PAGEMAP_SCAN, &scan);
-    return found >= 0 && scan.walk_end == scan.end ? found : -1;
+    /* walk_end is not checked: a complete scan of more than 512 regions can leave it short of the
+     * end. There is room for every region, so the scan only stops early on an error. */
+    return ioctl(l_pagemap, PAGEMAP_SCAN, &scan);
 }
 
 static int mb_os_written(uint8_t* rdram, uint32_t first, uint32_t count, int reset, uint16_t* pages, uint32_t* found)
@@ -276,7 +276,10 @@ static void* mb_os_alloc(size_t size)
     missing = mb_os_track(base);
     if (missing != NULL)
     {
-        DebugMessage(M64MSG_INFO, "RDRAM writes can't be tracked here: %s failed (%s)", missing, strerror(errno));
+        /* Not every check that fails sets errno. */
+        const int error = errno;
+        DebugMessage(M64MSG_INFO, "RDRAM writes can't be tracked here: %s failed%s%s%s", missing,
+                     error != 0 ? " (" : "", error != 0 ? strerror(error) : "", error != 0 ? ")" : "");
         mb_os_untrack();
         munmap(base, size);
         return NULL;

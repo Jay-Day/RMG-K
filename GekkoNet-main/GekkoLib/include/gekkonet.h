@@ -244,16 +244,18 @@ GEKKONET_API void gekko_network_poll(GekkoSession* session);
 // waiting out the NetStats::DISCONNECT_TIMEOUT silence window. `handle` is the
 // value returned by gekko_add_actor for the remote player. Used when an
 // out-of-band channel (e.g. a lobby server) already knows the peer is gone, so
-// the session stops stalling on their input right away. No-op if the handle is
-// not a connected remote.
+// the session stops stalling on their input right away. Other players at the
+// same address leave with them. The players who are left first agree on the last
+// inputs of the one who left, and those who haven't noticed drop them too. No-op
+// if the handle is not a connected remote.
 GEKKONET_API void gekko_disconnect_player(GekkoSession* session, int handle);
 
 // How long a remote player may stay silent before this session marks them
 // Disconnected (default NetStats::DISCONNECT_TIMEOUT). 0 disables the timeout,
 // so players only leave through gekko_disconnect_player. Each peer applies the
-// timeout on its own, so a hitch near the limit can drop a player on some peers
-// but not others; disable it when an out-of-band channel (e.g. a lobby server)
-// decides drops for every peer. Spectator timeouts are unaffected.
+// timeout on its own, and a player dropped by one peer is dropped by the others
+// too; disable it when an out-of-band channel (e.g. a lobby server) decides drops
+// for every peer. Spectator timeouts are unaffected.
 GEKKONET_API void gekko_set_disconnect_timeout(GekkoSession* session, unsigned int timeout_ms);
 
 // Stop a game session at `frame`: update_session keeps rolling back and

@@ -49,7 +49,10 @@ const BATTLE_SCREENS = new Set([
 ]);
 
 const CURRENT_SCREEN_ADDR = 0x800a4ad0; // Global.current_screen
-const STAGE_ID_ADDR = 0x800a4d09; // Global.vs.stage (byte)
+// Global.match_info: the running mode's battle state. Training and Remix's
+// modes have their own, so the VS one would give the last VS stage there.
+const MATCH_INFO_PTR_ADDR = 0x800a50e8;
+const OFF_STAGE_ID = 0x01; // byte
 
 // TSH codenames are the in-game names, lowercased and joined with underscores.
 // Names are read from RAM, as custom builds assign their own IDs; the tables
@@ -347,7 +350,19 @@ function getStageName(stageId) {
   return codename || null;
 }
 
+// Updates are resent every interval, so only changes are logged
+const lastLogged = {};
+
+function logChange(key, value, message) {
+  if (lastLogged[key] === value) return;
+  lastLogged[key] = value;
+  print("[TSH] Sending " + message);
+}
+
 function sendToTSH(team, player, codename, skin) {
+  const who = "team " + team + " player " + player;
+  logChange(who, codename + " " + skin, who + ": " + codename + ", skin " + skin);
+
   const endpoint =
     CONFIG.SERVER_URL +
     "/scoreboard" +
@@ -373,6 +388,8 @@ function sendToTSH(team, player, codename, skin) {
 }
 
 function sendStageToTSH(codename) {
+  logChange("stage", codename, codename ? "stage: " + codename : "stage clear");
+
   const endpoint =
     CONFIG.SERVER_URL +
     "/scoreboard" +
@@ -408,6 +425,7 @@ function reportWinner(winner) {
       "-team" +
       mapping.team +
       "-scoreup";
+    print("[TSH] Sending score up for team " + mapping.team);
     fetchAsync(scoreupUrl);
   }
 }
@@ -490,8 +508,10 @@ emu.on_frame(() => {
 
   if (inBattle) {
     // Send stage every interval (not just on change)
-    const stageId = memory.read8(STAGE_ID_ADDR);
-    const stageName = getStageName(stageId);
+    const matchInfo = memory.read32(MATCH_INFO_PTR_ADDR);
+    const stageName = matchInfo
+      ? getStageName(memory.read8(matchInfo + OFF_STAGE_ID))
+      : null;
     if (stageName) sendStageToTSH(stageName);
     // Read characters from in-battle player struct linked list
     let nodeAddr = memory.read32(P_STRUCT_HEAD);

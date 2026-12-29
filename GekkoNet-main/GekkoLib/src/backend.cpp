@@ -36,7 +36,8 @@ namespace
         zpp::serializer::make_type<Gekko::InputMsg, zpp::serializer::make_id("Gekko::InputMsg")>,
         zpp::serializer::make_type<Gekko::InputAckMsg, zpp::serializer::make_id("Gekko::InputAckMsg")>,
         zpp::serializer::make_type<Gekko::SessionHealthMsg, zpp::serializer::make_id("Gekko::SessionHealthMsg")>,
-        zpp::serializer::make_type<Gekko::NetworkHealthMsg, zpp::serializer::make_id("Gekko::NetworkHealthMsg")>
+        zpp::serializer::make_type<Gekko::NetworkHealthMsg, zpp::serializer::make_id("Gekko::NetworkHealthMsg")>,
+        zpp::serializer::make_type<Gekko::DropoutMsg, zpp::serializer::make_id("Gekko::DropoutMsg")>
     > _;
 }
 
@@ -530,6 +531,8 @@ bool Gekko::MessageSystem::BodyMatchesType(const NetPacket& pkt)
         return dynamic_cast<const SessionHealthMsg*>(body) != nullptr;
     case NetworkHealth:
         return dynamic_cast<const NetworkHealthMsg*>(body) != nullptr;
+    case DropoutReport:
+        return dynamic_cast<const DropoutMsg*>(body) != nullptr;
     default:
         return false;
     }
@@ -591,6 +594,9 @@ void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 pac
         case NetworkHealth:
             OnNetworkHealth(addr, pkt);
             return;
+        case DropoutReport:
+            OnDropoutReport(addr, pkt);
+            return;
         default:
             assert(false && "cannot process an unknown event!");
             return;
@@ -614,6 +620,11 @@ void Gekko::MessageSystem::OnSyncRequest(NetAddress& addr, NetPacket& pkt)
 
         for (auto& player : *current) {
             if (player->address.Equals(addr)) {
+                // a remote player who dropped out never comes back.
+                if (i == 0 && player->GetStatus() == Disconnected) {
+                    continue;
+                }
+
                 if (player->GetStatus() == Connected) {
                     should_send++;
                     continue;
@@ -649,9 +660,24 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
         }
 
         for (auto& player : *current) {
+            // a remote player who dropped out never comes back.
+            if (i == 0 && player->GetStatus() == Disconnected) {
+                continue;
+            }
+
             if (player->GetStatus() == Connected) {
-                // connected but the remote is still asking ? maybe high packet loss? send a response again
-                should_send++;
+                // The remote may still need our answer. But once both are connected,
+                // each answer brings the next one, so after a few of them only one
+                // now and then.
+                const bool quick = player->sync_answers < NUM_TO_SYNC;
+                if (player->address.Equals(addr) &&
+                    (quick || player->stats.last_sent_sync_message + NetStats::SYNC_ANSWER_INTERVAL < now)) {
+                    if (quick) {
+                        player->sync_answers++;
+                    }
+                    player->stats.last_sent_sync_message = now;
+                    should_send++;
+                }
                 continue;
             }
 
@@ -672,6 +698,9 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
                 if (player->sync_num >= NUM_TO_SYNC) {
                     player->SetStatus(Connected);
                     session_events.AddPlayerConnectedEvent(player->handle);
+                    // The remote may lack just this one.
+                    player->stats.last_sent_sync_message = now;
+                    should_send++;
                     continue;
                 }
             }
@@ -848,6 +877,188 @@ void Gekko::MessageSystem::OnNetworkHealth(NetAddress& addr, NetPacket& pkt)
                 actor->stats.AddRTT(rtt_ms);
             }
         }
+    }
+}
+
+void Gekko::MessageSystem::OnDropoutReport(NetAddress& addr, NetPacket& pkt)
+{
+    auto body = (DropoutMsg*)pkt.body.get();
+
+    // Only players answer to players.
+    auto handles = GetRemoteHandlesForAddress(&addr);
+    if (locals.empty() || handles.empty()) {
+        return;
+    }
+
+    auto sender = GetPlayerByHandle(handles[0]);
+    bool same = body->players.size() == dropouts.size();
+
+    for (auto& entry : body->players) {
+        auto& input = entry.input;
+        auto player = GetPlayerByHandle(entry.handle);
+        // no report about its sender, nor about a player who doesn't exist.
+        if (!player || player->address.Equals(addr) ||
+            input.start_frame < 0 || input.start_frame > INT_MAX / 2) {
+            return;
+        }
+
+        if (input.compressed) {
+            input.inputs = Compression::RLEDecode(input.inputs.data(), (u32)input.inputs.size());
+        }
+        if ((u64)input.inputs.size() != (u64)input.input_count * (u64)_input_size) {
+            return;
+        }
+
+        const Frame last_frame = input.start_frame + (Frame)input.input_count - 1;
+        const auto own = dropouts.find(entry.handle);
+        same = same && own != dropouts.end() && own->second.last_frame == last_frame;
+
+        // packets can overtake each other: a report only ever grows.
+        const auto known = sender->reported.find(entry.handle);
+        if (known == sender->reported.end() || known->second.last_frame < last_frame) {
+            auto& report = sender->reported[entry.handle];
+            report.last_frame = last_frame;
+            report.inputs = std::move(input.inputs);
+        }
+        if (entry.dropped_sender) {
+            sender->reported[entry.handle].dropped_sender = true;
+        }
+    }
+
+    if (body->wants_answer) {
+        sender->report_wanted = true;
+    }
+    if (body->settled && same) {
+        sender->report_known = true;
+    }
+}
+
+Gekko::Player* Gekko::MessageSystem::GetFirstAtAddress(Player* player)
+{
+    for (auto& remote : remotes) {
+        if (remote->address.Equals(player->address)) {
+            return remote.get();
+        }
+    }
+    return player;
+}
+
+void Gekko::MessageSystem::DropPlayer(Player* player)
+{
+    for (auto& remote : remotes) {
+        if (remote->GetStatus() != Disconnected && remote->address.Equals(player->address)) {
+            session_events.AddPlayerDisconnectedEvent(remote->handle);
+            remote->SetStatus(Disconnected);
+            remote->sync_num = 0;
+        }
+    }
+}
+
+void Gekko::MessageSystem::AddDropout(Handle player, Frame last_frame)
+{
+    auto& dropout = dropouts[player];
+    dropout.last_frame = last_frame;
+    dropout.dropped_sender = GetFirstAtAddress(GetPlayerByHandle(player))->dropped_us;
+
+    // the queue may hold later inputs that never reached the game.
+    const auto& queue = _net_player_queue[player];
+    const Frame oldest = queue.last_added_input - (Frame)queue.inputs.size() + 1;
+    const Frame count = (Frame)std::max(1u, std::min(MAX_DROPOUT_FRAMES, MAX_DROPOUT_SIZE / _input_size));
+    for (Frame frame = std::max(oldest, last_frame - count + 1); frame <= last_frame; frame++) {
+        const u8* input = queue.inputs[frame - oldest].get();
+        dropout.inputs.insert(dropout.inputs.end(), input, input + _input_size);
+    }
+
+    for (auto& remote : remotes) {
+        remote->report_changed = true;
+        remote->report_known = false;
+    }
+}
+
+void Gekko::MessageSystem::AddDropoutInput(Handle player, u8 input[])
+{
+    auto& dropout = dropouts[player];
+    dropout.last_frame++;
+    dropout.inputs.insert(dropout.inputs.end(), input, input + _input_size);
+
+    const size_t size = (size_t)_input_size * std::max(1u, std::min(MAX_DROPOUT_FRAMES, MAX_DROPOUT_SIZE / _input_size));
+    if (dropout.inputs.size() > size) {
+        dropout.inputs.erase(dropout.inputs.begin(), dropout.inputs.end() - size);
+    }
+
+    for (auto& remote : remotes) {
+        remote->report_changed = true;
+        remote->report_known = false;
+    }
+}
+
+bool Gekko::MessageSystem::ReportsMatch(Player* player)
+{
+    if (player->reported.size() != dropouts.size()) {
+        return false;
+    }
+    for (const auto& [handle, dropout] : dropouts) {
+        const auto report = player->reported.find(handle);
+        if (report == player->reported.end() || report->second.last_frame != dropout.last_frame) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Gekko::MessageSystem::SendDropoutReports(GekkoNetAdapter* host)
+{
+    const u64 now = TimeSinceEpoch();
+
+    for (auto& peer : remotes) {
+        if (peer->GetStatus() == Initiating || GetFirstAtAddress(peer.get()) != peer.get()) {
+            continue;
+        }
+
+        // Somebody we dropped only gets an answer. It tells them that they have
+        // been dropped, so that they don't wait for us.
+        const bool connected = peer->GetStatus() == Connected;
+        const bool same = ReportsMatch(peer.get());
+        const bool doubted = connected && peer->doubted_since != 0;
+        const bool wants_answer = doubted ||
+            (connected && !(same && (peer->report_known || dropouts.empty())));
+        if (!wants_answer && !peer->report_wanted) {
+            continue;
+        }
+        if (!(connected && peer->report_changed) &&
+            peer->last_report_time + NetStats::DROPOUT_REPORT_INTERVAL > now) {
+            continue;
+        }
+
+        auto body = std::make_unique<DropoutMsg>();
+        body->settled = same && !doubted;
+        body->wants_answer = wants_answer;
+        for (const auto& [handle, dropout] : dropouts) {
+            body->players.emplace_back();
+            auto& entry = body->players.back();
+            const Frame count = (Frame)(dropout.inputs.size() / _input_size);
+            entry.handle = handle;
+            entry.dropped_sender = dropout.dropped_sender;
+            entry.input.start_frame = dropout.last_frame - count + 1;
+            entry.input.input_count = (u16)count;
+            entry.input.inputs = Compression::RLEEncode(dropout.inputs.data(), (u32)dropout.inputs.size());
+            entry.input.compressed = entry.input.inputs.size() < dropout.inputs.size();
+            if (!entry.input.compressed) {
+                entry.input.inputs = dropout.inputs;
+            }
+            entry.input.total_size = (u16)entry.input.inputs.size();
+        }
+
+        NetData data;
+        data.addr.Copy(&peer->address);
+        data.pkt.header.type = DropoutReport;
+        data.pkt.header.magic = peer->session_magic;
+        data.pkt.body = std::move(body);
+        SendDataTo(&data, host);
+
+        peer->last_report_time = now;
+        peer->report_changed = false;
+        peer->report_wanted = false;
     }
 }
 

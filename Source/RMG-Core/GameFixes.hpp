@@ -1,20 +1,22 @@
 /*
- * Game fixes: small patches to a game's own code that take out a bug that
- * makes the game run differently from PC to PC (on different plugins, say),
- * so a match or replay stays in sync. Unlike game options, nobody picks
+ * Game fixes: small patches to a game's own code that take out a bug: one
+ * that makes the game run differently from PC to PC (on different plugins,
+ * say), so a match or replay stays in sync, or a glaring mistake in a ROM
+ * hack's release that its next one fixes. Unlike game options, nobody picks
  * them: they're on by default (SettingsID::Core_GameFixes), offline and in
  * the lobby matches this PC hosts. A synced session (lobby match, late join,
  * live replay, replay) applies only the fixes its match was played with,
  * whatever this PC's setting, so old replays still play as they did.
  *
- * Each fix finds its place in the ROM by the code there, so it covers a
- * game's releases and the hacks built on them. A fix whose code isn't there
- * does nothing.
+ * A fix finds its place in the ROM by the code there, so it covers a game's
+ * releases and the hacks built on them, or is for one release only and checks
+ * every word it changes. A fix whose code isn't there does nothing.
  */
 #ifndef CORE_GAMEFIXES_HPP
 #define CORE_GAMEFIXES_HPP
 
 #include "GameOptions.hpp"
+#include "RomHeader.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,8 +42,25 @@
 // instruction. The US and Japanese releases, Smash Remix (+EXTRA) and 19XX.
 constexpr uint32_t CoreGameFixSmashControllerScan = 1u << 0;
 
+// Two for Smash Remix 2.0.1 alone, for mistakes that 2.0.2 is planned to fix.
+// Their source is GameFixes/smash-remix-2.0.1.asm.
+//
+// DK's cargo pick-up damage never went stale: Remix's hook passed the staling
+// lookup a leftover register instead of the attack. (Marina's cargo shares the
+// code, so hers does too.)
+constexpr uint32_t CoreGameFixRemixCargoStale = 1u << 1;
+// Where Remix's Japanese characters and rules aren't what the Japanese
+// release has. With the Shield Stun: Japanese setting: shield stun and the
+// rebound of two grounded attacks that clank. The Japanese characters: Link's
+// down smash and up air hitboxes and Spin Attack hit sound, Fox's rapid jab
+// hit sound, Ness's PSI Magnet box and landing lag after PK Thunder 2
+// bounces, the lifetime of Pikachu's Thunder Jolt once reflected, and the
+// damage of an item any of them reflects. Nothing else in the game changes.
+constexpr uint32_t CoreGameFixRemixJapanese = 1u << 2;
+
 // Every fix this version has. A match or replay with any other is refused.
-constexpr uint32_t CoreGameFixesAll = CoreGameFixSmashControllerScan;
+constexpr uint32_t CoreGameFixesAll =
+    CoreGameFixSmashControllerScan | CoreGameFixRemixCargoStale | CoreGameFixRemixJapanese;
 
 struct CoreGameFix
 {
@@ -55,7 +74,7 @@ struct CoreGameFix
 
 // The fixes among `fixes` that have their place in this ROM image (the file's
 // bytes, in .z64, .v64 or .n64 order), with their patches. Only a game whose
-// header CoreGameFixesForGameId names gets searched. A fix whose code is in
+// header CoreGameFixesForHeader names gets searched. A fix whose code is in
 // the ROM more than once comes once for each copy.
 std::vector<CoreGameFix> CoreFindGameFixes(const void* image, size_t size, uint32_t fixes);
 
@@ -63,10 +82,11 @@ std::vector<CoreGameFix> CoreFindGameFixes(const void* image, size_t size, uint3
 // file can't be read or isn't a cartridge ROM.
 std::vector<CoreGameFix> CoreFindGameFixes(const std::filesystem::path& rom, uint32_t fixes);
 
-// The fixes that may have a place in a game with this header's ID: the same
-// first filter Smash 64's camera smoothing and volumes use (cartridge ID
-// "AL": Super Smash Bros. and hacks that keep its header). 0 for other games.
-uint32_t CoreGameFixesForGameId(const std::string& gameId);
+// The fixes that may have a place in a game with this header (its GameID, CRC1
+// and CRC2). By ID, the same first filter Smash 64's camera smoothing and
+// volumes use (cartridge ID "AL": Super Smash Bros. and hacks that keep its
+// header), and the fixes for one release by its CRCs too. 0 for other games.
+uint32_t CoreGameFixesForHeader(const CoreRomHeader& header);
 
 // The fixes this PC turns on offline and asks for in the lobby matches it
 // hosts: CoreGameFixesAll, or 0 with SettingsID::Core_GameFixes off.

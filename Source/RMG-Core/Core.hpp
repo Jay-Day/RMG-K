@@ -30,4 +30,8 @@ bool CoreUserFilesReadOnly(void);
 // on Windows, and on Linux with the x86-64 dynamic recompiler. After CoreInit.
 bool CoreEnhancedFrameBufferAvailable(void);
 
+// Drops the Enhanced frame buffer switches that the RMG-K that started this one
+// passed on. CoreInit does it too; for what runs without CoreInit (MP4 export).
+void CoreClearInheritedEnhancedFrameBuffer(void);
+
 #endif // CORE_HPP
