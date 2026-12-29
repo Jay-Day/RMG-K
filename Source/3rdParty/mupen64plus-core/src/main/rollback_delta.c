@@ -46,7 +46,7 @@ struct rd_entry
 enum { RD_MAX_CAPACITY = RD_PAGES * (sizeof(struct rd_entry) + RD_PAGE_SIZE) };
 
 /* One delta save: what changed since the save (or load) before it. Undoing the
- * records newer than a save, newest first, gives that save's RDRAM. */
+ * records newer than a save, oldest first for each line, gives that save's RDRAM. */
 struct rd_record
 {
     int frame;
@@ -72,6 +72,7 @@ static struct
     int count;
     size_t recent_size; /* the largest record lately, falling by 1/16 a save */
     uint16_t written[RD_PAGES];
+    uint64_t done[RD_PAGES]; /* the lines a load has put back */
 } l_rd;
 
 static unsigned char* rd_shadow(uint32_t page)
@@ -193,8 +194,9 @@ static void rd_record_page(struct rd_record* record, uint32_t page, const unsign
     mem_base_rdram_page_changed(page);
 }
 
-/* Puts the lines a record keeps back into the shadow and RDRAM. */
-static void rd_undo(const struct rd_record* record, unsigned char* rdram, uint64_t* changed)
+/* Puts the lines a record keeps back into the shadow and RDRAM, except those in
+ * `done`: an older record has put back what they held before that. */
+static void rd_undo(const struct rd_record* record, unsigned char* rdram, uint64_t* changed, uint64_t* done)
 {
     const unsigned char* data = record->data;
     const unsigned char* end = data + record->size;
@@ -203,19 +205,23 @@ static void rd_undo(const struct rd_record* record, unsigned char* rdram, uint64
         struct rd_entry entry;
         unsigned char* shadow;
         unsigned char* now;
+        uint64_t missing;
         memcpy(&entry, data, sizeof(entry));
         data += sizeof(entry);
         shadow = rd_shadow((uint32_t)entry.page);
         now = rdram + (size_t)entry.page * RD_PAGE_SIZE;
         changed[entry.page / 64] |= UINT64_C(1) << (entry.page % 64);
-        for (; entry.lines != 0; entry.lines >>= 1, shadow += RD_LINE_SIZE, now += RD_LINE_SIZE)
+        missing = entry.lines & ~done[entry.page];
+        done[entry.page] |= entry.lines;
+        for (; entry.lines != 0; entry.lines >>= 1, missing >>= 1, shadow += RD_LINE_SIZE, now += RD_LINE_SIZE)
         {
-            if (entry.lines & 1)
+            if (missing & 1)
             {
                 memcpy(shadow, data, RD_LINE_SIZE);
                 memcpy(now, data, RD_LINE_SIZE);
-                data += RD_LINE_SIZE;
             }
+            if (entry.lines & 1)
+                data += RD_LINE_SIZE;
         }
     }
 }
@@ -411,11 +417,10 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
     }
     for (i = 0; i < written; ++i)
         rd_restore_page(rdram, l_rd.written[i], changed);
-    while (l_rd.count > index + 1)
-    {
-        rd_undo(rd_record(l_rd.count - 1), rdram, changed);
-        l_rd.count--;
-    }
+    memset(l_rd.done, 0, sizeof(l_rd.done));
+    for (i = index + 1; i < l_rd.count; ++i)
+        rd_undo(rd_record(i), rdram, changed, l_rd.done);
+    l_rd.count = index + 1;
     /* Every page undone or written since the newest save, changed or not: the
      * page hashes are as of a later save than the one loaded. */
     if (state_hash_wanted())
