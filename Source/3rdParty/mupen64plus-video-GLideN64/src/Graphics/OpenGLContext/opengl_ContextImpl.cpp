@@ -255,8 +255,6 @@ void ContextImpl::deleteTexture(graphics::ObjectHandle _name)
 	m_init2DTexture->reset(_name);
 
 	m_cachedFunctions->getTexParams()->erase(u32(_name));
-	// The next texture can get the same name, but isn't bound yet.
-	m_cachedFunctions->getCachedBindTexture()->reset();
 }
 
 void ContextImpl::init2DTexture(const graphics::Context::InitTextureParams & _params)
