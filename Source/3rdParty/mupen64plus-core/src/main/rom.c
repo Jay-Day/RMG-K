@@ -192,8 +192,15 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
         (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL ||
         (entry=ini_search_by_name(ROM_PARAMS.headername)) != NULL)
     {
-        strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
-        ROM_SETTINGS.goodname[255] = '\0';
+        /* a match by internal name only gives the settings: it can be any build
+         * of the game, so it's named like an unknown ROM */
+        if (entry->set_flags & ROMDATABASE_ENTRY_INTERNALNAME)
+            snprintf(ROM_SETTINGS.goodname, sizeof(ROM_SETTINGS.goodname), "%s (unknown rom)", ROM_PARAMS.headername);
+        else
+        {
+            strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
+            ROM_SETTINGS.goodname[255] = '\0';
+        }
         ROM_SETTINGS.savetype = entry->savetype;
         ROM_SETTINGS.status = entry->status;
         ROM_SETTINGS.players = entry->players;

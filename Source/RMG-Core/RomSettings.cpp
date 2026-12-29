@@ -19,6 +19,7 @@
 
 #include "m64p/Api.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 //
@@ -33,8 +34,13 @@ static std::optional<CoreNetplayRomSettings> l_NetplayRomSettings;
 
 static const char l_NetplayRomSettingsMagic[8] = {'R', 'M', 'G', 'K', 'R', 'O', 'M', '1'};
 
-// The GoodName of the ROM database's [internal_name:] sections
-static const char l_NameOnlyGoodName[] = "Smash Remix +Extra";
+// What the core names a ROM that only matched one of the ROM database's
+// [internal_name:] sections
+static const char* const l_NameOnlyGoodNames[] =
+{
+    "SMASH REMIX EXTRA (unknown rom)",
+    "REMIX EXTRA (unknown rom)",
+};
 
 //
 // Local Functions
@@ -232,8 +238,15 @@ CORE_EXPORT bool CoreRomNeedsHostSettings(std::filesystem::path file)
 {
     CoreRomSettings defaultSettings;
 
-    return CoreGetCachedRomHeaderAndSettings(file, nullptr, nullptr, &defaultSettings, nullptr) &&
-            defaultSettings.GoodName == l_NameOnlyGoodName;
+    if (!CoreGetCachedRomHeaderAndSettings(file, nullptr, nullptr, &defaultSettings, nullptr))
+    {
+        return false;
+    }
+
+    return std::ranges::any_of(l_NameOnlyGoodNames, [&](const char* name)
+    {
+        return defaultSettings.GoodName == name;
+    });
 }
 
 CORE_EXPORT bool CoreGetHostNetplayRomSettings(std::filesystem::path file, std::optional<CoreNetplayRomSettings>& settings)
