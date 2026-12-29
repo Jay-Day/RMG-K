@@ -7399,6 +7399,9 @@ static void storelr_assemble(int i,struct regstat *i_regs)
       // Restore ram offset if allocated
       map=get_reg(i_regs->regmap,ROREG);
       if(map>=0) emit_loadreg(ROREG,map);
+      // addr was made the host address above, in the register that has just
+      // been given back. The check for compiled code needs the guest address.
+      addr=real_addr;
       #endif
       #ifdef DESTRUCTIVE_SHIFT
       // The x86 shift operation is 'destructive'; it overwrites the

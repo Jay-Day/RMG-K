@@ -257,6 +257,10 @@ Bin/Release/          # Build output (portable mode)
 
 **Assembly Optimization**: mupen64plus-core includes x86/ARM assembly. Disable with `NO_ASM` if targeting unsupported architectures.
 
+**macOS (Apple Silicon)**: Built with `./Source/Script/Build.sh Release` (Homebrew dependencies in the README), bundled by `Package/macOS/Create.sh` into `Build/macOS/RMG-K.app`. The dynamic recompiler's code cache is a `MAP_JIT` mapping there: anything that writes generated code has to run between `jit_write_begin()` and `jit_write_end()` (`new_dynarec.c`).
+
+**arm64 has to match x86-64 to the bit**: Netplay peers on Windows and Linux run the x86-64 recompiler, which does floating point on the x87 unit. The arm64 recompiler therefore calls `device/r4300/x87_compat.c` for COP1 arithmetic and conversions instead of using its own floating point instructions, and mirrors x86-64 where the two would otherwise differ (compares with a NaN, division by zero, when a return address is cached). `Tests/X87Compat` checks `x87_compat.c` against the x87 unit itself. A change to what the x86-64 recompiler computes needs the same change on arm64.
+
 **License Considerations**: angrylion-rdp-plus uses non-GPL license. Only build if legally acceptable via `USE_ANGRYLION` option.
 
 ## Key Features Unique to RMG-K

@@ -4424,6 +4424,14 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
         signed char remainder=get_reg(i_regs->regmap,HIREG);
         assert(quotient>=0);
         assert(remainder>=0);
+        // What a division by zero leaves, as on x86-64, where netplay peers
+        // have to agree: the dividend in LO, and its sign (DIV) or zero
+        // (DIVU) in HI. The four registers are all different ones.
+        if(opcode2[i]==0x1A) //DIV
+          emit_sarimm(numerator,31,remainder);
+        else //DIVU
+          emit_zeroreg(remainder);
+        emit_mov(numerator,quotient);
         emit_test(denominator,denominator);
         intptr_t jaddr=(intptr_t)out;
         emit_jeq(0); // Division by zero
@@ -4666,12 +4674,37 @@ static void do_miniht_jump(int rs,int rh,int ht) {
 }
 
 static void do_miniht_insert(u_int return_address,int rt,int temp) {
-  emit_movz_lsl16((return_address>>16)&0xffff,rt);
-  emit_movk(return_address&0xffff,rt);
+  // Only while writes to the block are trapped, as on x86-64. A block which
+  // has written to its own page runs on without the trap, so a change of it by
+  // the called function would be missed on the return.
+  //
+  // The x86-64 recompiler checks every page of the block, and for mapped code
+  // its physical page and mapping as well. There are two registers to work
+  // with here (temp is HOST_TEMPREG), which is enough for one page: a block
+  // on more than one, or of mapped code, makes no entry and has its returns
+  // looked up the long way.
+  u_int page=start>>12;
+  if(page!=(start+slen*4-1)>>12||(signed int)start>=(signed int)0xC0000000) {
+    emit_movz_lsl16((return_address>>16)&0xffff,rt); // PC into link register
+    emit_movk(return_address&0xffff,rt);
+    return;
+  }
+  assert(rt!=HOST_TEMPREG);
+  // invalid_code[page], through rt before it gets its value
+  emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.invc_ptr,rt);
+  emit_movimm(page,HOST_TEMPREG);
+  assem_debug("ldrb %s,[%s,%s]",regname[HOST_TEMPREG],regname64[rt],regname64[HOST_TEMPREG]);
+  output_w32(0x38606800|HOST_TEMPREG<<16|rt<<5|HOST_TEMPREG);
+  emit_test(HOST_TEMPREG,HOST_TEMPREG);
+  emit_movz_lsl16((return_address>>16)&0xffff,rt); // PC into link register,
+  emit_movk(return_address&0xffff,rt);             // the flags stay as they are
+  intptr_t not_trapped=(intptr_t)out;
+  emit_jne(0);
   add_to_linker((intptr_t)out,return_address,1);
   emit_adr((intptr_t)out,temp);
   emit_writedword(temp,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.mini_ht[(return_address&0x1FF)>>4][1]);
   emit_writeword(rt,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.mini_ht[(return_address&0x1FF)>>4][0]);
+  set_jump_target(not_trapped,(intptr_t)out);
 }
 
 // Clearing the cache is rather slow on ARM Linux, so mark the areas

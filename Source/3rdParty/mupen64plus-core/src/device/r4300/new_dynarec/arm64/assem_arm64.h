@@ -18,6 +18,10 @@
 #define TRAMPOLINE_REG 18
 #endif
 
+/* DDIV and DDIVU go to the interpreter's functions, as on x86-64: netplay
+ * peers have to agree on what a division by zero leaves in HI and LO. */
+#define INTERPRET_DIV64 1
+
 #define NATIVE_64 1
 #define HOST_IMM8 1
 //#define HAVE_CMOV_IMM 1
