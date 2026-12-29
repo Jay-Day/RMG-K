@@ -218,11 +218,6 @@ void ConfigDialog::_init(bool reInit, bool blockCustomSettings)
 	if (m_maxMSAA == 0 && config.video.maxMultiSampling == 0) {
 		// default value
 		m_maxMSAA = 8;
-#ifdef __APPLE__
-	// macOS's OpenGL 4.1 lacks GL_ARB/KHR_parallel_shader_compile, so async
-	// shader compilation can never be used there; hide the option.
-	ui->asyncShadersCheckBox->setVisible(false);
-#endif
 	} else if (m_maxMSAA == 0 && config.video.maxMultiSampling != 0) {
 		// use cached value
 		m_maxMSAA = config.video.maxMultiSampling;
