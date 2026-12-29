@@ -312,6 +312,17 @@ list(APPEND IMGUI_SOURCES
 add_library(imgui STATIC ${IMGUI_SOURCES})
 target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
 target_include_directories(imgui PRIVATE ${IMGUI_DIR})
+if (APPLE)
+    # <vulkan/vulkan.h> is Homebrew's vulkan-headers on macOS, which isn't
+    # in a default include path
+    find_path(VULKAN_HEADERS_INCLUDE_DIR vulkan/vulkan.h
+        PATHS /opt/homebrew/include /usr/local/include
+    )
+    if (NOT VULKAN_HEADERS_INCLUDE_DIR)
+        message(FATAL_ERROR "vulkan/vulkan.h not found, install it with: brew install vulkan-headers")
+    endif()
+    target_include_directories(imgui PUBLIC ${VULKAN_HEADERS_INCLUDE_DIR})
+endif(APPLE)
 # chat can hold emoji and rarer Han characters, which are past U+FFFF
 target_compile_definitions(imgui PUBLIC IMGUI_USE_WCHAR32)
 
