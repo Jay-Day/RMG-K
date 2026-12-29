@@ -708,6 +708,18 @@
             <translation>拡張フレームバッファ</translation>
         </message>
         <message>
+            <source>Windowed</source>
+            <translation>ウィンドウ表示</translation>
+        </message>
+        <message>
+            <source>Low-latency display</source>
+            <translation>低遅延表示</translation>
+        </message>
+        <message>
+            <source>Finished pictures don&apos;t wait for the Windows desktop: less input delay in a window, and on laptops with two graphics chips in fullscreen too. Applies from the next game start. Turn it off if a recording program shows a black picture.</source>
+            <translation>完成した画面を、Windowsのデスクトップを待たずに表示します。ウィンドウ表示での入力遅延が減り、グラフィックチップを2つ搭載したノートPCでは全画面表示でも減ります。次にゲームを起動したときから反映されます。録画ソフトの映像が黒くなる場合はオフにしてください。</translation>
+        </message>
+        <message>
             <source>Shows screen effects that need frame buffer emulation, online too, without desyncs. Replaces GLideN64&apos;s own frame buffer setting. Takes effect after a restart.</source>
             <translation>フレームバッファエミュレーションが必要な画面効果を、オンラインでも同期ずれなしで表示します。GLideN64のフレームバッファ設定は、この設定に置き換わります。再起動後に反映されます。</translation>
         </message>
@@ -893,6 +905,18 @@
         <message>
             <source>&amp;Fullscreen</source>
             <translation>全画面表示(&amp;F)</translation>
+        </message>
+        <message>
+            <source>Low-latency display</source>
+            <translation>低遅延表示</translation>
+        </message>
+        <message>
+            <source>Low-latency display was turned off.</source>
+            <translation>低遅延表示をオフにしました。</translation>
+        </message>
+        <message>
+            <source>RMG-K ended unexpectedly while the graphics driver was busy with it. You can turn it on again in Settings &gt; Display.</source>
+            <translation>グラフィックドライバーがこの機能を処理している間に、RMG-Kが予期せず終了しました。「設定」の「表示」で再びオンにできます。</translation>
         </message>
         <message>
             <source>&amp;Github Repository</source>
