@@ -132,13 +132,8 @@ When it's done building, executables can be found in `Bin/Release`
 #### macOS (Apple Silicon)
 * Install the Xcode Command Line Tools and [Homebrew](https://brew.sh), then
   ```bash
-  brew install cmake ninja pkgconf qt sdl3 libusb hidapi libsamplerate speexdsp minizip freetype libpng librsvg molten-vk vulkan-headers
-  export CMAKE_PREFIX_PATH="$(brew --prefix qt)"
-
-  cmake -S . -B Build/Release -G Ninja -DCMAKE_BUILD_TYPE=Release -DPORTABLE_INSTALL=ON
-  cmake --build Build/Release --parallel "$(sysctl -n hw.ncpu)"
-  cmake --install Build/Release --strip --prefix "$PWD"
-  MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt" bash Package/macOS/Create.sh Bin/Release Build/macOS
+  brew install cmake pkgconf qt sdl3 libusb hidapi libsamplerate speexdsp minizip freetype libpng librsvg molten-vk vulkan-headers
+  ./Source/Script/Build.sh Release
   ```
 
 The app bundle is created in `Build/macOS/RMG-K.app`. Settings and saves are stored in `~/Library/Application Support/RMG-K`.

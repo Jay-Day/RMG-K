@@ -3,12 +3,22 @@ set -ex
 script_dir="$(dirname "$0")"
 toplvl_dir="$(realpath "$script_dir/../../")"
 build_config="Debug"
-threads="${BUILD_THREADS:-$(nproc)}"
+if [[ $(uname -s) = "Darwin" ]]
+then
+    threads="${BUILD_THREADS:-$(sysctl -n hw.ncpu)}"
+else
+    threads="${BUILD_THREADS:-$(nproc)}"
+fi
 kaillera_app_version_override=""
 generator="Unix Makefiles"
 install_cheats="ON"
 bundle_dependencies="ON"
 use_angrylion="ON"
+if [[ $(uname -s) = "Darwin" ]]
+then
+    # not built on macOS yet
+    use_angrylion="OFF"
+fi
 
 if [[ "$1" = "--help" ]] || [[ "$1" = "-h" ]]; then
     echo "$0 [Build Config] [Thread Count] [--kaillera-app-version <version>] [--no-cheats] [--no-angrylion] [--no-bundle-dependencies] [--fast-dev]"
@@ -77,6 +87,14 @@ then
     generator="MSYS Makefiles"
 fi
 
+if [[ $(uname -s) = "Darwin" ]] && command -v brew > /dev/null
+then
+    # Homebrew's Qt isn't in a path CMake searches by itself, and RMG-K
+    # and the plugins built as external projects all have to find it
+    export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:-$(brew --prefix qt)}"
+    export MACDEPLOYQT="${MACDEPLOYQT:-$(brew --prefix qt)/bin/macdeployqt}"
+fi
+
 mkdir -p "$build_dir"
 
 cmake_args=(
@@ -104,4 +122,10 @@ fi
 if [[ $(uname -s) = *MINGW64* ]] && [[ "$bundle_dependencies" = "ON" ]]
 then
     cmake --build "$build_dir" --target=bundle_dependencies
+fi
+
+if [[ $(uname -s) = "Darwin" ]] && [[ "$bundle_dependencies" = "ON" ]]
+then
+    # RMG-K.app, in Build/macOS
+    bash "$toplvl_dir/Package/macOS/Create.sh" "$toplvl_dir/Bin/$build_config" "$toplvl_dir/Build/macOS"
 fi
