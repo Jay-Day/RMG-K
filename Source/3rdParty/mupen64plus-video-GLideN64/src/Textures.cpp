@@ -1296,6 +1296,86 @@ void TextureCache::_loadDepthTexture(CachedTexture * _pTexture, u16* _pDest)
 	gfxContext.init2DTexture(params);
 }
 
+// One row of texels: _dst[x] = GetTexel(x) for x < _n. As a template, the compiler puts the texel
+// function into the loop.
+typedef void (*TexelRowFunc)(u16 _offset, u16 _i, u8 _palette, u32 _n, void * _dst);
+
+template <GetTexelFunc GetTexel, typename T>
+static void _texelRow(u16 _offset, u16 _i, u8 _palette, u32 _n, void * _dst)
+{
+	T * dst = static_cast<T*>(_dst);
+	for (u32 x = 0; x < _n; ++x)
+		dst[x] = static_cast<T>(GetTexel(_offset, static_cast<u16>(x), _i, _palette));
+}
+
+static TexelRowFunc _getTexelRowFunc(GetTexelFunc _getTexel)
+{
+#define TEXEL_ROW16(f) { f, _texelRow<f, u16> }
+#define TEXEL_ROW32(f) { f, _texelRow<f, u32> }
+	static const struct {
+		GetTexelFunc texel;
+		TexelRowFunc row;
+	} rowFuncs[] = {
+		TEXEL_ROW16(GetCI4_RGBA4444), TEXEL_ROW32(GetCI4_RGBA8888),
+		TEXEL_ROW16(GetCI4IA_RGBA4444), TEXEL_ROW32(GetCI4IA_RGBA8888),
+		TEXEL_ROW16(GetCI4RGBA_RGBA5551), TEXEL_ROW32(GetCI4RGBA_RGBA8888),
+		TEXEL_ROW16(GetIA31_RGBA4444), TEXEL_ROW32(GetIA31_RGBA8888),
+		TEXEL_ROW16(GetI4_RGBA4444), TEXEL_ROW32(GetI4_RGBA8888),
+		TEXEL_ROW16(GetCI8IA_RGBA4444), TEXEL_ROW32(GetCI8IA_RGBA8888),
+		TEXEL_ROW16(GetCI8RGBA_RGBA5551), TEXEL_ROW32(GetCI8RGBA_RGBA8888),
+		TEXEL_ROW16(GetIA44_RGBA4444), TEXEL_ROW32(GetIA44_RGBA8888),
+		TEXEL_ROW16(GetI8_RGBA4444), TEXEL_ROW32(GetI8_RGBA8888),
+		TEXEL_ROW16(GetI16_RGBA4444), TEXEL_ROW32(GetI16_RGBA8888),
+		TEXEL_ROW16(GetCI16IA_RGBA4444), TEXEL_ROW32(GetCI16IA_RGBA8888),
+		TEXEL_ROW16(GetCI16RGBA_RGBA5551), TEXEL_ROW32(GetCI16RGBA_RGBA8888),
+		TEXEL_ROW16(GetRGBA5551_RGBA5551), TEXEL_ROW32(GetRGBA5551_RGBA8888),
+		TEXEL_ROW16(GetIA88_RGBA4444), TEXEL_ROW32(GetIA88_RGBA8888),
+	};
+#undef TEXEL_ROW16
+#undef TEXEL_ROW32
+	for (const auto & f : rowFuncs) {
+		if (f.texel == _getTexel)
+			return f.row;
+	}
+	return nullptr;
+}
+
+// Decodes the rows [_y0, _y1) of a texture that isn't 32 bit or YUV into _pDest. Texel x of row y is
+// GetTexel(min(x, clampS) & maskS, min(y, clampT) & maskT). Wrapped, clamped and TMEM-wrapped parts are copied.
+template <typename T>
+static void _decodeTexels(T * _pDest, GetTexelFunc _getTexel, u32 _width, u32 _y0, u32 _y1, u32 _clampS, u32 _maskS,
+	u32 _clampT, u32 _maskT, u32 _tMem, u32 _line, u32 _tMemMask, u8 _palette)
+{
+	const TexelRowFunc rowFunc = _getTexelRowFunc(_getTexel);
+	const u32 numTexels = std::min(_width, _clampS + 1);	// up to here x isn't clamped
+	const u32 numUnique = std::min(numTexels, _maskS + 1);	// up to here x isn't wrapped
+	// 1 + the row decoded from each TMEM address, for even and odd rows
+	u16 decoded[0x200][2] = {};
+
+	T * pRow = _pDest;
+	for (u32 y = _y0; y < _y1; ++y, pRow += _width) {
+		const u32 ty = std::min(y, _clampT) & _maskT;
+		const u16 tmemOffset = static_cast<u16>((_tMem + _line * ty) & _tMemMask);
+		u16 & decodedRow = decoded[tmemOffset][ty & 1];
+		if (decodedRow != 0) {
+			memcpy(pRow, _pDest + (decodedRow - 1U) * _width, _width * sizeof(T));
+			continue;
+		}
+		decodedRow = static_cast<u16>(y - _y0 + 1);
+		const u16 i = static_cast<u16>((ty & 1) << 1);
+		if (rowFunc != nullptr)
+			rowFunc(tmemOffset, i, _palette, numUnique, pRow);
+		else {
+			for (u32 x = 0; x < numUnique; ++x)
+				pRow[x] = static_cast<T>(_getTexel(tmemOffset, static_cast<u16>(x), i, _palette));
+		}
+		for (u32 x = numUnique; x < numTexels; x *= 2)
+			memcpy(pRow + x, pRow, std::min(x, numTexels - x) * sizeof(T));
+		if (numTexels < _width)
+			std::fill(pRow + numTexels, pRow + _width, pRow[_clampS & _maskS]);
+	}
+}
+
 /*
  * Worker function for _load
 */
@@ -1309,7 +1389,7 @@ void TextureCache::_getTextureDestData(CachedTexture& tmptex,
 	u16 maskSMask, clampSClamp;
 	u16 maskTMask, clampTClamp;
 	u16 x, y, tx, ty;
-	u32 i, j;
+	u32 j;
 
 	if (tmptex.maskS > 0) {
 		clampSClamp = tmptex.clampS ? tmptex.clampWidth - 1 : (tmptex.mirrorS ? (tmptex.width << 1) - 1 : tmptex.width - 1);
@@ -1374,25 +1454,15 @@ void TextureCache::_getTextureDestData(CachedTexture& tmptex,
 			}
 		}
 	} else {
-		j = 0;
 		const u32 tMemMask = gDP.otherMode.textureLUT == G_TT_NONE ? 0x1FF : 0xFF;
 		// RMG-K: rows [_y0, _y0 + _h) only (_h 0: the whole texture)
 		const u16 yEnd = _h != 0 ? _y0 + _h : tmptex.height;
-		for (y = _y0; y < yEnd; ++y) {
-			ty = min(y, clampTClamp) & maskTMask;
-
-			u16 tmemOffset = (tmptex.tMem + *pLine * ty) & tMemMask;
-
-			i = (ty & 1) << 1;
-			for (x = 0; x < tmptex.width; ++x) {
-				tx = min(x, clampSClamp) & maskSMask;
-
-				if (glInternalFormat == internalcolorFormat::RGBA8)
-					pDest[j++] = GetTexel(tmemOffset, tx, i, tmptex.palette);
-				else
-					((u16*)pDest)[j++] = GetTexel(tmemOffset, tx, i, tmptex.palette);
-			}
-		}
+		if (glInternalFormat == internalcolorFormat::RGBA8)
+			_decodeTexels(pDest, GetTexel, tmptex.width, _y0, yEnd, clampSClamp, maskSMask, clampTClamp, maskTMask,
+				tmptex.tMem, *pLine, tMemMask, tmptex.palette);
+		else
+			_decodeTexels(reinterpret_cast<u16*>(pDest), GetTexel, tmptex.width, _y0, yEnd, clampSClamp, maskSMask,
+				clampTClamp, maskTMask, tmptex.tMem, *pLine, tMemMask, tmptex.palette);
 	}
 }
 
