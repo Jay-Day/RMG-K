@@ -129,6 +129,22 @@ pacman -S --needed make mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-gcc mi
 When it's done building, executables can be found in `Bin/Release`
 
 
+#### macOS (Apple Silicon)
+* Install the Xcode Command Line Tools and [Homebrew](https://brew.sh), then
+  ```bash
+  brew install cmake ninja pkgconf qt sdl3 libusb hidapi libsamplerate speexdsp minizip freetype libpng librsvg molten-vk vulkan-headers
+  export CMAKE_PREFIX_PATH="$(brew --prefix qt)"
+
+  cmake -S . -B Build/Release -G Ninja -DCMAKE_BUILD_TYPE=Release -DPORTABLE_INSTALL=ON
+  cmake --build Build/Release --parallel "$(sysctl -n hw.ncpu)"
+  cmake --install Build/Release --strip --prefix "$PWD"
+  MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt" bash Package/macOS/Create.sh Bin/Release Build/macOS
+  ```
+
+The app bundle is created in `Build/macOS/RMG-K.app`. Settings and saves are stored in `~/Library/Application Support/RMG-K`.
+
+The macOS build is based on the [RMG macOS port](https://github.com/estefan3112/RMG-macOS) by estefan3112.
+
 ## License
 
 Rosalie's Mupen GUI is licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.en.html).

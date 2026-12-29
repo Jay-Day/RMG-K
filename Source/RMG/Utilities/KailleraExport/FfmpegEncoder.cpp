@@ -697,11 +697,13 @@ bool FfmpegEncoder::openEncoder(const FfmpegEncoderConfig& config, std::string* 
         return fail(errorMessage, "Failed to create FFmpeg stdin pipe");
     }
 
+#ifdef F_SETPIPE_SZ // Linux only, elsewhere the pipe keeps its default size
     //As defined in /proc/sys/fs/pipe-max-size
     const int maxPipeSize = 16 << 16;
 
     //Set the write pipe's capacity to the max unprivileged size - the pipe will continue with the default value if it fails
     fcntl(rwPipe[WRITE_PIPE], F_SETPIPE_SZ, maxPipeSize);
+#endif
 
     m_ProcessPid = fork();
 

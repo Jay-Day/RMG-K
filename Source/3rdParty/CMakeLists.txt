@@ -53,6 +53,14 @@ else()
     set(MAKE_OPTFLAGS "${CMAKE_C_FLAGS}")
 endif()
 
+# Netplay needs the same results on every machine. On arm64, compilers
+# fuse a multiply and an add into one instruction (one rounding instead
+# of two), which x86-64 builds don't, so the core and the plugins built
+# with it are told not to.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+    set(MAKE_OPTFLAGS "${MAKE_OPTFLAGS} -ffp-contract=off")
+endif()
+
 if ("${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo")
     set(MAKE_DEBUG "0")
     set(MAKE_OPTFLAGS "${MAKE_OPTFLAGS} -g")
