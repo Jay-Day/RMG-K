@@ -1174,6 +1174,8 @@ CORE_EXPORT bool CorePluginsApplyNetplayMode(bool synced)
         const bool hle = gfxFile.find("GLideN64") != std::string::npos;
 #ifdef _WIN32
         const std::string extension = ".dll";
+#elif defined(__APPLE__)
+        const std::string extension = ".dylib";
 #else
         const std::string extension = ".so";
 #endif

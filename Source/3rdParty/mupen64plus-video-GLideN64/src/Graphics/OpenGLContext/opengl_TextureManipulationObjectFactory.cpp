@@ -132,13 +132,25 @@ namespace opengl {
 			}
 			else {
 				m_bind->bind(_params.textureUnitIndex, graphics::textureTarget::TEXTURE_2D_MULTISAMPLE, _params.handle);
-				glTexStorage2DMultisample(
-							GL_TEXTURE_2D_MULTISAMPLE,
-							_params.msaaLevel,
-							GLenum(_params.internalFormat),
-							_params.width,
-							_params.height,
-							GL_FALSE);
+				// glTexStorage2DMultisample needs GL 4.3 or ARB_texture_storage_multisample.
+				// macOS's GL 4.1 has ARB_texture_storage but not this function, so the
+				// pointer is null there; use glTexImage2DMultisample (GL 3.2) instead.
+				if (ptrTexStorage2DMultisample != nullptr)
+					glTexStorage2DMultisample(
+								GL_TEXTURE_2D_MULTISAMPLE,
+								_params.msaaLevel,
+								GLenum(_params.internalFormat),
+								_params.width,
+								_params.height,
+								GL_FALSE);
+				else
+					glTexImage2DMultisample(
+								GL_TEXTURE_2D_MULTISAMPLE,
+								_params.msaaLevel,
+								GLenum(_params.internalFormat),
+								_params.width,
+								_params.height,
+								GL_FALSE);
 			}
 
 		}

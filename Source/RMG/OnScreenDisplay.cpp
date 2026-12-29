@@ -24,6 +24,10 @@
 #ifdef _WIN32
 #include <dwrite.h>
 #include <wrl/client.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreText/CoreText.h>
+#include <climits>
 #else
 #include <fontconfig/fontconfig.h>
 #endif
@@ -291,6 +295,17 @@ static std::vector<OnScreenDisplayFallbackFont> OnScreenDisplayReadFallbackFonts
     const Candidates chinese = {{"msyh.ttc", 0}, {"msyh.ttf", 0}, {"msjh.ttc", 0}, {"simsun.ttc", 0}};
     const Candidates korean = {{"malgun.ttf", 0}};
     const Candidates emoji = {{"seguiemj.ttf", 0}, {"seguisym.ttf", 0}};
+#elif defined(__APPLE__)
+    const std::filesystem::path directory = "/System/Library/Fonts";
+    // Arial Unicode has every language in one face; it goes last for each.
+    const Candidates japanese = {{"\u30d2\u30e9\u30ae\u30ce\u89d2\u30b4\u30b7\u30c3\u30af W3.ttc", 0},
+                                 {"Hiragino Sans GB.ttc", 0}, {"Supplemental/Arial Unicode.ttf", 0}};
+    const Candidates chinese = {{"PingFang.ttc", 0}, {"STHeiti Medium.ttc", 0}, {"Hiragino Sans GB.ttc", 0},
+                                {"Supplemental/Arial Unicode.ttf", 0}};
+    const Candidates korean = {{"AppleSDGothicNeo.ttc", 0}, {"Supplemental/AppleGothic.ttf", 0},
+                               {"Supplemental/Arial Unicode.ttf", 0}};
+    // Apple Color Emoji is a bitmap font, which the OSD can't draw.
+    const Candidates emoji = {{"Apple Symbols.ttf", 0}};
 #else
     const std::filesystem::path directory = "/usr/share/fonts";
     // Noto Sans CJK puts every language in one file; the index picks which one wins.
@@ -496,6 +511,58 @@ static std::filesystem::path installedFontFile(const std::string& family, int& f
         return {};
     path.resize(length);
     faceIndex = static_cast<int>(face->GetIndex());
+    return path;
+#elif defined(__APPLE__)
+    std::filesystem::path path;
+    CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, family.c_str(), kCFStringEncodingUTF8);
+    if (name == nullptr)
+        return {};
+    const void* keys[] = {kCTFontFamilyNameAttribute};
+    const void* values[] = {name};
+    CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CTFontDescriptorRef query = CTFontDescriptorCreateWithAttributes(attributes);
+    // the family is mandatory: no match rather than a substitute font
+    CFSetRef mandatory = CFSetCreate(kCFAllocatorDefault, keys, 1, &kCFTypeSetCallBacks);
+    CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(query, mandatory);
+    if (match != nullptr)
+    {
+        CFURLRef url = static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(match, kCTFontURLAttribute));
+        CFStringRef faceName = static_cast<CFStringRef>(CTFontDescriptorCopyAttribute(match, kCTFontNameAttribute));
+        char buffer[PATH_MAX] = {0};
+        if (url != nullptr &&
+            CFURLGetFileSystemRepresentation(url, true, reinterpret_cast<UInt8*>(buffer), sizeof(buffer)))
+        {
+            path = buffer;
+            // a collection lists its faces in file order, which is the face index
+            CFArrayRef faces = CTFontManagerCreateFontDescriptorsFromURL(url);
+            const CFIndex count = faces != nullptr ? CFArrayGetCount(faces) : 0;
+            for (CFIndex i = 0; i < count && faceName != nullptr; i++)
+            {
+                CTFontDescriptorRef face = static_cast<CTFontDescriptorRef>(CFArrayGetValueAtIndex(faces, i));
+                CFStringRef otherName = static_cast<CFStringRef>(CTFontDescriptorCopyAttribute(face, kCTFontNameAttribute));
+                const bool same = otherName != nullptr && CFEqual(otherName, faceName);
+                if (otherName != nullptr)
+                    CFRelease(otherName);
+                if (same)
+                {
+                    faceIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (faces != nullptr)
+                CFRelease(faces);
+        }
+        if (faceName != nullptr)
+            CFRelease(faceName);
+        if (url != nullptr)
+            CFRelease(url);
+        CFRelease(match);
+    }
+    CFRelease(mandatory);
+    CFRelease(query);
+    CFRelease(attributes);
+    CFRelease(name);
     return path;
 #else
     FcPattern* query = FcPatternCreate();

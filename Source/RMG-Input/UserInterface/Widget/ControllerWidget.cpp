@@ -869,6 +869,8 @@ void ControllerWidget::on_inputDeviceComboBox_currentIndexChanged(int value)
                 // Set the input plugin to raphnetraw
 #ifdef _WIN32
                 CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string("mupen64plus-input-raphnetraw.dll"));
+#elif defined(__APPLE__)
+                CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string("mupen64plus-input-raphnetraw.dylib"));
 #else
                 CoreSettingsSetValue(SettingsID::Core_INPUT_Plugin, std::string("mupen64plus-input-raphnetraw.so"));
 #endif

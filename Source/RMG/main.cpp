@@ -15,6 +15,13 @@
 #include <Utilities/KailleraExport/KrecMp4Export.hpp>
 #include <UserInterface/StreamViewer/StreamViewerProtocol.hpp>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
+#include <filesystem>
+#include <climits>
+#include <cstring>
+#endif
 
 #include <QCommandLineParser>
 #include <QApplication>
@@ -236,6 +243,24 @@ int main(int argc, char **argv)
     signal(SIGINT,  signal_handler);
     signal(SIGTERM, signal_handler);
 
+#ifdef __APPLE__
+    // the Vulkan library (MoltenVK or KosmicKrisp) is chosen after
+    // CoreInit() in MainWindow::Init(), see Utilities/MacVulkanDriver.cpp
+
+    // on macOS, an OpenGL context can only be shared
+    // with contexts of the same profile, and anything
+    // newer than OpenGL 2.1 requires a core profile,
+    // so ensure every context (including the one Qt
+    // uses to composite the OpenGL widget) is a core
+    // profile context, and that vsync is disabled
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setSwapInterval(0);
+    format.setMajorVersion(4);
+    format.setMinorVersion(1);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    format.setRenderableType(QSurfaceFormat::OpenGL);
+    QSurfaceFormat::setDefaultFormat(format);
+#else // Linux
     // on Linux, wayland works only on some compositors,
     // it works on KDE plasma and sway (on 2023-07-26),
     // but i.e doesn't work on GNOME wayland or labwc,
@@ -280,7 +305,8 @@ int main(int argc, char **argv)
     // icon themes (i.e Papirus) have an icon for that
     // which desktops would show instead of ours
     QGuiApplication::setDesktopFileName("io.github.jay_day.RMG_K");
-#endif
+#endif // __APPLE__
+#endif // _WIN32
 
     QApplication app(argc, argv);
 
@@ -482,7 +508,7 @@ int main(int argc, char **argv)
 
         CoreAddCallbackMessage(CoreDebugMessageType::Info,
                 "Initializing on " + QGuiApplication::platformName().toStdString());
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
         if (!gpuSelectMessage.empty())
         {
             CoreAddCallbackMessage(CoreDebugMessageType::Info, gpuSelectMessage);

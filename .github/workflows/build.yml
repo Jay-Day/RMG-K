@@ -8,8 +8,15 @@ on:
     paths-ignore: ['**.md', '**.html']
   pull_request:
     paths-ignore: ['**.md', '**.html']
-  # Manual runs build the full matrix (all configs, features OFF, aarch64)
+  # Manual runs build the full matrix (all configs, features OFF, aarch64),
+  # or only one platform
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platforms to build
+        type: choice
+        default: all
+        options: [all, linux, windows, macos]
 
 # A newer master push replaces an older one, so an older build can't overwrite
 # test-latest. A newer push to a PR replaces that PR's older run.
@@ -22,6 +29,7 @@ concurrency:
 
 jobs:
   build-linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux' }}
     strategy:
       matrix:
         # Only the shipped build runs automatically; manual runs build everything
@@ -149,6 +157,7 @@ jobs:
           path: Bin/*.AppImage
 
   build-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' }}
     runs-on: windows-2025
     strategy:
       matrix:
@@ -269,6 +278,66 @@ jobs:
         with:
           name: RMG-K-Setup-Windows64-${{ env.GIT_REVISION }}
           path: Bin/*.exe
+
+  # Apple Silicon. Not part of the test or tagged releases yet: its
+  # .dmg is only uploaded as an artifact of the run.
+  build-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos' }}
+    runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: macos-arm64-Release
+      - name: Install Packages
+        run: |
+          brew install cmake ninja pkgconf qt sdl3 libusb hidapi libsamplerate speexdsp minizip \
+            freetype libpng librsvg molten-vk vulkan-headers
+
+          # Qt has to be visible to RMG-K and to the plugins built as external projects
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+          echo "MACDEPLOYQT=$(brew --prefix qt)/bin/macdeployqt" >> "$GITHUB_ENV"
+          # Homebrew's libraries are built for the runner's macOS version
+          echo "MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion | cut -d. -f1).0" >> "$GITHUB_ENV"
+          echo "GIT_REVISION=$(git describe --tags --always --match "v*")" >> "$GITHUB_ENV"
+      - name: Build RMG (Portable)
+        run: |
+          cmake -S . -B Build/Release -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DNETPLAY=ON \
+                -DPORTABLE_INSTALL=ON
+          cmake --build Build/Release --parallel "$(sysctl -n hw.ncpu)"
+          cmake --install Build/Release --strip --prefix "$PWD"
+
+          echo "--- portable install:"
+          find Bin/Release -type f -not -path "*/Data/*" | sort
+      - name: Run Replay Unit Tests
+        run: |
+          set -euo pipefail
+          cmake -S . -B Build/Tests -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DRMGK_BUILD_TESTS=ON \
+                -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build Build/Tests --target replay_tests --parallel "$(sysctl -n hw.ncpu)"
+          ctest --test-dir Build/Tests --output-on-failure
+      - name: Create App Bundle
+        run: |
+          RMG_VERSION="$GIT_REVISION" CREATE_DMG=1 bash ./Package/macOS/Create.sh Bin/Release Build/macOS
+      - name: Smoke Test
+        run: |
+          # starting once proves that every linked library resolves
+          # inside the bundle (perl's alarm is the timeout)
+          perl -e 'alarm 60; exec @ARGV' Build/macOS/RMG-K.app/Contents/MacOS/RMG-K --version
+      - name: Upload RMG (macOS)
+        uses: actions/upload-artifact@v6
+        with:
+          name: RMG-K-macOS-arm64-${{ env.GIT_REVISION }}
+          path: Build/macOS/*.dmg
 
   test-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'

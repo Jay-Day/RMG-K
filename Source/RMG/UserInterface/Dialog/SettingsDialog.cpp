@@ -10,6 +10,7 @@
 #include "UserInterface/Dialog/Netplay/NetplayCommon.hpp"
 #include "UserInterface/Widget/KeybindButton.hpp"
 #include "Utilities/QtMessageBox.hpp"
+#include "Utilities/MacVulkanDriver.hpp"
 #include "OnScreenDisplay.hpp"
 #include "SettingsDialog.hpp"
 #include <Qt/ClippedFieldToolTip.hpp>
@@ -37,6 +38,7 @@
 #include <QMessageBox>
 #include <QDirIterator>
 #include <QLabel>
+#include <QStandardItemModel>
 #include <QDir>
 #include <QIcon>
 #include <QList>
@@ -1985,6 +1987,32 @@ void SettingsDialog::loadInterfaceEmulationSettings(void)
     this->confirmExitWhileInGameCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmExitWhileInGame));
     this->statusBarMessageDurationSpinBox->setValue(CoreSettingsGetIntValue(SettingsID::GUI_StatusbarMessageDuration));
     this->openglTypeComboBox->setCurrentIndex(CoreSettingsGetBoolValue(SettingsID::GUI_OpenGLES));
+#ifdef __APPLE__
+    this->vulkanDriverComboBox->setToolTip(tr("MoltenVK works on every Mac. KosmicKrisp needs macOS 26 or later on "
+                                              "Apple Silicon. Automatic picks KosmicKrisp when possible. "
+                                              "Takes effect after restarting RMG-K."));
+    if (!Utilities::MacVulkanKosmicKrispAvailable())
+    {
+        QStandardItemModel* model = qobject_cast<QStandardItemModel*>(this->vulkanDriverComboBox->model());
+        QStandardItem* item = model != nullptr ? model->item(static_cast<int>(Utilities::MacVulkanDriver::KosmicKrisp)) : nullptr;
+        if (item != nullptr)
+        {
+            item->setEnabled(false);
+            item->setToolTip(tr("Requires macOS 26 or later on Apple Silicon"));
+        }
+    }
+    int vulkanDriver = CoreSettingsGetIntValue(SettingsID::GUI_VulkanDriver);
+    if (vulkanDriver < 0 || vulkanDriver > static_cast<int>(Utilities::MacVulkanDriver::KosmicKrisp) ||
+        (vulkanDriver == static_cast<int>(Utilities::MacVulkanDriver::KosmicKrisp) &&
+         !Utilities::MacVulkanKosmicKrispAvailable()))
+    {
+        vulkanDriver = static_cast<int>(Utilities::MacVulkanDriver::Automatic);
+    }
+    this->vulkanDriverComboBox->setCurrentIndex(vulkanDriver);
+#else
+    this->vulkanDriverLabel->setVisible(false);
+    this->vulkanDriverComboBox->setVisible(false);
+#endif // __APPLE__
 }
 
 void SettingsDialog::loadInterfaceRomBrowserSettings(void)
@@ -2224,6 +2252,9 @@ void SettingsDialog::loadDefaultInterfaceEmulationSettings(void)
     this->exclusiveResolutionComboBox->setCurrentIndex(0);
     this->exclusiveRefreshRateComboBox->setCurrentIndex(0);
 #endif
+#ifdef __APPLE__
+    this->vulkanDriverComboBox->setCurrentIndex(CoreSettingsGetDefaultIntValue(SettingsID::GUI_VulkanDriver));
+#endif // __APPLE__
 }
 
 void SettingsDialog::loadDefaultInterfaceRomBrowserSettings(void)
@@ -2550,6 +2581,9 @@ void SettingsDialog::saveInterfaceEmulationSettings(void)
     CoreSettingsSetValue(SettingsID::GUI_ConfirmExitWhileInGame, this->confirmExitWhileInGameCheckBox->isChecked());
     CoreSettingsSetValue(SettingsID::GUI_StatusbarMessageDuration, this->statusBarMessageDurationSpinBox->value());
     CoreSettingsSetValue(SettingsID::GUI_OpenGLES, this->openglTypeComboBox->currentIndex() == 1);
+#ifdef __APPLE__
+    CoreSettingsSetValue(SettingsID::GUI_VulkanDriver, this->vulkanDriverComboBox->currentIndex());
+#endif // __APPLE__
 }
 
 void SettingsDialog::saveInterfaceRomBrowserSettings(void)
@@ -2974,6 +3008,8 @@ void SettingsDialog::setupOsdFontRow(QLabel *label, QComboBox *fonts, QPushButto
         {
 #ifdef _WIN32
             start = qEnvironmentVariable("WINDIR", QStringLiteral("C:\\Windows")) + QStringLiteral("\\Fonts");
+#elif defined(__APPLE__)
+            start = QStringLiteral("/System/Library/Fonts");
 #else
             start = QStringLiteral("/usr/share/fonts");
 #endif

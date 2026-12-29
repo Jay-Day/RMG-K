@@ -73,6 +73,8 @@ bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, void* context
 // loads it, and it hands each player's calls to the plugin for their type.
 #ifdef _WIN32
 #define CORE_MIXED_INPUT_PLUGIN "RMG-Input-Mixed.dll"
+#elif defined(__APPLE__)
+#define CORE_MIXED_INPUT_PLUGIN "RMG-Input-Mixed.dylib"
 #else
 #define CORE_MIXED_INPUT_PLUGIN "RMG-Input-Mixed.so"
 #endif

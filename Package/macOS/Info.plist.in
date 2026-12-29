@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>RMG-K</string>
+    <key>CFBundleIconFile</key>
+    <string>RMG-K</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.jay-day.RMG-K</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>RMG-K</string>
+    <key>CFBundleDisplayName</key>
+    <string>RMG-K</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@RMG_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@RMG_VERSION@</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.games</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@RMG_MIN_MACOS@</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>RMG-K contributors and Rosalie Wanders, GNU General Public License v3.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>RMG-K uses the local network for netplay with players on the same network.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Nintendo 64 ROM</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>z64</string>
+                <string>n64</string>
+                <string>v64</string>
+                <string>ndd</string>
+                <string>d64</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

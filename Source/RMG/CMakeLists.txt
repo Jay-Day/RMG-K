@@ -7,9 +7,9 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 6.2 COMPONENTS Gui Widgets Core Svg LinguistTools REQUIRED)
 
-if (NOT WIN32)
+if (NOT WIN32 AND NOT APPLE)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
-endif(NOT WIN32)
+endif(NOT WIN32 AND NOT APPLE)
 
 if (PORTABLE_INSTALL)
     add_definitions(-DPORTABLE_INSTALL)
@@ -50,7 +50,7 @@ endif()
 
 # hidapi for raphnet adapter input test dialog
 find_package(PkgConfig REQUIRED)
-if (WIN32)
+if (WIN32 OR APPLE)
     pkg_check_modules(HIDAPI REQUIRED hidapi)
 else()
     pkg_check_modules(HIDAPI REQUIRED hidapi-hidraw)
@@ -107,6 +107,7 @@ set(RMG_SOURCES
     Utilities/QtMessageBox.cpp
     Utilities/Translation.cpp
     Utilities/GpuSelect.cpp
+    Utilities/MacVulkanDriver.cpp
     OnScreenDisplay.cpp
     Callbacks.cpp
     VidExt.cpp
@@ -213,9 +214,15 @@ target_link_libraries(RMG
 
 # needed for dynamically linked RMG-Core
 if (PORTABLE_INSTALL)
-    set_target_properties(RMG PROPERTIES
-        INSTALL_RPATH "$ORIGIN"
-    )
+    if (APPLE)
+        set_target_properties(RMG PROPERTIES
+            INSTALL_RPATH "@executable_path"
+        )
+    else(APPLE)
+        set_target_properties(RMG PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+        )
+    endif(APPLE)
 endif(PORTABLE_INSTALL)
 
 target_include_directories(RMG PRIVATE
@@ -228,7 +235,26 @@ target_include_directories(RMG PRIVATE
     ${LIBUSB1_INCLUDE_DIRS}
 )
 
-target_link_libraries(RMG Qt6::Gui Qt6::Widgets Qt6::Svg ${HIDAPI_LIBRARIES} ${LIBUSB1_LIBRARIES} SDL3::SDL3)
+if (APPLE)
+    # Homebrew libraries aren't in the default linker search path
+    target_link_libraries(RMG Qt6::Gui Qt6::Widgets Qt6::Svg ${HIDAPI_LINK_LIBRARIES} ${LIBUSB1_LINK_LIBRARIES} SDL3::SDL3)
+else(APPLE)
+    target_link_libraries(RMG Qt6::Gui Qt6::Widgets Qt6::Svg ${HIDAPI_LIBRARIES} ${LIBUSB1_LIBRARIES} SDL3::SDL3)
+endif(APPLE)
+
+# Qt only declares QVulkanInstance (VidExt.cpp) when <vulkan/vulkan.h>
+# is available while compiling RMG, so add its directory when it isn't
+# in a default include path (i.e Homebrew's vulkan-headers on macOS)
+if (APPLE)
+    find_path(VULKAN_HEADERS_INCLUDE_DIR vulkan/vulkan.h
+        PATHS /opt/homebrew/include /usr/local/include
+    )
+    if (VULKAN_HEADERS_INCLUDE_DIR)
+        target_include_directories(RMG PRIVATE ${VULKAN_HEADERS_INCLUDE_DIR})
+    else()
+        message(FATAL_ERROR "vulkan/vulkan.h not found, install it with: brew install vulkan-headers")
+    endif()
+endif(APPLE)
 
 set(RMG_TRANSLATION_TS
     ${CMAKE_CURRENT_SOURCE_DIR}/Translations/rmg_ja_JP.ts
@@ -278,10 +304,15 @@ if (WIN32)
     target_link_libraries(RMG opengl32 gdi32 user32 dwrite)
 endif(WIN32)
 
-if (NOT WIN32)
+if (APPLE)
+    # IOKit keeps the display awake during emulation, CoreText finds
+    # installed fonts for the OSD, OpenGL (CGL) swaps buffers off the main thread
+    target_link_libraries(RMG "-framework IOKit" "-framework CoreFoundation"
+        "-framework CoreText" "-framework OpenGL")
+elseif (NOT WIN32)
     find_package(Fontconfig REQUIRED)
     target_link_libraries(RMG Qt6::DBus Fontconfig::Fontconfig)
-endif(NOT WIN32)
+endif()
 
 if (UPDATER)
     target_link_libraries(RMG Qt6::Network)

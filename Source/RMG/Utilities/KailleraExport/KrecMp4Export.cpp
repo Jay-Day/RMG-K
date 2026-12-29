@@ -295,6 +295,9 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 #ifdef _WIN32
     const std::string coreLibFileName = "mupen64plus";
     const std::string fileExt = ".dll";
+#elif defined(__APPLE__)
+    const std::string coreLibFileName = "libmupen64plus";
+    const std::string fileExt = ".dylib";
 #else
     const std::string coreLibFileName = "libmupen64plus";
     const std::string fileExt = ".so";

@@ -16,6 +16,41 @@
 
 #include <string>
 
+#ifdef __APPLE__
+// macOS only allows [NSOpenGLContext setView:] and [NSOpenGLContext update]
+// on the main thread, which Qt calls from QOpenGLContext::makeCurrent(), so on
+// macOS the emulation thread uses CGL directly to make the context current and
+// to swap buffers (both are allowed on any thread). When the window changes size
+// the context has to be updated on the main thread, but never while the
+// emulation thread is rendering a frame, so the resize only sets a flag and
+// the emulation thread lets the GUI thread do the update right after a swap
+#include <QMetaObject>
+#include <QThread>
+#include <OpenGL/OpenGL.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+
+static id get_ns_context(QOpenGLContext* context)
+{
+    auto* nativeContext = context->nativeInterface<QNativeInterface::QCocoaGLContext>();
+    if (nativeContext == nullptr)
+    {
+        return nullptr;
+    }
+    return (id)nativeContext->nativeContext();
+}
+
+static CGLContextObj get_cgl_context(QOpenGLContext* context)
+{
+    id nsContext = get_ns_context(context);
+    if (nsContext == nullptr)
+    {
+        return nullptr;
+    }
+    return ((CGLContextObj (*)(id, SEL))objc_msgSend)(nsContext, sel_registerName("CGLContextObj"));
+}
+#endif // __APPLE__
+
 using namespace UserInterface::Widget;
 
 static std::string describeFormat(const QSurfaceFormat& format)
@@ -73,6 +108,22 @@ void OGLWidget::MoveContextToThread(QThread* thread, const QSurfaceFormat* retry
         context->setFormat(*retryFormat);
         context->create();
     }
+#ifdef __APPLE__
+    // attach the context to this window on the GUI thread,
+    // Qt calls [NSOpenGLContext setView:] the first time the
+    // context is made current on this window (see above)
+    if (QThread::currentThread() == QGuiApplication::instance()->thread())
+    {
+        if (this->handle() == nullptr)
+        {
+            this->create();
+        }
+        if (context->makeCurrent(this))
+        {
+            context->doneCurrent();
+        }
+    }
+#endif // __APPLE__
     context->moveToThread(thread);
 }
 
@@ -80,6 +131,52 @@ QOpenGLContext* OGLWidget::GetContext()
 {
     return this->openGLcontext;
 }
+
+bool OGLWidget::MakeCurrent(void)
+{
+#ifdef __APPLE__
+    CGLContextObj cglContext = get_cgl_context(this->GetContext());
+    return cglContext != nullptr &&
+            CGLSetCurrentContext(cglContext) == kCGLNoError;
+#else
+    return this->GetContext()->makeCurrent(this);
+#endif // __APPLE__
+}
+
+void OGLWidget::SwapBuffers(void)
+{
+#ifdef __APPLE__
+    CGLContextObj cglContext = get_cgl_context(this->GetContext());
+    if (cglContext != nullptr)
+    {
+        CGLFlushDrawable(cglContext);
+    }
+
+    // in between frames, let the GUI thread update the context
+    // when the window has changed size, and wait until it's done
+    if (this->nativeContextNeedsUpdate.exchange(false))
+    {
+        QMetaObject::invokeMethod(this, [this]() { this->updateNativeContext(); },
+                                  Qt::BlockingQueuedConnection);
+    }
+#else
+    this->GetContext()->swapBuffers(this);
+    this->GetContext()->makeCurrent(this);
+#endif // __APPLE__
+}
+
+#ifdef __APPLE__
+void OGLWidget::updateNativeContext(void)
+{
+    id nsContext = get_ns_context(this->GetContext());
+    if (nsContext == nullptr)
+    {
+        return;
+    }
+
+    ((void (*)(id, SEL))objc_msgSend)(nsContext, sel_registerName("update"));
+}
+#endif // __APPLE__
 
 void OGLWidget::SetHideCursor(bool hide)
 {
@@ -97,6 +194,12 @@ void OGLWidget::resizeEvent(QResizeEvent *event)
     {
         return;
     }
+
+#ifdef __APPLE__
+    // the emulation thread updates the context
+    // (on the GUI thread) after the next swap
+    this->nativeContextNeedsUpdate = true;
+#endif // __APPLE__
 
     if (this->timerId != 0)
     {

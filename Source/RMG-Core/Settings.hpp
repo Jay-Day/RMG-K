@@ -28,6 +28,7 @@ enum class SettingsID
     GUI_ExclusiveFullscreenRefreshRate,
     GUI_ConfirmDragDrop,
     GUI_OpenGLES,
+    GUI_VulkanDriver,
     GUI_ShowVerboseLogMessages,
     GUI_OnScreenDisplayEnabled,
     GUI_OnScreenDisplayLocation,

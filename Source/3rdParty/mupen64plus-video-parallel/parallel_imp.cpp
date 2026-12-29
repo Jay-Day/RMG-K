@@ -4,6 +4,8 @@
 #include "screen.h"
 #include <memory>
 #include <vector>
+#include <cstdlib>
+#include <cstring>
 #include "rdp_device.hpp"
 #include "wsi.hpp"
 #include "wsi_platform.hpp"
@@ -572,6 +574,26 @@ bool vk_init()
 		vk_destroy();
 		return false;
 	}
+
+#ifdef __APPLE__
+	/* With VSync, the WSI waits until the previous frame was displayed
+	 * (VK_KHR_present_wait, 1 frame of latency). KosmicKrisp supports
+	 * present_wait, and in a composited window it reports frames as displayed
+	 * late, which lost frames: Super Mario 64 outside the castle ran at
+	 * 46-56 fps instead of 60. Allowing 2 frames (as Granite does on Android
+	 * to absorb compositor jank) keeps a steady 60 fps with real VSync (FIFO).
+	 * MoltenVK doesn't wait this way. GRANITE_VULKAN_PRESENT_WAIT_LATENCY
+	 * set by the user is respected. */
+	{
+		const VkDriverId driver_id = wsi->get_device().get_device_features().driver_id;
+		if (window_vsync && driver_id != VK_DRIVER_ID_MOLTENVK && driver_id != VkDriverId(0) &&
+		    !getenv("GRANITE_VULKAN_PRESENT_WAIT_LATENCY"))
+		{
+			LOGI("Vulkan driver on Metal is not MoltenVK, using a present wait latency of 2 frames.\n");
+			wsi->set_present_frame_latency(2);
+		}
+	}
+#endif
 
 	uintptr_t aligned_rdram = reinterpret_cast<uintptr_t>(gfx.RDRAM);
 	uintptr_t offset = 0;

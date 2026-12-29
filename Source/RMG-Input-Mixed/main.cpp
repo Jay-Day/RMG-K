@@ -40,6 +40,8 @@ enum Type
 const char* const kTypeNames[TypeCount] = {"USB/keyboard", "raphnet", "GameCube"};
 #ifdef _WIN32
 const char* const kFiles[TypeCount] = {"RMG-Input.dll", "mupen64plus-input-raphnetraw.dll", "RMG-Input-GCA.dll"};
+#elif defined(__APPLE__)
+const char* const kFiles[TypeCount] = {"RMG-Input.dylib", "mupen64plus-input-raphnetraw.dylib", "RMG-Input-GCA.dylib"};
 #else
 const char* const kFiles[TypeCount] = {"RMG-Input.so", "mupen64plus-input-raphnetraw.so", "RMG-Input-GCA.so"};
 #endif

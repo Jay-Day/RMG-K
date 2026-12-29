@@ -18,7 +18,7 @@
 #include <immintrin.h>
 #endif
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 
 #include <cerrno>
 #include <ctime>
@@ -191,7 +191,7 @@ inline void SpinUntilQpc(std::int64_t deadline) noexcept
     }
 }
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 
 inline std::int64_t MonotonicNowNanoseconds() noexcept
 {
@@ -221,6 +221,32 @@ inline timespec NanosecondsToTimespec(
 inline void KernelSleepUntilNanoseconds(
     std::int64_t deadlineNanoseconds) noexcept
 {
+#if defined(__APPLE__)
+
+    // macOS has no clock_nanosleep: sleep for what is left,
+    // and again when a signal cut the sleep short
+    for (;;)
+    {
+        const std::int64_t remaining =
+            deadlineNanoseconds - MonotonicNowNanoseconds();
+
+        if (remaining <= 0)
+        {
+            return;
+        }
+
+        const timespec duration =
+            NanosecondsToTimespec(remaining);
+
+        if (nanosleep(&duration, nullptr) == 0 ||
+            errno != EINTR)
+        {
+            return;
+        }
+    }
+
+#else
+
     const timespec deadline =
         NanosecondsToTimespec(deadlineNanoseconds);
 
@@ -235,6 +261,8 @@ inline void KernelSleepUntilNanoseconds(
             nullptr);
     }
     while (result == EINTR);
+
+#endif
 }
 
 inline void SpinUntilNanoseconds(
@@ -318,7 +346,7 @@ inline void PreciseWaitFor(
 
     detail::SpinUntilQpc(deadline);
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 
     const std::int64_t deadlineNs =
         detail::MonotonicNowNanoseconds() +

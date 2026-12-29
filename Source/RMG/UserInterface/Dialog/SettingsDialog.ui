@@ -261,6 +261,36 @@
                 </layout>
                </item>
                <item>
+                <layout class="QHBoxLayout" name="vulkanDriverLayout">
+                 <item>
+                  <widget class="QLabel" name="vulkanDriverLabel">
+                   <property name="text">
+                    <string>Vulkan driver (after restart)</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item>
+                  <widget class="QComboBox" name="vulkanDriverComboBox">
+                   <item>
+                    <property name="text">
+                     <string>Automatic</string>
+                    </property>
+                   </item>
+                   <item>
+                    <property name="text">
+                     <string>MoltenVK</string>
+                    </property>
+                   </item>
+                   <item>
+                    <property name="text">
+                     <string>KosmicKrisp</string>
+                    </property>
+                   </item>
+                  </widget>
+                 </item>
+                </layout>
+               </item>
+               <item>
                 <layout class="QHBoxLayout" name="horizontalLayout_2">
                  <item>
                   <widget class="QLabel" name="label">

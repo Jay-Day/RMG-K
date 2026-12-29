@@ -172,6 +172,7 @@ public:
 	// Latency is normally pretty low, but this aims to target
 	// really low latency. Only suitable for cases where rendering loads are extremely simple.
 	void set_low_latency_mode(bool enable);
+	void set_present_frame_latency(unsigned latency) { present_frame_latency = latency; }
 
 	inline BackbufferFormat get_backbuffer_format() const
 	{

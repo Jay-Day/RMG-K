@@ -563,7 +563,9 @@ void WSI::wait_swapchain_latency()
 		auto begin_wait = Util::get_current_time_nsecs();
 #endif
 		auto wait_ts = device->write_calibrated_timestamp();
-		VkResult wait_result = table->vkWaitForPresentKHR(context->get_device(), swapchain, target, UINT64_MAX);
+		// Use a finite timeout (1 s). MoltenVK converts UINT64_MAX to a signed value,
+		// which becomes -1 ns, so it returns VK_TIMEOUT at once instead of waiting.
+		VkResult wait_result = table->vkWaitForPresentKHR(context->get_device(), swapchain, target, 1000000000ull);
 		device->register_time_interval("WSI", std::move(wait_ts),
 		                               device->write_calibrated_timestamp(), "wait_frame_latency");
 		if (wait_result != VK_SUCCESS)

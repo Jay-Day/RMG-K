@@ -852,14 +852,34 @@ void Device::init_workarounds()
 	workarounds = {};
 
 #ifdef __APPLE__
+	// The workarounds below are for MoltenVK. Conformant drivers on Metal,
+	// such as KosmicKrisp (Mesa), don't need them. An unknown driver ID
+	// (no driver properties) keeps them, to stay on the safe side.
+	// RMG_PARALLEL_MOLTENVK_WORKAROUNDS=1 keeps them on any driver (for testing).
+	const char *force_workarounds = getenv("RMG_PARALLEL_MOLTENVK_WORKAROUNDS");
+	if (ext.driver_id != VK_DRIVER_ID_MOLTENVK && ext.driver_id != VkDriverId(0) &&
+	    !(force_workarounds && strcmp(force_workarounds, "1") == 0))
+	{
+		LOGI("Vulkan driver on Metal is not MoltenVK (driver ID %d), no MoltenVK workarounds.\n", int(ext.driver_id));
+	}
+	else
+	{
 	// Events are not supported in MoltenVK.
 	// TODO: Use VK_KHR_portability_subset to determine this.
 	workarounds.emulate_event_as_pipeline_barrier = true;
 	// MoltenVK is broken with push descriptor templates.
 	// KhronosGroup/MoltenVK issue 2323.
 	workarounds.broken_push_descriptors = true;
+	// MoltenVK reports pipelineCreationCacheControl, but compiles synchronously
+	// even with VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, which
+	// stalls the frame ("Stalled compile ... mode: fail-on-compile-required,
+	// success: yes"). Treat it as unsupported, so paraLLEl-RDP falls back to
+	// the generic shader and compiles the specialized one asynchronously.
+	workarounds.broken_pipeline_cache_control = true;
 	LOGW("Emulating events as pipeline barriers on Metal emulation.\n");
 	LOGW("Disabling push descriptors on Metal emulation.\n");
+	LOGW("Disabling pipeline cache control on Metal emulation.\n");
+	}
 #else
 	bool sync2_workarounds = false;
 	const bool mesa_driver = ext.driver_id == VK_DRIVER_ID_MESA_RADV ||

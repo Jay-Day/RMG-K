@@ -39,6 +39,7 @@
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 #include "Utilities/QtKeyToSdl3Key.hpp"
 #include "Utilities/QtMessageBox.hpp"
+#include "Utilities/MacVulkanDriver.hpp"
 #include "OnScreenDisplay.hpp"
 #include "Callbacks.hpp"
 #include "VidExt.hpp"
@@ -176,6 +177,17 @@ std::string plugin_filename_from_type(InputPluginType type)
     case InputPluginType::USB:
     default:
         return "RMG-Input.dll";
+    }
+#elif defined(__APPLE__)
+    switch (type)
+    {
+    case InputPluginType::Gamecube:
+        return "RMG-Input-GCA.dylib";
+    case InputPluginType::Raphnet:
+        return "mupen64plus-input-raphnetraw.dylib";
+    case InputPluginType::USB:
+    default:
+        return "RMG-Input.dylib";
     }
 #else
     switch (type)
@@ -1601,6 +1613,13 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
     {
         this->applyAutomaticInputSelection();
     }
+
+#ifdef __APPLE__
+    // choose the Vulkan library before anything uses Vulkan,
+    // a change of the setting takes effect after a restart
+    Utilities::MacVulkanConfigure(static_cast<Utilities::MacVulkanDriver>(
+        CoreSettingsGetIntValue(SettingsID::GUI_VulkanDriver)));
+#endif // __APPLE__
 
     if (!CoreApplyPluginSettings())
     {
@@ -6921,6 +6940,11 @@ void MainWindow::on_VidExt_Init(VidExtRenderMode renderMode)
 
 void MainWindow::on_VidExt_SetupOGL(QSurfaceFormat format, QThread* thread)
 {
+#ifdef __APPLE__
+    // the window format has to be set before MoveContextToThread()
+    // creates the native window on macOS, it's ignored afterwards
+    this->ui_Widget_OpenGL->setFormat(format);
+#endif // __APPLE__
     this->ui_Widget_OpenGL->MoveContextToThread(thread, &format);
     // on wayland setting the surface format
     // fails for some reason, and if we set it anyways

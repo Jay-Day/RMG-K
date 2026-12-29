@@ -50,9 +50,16 @@ target_include_directories(RMG-Input-GCA PRIVATE
     ${LIBUSB1_INCLUDE_DIRS}
 )
 
+if (APPLE)
+    # Homebrew libraries aren't in the default linker search path
+    set(RMG_INPUT_GCA_PKG_LIBS ${LIBUSB1_LINK_LIBRARIES})
+else(APPLE)
+    set(RMG_INPUT_GCA_PKG_LIBS ${LIBUSB1_LIBRARIES})
+endif(APPLE)
+
 target_link_libraries(RMG-Input-GCA 
     RMG-Core 
-    ${LIBUSB1_LIBRARIES} 
+    ${RMG_INPUT_GCA_PKG_LIBS} 
     Qt6::Gui Qt6::Widgets Qt6::Svg 
 )
 
