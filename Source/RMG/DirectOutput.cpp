@@ -12,6 +12,7 @@
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Core.hpp>
 #include <RMG-Core/Directories.hpp>
+#include <RMG-Core/Emulation.hpp>
 
 #include <QOpenGLContext>
 #include <QWindow>
@@ -100,6 +101,7 @@ struct OpenGLFunctions
     PFNGLNAMEDFRAMEBUFFERRENDERBUFFERPROC NamedFramebufferRenderbuffer = nullptr;
     PFNGLCHECKNAMEDFRAMEBUFFERSTATUSPROC CheckNamedFramebufferStatus   = nullptr;
     PFNGLBLITNAMEDFRAMEBUFFERPROC BlitNamedFramebuffer                 = nullptr;
+    PFNGLBINDFRAMEBUFFERPROC BindFramebuffer                           = nullptr;
     PFNGLCREATERENDERBUFFERSPROC CreateRenderbuffers                   = nullptr;
     PFNGLDELETERENDERBUFFERSPROC DeleteRenderbuffers                   = nullptr;
     PFNGLNAMEDRENDERBUFFERSTORAGEPROC NamedRenderbufferStorage         = nullptr;
@@ -233,6 +235,7 @@ static bool load_functions(void)
     load(l_GL.NamedFramebufferRenderbuffer, "glNamedFramebufferRenderbuffer");
     load(l_GL.CheckNamedFramebufferStatus, "glCheckNamedFramebufferStatus");
     load(l_GL.BlitNamedFramebuffer, "glBlitNamedFramebuffer");
+    load(l_GL.BindFramebuffer, "glBindFramebuffer");
     load(l_GL.CreateRenderbuffers, "glCreateRenderbuffers");
     load(l_GL.DeleteRenderbuffers, "glDeleteRenderbuffers");
     load(l_GL.NamedRenderbufferStorage, "glNamedRenderbufferStorage");
@@ -1142,8 +1145,31 @@ bool DirectOutputShowPicture(void)
     }
     if (!shown)
     {
-        // the plugin has turned the scissor test off, which would cut this
+        // The plugin turns the scissor test off and draws into our framebuffer when it shows
+        // a picture. At a pause the core shows one by itself: the scissor test would cut it,
+        // and Intel's driver loses it unless the window is what's drawn into.
+        // Asking for the state takes long, so only then.
+        const bool paused      = CoreIsEmulationPaused();
+        const bool scissor     = paused && glIsEnabled(GL_SCISSOR_TEST);
+        GLint      framebuffer = 0;
+        if (scissor)
+        {
+            glDisable(GL_SCISSOR_TEST);
+        }
+        if (paused)
+        {
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+            l_GL.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        }
         l_GL.BlitNamedFramebuffer(l_Framebuffer, 0, 0, 0, l_Width, l_Height, 0, 0, l_Width, l_Height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (paused)
+        {
+            l_GL.BindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
+        }
+        if (scissor)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
     }
 
     // like the window's own buffers, ours have its size
