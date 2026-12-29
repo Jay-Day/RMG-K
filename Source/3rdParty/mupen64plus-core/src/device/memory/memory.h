@@ -101,7 +101,7 @@ uint32_t* mem_base_u32(void* mem_base, uint32_t address);
 /* Whether RDRAM can go past RDRAM_MAX_SIZE: only in the full mem base. */
 int mem_base_has_extra_rdram(void* mem_base);
 
-/* RDRAM write tracking (Windows, full mem base only), for rollback delta saves.
+/* RDRAM write tracking (Windows and Linux 6.7, full mem base only), for rollback delta saves.
  * mem_base_rdram_written_pages fills pages[] with the indexes of the 4 KB RDRAM
  * pages written since the last reset (and some that were not: pages written nearly
  * always are listed without a check) and returns how many there are, or -1 when
@@ -129,7 +129,7 @@ uint32_t mem_base_pages_mark(void* mem_base, uint32_t first, uint32_t count);
 /* Both in one: as mem_base_pages_mark (a later write gets a newer stamp), and out[i] as
  * mem_base_pages_written_since sets it (for the plugin's per-list check of its buffers). */
 uint32_t mem_base_pages_check(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out);
-/* Once the stamps are in use, RDRAM stays locked in memory (see mb_lock_pages). Making pages
+/* Windows: once the stamps are in use, RDRAM stays locked in memory (see mb_lock_pages). Making pages
  * inaccessible unlocks them, and an all-zero one then counts as written at its next read: call
  * this on the emulation thread once they are open again, before anything reads them. */
 void mem_base_rdram_relock(void* mem_base, uint32_t first, uint32_t count);
