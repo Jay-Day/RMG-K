@@ -15,6 +15,7 @@
 #include <functional>
 
 class QBoxLayout;
+class QButtonGroup;
 class QHBoxLayout;
 class QHelpEvent;
 class QLabel;
@@ -174,6 +175,26 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+};
+
+// One exclusive row. IDs belong to the caller (seat counts, option indices,
+// etc.), so restoring a choice can use the same QButtonGroup as a click.
+class SegmentedControl : public QFrame
+{
+public:
+    explicit SegmentedControl(QWidget* parent);
+    SegmentButton* addButton(const QString& text, int id = -1);
+    QButtonGroup* group() const { return m_group; }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
+private:
+    QHBoxLayout* m_row;
+    QButtonGroup* m_group;
+    QVariantAnimation* m_slide;
+    QRectF m_indicator;
 };
 
 // A small flat button holding one icon: the search and filter toggles, the
@@ -622,8 +643,10 @@ signals:
 
 protected:
     void changeEvent(QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
+    void refreshValue();
     void step(int delta);
     void refresh();
 
@@ -754,9 +777,8 @@ private:
     QVariantAnimation* m_slide = nullptr;
 };
 
-// One of a few choices as a segmented control, for a row of a lobby menu
-// (System / Dark / Light): an icon and a word each, the chosen one raised.
-// A click or Left / Right picks; Up and Down go on to the menu.
+// A segmented control embedded in a menu. Left / Right picks a choice,
+// while Up / Down and Escape still reach the menu.
 class SegmentedChoice : public QWidget
 {
     Q_OBJECT
@@ -769,38 +791,20 @@ public:
     // Without a signal.
     void setCurrent(const QString& key);
     QString current() const;
-
     QSize sizeHint() const override;
-    QSize minimumSizeHint() const override;
 
 signals:
     void picked(const QString& key);
 
 protected:
-    void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void focusInEvent(QFocusEvent* event) override;
-    void focusOutEvent(QFocusEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
-    struct Choice
-    {
-        QString key;
-        QString icon;
-        QString text;
-    };
-    QRect segmentRect(int index) const;
-    int segmentAt(const QPoint& pos) const;
-    void pick(int index);
-
-    QList<Choice> m_choices;
-    int m_current = -1;
-    int m_hover = -1;
-    bool m_keyFocus = false;
+    SegmentedControl* m_control;
+    QStringList m_keys;
 };
 
 // One player's seat in a room. The dialog owns the seat logic; this is the

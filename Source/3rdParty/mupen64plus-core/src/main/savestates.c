@@ -64,6 +64,7 @@
 #include "osd/osd.h"
 #include "plugin/plugin.h"
 #include "rollback_delta.h"
+#include "fblock.h"
 #include "state_hash.h"
 #include "rom.h"
 #include "savestates.h"
@@ -2790,6 +2791,10 @@ static int savestates_save_m64p(const struct device* dev, char *filepath)
         }
         curr += ROLLBACK_DELTA_TOKEN_SIZE;
     }
+    else if (fblock_save_rdram((unsigned char*)curr, (const unsigned char*)dev->rdram.dram, RDRAM_MAX_SIZE))
+    {
+        curr += RDRAM_MAX_SIZE;
+    }
     else
     {
         PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
@@ -3461,6 +3466,9 @@ int savestates_save(void)
     else if (fname == NULL) // Always save slots in M64P format
         type = savestates_type_m64p;
 
+    /* reads by the save are not reads by the game */
+    if (fblock_enabled())
+        fblock_host_enter();
     filepath = savestates_generate_path(type);
     if (filepath != NULL)
     {
@@ -3478,6 +3486,9 @@ int savestates_save(void)
         StateChanged(M64CORE_STATE_SAVECOMPLETE, ret);
     }
 
+    if (fblock_enabled())
+        fblock_host_leave();
+
     savestates_clear_job();
     return ret;
 }
@@ -3485,6 +3496,7 @@ int savestates_save(void)
 int savestates_save_rollback(void)
 {
     const struct device* dev = &g_dev;
+    int ret;
 
     if (!rollback_save_pending)
         return 0;
@@ -3493,7 +3505,12 @@ int savestates_save_rollback(void)
     /* The ring's states have no room for extra RAM. */
     if (extra_ram_size(dev) != 0)
         return 0;
-    return savestates_save_m64p(dev, "MEMORY");
+    if (fblock_enabled())
+        fblock_host_enter();
+    ret = savestates_save_m64p(dev, "MEMORY");
+    if (fblock_enabled())
+        fblock_host_leave();
+    return ret;
 }
 
 int savestates_save_rollback_buffer(unsigned char **buffer, int *len, int *checksum, int frame)
@@ -3526,7 +3543,11 @@ int savestates_save_rollback_buffer(unsigned char **buffer, int *len, int *check
     rollback_save_prealloc_capacity = prealloc_capacity;
 
     main_rollback_log_state("save_begin", frame, -1, 0);
+    if (fblock_enabled())
+        fblock_host_enter();
     result = savestates_save_m64p(dev, "ROLLBACK");
+    if (fblock_enabled())
+        fblock_host_leave();
     main_rollback_log_state("save_end", frame, result, frame % 60 == 0);
 
     rollback_save_buffer = NULL;
@@ -3582,7 +3603,11 @@ int savestates_load_rollback_buffer(unsigned char *buffer, int len)
     rollback_load_buffer_size = (size_t)len;
     main_rollback_capture_load_before_probe();
     main_rollback_log_state("restore_begin", state_frame, -1, 0);
+    if (fblock_enabled())
+        fblock_host_enter();
     result = savestates_load_m64p(&g_dev, "ROLLBACK");
+    if (fblock_enabled())
+        fblock_host_leave();
     main_rollback_log_state("restore_end", state_frame, result, state_frame >= 0 && state_frame % 60 == 0);
     if (result)
     {

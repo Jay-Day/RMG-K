@@ -1,6 +1,7 @@
 #ifdef NETPLAY
 
 #include "LobbyPanelLayout.hpp"
+#include "LobbyRoomWindow.hpp"
 #include "LobbySocialWidgets.hpp"
 #include "LobbyTheme.hpp"
 
@@ -95,8 +96,6 @@ namespace
     // Dragged over the room's seats, the room chat goes into the room; this
     // close to the room's sides it goes beside the room instead.
     constexpr int kRoomSideBand = 28;
-    // How much of the room a drop into it shows the chat taking (RoomWindow's defaults).
-    constexpr int kRoomChatShare[2] = { 300, 190 };
 
     const char* const kLayoutSetting       = "RollbackLobby/PanelLayout";
     const char* const kMainSetting         = "RollbackLobby/MainSplitterState";
@@ -154,6 +153,7 @@ namespace
     // The arrangement with the room as a panel of its own. "tree" has it with
     // the room over the lists, for builds that can't have it apart.
     const char* const kRoomTreeKey = "roomTree";
+    const char* const kRoomOverSetting = "RollbackLobby/RoomOverLists";
     static_assert(std::size(kPanelNames) == PanelLayout::PrivateChat);
 
     QString panelName(int panel)
@@ -1350,8 +1350,10 @@ void PanelLayout::setChatOrder(QWidget* card, const QList<int>& tabs)
 
 void PanelLayout::dragChatTab(int tab, QWidget* page, const QString& label, const QPoint& globalPos, bool lastInBar)
 {
-    // Panels move within the lobby's window: not from a room in a window of its own.
-    if (!m_root || m_dragActive || tab < 0 || !page || page->window() != window())
+    if (!m_root || m_dragActive || tab < 0 || !page)
+        return;
+    if (page->window() != window() && (ServerChat + tab != RoomChat || !m_roomChatInRoom ||
+                                      !m_roomChatArea || !m_roomChatArea->isAncestorOf(page)))
         return;
     m_pressPanel = -1;
     m_dragPanel = lastInBar ? Chat : ServerChat + tab;
@@ -1409,7 +1411,7 @@ void PanelLayout::setRoomPanel(QWidget* host, std::function<void(bool)> place, s
 
 bool PanelLayout::roomApart() const
 {
-    return m_root && m_roomHost && holds(m_root.get(), RoomPanel);
+    return !m_roomOver && m_root && m_roomHost && holds(m_root.get(), RoomPanel);
 }
 
 void PanelLayout::setRoomApart(bool apart)
@@ -1420,12 +1422,10 @@ void PanelLayout::setRoomApart(bool apart)
         endDrag(QPoint(), false);
     captureSizes(m_root.get());
     const Spacing& spacing = spacingFor(m_docked);
-    // Above the lists it was over, as tall as it fits in at their width (with
-    // the stage's gutters, while it's still over them).
-    if (apart)
-        insertBeside(m_root, Stage, makeLeaf(RoomPanel), Zone::Top, stageNeed(), roomNeed(), spacing);
-    else
-        takeLeaf(m_root, RoomPanel, spacing);
+    // Keep a hidden slot so restoring the panel also restores its neighbors and divider sizes.
+    if (apart && !holds(m_root.get(), RoomPanel))
+        insertBeside(m_root, Stage, makeLeaf(RoomPanel), Zone::Right, stageNeed(), roomNeed(), spacing);
+    m_roomOver = !apart;
     rebuild();
     finishChange();
 }
@@ -1608,15 +1608,19 @@ void PanelLayout::restore()
     if (!m_roomHost && holds(tree.get(), RoomPanel))
         takeLeaf(tree, RoomPanel, spacingFor(m_docked));
     m_root = std::move(tree);
+    m_roomOver = holds(m_root.get(), RoomPanel) && settings.value(kRoomOverSetting, false).toBool();
+    if (m_browse)
+        m_browse->setOrientation(settings.value(kBrowseLayoutSetting).toString() == QLatin1String("side")
+                                     ? Qt::Horizontal : Qt::Vertical);
     m_roomsFirst[0] = roomsFirst[0];
     m_roomsFirst[1] = roomsFirst[1];
-    // In the room on the side saved, or the bottom; apart, it's wherever the
+    // In the room on the side saved, or below the seats; apart, it's wherever the
     // tree has it (the main chat's tabs when that's nowhere).
-    m_roomChatSide = Zone::Bottom;
+    m_roomChatSide = kDefaultRoomChatSide;
     m_roomChatInRoom = (saved ? roomChat != QLatin1String(kRoomChatApart) : true) &&
                        !chatGroup(m_root.get(), RoomChat);
     if (m_roomChatInRoom && !zoneNamed(roomChat, &m_roomChatSide))
-        m_roomChatSide = Zone::Bottom;
+        m_roomChatSide = kDefaultRoomChatSide;
     rebuild();
     if (!saved)
         applyLegacySizes();
@@ -1753,7 +1757,7 @@ QWidget* PanelLayout::build(Node* node, const QMargins& edges, bool padded)
     // A divider holds where the room just fits: its panel's, or the stage's
     // while the room is over the lists.
     const auto snap = [this]() { return m_stageSnap ? m_stageSnap() : 0; };
-    if (roomHere)
+    if (roomHere && roomApart())
         splitter->setStageSnap(m_roomHost, snap);
     else if (stageHere && !roomApart())
         splitter->setStageSnap(m_stage, snap);
@@ -1866,6 +1870,18 @@ void PanelLayout::captureSizes(Node* node) const
         const QList<int> sizes = node->splitter->sizes();
         if (std::all_of(sizes.begin(), sizes.end(), [](int size) { return size > 0; }))
             node->sizes = sizes;
+        else if (sized(node) && node->orientation == Qt::Horizontal && m_roomHost && m_roomHost->isHidden() &&
+                 holds(node, Stage) && holds(node, RoomPanel))
+        {
+            // The stage fills the hidden room's space. Preserve their split
+            // and keep fixed-width neighbors at their actual widths.
+            for (int i = 0; i < sizes.size(); ++i)
+            {
+                const Node* child = node->children[size_t(i)].get();
+                if (sizes[i] > 0 && !structural(child))
+                    node->sizes[i] = sizes[i];
+            }
+        }
         else if (sized(node))
         {
             int before = 0, now = 0;
@@ -1905,7 +1921,8 @@ void PanelLayout::save()
         if (QSplitter* side = m_root->children[1]->splitter)
             settings.setValue(kSidebarSetting, side->saveState());
     }
-    const bool roomChatDefault = m_roomChatInRoom && m_roomChatSide == Zone::Bottom;
+    settings.setValue(kRoomOverSetting, m_roomOver);
+    const bool roomChatDefault = m_roomChatInRoom && m_roomChatSide == kDefaultRoomChatSide;
     if (defaultShape && !m_docked && m_roomsFirst[0] == kDefaultRoomsFirst[0] && m_roomsFirst[1] == kDefaultRoomsFirst[1] &&
         roomChatDefault)
     {
@@ -1962,16 +1979,15 @@ void PanelLayout::reset()
         settings.remove(key);
     m_roomsFirst[0] = kDefaultRoomsFirst[0];
     m_roomsFirst[1] = kDefaultRoomsFirst[1];
-    // The room chat back in the room, under the seats.
+    m_roomOver = false;
+    // The room chat back in the room, below the seats.
     m_roomChatInRoom = true;
-    m_roomChatSide = Zone::Bottom;
+    m_roomChatSide = kDefaultRoomChatSide;
     m_root = defaultTree(width() > 0 && isVisible() ? width() : window()->width(), spacingFor(m_docked));
-    rebuild();
-    // Live beside Open rooms again: dropping one on the other's top or bottom
-    // is the only other way to set it now.
-    if (m_browse && m_browse->orientation() != Qt::Horizontal)
-        m_browse->setOrientation(Qt::Horizontal);
+    if (m_browse)
+        m_browse->setOrientation(Qt::Vertical);
     settings.remove(kBrowseLayoutSetting);
+    rebuild();
     restoreBrowseSplit();
     finishChange();
     emit layoutReset();
@@ -2225,7 +2241,11 @@ bool PanelLayout::eventFilter(QObject* watched, QEvent* event)
         return true;
     }
     if (widget->window() != window())
-        return false;
+    {
+        auto* chat = hostedRoomChat();
+        if (!chat || (widget != chat && !chat->isAncestorOf(widget)))
+            return false;
+    }
 
     switch (type)
     {
@@ -2313,7 +2333,19 @@ void PanelLayout::moveDrag(const QPoint& globalPos)
         return;
     const QPoint pos = mapFromGlobal(globalPos);
     const bool browse = m_dragPanel == Live || m_dragPanel == Rooms;
-    m_target = browse ? browseTargetAt(pos) : targetAt(pos);
+    // A popped-out room may overlap the lobby or be on another monitor. Hit-test
+    // its own window first and paint the drop preview in that window's coordinates.
+    QWidget* popout = m_roomChatArea ? m_roomChatArea->window() : nullptr;
+    const bool overPopout = popout && popout != window() && m_roomChatArea->isVisible() &&
+                            popout->rect().contains(popout->mapFromGlobal(globalPos)) &&
+                            QApplication::topLevelAt(globalPos) == popout;
+    if (overPopout)
+    {
+        const QRect area(m_roomChatArea->mapTo(popout, QPoint()), m_roomChatArea->size());
+        m_target = draggingRoomChat() ? roomChatTarget(area, popout->mapFromGlobal(globalPos)) : Target();
+    }
+    else
+        m_target = browse ? browseTargetAt(pos) : targetAt(pos);
     const bool allowed = m_target.kind != Target::Kind::None;
     QApplication::changeOverrideCursor(allowed ? Qt::ClosedHandCursor : Qt::ForbiddenCursor);
 
@@ -2330,7 +2362,25 @@ void PanelLayout::moveDrag(const QPoint& globalPos)
     if (allowed && m_target.zone == Zone::Center && m_target.kind != Target::Kind::Merge &&
         m_target.kind != Target::Kind::Over)
         scene.sourceLabel = panelTitle(m_target.panel);
-    m_overlay->setScene(scene);
+    if (overPopout)
+    {
+        if (!m_popoutOverlay)
+            m_popoutOverlay = new PanelDropOverlay(popout);
+        m_popoutOverlay->setDocked(m_docked);
+        m_popoutOverlay->setGeometry(popout->rect());
+        m_popoutOverlay->raise();
+        scene.cursor = popout->mapFromGlobal(globalPos);
+        scene.source = QRect();
+        m_popoutOverlay->setScene(scene);
+        m_popoutOverlay->show();
+        m_overlay->setScene(PanelDropOverlay::Scene());
+    }
+    else
+    {
+        if (m_popoutOverlay)
+            m_popoutOverlay->hide();
+        m_overlay->setScene(scene);
+    }
 }
 
 void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
@@ -2351,6 +2401,8 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
     m_target = Target();
     QApplication::restoreOverrideCursor();
     m_overlay->hide();
+    if (m_popoutOverlay)
+        m_popoutOverlay->hide();
     m_overlay->setScene(PanelDropOverlay::Scene());
     if (!drop || target.kind == Target::Kind::None)
         return;
@@ -2361,7 +2413,9 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
         if ((panel == Stage || panel == RoomPanel) &&
             (!m_roomHeader || !m_roomHeader->isVisible() || !isAncestorOf(m_roomHeader)))
             return;
-        if (source >= 0 && (!page || !page->isVisible() || !isAncestorOf(page)))
+        const bool fromRoom = source == RoomChat && m_roomChatInRoom;
+        if (source >= 0 && (!page || !page->isVisible() ||
+            !(fromRoom ? m_roomChatArea && m_roomChatArea->isAncestorOf(page) : isAncestorOf(page))))
             return;
         if (source >= 0 && panel >= ServerChat && chatSourceOf(panel) != source)
             return;
@@ -2373,8 +2427,11 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
                 putRoomChatInRoom(target.zone);
             return;
         }
-        // Anywhere else, the room chat comes out of the room first.
-        const bool fromRoom = source == RoomChat && m_roomChatInRoom;
+        if (target.kind == Target::Kind::Over)
+        {
+            setRoomApart(false);
+            return;
+        }
         if (target.kind == Target::Kind::Merge)
         {
             if (target.panel == source || panelRect(target.panel).isEmpty())
@@ -2432,6 +2489,8 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
                 return;
             if (fromRoom)
                 releaseRoomChat();
+            if (panel == RoomPanel)
+                m_roomOver = false;
             m_root = std::move(next);
             rebuild();
         }
@@ -2439,11 +2498,22 @@ void PanelLayout::endDrag(const QPoint& globalPos, bool drop)
     });
 }
 
-QRect PanelLayout::roomDropArea() const
+PanelLayout::Target PanelLayout::roomChatTarget(const QRect& area, const QPoint& pos) const
 {
-    if (!m_roomChatArea || !m_roomChatArea->isVisible() || !isAncestorOf(m_roomChatArea))
-        return QRect();
-    return QRect(m_roomChatArea->mapTo(this, QPoint(0, 0)), m_roomChatArea->size());
+    if (!area.contains(pos))
+        return Target();
+    Target room;
+    room.kind = Target::Kind::Room;
+    room.panel = Stage;
+    room.zone = zoneIn(area, pos, false);
+    if (m_roomChatInRoom && room.zone == m_roomChatSide)
+        return Target();
+    const bool beside = across(room.zone);
+    const QSize extent = RoomWindow::kDefaultChatExtent;
+    const int size = beside ? std::min(extent.width(), area.width() / 2) : std::min(extent.height(), area.height() / 2);
+    room.outline = area;
+    room.indicator = sideOf(area, room.zone, size, 0);
+    return room;
 }
 
 std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& target) const
@@ -2453,14 +2523,7 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
         return nullptr;
     NodePtr tree = clone(m_root.get());
     const Spacing& spacing = spacingFor(m_docked);
-    if (target.kind == Target::Kind::Over)
-    {
-        // The room's panel back over the lists: its space goes to them.
-        if (!holds(tree.get(), RoomPanel))
-            return nullptr;
-        takeLeaf(tree, RoomPanel, spacing);
-    }
-    else if (target.kind == Target::Kind::Panel && target.zone == Zone::Center)
+    if (target.kind == Target::Kind::Panel && target.zone == Zone::Center)
     {
         swapLeaves(tree.get(), m_dragPanel, target.panel);
     }
@@ -2483,7 +2546,7 @@ std::unique_ptr<PanelLayout::Node> PanelLayout::arrangementFor(const Target& tar
         else
             insertBeside(tree, target.panel, std::move(moving), target.zone, stageNeed(), room, spacing);
     }
-    if (shape(tree.get()) == shape(m_root.get()))
+    if (!(m_dragPanel == RoomPanel && m_roomOver) && shape(tree.get()) == shape(m_root.get()))
         return nullptr;
     return tree;
 }
@@ -2528,11 +2591,16 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
     // The room chat in the room is part of the room here: the stage.
     if (m_roomChatInRoom)
         panels.removeAll(int(RoomChat));
+    // Only the main-window chat groups accept tabs. Never merge other
+    // conversations into a standalone Room tab or its in-room card.
+    const auto acceptsTab = [this](int panel) {
+        return panel == Chat || (panel >= ServerChat && !m_chatGroups.value(panel - ServerChat).contains(RoomChat - ServerChat));
+    };
     if (tabDrag)
     {
         for (int panel : panels)
         {
-            if (panel < Chat)
+            if (!acceptsTab(panel))
                 continue;
             const QRect area = panelRect(panel);
             if (!area.contains(pos))
@@ -2561,24 +2629,11 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
         }
     }
 
-    // The room chat over the room's seats: into the room, on that side of them.
-    if (draggingRoomChat())
+    if (draggingRoomChat() && m_roomChatArea && m_roomChatArea->isVisible() && isAncestorOf(m_roomChatArea))
     {
-        const QRect area = roomDropArea();
+        const QRect area(m_roomChatArea->mapTo(this, QPoint()), m_roomChatArea->size());
         if (area.adjusted(kRoomSideBand, 0, -kRoomSideBand, 0).contains(pos))
-        {
-            Target room;
-            room.kind = Target::Kind::Room;
-            room.panel = Stage;
-            room.zone = zoneIn(area, pos, false);
-            if (m_roomChatInRoom && room.zone == m_roomChatSide)
-                return Target();
-            const int axis = across(room.zone) ? 0 : 1;
-            room.outline = area;
-            room.indicator = sideOf(area, room.zone,
-                                    std::min(kRoomChatShare[axis], (axis == 0 ? area.width() : area.height()) / 2), 0);
-            return room;
-        }
+            return roomChatTarget(area, pos);
     }
 
     for (int panel : panels)
@@ -2599,7 +2654,10 @@ PanelLayout::Target PanelLayout::targetAt(const QPoint& pos) const
             target.panel = ServerChat + m_chatGroups.value(panel - ServerChat).at(1);
         }
         // Drop onto the middle of another chat to combine the tabs.
-        const bool canMerge = tabDrag && panel >= Chat && panel != m_dragSource;
+        if (tabDrag && panel >= ServerChat && panel != m_dragSource && !acceptsTab(panel) &&
+            zoneIn(target.outline, pos, true) == Zone::Center)
+            return Target();
+        const bool canMerge = tabDrag && acceptsTab(panel) && panel != m_dragSource;
         bool middle = canMerge || (panel != Stage && !newPanel);
         // The room: on the lists' middle, back over them (over them already,
         // nothing); on another panel's, the two swap once it's a panel.

@@ -16,6 +16,7 @@
 #include "FrameBufferInfo.h"
 #include "Textures.h"
 #include "DisplayWindow.h"
+#include "FrameBufferSplit.h"
 
 // Super Smash Bros. (U) and Smash Remix, which is built on it and keeps these.
 // The VS results scene starts by copying the frame on screen out of RDRAM
@@ -73,6 +74,10 @@ static bool _smashNeedsFrameBuffer()
 
 static bool _canForce()
 {
+	// split frame buffer mode: decided from the user's own settings, as with
+	// frame buffer emulation off
+	if (FBSplit_Enabled())
+		return FBSplit_TransitionsCanForce();
 	return config.frameBufferEmulation.enable == 0 &&
 		config.frameBufferEmulation.enableForTransitions != 0 &&
 		// N64-style depth compare can't work with multisampled buffers (Config::validate)
@@ -103,6 +108,15 @@ static void _rebuildBuffers()
 
 static void _force(bool _on)
 {
+	if (FBSplit_Enabled()) {
+		// split mode hands over to the same settings the hack runs with
+		// frame buffer emulation off, and takes them back after
+		FBSplit_SetTransitionsForced(_on);
+		s_keepPictureVIs = _on ? 3 : 0;
+		s_forced = _on;
+		_rebuildBuffers();
+		return;
+	}
 	if (_on) {
 		s_userCopyToRDRAM = config.frameBufferEmulation.copyToRDRAM;
 		config.frameBufferEmulation.enable = 1;
@@ -146,7 +160,10 @@ bool FBTransitions_IsForced()
 
 void FBTransitions_Reset()
 {
-	if (s_forced) {
+	if (s_forced && FBSplit_Enabled()) {
+		FBSplit_SetTransitionsForced(false);
+		s_forced = false;
+	} else if (s_forced) {
 		config.frameBufferEmulation.enable = 0;
 		config.frameBufferEmulation.copyToRDRAM = s_userCopyToRDRAM;
 		s_forced = false;

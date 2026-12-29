@@ -20,12 +20,18 @@ namespace opengl {
 	class GenTexture : public Create2DTexture
 	{
 	public:
+		~GenTexture() override
+		{
+			m_names.clear([](GLsizei _n, const GLuint * _names) { glDeleteTextures(_n, _names); });
+		}
+
 		graphics::ObjectHandle createTexture(graphics::Parameter _target) override
 		{
-			GLuint glName;
-			glGenTextures(1, &glName);
-			return graphics::ObjectHandle(glName);
+			return graphics::ObjectHandle(m_names.next([](GLsizei _n, GLuint * _names) { glGenTextures(_n, _names); }));
 		}
+
+	private:
+		NameBatch m_names;
 	};
 
 	class CreateTexture : public Create2DTexture

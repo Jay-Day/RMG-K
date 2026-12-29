@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "hle_internal.h"
+#include "hle_external.h"
 
 /**
  * During IPL3 stage of CIC x105 games, the RSP performs some checks and transactions
@@ -46,6 +47,7 @@ void cicx105_ucode(struct hle_t* hle)
     /* dma_write(0x1120, 0x2fb1f0, 0xfe817000) */
     for (i = 0; i < 24; ++i) {
         memcpy(dst, src, 8);
+        HleDramWrote(hle->user_defined, (uint32_t)(dst - hle->dram), 8);
         dst += 0xff0;
         src += 0x8;
 

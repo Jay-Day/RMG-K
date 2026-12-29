@@ -154,6 +154,7 @@ enum class SettingsID
     // (mupen64plus) Core Settings
     Core_OverrideGameSpecificSettings,
     Core_GameFixes,
+    Core_EnhancedFrameBuffer,
     Core_RandomizeInterrupt,
     Core_CPU_Emulator,
     Core_DisableExtraMem,

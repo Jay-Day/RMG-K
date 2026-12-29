@@ -114,26 +114,6 @@ void CreateRoomDialog::setMinimumPlayers(int players)
     }
 }
 
-void CreateRoomDialog::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
-{
-    if (wiredOnly == m_wiredOnlyAllowed && maxPing == m_maxPingAllowed)
-        return;
-    m_wiredOnlyAllowed = wiredOnly;
-    m_maxPingAllowed = maxPing;
-    // Hidden, a field keeps what's picked in it (saveDefaults).
-    m_maxPingBox->setVisible(maxPing);
-    m_connectionBox->setVisible(wiredOnly);
-    m_limitsRow->setVisible(maxPing || wiredOnly);
-    // Open, the window fits the form again, measured with the fields as they
-    // are now (the layout only catches up later on its own); on its way to
-    // being shown, it does that anyway.
-    if (isVisible())
-    {
-        layout()->activate();
-        adjustSize();
-    }
-}
-
 void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& defaultRoomName)
 {
     auto* root = new QVBoxLayout(this);
@@ -177,16 +157,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         label->setProperty("role", "muted");
         return label;
     };
-    const auto makeSegment = [this](const QString& text) {
-        auto* button = new SegmentButton(text, this);
-        button->setProperty("seg", true);
-        button->setCheckable(true);
-        button->setAutoDefault(false);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        return button;
-    };
-
     auto* nameBox = new QVBoxLayout;
     nameBox->setSpacing(6);
     nameBox->addWidget(makeFieldLabel(tr("Room name")));
@@ -211,18 +181,12 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     auto* playersBox = new QVBoxLayout;
     playersBox->setSpacing(6);
     playersBox->addWidget(makeFieldLabel(tr("Players")));
-    auto* playersSeg = new QFrame(this);
-    playersSeg->setObjectName("Seg");
-    auto* playersLay = new QHBoxLayout(playersSeg);
-    playersLay->setContentsMargins(3, 3, 3, 3);
-    playersLay->setSpacing(3);
-    m_playersGroup = new QButtonGroup(this);
+    auto* playersSeg = new SegmentedControl(this);
+    m_playersGroup = playersSeg->group();
     for (int seats = 2; seats <= 4; ++seats)
     {
-        auto* button = makeSegment(QString::number(seats));
+        auto* button = playersSeg->addButton(QString::number(seats), seats);
         button->setObjectName(QString("PlayersSeg%1").arg(seats));
-        m_playersGroup->addButton(button, seats);
-        playersLay->addWidget(button);
     }
     m_playersGroup->button(2)->setChecked(true);
     playersBox->addWidget(playersSeg);
@@ -231,22 +195,13 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     auto* joinBox = new QVBoxLayout;
     joinBox->setSpacing(6);
     joinBox->addWidget(makeFieldLabel(tr("Who can join")));
-    auto* joinSeg = new QFrame(this);
-    joinSeg->setObjectName("Seg");
-    auto* joinLay = new QHBoxLayout(joinSeg);
-    joinLay->setContentsMargins(3, 3, 3, 3);
-    joinLay->setSpacing(3);
-    m_anyoneButton = makeSegment(tr("Anyone"));
+    auto* joinSeg = new SegmentedControl(this);
+    m_anyoneButton = joinSeg->addButton(tr("Anyone"));
     m_anyoneButton->setChecked(true);
     m_anyoneButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("global-line"), 14, devicePixelRatioF()));
-    m_passwordButton = makeSegment(tr("Password"));
+    m_passwordButton = joinSeg->addButton(tr("Password"));
     m_passwordButton->setObjectName("PasswordSeg");
     m_passwordButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("lock-line"), 14, devicePixelRatioF()));
-    auto* joinGroup = new QButtonGroup(this);
-    joinGroup->addButton(m_anyoneButton);
-    joinGroup->addButton(m_passwordButton);
-    joinLay->addWidget(m_anyoneButton, 1);
-    joinLay->addWidget(m_passwordButton, 1);
     joinBox->addWidget(joinSeg);
     choices->addLayout(joinBox, 1);
     body->addLayout(choices);
@@ -269,12 +224,14 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     m_passwordError->setObjectName("RoomPasswordError");
     body->addWidget(m_passwordError);
 
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+
     // Who the room takes, by connection. The server checks both on every join.
     // A lobby can turn either off (setJoinLimitsAllowed): its field goes and
     // the other has the row; with both off, the row goes, its gap with it.
     m_limitsRow = new QWidget(this);
     auto* limits = new QHBoxLayout(m_limitsRow);
-    limits->setContentsMargins(0, 0, 0, kFieldGap);
+    limits->setContentsMargins(0, 0, 0, catalog.isEmpty() ? 0 : kFieldGap);
     limits->setSpacing(14);
     m_maxPingBox = new QWidget(m_limitsRow);
     auto* pingBox = new QVBoxLayout(m_maxPingBox);
@@ -294,15 +251,11 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     wifiBox->setContentsMargins(0, 0, 0, 0);
     wifiBox->setSpacing(6);
     wifiBox->addWidget(makeFieldLabel(tr("Connection")));
-    auto* wifiSeg = new QFrame(this);
-    wifiSeg->setObjectName("Seg");
-    auto* wifiLay = new QHBoxLayout(wifiSeg);
-    wifiLay->setContentsMargins(3, 3, 3, 3);
-    wifiLay->setSpacing(3);
-    m_anyConnectionButton = makeSegment(tr("Any"));
+    auto* wifiSeg = new SegmentedControl(this);
+    m_anyConnectionButton = wifiSeg->addButton(tr("Any"));
     m_anyConnectionButton->setChecked(true);
     m_anyConnectionButton->setIcon(LobbyTheme::segmentIcon(QStringLiteral("wifi-line"), 14, devicePixelRatioF()));
-    m_wiredOnlyButton = makeSegment(tr("Wired only"));
+    m_wiredOnlyButton = wifiSeg->addButton(tr("Wired only"));
     m_wiredOnlyButton->setObjectName("WiredOnlySeg");
     const auto wiredIcon = [ratio = devicePixelRatioF()](const QColor& color) {
         QPixmap icon(QSize(14, 14) * ratio);
@@ -315,11 +268,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     };
     m_wiredOnlyButton->setIcon(LobbyTheme::segmentIcon(wiredIcon(LobbyTheme::tokens().ink2),
                                                        wiredIcon(LobbyTheme::tokens().ink)));
-    auto* wifiGroup = new QButtonGroup(this);
-    wifiGroup->addButton(m_anyConnectionButton);
-    wifiGroup->addButton(m_wiredOnlyButton);
-    wifiLay->addWidget(m_anyConnectionButton, 1);
-    wifiLay->addWidget(m_wiredOnlyButton, 1);
     wifiBox->addWidget(wifiSeg);
     limits->addWidget(m_connectionBox, 1);
     body->addWidget(m_limitsRow);
@@ -327,7 +275,6 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
     // What the game options packs offer for this game: a preset, a set saved
     // under a name, or one made in the Custom view, the same list and button
     // as the room's. The room starts with it; the room's own list changes it later.
-    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
     if (!catalog.isEmpty())
     {
         auto* settingsBox = new QVBoxLayout;
@@ -349,15 +296,11 @@ void CreateRoomDialog::buildUi(const QString& defaultUsername, const QString& de
         settingsRow->addWidget(m_gameSettingsButton);
         settingsBox->addLayout(settingsRow);
         body->addLayout(settingsBox);
-        body->addSpacing(kFieldGap);
         fillGameSettings(GameSettingsChoice());
         connect(m_gameSettingsCombo, QOverload<int>::of(&QComboBox::activated), this, &CreateRoomDialog::onGameSettingsPicked);
         connect(m_gameSettingsButton, &QPushButton::clicked, this, &CreateRoomDialog::openCustomGameSettings);
     }
 
-    m_liveReplaySwitch = new ToggleSwitch(tr("Allow spectators"), this);
-    m_liveReplaySwitch->setObjectName("LiveReplaySwitch");
-    body->addWidget(m_liveReplaySwitch);
     body->addWidget(m_passwordBox);
     root->addLayout(body);
     // a taller window keeps the form together, its buttons at the bottom
@@ -555,6 +498,26 @@ void CreateRoomDialog::showCreateFailure(const QString& reason)
     adjustSize();
 }
 
+void CreateRoomDialog::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
+{
+    if (wiredOnly == m_wiredOnlyAllowed && maxPing == m_maxPingAllowed)
+        return;
+    m_wiredOnlyAllowed = wiredOnly;
+    m_maxPingAllowed = maxPing;
+    // Hidden, a field keeps what's picked in it.
+    m_maxPingBox->setVisible(maxPing);
+    m_connectionBox->setVisible(wiredOnly);
+    m_limitsRow->setVisible(maxPing || wiredOnly);
+    // Open, the window fits the form again, measured with the fields as they
+    // are now (the layout only catches up later on its own); on its way to
+    // being shown, it does that anyway.
+    if (isVisible())
+    {
+        layout()->activate();
+        adjustSize();
+    }
+}
+
 void CreateRoomDialog::setFormEnabled(bool enabled)
 {
     m_nameEdit->setEnabled(enabled);
@@ -562,16 +525,15 @@ void CreateRoomDialog::setFormEnabled(bool enabled)
         button->setEnabled(enabled && m_playersGroup->id(button) >= m_minimumPlayers);
     m_anyoneButton->setEnabled(enabled);
     m_passwordButton->setEnabled(enabled);
-    m_maxPingCombo->setEnabled(enabled);
-    m_anyConnectionButton->setEnabled(enabled);
-    m_wiredOnlyButton->setEnabled(enabled);
-    m_liveReplaySwitch->setEnabled(enabled);
     if (m_gameSettingsCombo)
     {
         m_gameSettingsCombo->setEnabled(enabled);
         m_gameSettingsButton->setEnabled(enabled);
     }
     m_passwordEdit->setEnabled(enabled && m_passwordButton->isChecked());
+    m_maxPingCombo->setEnabled(enabled);
+    m_anyConnectionButton->setEnabled(enabled);
+    m_wiredOnlyButton->setEnabled(enabled);
     m_createButton->setEnabled(enabled);
 }
 
@@ -592,7 +554,6 @@ void CreateRoomDialog::loadDefaults()
     m_maxPingCombo->setCurrentIndex(std::max(0, maxPing));
     (s.value("WiredOnly", false).toBool() ? m_wiredOnlyButton : m_anyConnectionButton)->setChecked(true);
     s.endGroup();
-    m_liveReplaySwitch->setChecked(s.value("RollbackLobby/LiveReplayEnabled", true).toBool());
 
     // The last room made for this game, where there was one, goes before the
     // last room made for any game.
@@ -606,8 +567,6 @@ void CreateRoomDialog::loadDefaults()
         m_maxPingCombo->setCurrentIndex(romMaxPing);
     if (s.contains("WiredOnly"))
         (s.value("WiredOnly").toBool() ? m_wiredOnlyButton : m_anyConnectionButton)->setChecked(true);
-    if (s.contains("LiveReplay"))
-        m_liveReplaySwitch->setChecked(s.value("LiveReplay").toBool());
 
     // The last named game settings: Default with none remembered, a preset
     // by id, or a saved set by id (Default once it's deleted).
@@ -746,27 +705,24 @@ void CreateRoomDialog::openCustomGameSettings()
 
 void CreateRoomDialog::saveDefaults()
 {
-    // The join limits as picked, not as sent: a limit the lobby turned off
-    // keeps what was picked before, for a lobby that allows it.
-    const int maxPing = m_maxPingCombo->currentData().toInt();
-    const bool wiredOnly = m_wiredOnlyButton->isChecked();
     QSettings s("RMG-K", "n02");
     s.beginGroup("Lobby/CreateRoom");
     // The game selection is persisted by the lobby's shared picker, not here.
     s.setValue("MaxPlayers", m_maxPlayers);
-    s.setValue("MaxPing", maxPing);
-    s.setValue("WiredOnly", wiredOnly);
+    if (m_maxPingAllowed)
+        s.setValue("MaxPing", m_maxPing);
+    if (m_wiredOnlyAllowed)
+        s.setValue("WiredOnly", m_wiredOnly);
     // Rollback-setting persistence lives in the room view.
     s.endGroup();
-    // The room view publishes this preference when the new room arrives.
-    s.setValue("RollbackLobby/LiveReplayEnabled", m_liveReplaySwitch->isChecked());
 
     // And for this game's next room. The room view adds what's chosen there.
     s.beginGroup(romSettingsGroup(m_romMd5));
     s.setValue("MaxPlayers", m_maxPlayers);
-    s.setValue("MaxPing", maxPing);
-    s.setValue("WiredOnly", wiredOnly);
-    s.setValue("LiveReplay", m_liveReplaySwitch->isChecked());
+    if (m_maxPingAllowed)
+        s.setValue("MaxPing", m_maxPing);
+    if (m_wiredOnlyAllowed)
+        s.setValue("WiredOnly", m_wiredOnly);
     // The room view applies these, or the custom set picked here, once the
     // server says the room takes game options
     // (RollbackLobbyDialog::restoreRoomChoices).

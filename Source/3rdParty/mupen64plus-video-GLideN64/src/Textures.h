@@ -16,6 +16,7 @@
 typedef u32 (*GetTexelFunc)(u16 offset, u16 x, u16 i, u8 palette);
 typedef u32 (*GetTexelFuncBG)(u64 *src, u16 x, u16 i, u8 palette);
 struct GHQTexInfo;
+struct gDPTile;
 
 struct CachedTexture
 {
@@ -62,11 +63,26 @@ struct TextureCache
 	void clear();
 	CachedTexture * addFrameBufferTexture(graphics::Parameter _target);
 	void removeFrameBufferTexture(CachedTexture * _pTexture);
+	// RMG-K split mode: frame buffer textures kept through a window change (the GL context stays):
+	// held out of the cache while it is destroyed, then put back (the textures keep their addresses)
+	void holdFrameBufferTexture(CachedTexture * _pTexture);
+	void restoreHeldTextures();
 	void activateTexture(u32 _t, CachedTexture *_pTexture);
 	void activateDummy(u32 _t);
+	// RMG-K: the dummy texture bound and made current (a frame buffer texture that no longer exists)
+	void activateDummyCurrent(u32 _t) { activateDummy(_t); current[_t] = m_pDummy; }
 	void activateMSDummy(u32 _t);
 	void update(u32 _t);
+	// is what is drawn next a cut-out (gDPTextureRectangle, gDPIsCutOutTriangle)?
+	void setCutOut(bool _cutOut);
 	void toggleDumpTex();
+	// RMG-K split and lock modes: the t coordinates the texture rectangle being drawn can reach ([_t0, _t1] before the
+	// tile shift, the shader's offsets included); cleared after the draw
+	void setRectSpan(f32 _t0, f32 _t1) { m_rectSpan = { true, _t0, _t1 }; }
+	void clearRectSpan();
+	// RMG-K split and lock modes: texel (_x, _y) of the tile bound to _t, decoded from TMEM as RGBA8 (red in the low
+	// byte). Not for 32-bit or YUV tiles
+	u32 texel(u32 _t, u32 _x, u32 _y) const;
 
 	static TextureCache & get();
 
@@ -96,7 +112,11 @@ private:
 	void _loadDepthTexture(CachedTexture * _pTexture, u16* _pDest);
 	void _updateBackground();
 	void _initDummyTexture(CachedTexture * _pDummy);
-	void _getTextureDestData(CachedTexture& tmptex, u32* pDest, graphics::Parameter glInternalFormat, GetTexelFunc GetTexel, u16* pLine);
+	void _getTextureDestData(CachedTexture& tmptex, u32* pDest, graphics::Parameter glInternalFormat, GetTexelFunc GetTexel, u16* pLine,
+		u16 _y0 = 0, u16 _h = 0);
+	bool _rectRows(u32 _t, const gDPTile & _tile, u32 _width, u32 _height, u32 (&_rows)[2]) const;
+	u64 _decodeRectRows(u32 _t, const gDPTile & _tile, const void * _params, u32 _paramsSize, u32 _width, u32 _height,
+		u32 _clampWidth, u32 _clampHeight, const u32 (&_rows)[2], graphics::Parameter & _format, graphics::Parameter & _type);
 	void _updateCachedTexture(const GHQTexInfo & _info, CachedTexture *_pTexture, u16 widthOrg, u16 heightOrg);
 
 	typedef std::list<CachedTexture> Textures;
@@ -105,19 +125,25 @@ private:
 	Textures m_textures;
 	Texture_Locations m_lruTextureLocations;
 	FBTextures m_fbTextures;
+	std::vector<FBTextures::node_type> m_heldFbTextures;
 	CachedTexture * m_pDummy;
 	CachedTexture * m_pMSDummy;
 	u32 m_hits, m_misses;
 	s32 m_curUnpackAlignment;
 	bool m_toggleDumpTex;
+	bool m_cutOut = false;
 	std::vector<u32> m_tempTextureHolder;
+	struct RectSpan { bool valid; f32 t0, t1; } m_rectSpan = { false, 0.0f, 0.0f };
+	bool m_rectRowsBound = false;
 
 #ifdef VC
 	const size_t m_maxCacheSize = 1500u;
 #else
 	const size_t m_maxCacheSize = 8000u;
 #endif
+	const u64 m_maxCacheBytes = 256u * 1024u * 1024u;
 	u64 m_hdTexCacheSize = 0u;
+	u64 m_texCacheSize = 0u;
 };
 
 void getTextureShiftScale(u32 tile, const TextureCache & cache, f32 & shiftScaleS, f32 & shiftScaleT);

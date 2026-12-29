@@ -41,6 +41,7 @@
 #include "m64p_frontend.h"
 #include "m64p_types.h"
 #include "main/cheat.h"
+#include "main/fblock.h"
 #include "main/eventloop.h"
 #include "main/main.h"
 #include "main/rollback_delta.h"
@@ -173,6 +174,7 @@ EXPORT m64p_error CALL CoreShutdown(void)
     workqueue_shutdown();
     ConfigShutdown();
     savestates_deinit();
+    fblock_shutdown();
 
     /* if the calling code is using SDL, don't shut it down */
     if (!l_CallerUsingSDL)

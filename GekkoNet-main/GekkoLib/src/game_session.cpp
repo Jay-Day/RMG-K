@@ -190,6 +190,8 @@ GekkoGameEvent** Gekko::GameSession::UpdateSessionWithInputWait(i32* count, Gekk
         Poll();
     }
 
+    HandleDropouts();
+
     // clear GameEvents
     _game_events.Clear();
 
@@ -435,7 +437,10 @@ void Gekko::GameSession::SessionIntegrityCheck()
 void Gekko::GameSession::AddDisconnectedPlayerInputs()
 {
 	for (auto& player : _msg.remotes) {
-		if (player->GetStatus() == Disconnected) {
+		// Blank inputs start once everybody left knows the same last input. Until
+		// then the player is predicted like any other.
+		const auto dropout = _msg.dropouts.find(player->handle);
+		if (dropout != _msg.dropouts.end() && dropout->second.agreed) {
             const Frame last_recv = _sync.GetLastReceivedFrom(player->handle) + 1;
             const Frame current = _sync.GetCurrentFrame();
             // up to and including the current frame: one dropped before frame 0
@@ -444,6 +449,161 @@ void Gekko::GameSession::AddDisconnectedPlayerInputs()
                 _sync.AddRemoteInput(player->handle, _disconnected_input.get(), i);
             }
 		}
+	}
+}
+
+// When a player drops out, their last packets may have reached some of the others
+// only, and everybody notices at another moment. If each one filled in blank
+// inputs after the last input it has itself, the games would part. So everybody
+// sends the others a list of the players who dropped out for them, with the last
+// inputs of each, and takes over what it lacks. Lists only grow, and nothing more
+// is taken from a player who is on the own list. So once all players who are left
+// have sent the same list, nobody can add an input any more, also when somebody
+// else drops out meanwhile.
+void Gekko::GameSession::HandleDropouts()
+{
+	bool any = false;
+	for (auto& player : _msg.remotes) {
+		any = any || player->GetStatus() == Disconnected || player->report_wanted || !player->reported.empty();
+	}
+	if (!any) {
+		return;
+	}
+
+	AcceptDropoutReports();
+
+	// from here on nothing they send counts any more.
+	for (auto& player : _msg.remotes) {
+		if (player->GetStatus() == Disconnected && !_msg.dropouts.count(player->handle)) {
+			_msg.DropPlayer(player.get());
+			_msg.AddDropout(player->handle, _sync.GetLastReceivedFrom(player->handle));
+		}
+	}
+
+	// take over the inputs that only others have.
+	for (auto& sender : _msg.remotes) {
+		for (const auto& [handle, report] : sender->reported) {
+			if (sender->GetStatus() == Connected && _msg.dropouts.count(handle)) {
+				AdoptDropoutInputs(sender.get(), handle, report);
+			}
+		}
+	}
+
+	bool agreed = true;
+	for (auto& player : _msg.remotes) {
+		if (player->GetStatus() == Disconnected) {
+			agreed = agreed && _msg.dropouts.count(player->handle);
+		}
+		else if (_msg.GetFirstAtAddress(player.get()) == player.get()) {
+			agreed = agreed && _msg.ReportsMatch(player.get());
+		}
+	}
+	if (agreed) {
+		for (auto& [handle, dropout] : _msg.dropouts) {
+			dropout.agreed = true;
+		}
+	}
+
+	if (_host) {
+		_msg.SendDropoutReports(_host);
+	}
+}
+
+// Drop the players that others have reported as gone, so that everybody ends up
+// with the same list.
+void Gekko::GameSession::AcceptDropoutReports()
+{
+	const u64 now = _msg.TimeSinceEpoch();
+	std::vector<Player*> doubted;
+
+	// Somebody whom a player we still play with has dropped is out for us too, whomever
+	// else they report.
+	for (auto& sender : _msg.remotes) {
+		for (const auto& [handle, report] : sender->reported) {
+			Player* player = _msg.GetPlayerByHandle(handle);
+			if (report.dropped_sender && sender->GetStatus() == Connected &&
+				player->GetType() != GekkoLocalPlayer && player->GetStatus() == Connected) {
+				_msg.DropPlayer(sender.get());
+			}
+		}
+	}
+
+	for (auto& sender : _msg.remotes) {
+		for (const auto& [handle, report] : sender->reported) {
+			if (sender->GetStatus() != Connected) {
+				break;
+			}
+
+			Player* player = _msg.GetPlayerByHandle(handle);
+			if (player->GetType() == GekkoLocalPlayer) {
+				// it has dropped us and sends nothing more.
+				sender->dropped_us = true;
+				_msg.DropPlayer(sender.get());
+				break;
+			}
+			if (player->GetStatus() == Disconnected) {
+				continue;
+			}
+
+			// When only the line between two players breaks, each of them reports
+			// the other. Everybody else then keeps the one with the lower handle.
+			player = _msg.GetFirstAtAddress(player);
+			if (sender->handle < player->handle) {
+				_msg.DropPlayer(player);
+				continue;
+			}
+			if (player->reported.count(sender->handle)) {
+				continue;
+			}
+
+			// The sender has the higher handle: it only counts if the player
+			// doesn't answer us, or doesn't report the sender within a while.
+			if (player->doubted_since == 0) {
+				player->doubted_since = now;
+			}
+			const u64 heard = std::max(player->doubted_since, player->stats.last_received_message);
+			const u64 answer = (u64)player->stats.CalculateAvgRTT() + NetStats::DROPOUT_DOUBT_SILENCE;
+			if (now >= heard + answer ||
+				now >= player->doubted_since + NetStats::DROPOUT_DOUBT_LIMIT) {
+				_msg.DropPlayer(player);
+				continue;
+			}
+			doubted.push_back(player);
+		}
+	}
+
+	for (auto& player : _msg.remotes) {
+		if (std::find(doubted.begin(), doubted.end(), player.get()) == doubted.end()) {
+			player->doubted_since = 0;
+		}
+	}
+}
+
+void Gekko::GameSession::AdoptDropoutInputs(Player* sender, Handle handle, const Dropout& report)
+{
+	const Dropout& own = _msg.dropouts[handle];
+	if (own.agreed || report.last_frame <= own.last_frame) {
+		return;
+	}
+
+	// Nobody can be this far ahead, as in HandleReceivedInputs.
+	if (report.last_frame - own.last_frame > 128) {
+		_msg.DropPlayer(sender);
+		return;
+	}
+
+	const Frame first = report.last_frame - (Frame)(report.inputs.size() / _config.input_size) + 1;
+	if (first > own.last_frame + 1) {
+		printf("dropped player %d: inputs of frames %d to %d are lost\n", handle, own.last_frame + 1, first - 1);
+	}
+
+	std::vector<u8> input(_config.input_size);
+	for (Frame frame = own.last_frame + 1; frame <= report.last_frame; frame++) {
+		if (frame >= first) {
+			std::memcpy(input.data(), &report.inputs[(size_t)(frame - first) * _config.input_size], _config.input_size);
+		}
+		_sync.AddRemoteInput(handle, input.data(), frame);
+		_msg.AddDropoutInput(handle, input.data());
 	}
 }
 
@@ -500,16 +660,15 @@ void Gekko::GameSession::DisconnectPlayer(i32 handle)
 	// Mirror MessageSystem::HandleTooFarBehindActors for a single actor, but
 	// without waiting out DISCONNECT_TIMEOUT — the caller already knows the peer
 	// is gone (e.g. the lobby server reported it). Once marked Disconnected,
+	// HandleDropouts agrees with the other players on their last input. Then
 	// AddDisconnectedPlayerInputs feeds idle input for them and the session
-	// advances immediately instead of stalling on their missing frames.
+	// advances instead of stalling on their missing frames.
 	// An actor still Initiating counts too: a session that hasn't started
 	// would otherwise wait for it forever.
 	for (auto& actor : _msg.remotes) {
 		if (actor->handle == handle &&
 			(actor->GetStatus() == Connected || actor->GetStatus() == Initiating)) {
-			_msg.session_events.AddPlayerDisconnectedEvent(actor->handle);
-			actor->SetStatus(Disconnected);
-			actor->sync_num = 0;
+			_msg.DropPlayer(actor.get());
 			return;
 		}
 	}

@@ -229,6 +229,8 @@ signals:
     // recording_player_names for a match emulating `seats` ports.
     void overlayMessage(QString message);
     void overlayCenterMessage(QString message);
+    // Who the running match is waiting for (empty: nobody).
+    void matchNoticeChanged(QString text);
     void portLabelsChanged();
 
 protected:
@@ -351,14 +353,6 @@ private:
 
     void     showUserMenu();
     void     updateUserChip();
-    // Asks for a new name while staying connected. Only an accepted name
-    // reconnects; if the lobby then refuses it, cancelling the prompt that
-    // follows goes back to the old one instead of closing the lobby.
-    void     changeUsername();
-    // Disconnects and comes straight back, for what's only sent on connecting.
-    void     rejoinLobby();
-    // Why it can't now; empty when it can.
-    QString  rejoinBlocked() const;
     void     connectAs(const QString& username, const QString& serverUrl);
 
     // Repopulate the browse-view ROM picker from m_roms (RMG-K library).
@@ -525,7 +519,6 @@ private:
     void createChatPanel(const QList<int>& group, int selected);
     void selectPanelTab(int tab);
     void returnChatTab(int tab);
-    void splitChat(int tab, bool beside);
     int visibleChatTabs() const;
     QWidget* chatCardFor(int tab) const;
     // A channel's message box (Lobby, Room or Spectators): what it says, and
@@ -539,7 +532,6 @@ private:
     // The fixed tabs, in the order they were last dragged into.
     void    restoreChatTabOrder();
     void    refreshChatSplit();
-    void    refreshChatSplitButtons();
     // The tab the focused message box sends to, and whether a tab's lines are
     // on screen (selected, or in its own panel).
     int     activeChatTab() const;
@@ -782,10 +774,7 @@ private:
     // switches that are on. Hidden when there's nothing to name.
     void refreshRoomSummary();
 
-    // Join limits (host-only room option): the highest ping to the host a
-    // joiner may have, and whether a PC on Wi-Fi may join. Hidden on servers
-    // without it; each limit also while the lobby doesn't allow it
-    // (LobbyClient::joinLimitsAllowedChanged).
+    // Shows only the join limits the lobby allows; with neither, not the row.
     void updateJoinLimitControls();
     void updateRoomSizeControls();
     // Room name (host-only, in any state, like the join limits): shown on
@@ -1024,8 +1013,6 @@ private:
     int          m_mentionJumpTab = -1; // the tab the jump button scrolls
     // Split chat.
     bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
-    bool         m_pendingChatSplit = false; // split when another tab becomes available
-    bool         m_pendingChatBeside = false;
     QWidget*     m_chatTopCompose = nullptr;
     struct ChatPanel
     {
@@ -1040,8 +1027,7 @@ private:
     bool m_groupingIncomingChat = false;
     QHash<int, QString> m_chatDrafts;
     int m_topDraftTab = -1;
-    IconButton*  m_chatSplitButton = nullptr;
-    IconButton*  m_cancelChatSplit = nullptr;
+    IconButton*  m_returnRoomChat = nullptr;
     PrivateChats* m_privateChats = nullptr;
     quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
     quint64      m_lastPmRemote  = 0; // ...and theirs
@@ -1095,10 +1081,19 @@ private:
     QWidget*     m_stage      = nullptr;
     LobbyCard*   m_browsePage = nullptr;
     RoomActionBar* m_roomActions = nullptr;
+    RoomActionBar* m_returnBar = nullptr;
+    LobbyButton* m_returnRoomBtn = nullptr;
+    LobbyButton* m_browseLeaveBtn = nullptr;
+    LobbyButton* m_browseDropBtn = nullptr;
     QWidget*     m_roomCommands = nullptr;
+    LobbyButton* m_roomSettingsButton = nullptr;
     void applyRoomPanelStyle();
     void fitRoomActions();
-    // The room's chat, in the room beside its seats (PanelLayout decides
+    int m_roomNavWidth = 0;
+    int m_roomIconWidth = 0;
+    void fitRoomNavigation(LobbyButton* button, int available);
+    void fitReturnBar();
+    // The room's chat, in the room below its seats (PanelLayout decides
     // where): its card, put there or taken out by PanelLayout's rebuild.
     QPointer<QWidget> m_roomChatHosted;
     void hostRoomChat(QWidget* card, int side);
@@ -1125,9 +1120,6 @@ private:
     bool         m_docked = false;
     LobbyCard*   m_playersCard = nullptr;
     void applyDockedLayout();
-    QString      m_renameUsername;          // reconnect under this once disconnected
-    bool         m_rejoining = false;       // reconnect under the same name once disconnected
-    QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
     // ── The launcher in the app header: a game to play, or the ticket for a
     //    search, a stream being watched or the room this PC is in ──
@@ -1153,14 +1145,12 @@ private:
     QLabel*         m_ticketCaptions[2] = {};
     LobbyButton*    m_ticketAction = nullptr;
     LobbyButton*    m_browseRoomsBtn = nullptr;
-    LobbyButton*    m_ticketLeave  = nullptr;
-    LobbyButton*    m_ticketDrop   = nullptr;
 
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
     RoomSummary* m_roomSummary   = nullptr;   // the rules that are on, under the name
-    IconButton*  m_roomSettingsButton = nullptr;
+
     // Game settings, the session's switches, prediction, seats and join limits.
     DropPanel*   m_roomSettingsPanel  = nullptr;
 
@@ -1190,10 +1180,6 @@ private:
     QCheckBox* m_lateJoinCheck = nullptr;
 
     QWidget*      m_joinLimitsBox   = nullptr;
-    // The label's row, with the ping list; Wired only is on the row under
-    // it, or in the list's place while the lobby allows no ping limit.
-    QHBoxLayout*  m_joinLimitsRow   = nullptr;
-    QWidget*      m_wiredOnlyRow    = nullptr;
     QComboBox*    m_joinPingCombo   = nullptr;
     QCheckBox*    m_wiredOnlyCheck  = nullptr;
     bool          m_roomHasJoinLimits = false;
@@ -1417,7 +1403,6 @@ private:
     const QAction* m_settingsAction = nullptr;
     const QAction* m_inputSettingsAction = nullptr;
     QString  m_lastRoomName;
-    QString  m_serverUrl;
     quint64  m_currentRoomId = 0;
     bool aloneInRoom() const;
     struct RoomSwitch
@@ -1675,7 +1660,15 @@ private:
     QTimer* m_matchWatchTimer = nullptr;
     int m_matchWatchEpoch = -1;
     QSet<int> m_matchWatchSeenSlots;   // remotes connected in that session
+    QSet<int> m_matchWatchDroppedSlots; // those GekkoNet has dropped since
     void onMatchWatchTick();
+    void stopMatchWatch();
+    QString m_matchNotice;
+    void setMatchNotice(const QString& text);
+    QString waitingNotice(const RollbackLagStats& stats, bool lobbyUp) const;
+    // Seats are named by who sits in them: a PC with several players has one
+    // connection, whose id names only the first of them.
+    QString matchPlayerName(int slot, quint64 peerId) const;
     QString lobbyUserName(quint64 userId) const;
     // The build a user's client gave the lobby (empty when unknown).
     QString lobbyClientVersion(quint64 userId) const;
@@ -1705,7 +1698,7 @@ private:
     bool    m_delayAuto = true;
     bool    m_predictionAuto = true;
     bool    m_localDelayPublished = false;
-    bool    m_liveReplayPreferencePublished = false;
+    bool    m_liveReplayInitialized = false;
 
     bool m_awaitingEmulationStart = false;
     bool m_emulationActive        = false;

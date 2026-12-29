@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include "Types.h"
 #include "GraphicsDrawer.h"
@@ -32,7 +33,11 @@ public:
 	f32 getScaleX() const { return m_scaleX; }
 	f32 getScaleY() const { return m_scaleY; }
 	f32 getAdjustScale() const { return m_adjustScale; }
-	u32 getBuffersSwapCount() const { return m_buffersSwapCount; }
+	u32 getBuffersSwapCount() const { return m_buffersSwapCount - m_swapsBack; }
+	// RMG-K split mode: a frame that is run and drawn again counts as when it was shown (noise, checks once a frame)
+	void noteKeptScreen() { ++m_buffersSwapCount; }	// a screen update that keeps the last picture counts too
+	void noteShownAgain() { --m_buffersSwapCount; }	// one that shows it drawn again does not
+	void setSwapsBack(u32 _swaps) { m_swapsBack = _swaps; }
 	u32 getWidth() const { return m_width; }
 	u32 getHeight() const { return m_height; }
 	u32 getScreenWidth() const { return m_screenWidth; }
@@ -77,6 +82,7 @@ protected:
 	bool m_bAdjustScreen = false;
 
 	u32 m_buffersSwapCount = 0;
+	u32 m_swapsBack = 0;
 	u32 m_width = 0;
 	u32 m_height = 0;
 	u32 m_heightOffset = 0;
@@ -85,6 +91,11 @@ protected:
 	u32 m_screenRefresh = 0;
 	u32 m_resizeWidth = 0;		// emulation thread: the size _resizeWindow applies (0 x 0: keep the size)
 	u32 m_resizeHeight = 0;
+	// RMG-K: presents left to show black after a fullscreen toggle, until the new window size is applied
+	// (the frontend reports it after the toggle; until then the picture would be drawn at the old size)
+	u32 m_awaitResizePresents = 0;
+	// and at most until this time: a game that presents slowly, or a frontend that never reports, gets its picture back
+	std::chrono::steady_clock::time_point m_awaitResizeUntil;
 	u32 m_maxMsaa = 0;
 	u32 m_maxAnisotropy = 0;
 	f32 m_scaleX = 0.0f;

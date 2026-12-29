@@ -341,6 +341,12 @@ void list_settings(const std::filesystem::path& path, const std::vector<std::pai
 std::vector<std::string> settings_lines()
 {
     std::vector<std::string> out;
+#if defined(_WIN32) && defined(NETPLAY)
+    // As it is in this run: a change of the setting takes a restart (CoreInit).
+    const char* enhancedFrameBuffer = std::getenv("RMGK_FBSPLIT");
+    out.push_back(std::string("Enhanced frame buffer: ") +
+        (enhancedFrameBuffer != nullptr && enhancedFrameBuffer[0] == '1' ? "on" : "off"));
+#endif
     const std::filesystem::path directory = CoreGetUserConfigDirectory();
     list_settings(directory / "mupen64plus.cfg",
         {{"Core", "Core"}, {"Rosalie's Mupen GUI Rollback", "Rollback"}, {"Rosalie's Mupen GUI Core Overlay", "Overlay"},
@@ -1071,10 +1077,11 @@ std::string make_report_text(const Notes& notes, const std::string& fileList, bo
             const std::string name = rest_after(value, 3);
             out << word_at(value, 2) << ": player " << n[1] << " is now " << (name.empty() ? "empty" : name) << ".\n";
         }
-        else if (key == "left")
+        else if (key == "left" || key == "lost")
         {
             const std::string name = rest_after(value, 3);
-            out << word_at(value, 2) << ": player " << n[1] << (name.empty() ? "" : " (" + name + ")") << " left.\n";
+            out << word_at(value, 2) << ": player " << n[1] << (name.empty() ? "" : " (" + name + ")")
+                << (key == "left" ? " left.\n" : " lost the connection to the match.\n");
         }
     }
     out << "Input delay at the start: " << notes.get("input_delay") << "\n";
@@ -1712,5 +1719,11 @@ CORE_EXPORT void CoreMatchReportSetPlayer(int epoch, int port, const std::string
 CORE_EXPORT void CoreMatchReportPlayerLeft(int epoch, int port, const std::string& name)
 {
     rmgk_matchreport::event("left", std::to_string(epoch) + " " + std::to_string(port) + " " +
+        rmgk_matchreport::clock_text() + " " + name);
+}
+
+CORE_EXPORT void CoreMatchReportPlayerLost(int epoch, int port, const std::string& name)
+{
+    rmgk_matchreport::event("lost", std::to_string(epoch) + " " + std::to_string(port) + " " +
         rmgk_matchreport::clock_text() + " " + name);
 }

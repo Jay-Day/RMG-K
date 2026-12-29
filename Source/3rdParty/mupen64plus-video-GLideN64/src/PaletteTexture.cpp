@@ -6,6 +6,7 @@
 #include "Textures.h"
 #include "PaletteTexture.h"
 #include "DepthBuffer.h"
+#include "FBLoadMap.h"
 
 
 PaletteTexture g_paletteTexture;
@@ -85,6 +86,7 @@ void PaletteTexture::update()
 
 	m_paletteCRC256 = gDP.paletteCRC256;
 
+	FBLoadMap_SettleTmem();
 	u32 * palette = (u32*)m_pbuf;
 	u16 *src = (u16*)&TMEM[256];
 	for (int i = 0; i < 256; ++i)

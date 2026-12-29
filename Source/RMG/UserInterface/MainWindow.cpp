@@ -76,6 +76,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QShowEvent>
 #include <QDialog>
 #include <QDir>
@@ -1891,14 +1892,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
 #endif // SCRIPTING_ENABLED
 
-    // attempt to shutdown emulation
+    // shut down emulation, and again if another game starts meanwhile
     this->ui_NoSwitchToRomBrowser = true;
-    this->on_Action_System_Shutdown();
-
-    // wait until emulation has shut down
-    while (this->emulationThread->isRunning())
+    while (!this->stopEmulationThread())
     {
-        QCoreApplication::processEvents();
     }
 
 #ifdef _WIN32
@@ -2732,14 +2729,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString address, int por
 {
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->emulationThread->SetNetplay(address, port, player);
@@ -2755,8 +2747,8 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         return;
     }
 
-    // Graphics settings left open would still skip the match's graphics tasks
-    // (see updateActions), so they are closed before it starts.
+    // A match keeps the graphics settings it started with, so an open settings
+    // window is closed before it starts.
     if (netplay && this->ui_GraphicsSettingsOpen)
     {
         if (QWidget* window = QApplication::activeModalWidget())
@@ -2784,14 +2776,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->ui_RefreshRomListAfterEmulation = refreshRomListAfterEmulation || this->ui_Widget_RomBrowser->IsRefreshingRomList();
@@ -2858,7 +2845,39 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     this->emulationThread->SetRomFile(cartRom);
     this->emulationThread->SetDiskFile(diskRom);
+    this->ui_EmulationRequest++;
     this->emulationThread->start();
+}
+
+// Stops the running game and waits for its end. Returns false when something
+// newer happened during the wait: another game was started or the window was
+// closed. The caller's own request is then out of date.
+bool MainWindow::stopEmulationThread(void)
+{
+    const int request = ++this->ui_EmulationRequest;
+
+    this->on_Action_System_Shutdown();
+
+    QElapsedTimer timer;
+    timer.start();
+    while (this->emulationThread->isRunning())
+    {
+        QCoreApplication::processEvents();
+
+        if (request != this->ui_EmulationRequest)
+        {
+            return false;
+        }
+
+        // a game that is still starting misses the request, so repeat it
+        if (timer.hasExpired(250) && (CoreIsEmulationRunning() || CoreIsEmulationPaused()))
+        {
+            this->on_Action_System_Shutdown();
+            timer.restart();
+        }
+    }
+
+    return true;
 }
 
 void MainWindow::updateActions(bool inEmulation, bool isPaused)
@@ -3002,8 +3021,7 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->updateSaveStateSlotActions(inEmulation, isPaused);
 
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_GraphicsSettings));
-    // GLideN64 skips the game's graphics tasks while its settings are open,
-    // which the other players' games don't.
+    // A match keeps the graphics settings it started with.
     bool synchronizedGame = inEmulation && synchronizedNetplayActive;
 #ifdef NETPLAY
     synchronizedGame = synchronizedGame || (inEmulation && this->ui_RollbackNetplayLaunchActive);
@@ -5567,6 +5585,8 @@ void MainWindow::ensureRollbackLobbyDialog()
             });
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::overlayCenterMessage,
             this, [](const QString& message) { OnScreenDisplaySetCenterMessage(message.toStdString()); });
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::matchNoticeChanged,
+            this, &MainWindow::showMatchNotice);
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::portLabelsChanged,
             this, []() { OnScreenDisplaySetKailleraPortLabelNames(GetLiveKailleraPortLabelNames()); });
 
@@ -6318,6 +6338,48 @@ void MainWindow::on_InputMethodFilter_Event(QInputMethodEvent *event)
     this->ui_NetplayChatPreedit = event->preeditString();
     this->updateNetplayChatPrompt();
     event->accept();
+}
+
+// The on-screen display is part of the game's picture, and a match that waits
+// for a player draws no new one. So this is a small window of its own over the
+// game; it takes neither the focus nor any clicks.
+void MainWindow::showMatchNotice(const QString& text)
+{
+    const bool running = this->emulationThread != nullptr && this->emulationThread->isRunning();
+    // A second window could end exclusive fullscreen.
+    if (text.isEmpty() || !running || !this->isVisible() || this->isMinimized() ||
+        (this->ui_ExclusiveFullscreen && this->isFullScreen()) ||
+        !CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled))
+    {
+        if (this->ui_MatchNotice != nullptr)
+            this->ui_MatchNotice->window()->hide();
+        return;
+    }
+
+    if (this->ui_MatchNotice == nullptr)
+    {
+        QWidget* window = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint |
+            Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        window->setAttribute(Qt::WA_ShowWithoutActivating);
+        window->setAttribute(Qt::WA_TranslucentBackground);
+        this->ui_MatchNotice = new QLabel(window);
+        this->ui_MatchNotice->setAlignment(Qt::AlignCenter);
+    }
+
+    // As large as the on-screen display's own banner.
+    const QWidget* surface = this->ui_Widgets->currentWidget();
+    const double scale = std::max(1.0, std::min(surface->width() * 0.75, double(surface->height())) / 240.0);
+    const QString style = QString("QLabel { background-color: rgba(0, 0, 0, 170); color: white;"
+        " border-radius: %1px; padding: %2px %3px; font-size: %4px; }")
+            .arg(qRound(4 * scale)).arg(qRound(6 * scale)).arg(qRound(9 * scale)).arg(qRound(7 * scale));
+    if (this->ui_MatchNotice->styleSheet() != style)
+        this->ui_MatchNotice->setStyleSheet(style);
+    this->ui_MatchNotice->setText(text);
+    this->ui_MatchNotice->adjustSize();
+    QWidget* window = this->ui_MatchNotice->window();
+    window->resize(this->ui_MatchNotice->size());
+    window->move(surface->mapToGlobal(surface->rect().center()) - window->rect().center());
+    window->show();
 }
 
 void MainWindow::showLagReportOverlay(bool wholeMatch)

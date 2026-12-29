@@ -233,7 +233,6 @@ class StageListDialog : public QDialog
     QList<QWidget*> m_groupLines;
     QLabel* m_noMatch = nullptr;
     QLineEdit* m_search = nullptr;
-    QList<QPushButton*> m_filterButtons;
 
     TrashOverlay* m_trash = nullptr;
     Preview* m_preview = nullptr;

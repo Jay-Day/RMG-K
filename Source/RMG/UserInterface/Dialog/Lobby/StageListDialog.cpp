@@ -2063,11 +2063,7 @@ QWidget* StageListDialog::buildBrowsePanel()
         applyFilter();
     });
 
-    auto* seg = new QFrame(panel);
-    seg->setObjectName("Seg");
-    auto* segLay = new QHBoxLayout(seg);
-    segLay->setContentsMargins(2, 2, 2, 2);
-    segLay->setSpacing(2);
+    auto* seg = new SegmentedControl(panel);
     const QList<std::pair<QString, QString>> kinds = {
         { tr("All", "filter: every stage"), tr("Every stage") },
         { QString(), tr("Dream Land layouts") },
@@ -2075,9 +2071,7 @@ QWidget* StageListDialog::buildBrowsePanel()
     };
     for (int i = 0; i < kinds.size(); i++)
     {
-        auto* b = new QPushButton(kinds.at(i).first, seg);
-        b->setProperty("seg", true);
-        b->setCheckable(true);
+        auto* b = seg->addButton(kinds.at(i).first, i);
         b->setChecked(i == 0);
         if (i > 0)
         {
@@ -2086,13 +2080,8 @@ QWidget* StageListDialog::buildBrowsePanel()
         }
         b->setObjectName("StageListFilter");
         b->setAccessibleName(kinds.at(i).second);
-        b->setCursor(Qt::PointingHandCursor);
-        segLay->addWidget(b);
-        m_filterButtons << b;
         connect(b, &QPushButton::clicked, this, [this, i]() {
             m_filterKind = i;
-            for (int k = 0; k < m_filterButtons.size(); k++)
-                m_filterButtons.at(k)->setChecked(k == i);
             applyFilter();
         });
     }

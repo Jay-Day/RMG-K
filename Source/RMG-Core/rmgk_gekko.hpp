@@ -119,6 +119,8 @@ struct RollbackLagPeer
 struct RollbackLagStats
 {
     static constexpr int RecentSeconds = 20;
+    // A match that stands still this long tells the player who it waits for.
+    static constexpr int NoticeStallMs = 3000;
 
     bool valid = false;           // there's a match to report on
     bool active = false;          // it's still running (false: the last one)
@@ -129,6 +131,7 @@ struct RollbackLagStats
     double frameHz = 60.0;
     int stalledMs = 0;            // standing still for input right now
     int stalledOnSlot = 0;        // ...waiting on this port (0 if unknown)
+    int stalledDropMs = -1;       // ...which is dropped in this time if it stays silent (-1: it still answers)
     RollbackLagTotals recent;     // the last RecentSeconds
     RollbackLagTotals match;      // since the match started
     std::vector<RollbackLagPeer> peers;
@@ -205,6 +208,10 @@ class rmgk_gekko
     // ahead, so peers may run with different windows.
     static void set_live_prediction_window(int predictionWindow);
     static bool is_netplay_session_active();
+    // Lockstep frame buffer copies (RMGK_FBLOCK=1) without a GekkoNet session: the
+    // core's frame callback calls this on the emulation thread; end when emulation ends.
+    static void fblock_offline_frame(unsigned int frameIndex);
+    static void fblock_offline_end();
     // Thread-safe: lag diagnostics for the running match, or the last one once
     // it has ended. The emulation thread refreshes them once a second.
     static void lag_stats(RollbackLagStats& out);

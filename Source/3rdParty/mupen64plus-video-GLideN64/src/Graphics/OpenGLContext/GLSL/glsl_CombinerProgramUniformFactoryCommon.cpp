@@ -151,6 +151,10 @@ public:
 				nFbMonochromeMode0 = 3;
 				nFbMonochromeMode1 = 3;
 			}
+			// RMG-K destination fetch (FBLoadMap_DstFetch): each fragment reads its own pixel (4: as a 16-bit texel, 5-bit
+			// colour and a one-bit alpha; 5: as a 32-bit one)
+			if (gSP.textureTile[0]->dstFetch != 0)
+				nFbMonochromeMode0 = gSP.textureTile[0]->size == G_IM_SIZ_16b ? 4 : 5;
 
 			nMSTex0Enabled = cache.current[0]->frameBufferTexture == CachedTexture::fbMultiSample ? 1 : 0;
 		}
@@ -162,6 +166,8 @@ public:
 			}
 			else if (gSP.textureTile[1]->size == G_IM_SIZ_16b && gSP.textureTile[1]->format == G_IM_FMT_IA)
 				nFbMonochromeMode1 = 2;
+			if (gSP.textureTile[1]->dstFetch != 0)
+				nFbMonochromeMode1 = gSP.textureTile[1]->size == G_IM_SIZ_16b ? 4 : 5;
 			nMSTex1Enabled = cache.current[1]->frameBufferTexture == CachedTexture::fbMultiSample ? 1 : 0;
 		}
 		uFbMonochrome.set(nFbMonochromeMode0, nFbMonochromeMode1, _force);
@@ -431,6 +437,10 @@ public:
 
 	void update(bool _force) override
 	{
+		// a texture from a pack or a filter has soft edges of its own: the game's test there
+		const CachedTexture * pTexture = textureCache().current[0];
+		const f32 cutOutAlpha = pTexture != nullptr && pTexture->bHDTexture ? 0.0f : gDP.m_cutOutAlpha;
+
 		if (gDP.otherMode.cycleType == G_CYC_FILL) {
 			uEnableAlphaTest.set(0, _force);
 			uAlphaCvgSel.set(0, _force);
@@ -443,9 +453,9 @@ public:
 			} else {
 				uEnableAlphaTest.set(0, _force);
 			}
-		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0) {
+		} else if ((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 || cutOutAlpha > 0.0f) {
 			uEnableAlphaTest.set(1, _force);
-			uAlphaTestValue.set(gDP.blendColor.a, _force);
+			uAlphaTestValue.set(cutOutAlpha > 0.0f ? cutOutAlpha : gDP.blendColor.a, _force);
 			uAlphaCvgSel.set(gDP.otherMode.alphaCvgSel, _force);
 		} else {
 			uEnableAlphaTest.set(0, _force);

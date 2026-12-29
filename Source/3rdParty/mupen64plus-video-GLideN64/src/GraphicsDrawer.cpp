@@ -7,6 +7,8 @@
 #include "Graphics/Context.h"
 #include "DisplayWindow.h"
 #include "SoftwareRender.h"
+#include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
 #include "GraphicsDrawer.h"
 #include "Performance.h"
 #include "TextureFilterHandler.h"
@@ -15,6 +17,8 @@
 #include "PaletteTexture.h"
 #include "TextDrawer.h"
 #include "FrameBuffer.h"
+#include "FBDrawnRead.h"
+#include "FBLoadMap.h"
 #include "DepthBuffer.h"
 #include "FrameBufferInfo.h"
 #include "Config.h"
@@ -645,8 +649,17 @@ void GraphicsDrawer::_updateTextures() const
 	gSP.changed &= ~(CHANGED_TEXTURE);
 }
 
+// RMG-K exact load mapping: whether the draw's tiles sample a frame buffer (FBLoadMap_Resolve), before the combiner,
+// its uniforms or the texture cache read them
+static void _syncTiles()
+{
+	FBLoadMap_SyncTile(gSP.textureTile[0]);
+	FBLoadMap_SyncTile(gSP.textureTile[1]);
+}
+
 void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 {
+	_syncTiles();
 	CombinerInfo & cmbInfo = CombinerInfo::get();
 	cmbInfo.setPolygonMode(_drawingState);
 	cmbInfo.update();
@@ -663,6 +676,9 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 
 	if (gSP.changed & CHANGED_VIEWPORT)
 		_updateViewport();
+
+	if (_drawingState == DrawingState::Triangle || _drawingState == DrawingState::ScreenSpaceTriangle)
+		textureCache().setCutOut(gDPIsCutOutTriangle());
 
 	if ((gSP.changed & CHANGED_TEXTURE) ||
 		(gDP.changed & (CHANGED_TILE | CHANGED_TMEM)) ||
@@ -814,7 +830,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 				params.magFilter = textureParameters::FILTER_NEAREST;
 				gfxContext.setTextureParameters(params);
 			}
-		} else if (frameBufferList().getCurrent() == nullptr) {
+		} else if (frameBufferList().getCurrent() == nullptr || g_fbLight) {
 			gfxContext.enable(enable::BLEND, true);
 			gfxContext.setBlending(blend::ZERO, blend::ONE);
 		}
@@ -825,6 +841,10 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
 {
 	m_texrectDrawer.draw();
+	if (g_fbSplitClearOwed)
+		FBSplit_MakeOwedDepthClear();
+	if (g_fbSplitWatchDraws)
+		FBSplit_BeforeDepth(false);
 
 	if ((m_modifyVertices & MODIFY_XY) != 0)
 		gSP.changed &= ~CHANGED_VIEWPORT;
@@ -848,11 +868,99 @@ void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
 
 bool GraphicsDrawer::_canDraw() const
 {
+	if (g_fbLightDepth && !FBLight_DepthDraw())
+		return false;
 	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
+}
+
+// How far the depth that is there may be from the decal's own on the console, as a part of the depth range: up to twice
+// what the decal's depth changes by from pixel to pixel. What is near may be twice as far off, because the console's
+// depth buffer has coarser steps there
+static f32 _decalTolerance(const SPVertex * _triangle)
+{
+	const f32 range = 32768.0f;
+	f32 x[3], y[3], z[3];
+	for (u32 i = 0; i < 3; ++i) {
+		const SPVertex & v = _triangle[i];
+		if (v.w <= 0.0f)
+			return 1.0f;
+		x[i] = (v.modify & MODIFY_XY) != 0 ? v.x : gSP.viewport.vtrans[0] + (v.x / v.w) * gSP.viewport.vscale[0];
+		y[i] = (v.modify & MODIFY_XY) != 0 ? v.y : gSP.viewport.vtrans[1] + (v.y / v.w) * gSP.viewport.vscale[1];
+		z[i] = (gSP.viewport.vtrans[2] + ((v.modify & MODIFY_Z) != 0 ? v.z : v.z / v.w) * gSP.viewport.vscale[2]) * range;
+	}
+	const f32 area = std::max(fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])), 0.001f);
+	const f32 dzdx = fabsf((z[1] - z[0]) * (y[2] - y[0]) - (z[2] - z[0]) * (y[1] - y[0])) / area;
+	const f32 dzdy = fabsf((z[2] - z[0]) * (x[1] - x[0]) - (z[1] - z[0]) * (x[2] - x[0])) / area;
+	const u32 change = static_cast<u32>(std::min(dzdx, range)) + static_cast<u32>(std::min(dzdy, range));
+	u32 tolerance = 1;
+	while (tolerance <= change)
+		tolerance <<= 1;
+	const f32 nearest = std::min(z[0], std::min(z[1], z[2]));
+	const u32 step = nearest < 0x4000 ? 8 : nearest < 0x6000 ? 4 : nearest < 0x7000 ? 2 : 1;
+	if (step > 1)
+		tolerance = std::max(tolerance, step) * 2;
+	return static_cast<f32>(tolerance + step) / range;
+}
+
+// The console draws a decal only where the depth that is there is about its own, and nowhere where no depth was written
+// since the last clear. The depth test alone lets it through over everything farther away. So a decal is drawn twice:
+// first into the stencil buffer only and each triangle farther back by the console's tolerance, which marks where it
+// would still be in front of what is there, then as usual where there is no mark. (OpenGL ES: as before, its depth
+// buffers have no stencil part)
+void GraphicsDrawer::drawOnSurface(const SPVertex * _pVertices, const u16 * _pElements, u32 _numElements,
+	const std::function<void()> & _draw)
+{
+	const bool decal = gDP.otherMode.depthMode == ZMODE_DEC && gDP.otherMode.depthCompare != 0 &&
+		(gSP.geometryMode & G_ZBUFFER) != 0 && gDP.otherMode.depthSource != G_ZS_PRIM &&
+		gDP.otherMode.cycleType <= G_CYC_2CYCLE && config.frameBufferEmulation.N64DepthCompare == Config::dcDisable &&
+		gSP.viewport.vscale[2] != 0.0f && !isCurrentColorImageDepthImage() &&
+		gfxContext.getFramebufferTextureFormats().depthAttachment != bufferAttachment::DEPTH_ATTACHMENT;
+	if (decal) {
+		m_decalVertices.clear();
+		for (u32 i = 0; i + 2 < _numElements; i += 3) {
+			for (u32 j = i; j < i + 3; ++j)
+				m_decalVertices.push_back(_pVertices[_pElements != nullptr ? _pElements[j] : j]);
+			SPVertex * pTriangle = &m_decalVertices[i];
+			const f32 back = _decalTolerance(pTriangle) / gSP.viewport.vscale[2];
+			for (u32 j = 0; j < 3; ++j)
+				pTriangle[j].z += (pTriangle[j].modify & MODIFY_Z) != 0 ? back : back * pTriangle[j].w;
+		}
+
+		Context::DrawTriangleParameters triParams;
+		triParams.mode = drawmode::TRIANGLES;
+		triParams.flatColors = m_bFlatColors;
+		triParams.verticesCount = static_cast<u32>(m_decalVertices.size());
+		triParams.vertices = m_decalVertices.data();
+		triParams.combiner = currentCombiner();
+
+		gfxContext.setPolygonOffset(0.0f, 0.0f);
+		gfxContext.enableDepthWrite(false);
+		// moved back past the far end, it must not be cut off there: an old mark would stay
+		const ClampMode clampMode = gfxContext.getClampMode();
+		gfxContext.setClampMode(ClampMode::NoClipping);
+		gfxContext.enable(enable::STENCIL_TEST, true);
+		gfxContext.startStencilMask();
+		gfxContext.drawTriangles(triParams);
+		gfxContext.useStencilMask();
+		gfxContext.setClampMode(clampMode);
+		_updateDepthUpdate();
+		_setDecalOffset();
+	}
+	_draw();
+	if (decal)
+		gfxContext.enable(enable::STENCIL_TEST, false);
 }
 
 void GraphicsDrawer::drawTriangles()
 {
+	// RMG-K split mode, hidden frame: the draw goes to a main buffer, drop it
+	if (g_fbSplitDrop) {
+		if (triangles.num != 0)
+			frameBufferList().setBufferChanged(gDP.scissor.lry);
+		triangles.num = 0;
+		triangles.maxElement = 0;
+		return;
+	}
 	if (triangles.num == 0 || !_canDraw()) {
 		triangles.num = 0;
 		triangles.maxElement = 0;
@@ -876,7 +984,8 @@ void GraphicsDrawer::drawTriangles()
 		if (config.generalEmulation.enableClipping != 0) {
 			maxY = renderAndDrawTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num, m_bFlatColors, m_statistics);
 		} else {
-			gfxContext.drawTriangles(triParams);
+			drawOnSurface(triangles.vertices.data(), triangles.elements.data(), triangles.num,
+				[&triParams]() { gfxContext.drawTriangles(triParams); });
 			maxY = renderTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num);
 		}
 		frameBufferList().setBufferChanged(maxY);
@@ -890,7 +999,8 @@ void GraphicsDrawer::drawTriangles()
 		if (config.generalEmulation.enableClipping != 0)
 			renderAndDrawTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num, m_bFlatColors, m_statistics);
 		else
-			gfxContext.drawTriangles(triParams);
+			drawOnSurface(triangles.vertices.data(), triangles.elements.data(), triangles.num,
+				[&triParams]() { gfxContext.drawTriangles(triParams); });
 	}
 
 	triangles.num = 0;
@@ -902,6 +1012,11 @@ void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModePara
 {
 	if (_numVtx == 0 || !_canDraw())
 		return;
+	if (g_fbSplitDrop) {
+		m_dmaVerticesNum = 0;
+		frameBufferList().setBufferChanged(gDP.scissor.lry);
+		return;
+	}
 
 	f32 maxY = 0;
 	for (u32 i = 0; i < _numVtx; ++i) {
@@ -956,6 +1071,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
 {
 	if (_numVtx == 0 || !_canDraw())
 		return;
+	if (g_fbSplitDrop) {
+		m_dmaVerticesNum = 0;
+		frameBufferList().setBufferChanged(gDP.scissor.lry);
+		return;
+	}
 	_prepareDrawTriangle(DrawingState::Triangle);
 
 	Context::DrawTriangleParameters triParams;
@@ -974,7 +1094,7 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
 			maxY = renderAndDrawTriangles(m_dmaVertices.data(), nullptr, _numVtx, m_bFlatColors, m_statistics);
 		}
 		else {
-			gfxContext.drawTriangles(triParams);
+			drawOnSurface(m_dmaVertices.data(), nullptr, _numVtx, [&triParams]() { gfxContext.drawTriangles(triParams); });
 			maxY = renderTriangles(m_dmaVertices.data(), nullptr, _numVtx);
 		}
 		frameBufferList().setBufferChanged(maxY);
@@ -988,7 +1108,7 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
 		if (config.generalEmulation.enableClipping != 0)
 			renderAndDrawTriangles(m_dmaVertices.data(), nullptr, _numVtx, m_bFlatColors, m_statistics);
 		else
-			gfxContext.drawTriangles(triParams);
+			drawOnSurface(m_dmaVertices.data(), nullptr, _numVtx, [&triParams]() { gfxContext.drawTriangles(triParams); });
 	}
 	dropRenderState();
 }
@@ -1086,8 +1206,9 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 	m_texrectDrawer.draw();
 	m_statistics.lines++;
 
-	if (!_canDraw() || _width <= 0.0f)
+	if (!_canDraw() || _width <= 0.0f || g_fbSplitDrop)
 		return;
+	FBDrawn_Forget(frameBufferList().getCurrent());
 
 	f32 lineWidth = _width;
 	if (config.frameBufferEmulation.nativeResFactor == 0)
@@ -1100,6 +1221,10 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 		return;
 	}
 
+	if (g_fbSplitClearOwed)
+		FBSplit_MakeOwedDepthClear();
+	if (g_fbSplitWatchDraws)
+		FBSplit_BeforeDepth(false);
 	if ((triangles.vertices[_v0].modify & MODIFY_XY) != 0)
 		gSP.changed &= ~CHANGED_VIEWPORT;
 	if (gSP.changed || gDP.changed)
@@ -1114,6 +1239,8 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
 	correctLineVerticesColor(vertexBuf, triangles.vertices[_flag]);
 
 	gfxContext.drawLine(lineWidth, vertexBuf);
+	if (g_fbSplitWatchDepth)
+		FBSplit_NoteDepthUse();
 	dropRenderState();
 }
 
@@ -1122,8 +1249,9 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
 	m_texrectDrawer.draw();
 	m_statistics.fillRects++;
 
-	if (!_canDraw())
+	if (!_canDraw() || g_fbSplitDrop)
 		return;
+	FBDrawn_ForgetRows(frameBufferList().getCurrent(), _uly, _lry + 1);
 
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 	gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
@@ -1301,6 +1429,7 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
 		if (gDP.textureImage.width == 64) {
 			gDPTile & curTile = gDP.tiles[0];
 			curTile.frameBufferAddress = 0;
+			curTile.fbFromCopy = 0;
 			curTile.textureMode = TEXTUREMODE_NORMAL;
 			textureCache().update(0);
 			currentCombiner()->update(false);
@@ -1345,8 +1474,25 @@ bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32
 	return (_address == 0x400 && _width == 64) || (_scissorXl == (16 << 2) && _scissorYl == (1 << 2));
 }
 
+static bool _runSpecialTexrect(const GraphicsDrawer::TexturedRectParams & _params)
+{
+	if (!_params.texrectCmd || texturedRectSpecial == nullptr)
+		return false;
+	// (some read TMEM or set tiles, some write RDRAM)
+	FBLoadMap_Settle();
+	return texturedRectSpecial(_params);
+}
+
 void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 {
+	// RMG-K split mode, hidden frame: a texrect or background into a main buffer
+	// is dropped. The special handlers still run: some write RDRAM on the CPU in
+	// every mode, and a first run of the frame made those writes.
+	if (g_fbSplitDrop && (_params.texrectCmd || m_bBGMode)) {
+		_runSpecialTexrect(_params);
+		return;
+	}
+	_syncTiles();
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 	m_drawingState = DrawingState::TexRect;
 	m_statistics.texRects++;
@@ -1360,13 +1506,17 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 	} else {
 		if (!m_texrectDrawer.isEmpty())
 			m_texrectDrawer.draw();
+		if (g_fbSplitClearOwed)
+			FBSplit_MakeOwedDepthClear();
+		if (g_fbSplitWatchDraws)
+			FBSplit_BeforeDepth(false);
 		gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
 		gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
 		if (_params.texrectCmd && (gSP.changed | gDP.changed) != 0)
 			_updateStates(DrawingState::TexRect);
 		gfxContext.enable(enable::CULL_FACE, false);
 
-		if (_params.texrectCmd && texturedRectSpecial != nullptr && texturedRectSpecial(_params)) {
+		if (_runSpecialTexrect(_params)) {
 			gSP.changed |= CHANGED_GEOMETRYMODE | CHANGED_VIEWPORT;
 			return;
 		}
@@ -1388,6 +1538,8 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 			bUseHdTexture |= cache.current[i]->bHDTexture;
 		}
 	}
+	if (bUseFbTexture)
+		FBSplit_NoteBufferRead();
 	const bool bUseTexrectDrawer = m_bBGMode || ((config.graphics2D.enableNativeResTexrects != 0)
 		&& bUseBilinear
 		&& pCurrentCombiner->usesTexture()
@@ -1556,6 +1708,9 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
 	rectParams.vertices = m_rect;
 	rectParams.combiner = currentCombiner();
 	gfxContext.drawRects(rectParams);
+	// RMG-K drawn reads: a small flat rectangle's pixels, while the textures it was drawn with are bound
+	if (g_fbDrawnRects && _params.texrectCmd && !_params.flip && texturedRectSpecial == nullptr)
+		FBDrawn_NoteRect(_params.pBuffer, ulx, uly, lrx, lry, _params.s, _params.t, _params.dsdx, _params.dtdy);
 	if (g_debugger.isCaptureMode()) {
 		g_debugger.addRects(rectParams);
 	}
@@ -1581,8 +1736,11 @@ void GraphicsDrawer::correctTexturedRectParams(TexturedRectParams & _params)
 		}
 	}
 	else if (config.graphics2D.correctTexrectCoords == Config::tcForce) {
-		_params.lrx += 0.25f;
-		_params.lry += 0.25f;
+		// (a rectangle that ends on a whole pixel leaves no line)
+		if (_params.lrx != ceilf(_params.lrx))
+			_params.lrx += 0.25f;
+		if (_params.lry != ceilf(_params.lry))
+			_params.lry += 0.25f;
 	}
 
 	m_texrectParams = _params;
@@ -1934,6 +2092,16 @@ void GraphicsDrawer::blitOrCopyTexturedRect(const BlitOrCopyRectParams & _params
 	copyTexturedRect(_params);
 }
 
+void GraphicsDrawer::_setDecalOffset() const
+{
+#if defined(OS_ANDROID) || defined(OS_IOS)
+	if (config.generalEmulation.forcePolygonOffset != 0)
+		gfxContext.setPolygonOffset(config.generalEmulation.polygonOffsetFactor, config.generalEmulation.polygonOffsetUnits);
+	else
+#endif
+		gfxContext.setPolygonOffset(-3.0f, -3.0f);
+}
+
 void GraphicsDrawer::_initStates()
 {
 	gfxContext.enable(enable::CULL_FACE, false);
@@ -1947,12 +2115,7 @@ void GraphicsDrawer::_initStates()
 	}
 	else {
 		gfxContext.enable(enable::DEPTH_TEST, true);
-#if defined(OS_ANDROID) || defined(OS_IOS)
-		if (config.generalEmulation.forcePolygonOffset != 0)
-			gfxContext.setPolygonOffset(config.generalEmulation.polygonOffsetFactor, config.generalEmulation.polygonOffsetUnits);
-		else
-#endif
-			gfxContext.setPolygonOffset(-3.0f, -3.0f);
+		_setDecalOffset();
 	}
 
 	DisplayWindow & wnd = DisplayWindow::get();
@@ -1986,6 +2149,7 @@ void GraphicsDrawer::_setSpecialTexrect() const
 		texturedRectSpecial = texturedRectPaletteMod;
 	else
 		texturedRectSpecial = nullptr;
+	FBDrawn_Allow(texturedRectSpecial != texturedRectPaletteMod);
 }
 
 void GraphicsDrawer::_initData(bool _keepCombiners)

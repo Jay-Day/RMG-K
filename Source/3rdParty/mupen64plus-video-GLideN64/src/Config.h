@@ -141,6 +141,7 @@ struct Config
 		u32 copyToRDRAM;
 		u32 copyDepthToRDRAM;
 		u32 copyFromRDRAM;
+		u32 byteCompareLite;	// RMG-K, per-game ini only: no reference refresh, no CPU same-bytes page check
 
 		// FBInfo
 		u32 fbInfoSupported;
@@ -294,6 +295,8 @@ extern Config config;
 void Config_LoadConfig();
 #if defined(M64P_GLIDENUI) || !defined(MUPENPLUSAPI)
 void Config_DoConfig(void* parent);
+// RMG-K: emulation thread, takes what the settings window changed
+void Config_TakeChanges();
 #endif
 
 bool isHWLightingAllowed();

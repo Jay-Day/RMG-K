@@ -77,6 +77,7 @@
   <file alias="icons/layout-column-line.svg">Resource/lobby/icons/layout-column-line.svg</file>
   <file alias="icons/layout-row-line.svg">Resource/lobby/icons/layout-row-line.svg</file>
   <file alias="icons/panels-cards.svg">Resource/lobby/icons/panels-cards.svg</file>
+  <file alias="icons/room-alongside.svg">Resource/lobby/icons/room-alongside.svg</file>
   <file alias="icons/panels-docked.svg">Resource/lobby/icons/panels-docked.svg</file>
   <file alias="icons/ethernet-line.svg">Resource/lobby/icons/ethernet-line.svg</file>
   <file alias="icons/map-pin-line.svg">Resource/lobby/icons/map-pin-line.svg</file>

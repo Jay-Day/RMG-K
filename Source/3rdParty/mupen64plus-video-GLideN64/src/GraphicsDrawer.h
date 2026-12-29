@@ -4,6 +4,7 @@
 #include <vector>
 #include <list>
 #include <chrono>
+#include <functional>
 #include <string>
 #include "gSP.h"
 #include "TexrectDrawer.h"
@@ -49,6 +50,10 @@ public:
 	void addTriangle(u32 _v0, u32 _v1, u32 _v2);
 
 	void drawTriangles();
+
+	// calls _draw for these triangles, and sees to it that a decal is drawn only on its own surface
+	void drawOnSurface(const SPVertex * _pVertices, const u16 * _pElements, u32 _numElements,
+		const std::function<void()> & _draw);
 
 	void drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModeParam _mode = graphics::drawmode::TRIANGLE_STRIP);
 
@@ -195,6 +200,7 @@ private:
 	GraphicsDrawer(const GraphicsDrawer &) = delete;
 
 	void _initStates();
+	void _setDecalOffset() const;
 	void _initData(bool _keepCombiners = false);
 	void _destroyData(bool _keepCombiners = false);
 
@@ -230,6 +236,7 @@ private:
 
 	std::vector<SPVertex> m_dmaVertices;
 	u32 m_dmaVerticesNum{ 0u };
+	std::vector<SPVertex> m_decalVertices;
 
 	RectVertex m_rect[4];
 
