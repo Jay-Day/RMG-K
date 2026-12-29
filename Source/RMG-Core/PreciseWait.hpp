@@ -389,4 +389,4 @@ inline void PreciseWaitFor(
 #endif
 }
 
-} // namespace rmgk::timing
+} // namespace rmgk::timing
