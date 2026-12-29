@@ -6,9 +6,9 @@
 /* Delta rollback saves. GekkoNet saves the machine every frame and loads one of
  * the last few saves on a rollback, but a frame only writes a hundred or so of
  * RDRAM's 2048 pages. A delta save keeps, as an undo record here, the previous
- * contents of the pages written since the save before it (the OS tracks the
- * writes, see mem_base_rdram_written_pages), and the state gets a token where
- * the 8 MB of RDRAM would go. A load undoes the records newer than its state.
+ * contents of what changed in the pages written since the save before it (the OS
+ * tracks the writes, see mem_base_rdram_written_pages), and the state gets a token
+ * where the 8 MB of RDRAM would go. A load undoes the records newer than its state.
  *
  * Delta states only work on the machine, and in the history, that saved them:
  * they are never sent anywhere, and every other kind of state stays a full one. */
@@ -30,8 +30,8 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
 /* Whether `token` names a save of `frame` whose history is still here. */
 int rollback_delta_can_load(const unsigned char* token, int frame);
 /* Puts RDRAM back as it was when `token` was saved (check rollback_delta_can_load
- * first), sets a bit in `changed` (one per 4 KiB page, all of RDRAM) for each
- * page whose contents changed and returns how many there are. */
+ * first) and sets a bit in `changed` (one per 4 KiB page, all of RDRAM) for each
+ * page whose contents may have changed. Returns 0 if the save is gone. */
 int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64_t* changed);
 
 /* RDRAM was replaced by something other than a delta load (a full state, a new

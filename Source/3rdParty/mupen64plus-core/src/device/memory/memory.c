@@ -80,6 +80,74 @@ static void mb_owed_clear(void)
     l_owed_count = 0;
 }
 
+/* The first write to a page after a tracking reset takes a fault, which costs several times as
+ * much as comparing the page. Pages written in nearly every period (between two resets) are
+ * therefore left out of the resets, and count as written in each period until a delta save
+ * found them unchanged for a while. Never pages the plugin asked stamps for. */
+enum { MB_BUSY_NEAR = 4, MB_BUSY_QUIET = 8, MB_BUSY_GAP = 4 };
+static uint32_t l_period = MB_BUSY_NEAR + 1;
+static uint32_t l_written_in[MB_STAMP_PAGES]; /* newest period with a (known) write */
+static uint8_t l_busy[MB_STAMP_PAGES];
+static uint8_t l_asked[MB_STAMP_PAGES];
+
+/* First page from `page` on that is busy (or not), at most MB_STAMP_PAGES. */
+static uint32_t mb_busy_run_end(uint32_t page, int busy)
+{
+    while (page < MB_STAMP_PAGES && l_busy[page] == busy)
+        ++page;
+    return page;
+}
+
+/* Lists the pages written since the last call (all busy ones included), in ascending order, and
+ * starts a new period. Returns 0 on failure, with those listed so far. */
+static int mb_fetch_written(uint8_t* rdram, void** addresses, ULONG_PTR* count)
+{
+    ULONG_PTR total = 0;
+    uint32_t page, end;
+    ++l_period;
+    for (page = 0; page < MB_STAMP_PAGES; ++page)
+        if (l_busy[page] && l_period - l_written_in[page] > MB_BUSY_QUIET)
+            l_busy[page] = 0;
+    for (page = 0; page < MB_STAMP_PAGES; page = end)
+    {
+        ULONG_PTR found, i;
+        DWORD granularity = 0;
+        int listed = l_busy[page];
+        end = mb_busy_run_end(page, listed);
+        if (!listed && page > 0 && end < MB_STAMP_PAGES && end - page < MB_BUSY_GAP)
+        {
+            /* A few pages between busy ones: listing them is cheaper than asking the OS. */
+            listed = 1;
+            for (i = page; i < end; ++i)
+                if (l_asked[i])
+                    listed = 0;
+        }
+        if (listed)
+        {
+            for (i = page; i < end; ++i)
+                addresses[total++] = rdram + i * 4096;
+            continue;
+        }
+        found = end - page;
+        if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, rdram + (size_t)page * 4096, (SIZE_T)(end - page) * 4096,
+                          addresses + total, &found, &granularity) != 0 ||
+            granularity != 4096 || found > end - page)
+        {
+            *count = total;
+            return 0;
+        }
+        for (i = total; i < total + found; ++i)
+        {
+            const size_t written = (size_t)((uint8_t*)addresses[i] - rdram) / 4096;
+            l_busy[written] = !l_asked[written] && l_period - l_written_in[written] <= MB_BUSY_NEAR;
+            l_written_in[written] = l_period;
+        }
+        total += found;
+    }
+    *count = total;
+    return 1;
+}
+
 /* RDRAM is locked in memory while the stamps are in use. The OS reports an all-zero page it took
  * out of the working set as written as soon as something reads it, so without the lock a page
  * nothing wrote could get a new stamp at any time. */
@@ -402,6 +470,8 @@ void release_mem_base(void* mem_base)
         VirtualFree(MEM_BASE_PTR(mem_base), 0, MEM_RELEASE);
         l_mem_base_write_watch = 0;
         l_rdram_locked = MB_UNLOCKED;
+        memset(l_busy, 0, sizeof(l_busy));
+        memset(l_asked, 0, sizeof(l_asked));
     }
     else if (MEM_BASE_MODE(mem_base) == 0)
         _aligned_free(MEM_BASE_PTR(mem_base));
@@ -432,13 +502,22 @@ int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset)
     static void* addresses[PAGES];
     ULONG_PTR count = PAGES;
     DWORD granularity = 0;
-    const uint8_t* rdram;
+    uint8_t* rdram;
     ULONG_PTR i;
     if (!mem_base_rdram_tracked(mem_base))
         return -1;
-    rdram = (const uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
-    if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (PVOID)rdram, RDRAM_MAX_SIZE,
-                      addresses, &count, &granularity) != 0 || granularity != 4096 || count > PAGES)
+    rdram = (uint8_t*)MEM_BASE_PTR(mem_base) + MB_RDRAM_DRAM;
+    if (reset)
+    {
+        if (!mb_fetch_written(rdram, addresses, &count))
+        {
+            if (l_stamp_seq != 0)
+                mb_stamp_reset_pages(rdram, addresses, count);
+            return -1;
+        }
+    }
+    else if (GetWriteWatch(0, rdram, RDRAM_MAX_SIZE, addresses, &count, &granularity) != 0 ||
+             granularity != 4096 || count > PAGES)
         return -1;
     if (l_owed_count == 0)
     {
@@ -478,11 +557,21 @@ int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset)
 #endif
 }
 
+void mem_base_rdram_page_changed(uint32_t page)
+{
+#ifdef _WIN32
+    l_written_in[page] = l_period;
+#else
+    (void)page;
+#endif
+}
+
 int mem_base_rdram_reset_written(void* mem_base)
 {
 #ifdef _WIN32
     if (!mem_base_rdram_tracked(mem_base))
         return 0;
+    memset(l_busy, 0, sizeof(l_busy));
     if (l_stamp_seq != 0)
     {
         /* write stamps: the pages this reset forgets, read without a reset first */
@@ -522,6 +611,11 @@ static uint32_t mb_pages_stamp(void* mem_base, uint32_t first, uint32_t count, u
         return 0;
     if (count > MB_STAMP_PAGES - first)
         count = MB_STAMP_PAGES - first;
+    for (i = first; i < first + count; ++i)
+    {
+        l_asked[i] = 1;
+        l_busy[i] = 0;
+    }
     if (l_stamp_seq == 0)
     {
         /* first use: what was written before is unknown, so every page was */
