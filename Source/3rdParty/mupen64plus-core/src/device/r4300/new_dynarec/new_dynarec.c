@@ -299,6 +299,12 @@ static struct ll_entry *jump_dirty[4096];
 static struct ll_entry *jump_out[4096];
 static unsigned char restore_candidate[512];
 static unsigned char shared_page[4096]; // Has part of a block which is entered on another page
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+// First and last RDRAM page of the code in the blocks entered on each page
+// since it was last invalidated (rollback_page_code_unchanged).
+static unsigned short jump_in_first[RDRAM_MAX_SIZE>>12];
+static unsigned short jump_in_last[RDRAM_MAX_SIZE>>12];
+#endif
 static struct new_dynarec_rollback_stats rollback_stats;
 
 /* RMG-K lockstep (RMGK_FBLOCK=1): the inline memory accesses of the block
@@ -2663,6 +2669,27 @@ u_int verify_dirty(struct ll_entry * head)
   return result;
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+static void clear_code_pages(u_int page)
+{
+  jump_in_first[page]=RDRAM_MAX_SIZE>>12;
+  jump_in_last[page]=0;
+}
+
+static void add_code_pages(u_int page,u_int start,u_int length)
+{
+  u_int first=(start^0x80000000)>>12;
+  u_int last=((start+length-1)^0x80000000)>>12;
+  if(last>=(RDRAM_MAX_SIZE>>12)) {
+    // Mapped by the TLB: anywhere within a block's size (4 pages) of the entry
+    first=page>=4?page-4:0;
+    last=page+4;
+  }
+  if(first<jump_in_first[page]) jump_in_first[page]=first;
+  if(last>jump_in_last[page]) jump_in_last[page]=last;
+}
+#endif
+
 // Add virtual address mapping for 32-bit compiled block
 static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,void *addr,void *clean_addr,u_int start,void *copy,u_int length)
 {
@@ -2678,6 +2705,10 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
   new_entry->length=length;
   new_entry->next=*head;
   *head=new_entry;
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(head>=jump_in&&head<jump_in+(RDRAM_MAX_SIZE>>12))
+    add_code_pages(head-jump_in,start,length);
+  #endif
   return new_entry;
 }
 
@@ -3114,6 +3145,9 @@ static void invalidate_page(u_int page)
   struct ll_entry *next;
   head=jump_in[page];
   jump_in[page]=0;
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(page<(RDRAM_MAX_SIZE>>12)) clear_code_pages(page);
+  #endif
   while(head!=NULL) {
     inv_debug("INVALIDATE: %x\n",head->vaddr);
     remove_hash(head->vaddr);
@@ -3317,20 +3351,19 @@ static int rollback_page_matches(u_int page)
 
 // Pages below 2048 hold blocks entered through kseg0 RDRAM addresses or through
 // the TLB, indexed by the RDRAM page of the entry point. TLB code only runs on
-// into the next page if that follows in RDRAM too. A block is at most MAXBLOCK
-// instructions (4 pages, see invalidate_block), so every block entered on the
-// page, and every block a link into the page leads to, lies within 4 pages of
-// it. If the restore changed none of those, the page's blocks and links are as
-// valid as they were before it. Other pages, such as those of blocks in SP
-// memory or ROM, are always checked.
-static int rollback_page_window_unchanged(u_int page, const uint64_t *changed_rdram_pages)
+// into the next page if that follows in RDRAM too. jump_in_first and
+// jump_in_last cover the code of every block entered on the page since
+// invalidate_page last removed its blocks and links, so also of every block a
+// link into the page leads to. If the restore changed none of those pages, the
+// page's blocks and links are as valid as they were before it. Other pages,
+// such as those of blocks in SP memory or ROM, are always checked.
+static int rollback_page_code_unchanged(u_int page, const uint64_t *changed_rdram_pages)
 {
   const u_int rdram_pages = RDRAM_MAX_SIZE >> 12;
   if (changed_rdram_pages == NULL || page >= rdram_pages)
     return 0;
-  const u_int first = page >= 4 ? page - 4 : 0;
-  const u_int last = page + 4 < rdram_pages ? page + 4 : rdram_pages - 1;
-  for (u_int p = first; p <= last; ++p)
+  const u_int last = jump_in_last[page] < rdram_pages ? jump_in_last[page] : rdram_pages - 1;
+  for (u_int p = jump_in_first[page]; p <= last; ++p)
     if (changed_rdram_pages[p >> 6] & (UINT64_C(1) << (p & 63)))
       return 0;
   return 1;
@@ -3347,9 +3380,10 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_
   // and using_tlb are the same on both sides of the load. Keep the map and its
   // existing write protection (see new_dynarec_rollback_remap_tlb for TLB pages).
   for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page) {
-    if (jump_in[page] == NULL && jump_out[page] == NULL)
+    // First the test that doesn't read the (rarely cached) lists.
+    if (rollback_page_code_unchanged(page, changed_rdram_pages))
       continue;
-    if (rollback_page_window_unchanged(page, changed_rdram_pages))
+    if (jump_in[page] == NULL && jump_out[page] == NULL)
       continue;
     if (!rollback_page_matches(page))
       invalidate_page(page);
@@ -9737,6 +9771,10 @@ void new_dynarec_init(void)
   for(n=0;n<65536;n++)
     hash_table[n][0]=hash_table[n][1]=NULL;
   memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  for(n=0;n<RDRAM_MAX_SIZE>>12;n++)
+    clear_code_pages(n);
+  #endif
   memset(restore_candidate,0,sizeof(restore_candidate));
   memset(shared_page,0,sizeof(shared_page));
   copy_size=0;
