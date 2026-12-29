@@ -285,8 +285,66 @@ static uint8_t* rom_byte(uint8_t* rom, uint32_t i)
     return &rom[g_RomWordsLittleEndian ? (i ^ S8) : i];
 }
 
+/* What the game's boot code (IPL3) checksums at power on, and compares with the
+ * header's two CRC words. On a mismatch it stops the game there. */
+#define BOOT_CODE_START 0x1000
+#define BOOT_CODE_SIZE  0x100000
+
+static uint32_t rom_word(uint8_t* rom, uint32_t i)
+{
+    return ((uint32_t)*rom_byte(rom, i) << 24) | ((uint32_t)*rom_byte(rom, i + 1) << 16) |
+           ((uint32_t)*rom_byte(rom, i + 2) << 8) | (uint32_t)*rom_byte(rom, i + 3);
+}
+
+/* The CRC words IPL3 computes for the ROM, with the boot code of that CIC. */
+static void boot_code_crcs(uint8_t* rom, enum cic_version cic, uint32_t crcs[2])
+{
+    const uint32_t seed = (cic == CIC_X103) ? 0xA3886759 : (cic == CIC_X105) ? 0xDF26F436 :
+                          (cic == CIC_X106) ? 0x1FEA617A : 0xF8CA4DDC;
+    uint32_t t1 = seed, t2 = seed, t3 = seed, t4 = seed, t5 = seed, t6 = seed;
+    uint32_t i;
+
+    for (i = 0; i < BOOT_CODE_SIZE; i += 4)
+    {
+        const uint32_t d = rom_word(rom, BOOT_CODE_START + i);
+        const uint32_t shift = d & 31;
+        const uint32_t r = (d << shift) | (d >> ((32 - shift) & 31));
+
+        if (t6 + d < t6)
+            t4++;
+        t6 += d;
+        t3 ^= d;
+        t5 += r;
+        if (t2 > d)
+            t2 ^= r;
+        else
+            t2 ^= t6 ^ d;
+        t1 += ((cic == CIC_X105) ? rom_word(rom, 0x40 + 0x710 + (i & 0xFF)) : t5) ^ d;
+    }
+
+    if (cic == CIC_X103)
+    {
+        crcs[0] = (t6 ^ t4) + t3;
+        crcs[1] = (t5 ^ t2) + t1;
+    }
+    else if (cic == CIC_X106)
+    {
+        crcs[0] = (t6 * t4) + t3;
+        crcs[1] = (t5 * t2) + t1;
+    }
+    else
+    {
+        crcs[0] = t6 ^ t4 ^ t3;
+        crcs[1] = t5 ^ t2 ^ t1;
+    }
+}
+
 m64p_error patch_rom(const m64p_rom_patch* patches, int count)
 {
+    static const enum cic_version cics[] = { CIC_X102, CIC_X103, CIC_X105, CIC_X106 };
+    int changes_boot_code = 0;
+    int cic = -1; /* the one the ROM's checksum is for */
+    uint32_t crcs[2];
     uint8_t* rom = (uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM);
     int i;
     uint32_t k;
@@ -318,10 +376,37 @@ m64p_error patch_rom(const m64p_rom_patch* patches, int count)
         }
     }
 
+    /* A patch to the checksummed code needs new CRC words, and they depend on
+     * every patch in the ROM, not on this one alone. Only when the header is
+     * right to begin with, by one of the retail boot codes (6101 computes what
+     * 6102 does). */
+    for (i = 0; i < count; ++i)
+    {
+        if (patches[i].offset < BOOT_CODE_START + BOOT_CODE_SIZE &&
+            patches[i].offset + patches[i].size > BOOT_CODE_START)
+            changes_boot_code = 1;
+    }
+    if (changes_boot_code && g_rom_size >= BOOT_CODE_START + BOOT_CODE_SIZE)
+    {
+        for (i = 0; i < (int)(sizeof(cics) / sizeof(cics[0])) && cic < 0; ++i)
+        {
+            boot_code_crcs(rom, cics[i], crcs);
+            if (crcs[0] == rom_word(rom, 0x10) && crcs[1] == rom_word(rom, 0x14))
+                cic = i;
+        }
+    }
+
     for (i = 0; i < count; ++i)
     {
         for (k = 0; k < patches[i].size; ++k)
             *rom_byte(rom, patches[i].offset + k) = patches[i].data[k];
+    }
+
+    if (cic >= 0)
+    {
+        boot_code_crcs(rom, cics[cic], crcs);
+        for (k = 0; k < 8; ++k)
+            *rom_byte(rom, 0x10 + k) = (uint8_t)(crcs[k / 4] >> (24 - 8 * (k % 4)));
     }
     DebugMessage(M64MSG_INFO, "Patched the ROM in %d place(s).", count);
     return M64ERR_SUCCESS;
