@@ -232,9 +232,6 @@ void cached_interp_NOTCOMPILED(void)
 {
     DECLARE_R4300
     uint32_t *mem = fast_mem_access(r4300, r4300->cached_interp.blocks[*r4300_pc(r4300)>>12]->start);
-#ifdef DBG
-    DebugMessage(M64MSG_INFO, "NOTCOMPILED: addr = %x ops = %lx", *r4300_pc(r4300), (long) (*r4300_pc_struct(r4300))->ops);
-#endif
 
     if (mem == NULL) {
         DebugMessage(M64MSG_ERROR, "not compiled exception");
@@ -252,6 +249,23 @@ called before NOTCOMPILED would have been executed
 */
     (*r4300_pc_struct(r4300))->ops();
 }
+
+#ifdef DBG
+/* An instruction edited by the debugger must be decoded again even if
+ * execution runs straight into it, which invalid_code doesn't catch. The one
+ * before it too: how a jump was decoded depends on its delay slot. */
+void cached_interp_forget_instruction(struct r4300_core* r4300, uint32_t address)
+{
+    uint32_t a;
+
+    for (a = address - 4; a != address + 4; a += 4) {
+        struct precomp_block* b = r4300->cached_interp.blocks[a >> 12];
+        if (b != NULL && b->block != NULL) {
+            b->block[(a & UINT32_C(0xfff)) / 4].ops = cached_interp_NOTCOMPILED;
+        }
+    }
+}
+#endif
 
 void cached_interp_NOTCOMPILED2(void)
 {
@@ -765,9 +779,6 @@ void cached_interp_init_block(struct r4300_core* r4300, uint32_t address)
 
     length = get_block_length(b);
 
-#ifdef DBG
-    DebugMessage(M64MSG_INFO, "init block %" PRIX32 " - %" PRIX32, b->start, b->end);
-#endif
 
     /* allocate block instructions */
     if (!b->block)
@@ -891,9 +902,6 @@ void cached_interp_recompile_block(struct r4300_core* r4300, const uint32_t* iw,
         }
     }
 
-#ifdef DBG
-    DebugMessage(M64MSG_INFO, "block recompiled (%" PRIX32 "-%" PRIX32 ")", func, block->start+i*4);
-#endif
 }
 
 void cached_interpreter_jump_to(struct r4300_core* r4300, uint32_t address)

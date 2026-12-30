@@ -127,6 +127,9 @@ void update_debugger(uint32_t pc)
     if (g_dbg_runstate == M64P_DBG_RUNSTATE_PAUSED) {
         // The emulation thread is blocked until a step call via the API.
         SDL_SemWait(sem_pending_steps);
+        /* the next halt is for the step, not for what halted this one */
+        breakpointAccessed = 0;
+        breakpointFlag = 0;
     }
 
     previousPC = pc;

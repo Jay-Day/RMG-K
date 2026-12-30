@@ -92,6 +92,8 @@ void CoreDebugOnEmulationStopped(void);
 
 CORE_EXPORT CoreDebugStatus CoreDebugGetStatus(void);
 CORE_EXPORT bool CoreDebugAttach(void);
+// the pure interpreter doesn't halt in delay slots
+CORE_EXPORT bool CoreDebugIsPureInterpreter(void);
 
 // Run control. The listener is called when the game halts.
 CORE_EXPORT void CoreDebugSetHaltListener(CoreDebugHaltListener listener);

@@ -110,7 +110,9 @@ QString DebugController::statusText() const
     case CoreDebugStatus::Recompiler:
         return "This game runs in the recompiler. Restart it: with the debugger open, it starts in the interpreter.";
     case CoreDebugStatus::Detached:    return "Attaching…";
-    case CoreDebugStatus::Ready:       return isHalted() ? "Halted" : "Running";
+    case CoreDebugStatus::Ready:
+        return QString(isHalted() ? "Halted" : "Running") +
+               (CoreDebugIsPureInterpreter() ? " (pure interpreter: breakpoints in delay slots don't halt)" : "");
     }
     return {};
 }

@@ -899,7 +899,7 @@ void DebuggerDialog::addBreakpointDialog()
         if (bp.types == CoreDebugBreakExec)
             bp.address &= ~3u;
         if (!DebugController::instance().addBreakpoint(bp))
-            showMessage("Can't set a breakpoint at " + hex32(bp.address) + ": it isn't mapped", true);
+            showMessage("Can't set a breakpoint at " + hex32(bp.address) + ": there are too many", true);
     }
 }
 

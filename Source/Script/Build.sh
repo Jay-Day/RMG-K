@@ -12,14 +12,14 @@ use_angrylion="ON"
 debugger="ON"
 
 if [[ "$1" = "--help" ]] || [[ "$1" = "-h" ]]; then
-    echo "$0 [Build Config] [Thread Count] [--kaillera-app-version <version>] [--no-cheats] [--no-angrylion] [--no-bundle-dependencies] [--fast-dev] [--debugger]"
+    echo "$0 [Build Config] [Thread Count] [--kaillera-app-version <version>] [--no-cheats] [--no-angrylion] [--no-bundle-dependencies] [--fast-dev] [--no-debugger]"
     echo ""
     echo "Options:"
     echo "  --no-cheats              Skip installing bundled cheat files"
     echo "  --no-angrylion           Skip building/installing the angrylion video plugin"
     echo "  --no-bundle-dependencies Skip Windows dependency bundling"
     echo "  --fast-dev               Equivalent to --no-cheats --no-angrylion --no-bundle-dependencies"
-    echo "  --debugger               Enable debugger window (interpreter modes only)"
+    echo "  --no-debugger            Build without the debugger window"
     echo ""
     echo "Examples:"
     echo "  $0 Release"
@@ -52,6 +52,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --debugger)
             debugger="ON"
+            shift
+            ;;
+        --no-debugger)
+            debugger="OFF"
             shift
             ;;
         --kaillera-app-version)

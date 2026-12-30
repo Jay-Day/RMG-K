@@ -53,6 +53,14 @@ GdbServer::GdbServer(QObject* parent) : QObject(parent)
 {
     connect(&m_server, &QTcpServer::newConnection, this, &GdbServer::onConnection);
     connect(&DebugController::instance(), &DebugController::halted, this, &GdbServer::onHalted);
+    connect(&DebugController::instance(), &DebugController::statusChanged, this, [this]() {
+        // GDB waits for a stop: a game that ended has to be reported too
+        if (m_waitingForStop && DebugController::instance().status() == CoreDebugStatus::NotRunning)
+        {
+            m_waitingForStop = false;
+            reply("W00");
+        }
+    });
 }
 
 GdbServer::~GdbServer()

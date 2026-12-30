@@ -19,7 +19,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <mutex>
 
 typedef m64p_error (*ptr_DebugAttach)(void);
@@ -92,7 +95,7 @@ const CoreSymbols& symbols(void)
     s.breakpoint    = (ptr_DebugBreakpointCommand)resolve("DebugBreakpointCommand");
     s.triggeredBy   = (ptr_DebugBreakpointTriggeredBy)resolve("DebugBreakpointTriggeredBy");
     // DebugAttach only exists in a core built with this debugger
-    s.available = s.attach && s.setCallbacks && s.setRunState && s.getState && s.step &&
+    s.available = s.attach && s.setFilter && s.setCallbacks && s.setRunState && s.getState && s.step &&
                   s.memGetPointer && s.read32 && s.write32 && s.cpuData &&
                   s.breakpoint && s.triggeredBy;
     return s;
@@ -121,8 +124,21 @@ std::atomic<bool> s_manual{false};
 // set on the emulation thread while it works out a condition
 thread_local bool t_evaluating = false;
 std::atomic<uint64_t> s_readMask[2], s_writeMask[2];
-int s_hitRegister = -1; // emulation thread
-uint32_t s_hitTypes = 0;
+
+// The core's memory, breakpoint list and decoded code belong to the emulation
+// thread: while it runs, changes are handed to it and made between two
+// instructions.
+std::mutex s_jobMutex;
+std::condition_variable s_jobDone;
+std::function<bool()> s_job; // there is only the UI thread to ask for one
+bool s_jobResult = false;
+std::atomic<bool> s_jobPending{false};
+std::atomic<bool> s_applyPending{false};
+
+// where the watchpoints on TLB mapped addresses were last put
+std::vector<uint32_t> s_mappedWatches; // s_breakpointsMutex
+std::atomic<bool> s_hasMappedWatches{false};
+std::atomic<bool> s_tlbWritten{false};
 
 bool gameRunning(void)
 {
@@ -207,35 +223,6 @@ RegisterUse registerUse(uint32_t i)
     return use;
 }
 
-// on the emulation thread, before each instruction while there are register breakpoints
-int filterInstruction(unsigned int pc)
-{
-    uint32_t instruction = 0;
-    if (!CoreDebugReadWord(pc, instruction))
-    {
-        return 0;
-    }
-    const RegisterUse use = registerUse(instruction);
-    for (int file = 0; file < 2; file++)
-    {
-        const uint64_t read = use.read[file] & s_readMask[file];
-        const uint64_t write = use.write[file] & s_writeMask[file];
-        if (read == 0 && write == 0)
-        {
-            continue;
-        }
-        int bit = 0;
-        while (((read | write) >> bit & 1) == 0)
-        {
-            bit++;
-        }
-        s_hitRegister = file == 0 ? bit : CoreDebugRegisterFpr0 + bit;
-        s_hitTypes = (((read >> bit) & 1) ? CoreDebugBreakRead : 0) | (((write >> bit) & 1) ? CoreDebugBreakWrite : 0);
-        return 1;
-    }
-    return 0;
-}
-
 // s_breakpointsMutex held
 void applyRegisterBreakpoints(void)
 {
@@ -252,14 +239,30 @@ void applyRegisterBreakpoints(void)
         s_readMask[file] = read[file];
         s_writeMask[file] = write[file];
     }
-    if (symbols().setFilter != nullptr)
-    {
-        const bool any = read[0] || read[1] || write[0] || write[1];
-        symbols().setFilter(any ? filterInstruction : nullptr);
-    }
 }
 
-// s_breakpointsMutex held. The core keeps one list, so it's rebuilt whole.
+bool isMappedWatch(const CoreDebugBreakpoint& bp)
+{
+    return (bp.types & (CoreDebugBreakRead | CoreDebugBreakWrite)) && (bp.address & 0xC0000000) != 0x80000000;
+}
+
+// s_breakpointsMutex held
+std::vector<uint32_t> translateMappedWatches(void)
+{
+    std::vector<uint32_t> result;
+    for (const CoreDebugBreakpoint& bp : s_breakpoints)
+    {
+        if (bp.enabled && isMappedWatch(bp))
+        {
+            uint32_t physical = 0;
+            result.push_back(CoreDebugTranslateAddress(bp.address, false, physical) ? physical : UINT32_MAX);
+        }
+    }
+    return result;
+}
+
+// s_breakpointsMutex held, on the emulation thread or while it doesn't run.
+// The core keeps one list, so it's rebuilt whole.
 void applyBreakpoints(void)
 {
     if (!s_active)
@@ -268,6 +271,8 @@ void applyBreakpoints(void)
     }
     clearCoreBreakpoints();
     applyRegisterBreakpoints();
+    s_mappedWatches = translateMappedWatches();
+    s_hasMappedWatches = !s_mappedWatches.empty();
     for (const CoreDebugBreakpoint& bp : s_breakpoints)
     {
         if (!bp.enabled || (s_suspended && bp.owner == CoreDebugBreakOwner::User))
@@ -309,61 +314,199 @@ void applyBreakpoints(void)
     }
 }
 
+// whether the emulation thread is waiting, so that the UI thread may act itself
+bool emulationStopped(void)
+{
+    return s_halted || CoreIsEmulationPaused();
+}
+
+// s_breakpointsMutex held, on the UI thread
+void updateBreakpoints(void)
+{
+    if (!s_active || s_stopping)
+    {
+        return;
+    }
+    if (emulationStopped())
+    {
+        applyBreakpoints();
+    }
+    else
+    {
+        s_applyPending = true;
+    }
+}
+
+// on the emulation thread: puts watchpoints back where their pages now are
+void remapWatches(void)
+{
+    if (s_hasMappedWatches)
+    {
+        std::lock_guard<std::mutex> lock(s_breakpointsMutex);
+        if (translateMappedWatches() != s_mappedWatches)
+        {
+            applyBreakpoints();
+        }
+    }
+}
+
+// on the emulation thread: does what the UI thread has asked for
+void processPending(void)
+{
+    if (s_jobPending)
+    {
+        std::lock_guard<std::mutex> lock(s_jobMutex);
+        if (s_job)
+        {
+            s_jobResult = s_job();
+            s_job = nullptr;
+            s_jobPending = false;
+            s_jobDone.notify_all();
+        }
+    }
+    if (s_applyPending.exchange(false))
+    {
+        std::lock_guard<std::mutex> lock(s_breakpointsMutex);
+        applyBreakpoints();
+    }
+}
+
+// From the UI thread. Fails if the emulation thread doesn't get to it in time,
+// which happens when it is itself waiting for the UI thread.
+bool runOnEmulationThread(const std::function<bool()>& job)
+{
+    if (emulationStopped())
+    {
+        return job();
+    }
+    std::unique_lock<std::mutex> lock(s_jobMutex);
+    s_job = job;
+    s_jobPending = true;
+    const bool done = s_jobDone.wait_for(lock, std::chrono::milliseconds(500), [] { return !s_job; });
+    s_job = nullptr;
+    s_jobPending = false;
+    return done && s_jobResult;
+}
+
+// on the emulation thread, before each instruction the game runs freely
+int filterInstruction(unsigned int pc)
+{
+    if (s_stopping)
+    {
+        return 0;
+    }
+    processPending();
+    if (s_tlbWritten.exchange(false))
+    {
+        remapWatches();
+    }
+    // a pause asked for by hand: only this thread stops the game
+    if (s_manual)
+    {
+        return 1;
+    }
+
+    const bool registers = s_readMask[0] || s_readMask[1] || s_writeMask[0] || s_writeMask[1];
+    uint32_t instruction = 0;
+    if ((!registers && !s_hasMappedWatches) || !CoreDebugReadWord(pc, instruction))
+    {
+        return 0;
+    }
+    // TLBWI and TLBWR: look again once they have run
+    if ((instruction & 0xFE00003F) == 0x42000002 || (instruction & 0xFE00003F) == 0x42000006)
+    {
+        s_tlbWritten = true;
+    }
+    const RegisterUse use = registerUse(instruction);
+    return ((use.read[0] & s_readMask[0]) | (use.read[1] & s_readMask[1]) |
+            (use.write[0] & s_writeMask[0]) | (use.write[1] & s_writeMask[1])) != 0;
+}
+
 void onInit(void)
 {
     // the core starts halted: run until the user says otherwise
     symbols().setRunState(M64P_DBG_RUNSTATE_RUNNING);
     s_active = true;
     s_ready = true;
+    symbols().setFilter(filterInstruction);
     std::lock_guard<std::mutex> lock(s_breakpointsMutex);
     applyBreakpoints();
 }
 
-// Whether a halt was brought about only by breakpoints whose conditions are false.
-bool conditionsSayNo(const CoreDebugHalt& halt)
+struct Candidate
 {
-    std::vector<std::string> conditions;
+    std::string condition;
+    int reg;        // -1 for a breakpoint on an address
+    uint32_t types; // how the register is about to be used
+};
+
+// Whether a breakpoint that applies here has a condition that holds. A halt
+// that no breakpoint explains stands. Fills in which register brought it about.
+bool breakpointWantsHalt(CoreDebugHalt& halt)
+{
+    uint32_t instruction = 0;
+    const bool decoded = halt.types == 0 && CoreDebugReadWord(halt.pc, instruction);
+    const RegisterUse use = decoded ? registerUse(instruction) : RegisterUse();
+
+    std::vector<Candidate> candidates;
     {
         std::lock_guard<std::mutex> lock(s_breakpointsMutex);
-        if (halt.reg >= 0)
+        for (const CoreDebugBreakpoint& bp : s_breakpoints)
         {
-            conditions.push_back(s_registerConditions[halt.reg]);
-        }
-        else
-        {
-            for (const CoreDebugBreakpoint& bp : s_breakpoints)
+            if (!bp.enabled || (s_suspended && bp.owner == CoreDebugBreakOwner::User))
             {
-                if (!bp.enabled)
+                continue;
+            }
+            if (halt.types != 0)
+            {
+                // the access is within one word
+                uint32_t start = 0;
+                if ((bp.types & halt.types) && CoreDebugTranslateAddress(bp.address, false, start) &&
+                    halt.accessed < start + std::max<uint32_t>(bp.length, 1) && start < (halt.accessed & ~3u) + 4)
                 {
-                    continue;
+                    candidates.push_back({ bp.condition, -1, 0 });
                 }
-                if (halt.types != 0)
-                {
-                    uint32_t start = 0;
-                    if ((bp.types & halt.types) && CoreDebugTranslateAddress(bp.address, false, start) &&
-                        halt.accessed < start + std::max<uint32_t>(bp.length, 1) && start < halt.accessed + 8)
-                    {
-                        conditions.push_back(bp.condition);
-                    }
-                }
-                else if ((bp.types & CoreDebugBreakExec) && bp.address == halt.pc)
-                {
-                    conditions.push_back(bp.condition);
-                }
+            }
+            else if ((bp.types & CoreDebugBreakExec) && bp.address == halt.pc)
+            {
+                candidates.push_back({ bp.condition, -1, 0 });
+            }
+        }
+        // every register the instruction uses, after the address breakpoints
+        for (int reg = 1; reg < CoreDebugRegisterCount && halt.types == 0 && !s_suspended; reg++)
+        {
+            const int file = reg < CoreDebugRegisterFpr0 ? 0 : 1;
+            const int bit = file == 0 ? reg : reg - CoreDebugRegisterFpr0;
+            uint32_t types = 0;
+            if ((use.read[file] >> bit) & 1)  types |= CoreDebugBreakRead;
+            if ((use.write[file] >> bit) & 1) types |= CoreDebugBreakWrite;
+            types &= s_registerTypes[reg];
+            if (types != 0)
+            {
+                candidates.push_back({ s_registerConditions[reg], reg, types });
             }
         }
     }
 
     // outside the lock: a condition reads memory
     t_evaluating = true;
-    const bool any = std::any_of(conditions.begin(), conditions.end(), CoreDebugEvaluateCondition);
+    const auto hit = std::find_if(candidates.begin(), candidates.end(),
+        [](const Candidate& c) { return CoreDebugEvaluateCondition(c.condition); });
     t_evaluating = false;
-    return !conditions.empty() && !any;
+    if (hit == candidates.end())
+    {
+        return candidates.empty();
+    }
+    halt.reg = hit->reg;
+    halt.regTypes = hit->types;
+    return true;
 }
 
 // on the emulation thread, before it waits when the run state is paused
 void onUpdate(unsigned int pc)
 {
+    processPending();
+    remapWatches();
     if (symbols().getState(M64P_DBG_RUN_STATE) != M64P_DBG_RUNSTATE_PAUSED)
     {
         return;
@@ -376,12 +519,8 @@ void onUpdate(unsigned int pc)
     symbols().triggeredBy(&flags, &halt.accessed);
     if (flags & M64P_BKP_FLAG_READ)  halt.types |= CoreDebugBreakRead;
     if (flags & M64P_BKP_FLAG_WRITE) halt.types |= CoreDebugBreakWrite;
-    halt.reg = s_hitRegister;
-    halt.regTypes = s_hitTypes;
-    s_hitRegister = -1;
-    s_hitTypes = 0;
 
-    if (!s_manual && conditionsSayNo(halt))
+    if (!s_manual && !breakpointWantsHalt(halt) && !s_manual)
     {
         // carry on: the thread isn't waiting yet, so there's no step to post
         symbols().setRunState(M64P_DBG_RUNSTATE_RUNNING);
@@ -452,6 +591,8 @@ void CoreDebugOnEmulationStarting(bool allowed)
     s_manual = false;
     s_active = false;
     s_ready = false;
+    s_applyPending = false;
+    s_tlbWritten = false;
     if (!symbols().available)
     {
         return;
@@ -461,10 +602,7 @@ void CoreDebugOnEmulationStarting(bool allowed)
         // the new game's memory map must not inherit the last one's watchpoints
         std::lock_guard<std::mutex> lock(s_breakpointsMutex);
         clearCoreBreakpoints();
-        if (symbols().setFilter != nullptr)
-        {
-            symbols().setFilter(nullptr);
-        }
+        symbols().setFilter(nullptr);
     }
     symbols().setCallbacks(onInit, onUpdate, onVi);
 
@@ -482,6 +620,10 @@ void CoreDebugOnFrame(void)
     if (!s_stopping)
     {
         s_ready = true;
+        if (s_active)
+        {
+            remapWatches(); // loading a state changes the TLB too
+        }
     }
 }
 
@@ -489,6 +631,7 @@ void CoreDebugOnEmulationStopping(void)
 {
     s_stopping = true;
     s_ready = false;
+    s_manual = false;
     if (s_active)
     {
         symbols().setRunState(M64P_DBG_RUNSTATE_RUNNING);
@@ -537,8 +680,9 @@ CORE_EXPORT bool CoreDebugAttach(void)
         return false;
     }
     s_active = true;
+    symbols().setFilter(filterInstruction); // which then applies the breakpoints
     std::lock_guard<std::mutex> lock(s_breakpointsMutex);
-    applyBreakpoints();
+    updateBreakpoints();
     return true;
 }
 
@@ -556,8 +700,7 @@ CORE_EXPORT void CoreDebugPause(void)
 {
     if (s_active && !s_halted)
     {
-        s_manual = true;
-        symbols().setRunState(M64P_DBG_RUNSTATE_PAUSED);
+        s_manual = true; // filterInstruction() stops at the next instruction
     }
 }
 
@@ -583,13 +726,7 @@ CORE_EXPORT void CoreDebugStep(void)
 
 CORE_EXPORT bool CoreDebugAddBreakpoint(const CoreDebugBreakpoint& breakpoint)
 {
-    uint32_t physical = 0;
-    if ((breakpoint.types & (CoreDebugBreakRead | CoreDebugBreakWrite)) &&
-        gameRunning() && !CoreDebugTranslateAddress(breakpoint.address, false, physical))
-    {
-        return false;
-    }
-
+    // a watchpoint on an unmapped address is kept, and set once its page is mapped
     std::lock_guard<std::mutex> lock(s_breakpointsMutex);
     auto same = std::find_if(s_breakpoints.begin(), s_breakpoints.end(), [&](const CoreDebugBreakpoint& bp) {
         return bp.address == breakpoint.address && bp.types == breakpoint.types && bp.owner == breakpoint.owner;
@@ -606,7 +743,7 @@ CORE_EXPORT bool CoreDebugAddBreakpoint(const CoreDebugBreakpoint& breakpoint)
     {
         return false;
     }
-    applyBreakpoints();
+    updateBreakpoints();
     return true;
 }
 
@@ -618,7 +755,7 @@ static void removeBreakpointsIf(Predicate predicate)
     if (end != s_breakpoints.end())
     {
         s_breakpoints.erase(end, s_breakpoints.end());
-        applyBreakpoints();
+        updateBreakpoints();
     }
 }
 
@@ -644,7 +781,7 @@ CORE_EXPORT void CoreDebugSetBreakpointEnabled(uint32_t address, uint32_t types,
             bp.enabled = enabled;
         }
     }
-    applyBreakpoints();
+    updateBreakpoints();
 }
 
 CORE_EXPORT std::vector<CoreDebugBreakpoint> CoreDebugGetBreakpoints(void)
@@ -657,7 +794,7 @@ CORE_EXPORT void CoreDebugSetBreakpointsSuspended(bool suspended)
 {
     std::lock_guard<std::mutex> lock(s_breakpointsMutex);
     s_suspended = suspended;
-    applyBreakpoints();
+    updateBreakpoints();
 }
 
 CORE_EXPORT bool CoreDebugSetRegisterBreakpoint(int reg, uint32_t types)
@@ -672,8 +809,8 @@ CORE_EXPORT bool CoreDebugSetRegisterBreakpoint(int reg, uint32_t types)
     {
         s_registerConditions[reg].clear();
     }
-    applyBreakpoints();
-    return !m64p::Core.IsHooked() || symbols().setFilter != nullptr;
+    updateBreakpoints();
+    return !m64p::Core.IsHooked() || symbols().available;
 }
 
 CORE_EXPORT uint32_t CoreDebugGetRegisterBreakpoint(int reg)
@@ -754,15 +891,31 @@ CORE_EXPORT bool CoreDebugReadWord(uint32_t address, uint32_t& value)
     return false;
 }
 
-CORE_EXPORT bool CoreDebugWriteWord(uint32_t address, uint32_t value)
+CORE_EXPORT bool CoreDebugReadByte(uint32_t address, uint8_t& value)
 {
-    uint32_t physical = 0;
-    if (!symbols().available || !gameRunning() || (address & 3) != 0 ||
-        !CoreDebugTranslateAddress(address, false, physical))
+    uint32_t word = 0;
+    if (!CoreDebugReadWord(address & ~3u, word))
     {
         return false;
     }
-    if ((physical >= kRdramSize && !isSpMemory(physical)) ||
+    value = static_cast<uint8_t>(word >> ((3 - (address & 3)) * 8));
+    return true;
+}
+
+// never in netplay or a replay, and not under the recompiler, whose blocks
+// can't safely be dropped from outside
+static bool canWrite(void)
+{
+    return symbols().available && gameRunning() && s_allowed && s_active &&
+           symbols().getState(M64P_DBG_CPU_DYNACORE) != 2;
+}
+
+// on the emulation thread, or while it doesn't run
+static bool writeWord(uint32_t address, uint32_t value)
+{
+    uint32_t physical = 0;
+    if (!CoreDebugTranslateAddress(address, false, physical) ||
+        (physical >= kRdramSize && !isSpMemory(physical)) ||
         wouldTripWatchpoint(physical, CoreDebugBreakWrite))
     {
         return false;
@@ -775,27 +928,36 @@ CORE_EXPORT bool CoreDebugWriteWord(uint32_t address, uint32_t value)
     return true;
 }
 
-CORE_EXPORT bool CoreDebugReadByte(uint32_t address, uint8_t& value)
+CORE_EXPORT bool CoreDebugWriteWord(uint32_t address, uint32_t value)
 {
-    uint32_t word = 0;
-    if (!CoreDebugReadWord(address & ~3u, word))
+    if (!canWrite() || (address & 3) != 0)
     {
         return false;
     }
-    value = static_cast<uint8_t>(word >> ((3 - (address & 3)) * 8));
-    return true;
+    return runOnEmulationThread([=] { return writeWord(address, value); });
 }
 
 CORE_EXPORT bool CoreDebugWriteByte(uint32_t address, uint8_t value)
 {
-    uint32_t word = 0;
-    if (!CoreDebugReadWord(address & ~3u, word))
+    if (!canWrite())
     {
         return false;
     }
-    const int shift = (3 - (address & 3)) * 8;
-    word = (word & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift);
-    return CoreDebugWriteWord(address & ~3u, word);
+    return runOnEmulationThread([=] {
+        uint32_t word = 0;
+        if (!CoreDebugReadWord(address & ~3u, word))
+        {
+            return false;
+        }
+        const int shift = (3 - (address & 3)) * 8;
+        word = (word & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift);
+        return writeWord(address & ~3u, word);
+    });
+}
+
+CORE_EXPORT bool CoreDebugIsPureInterpreter(void)
+{
+    return symbols().available && gameRunning() && symbols().getState(M64P_DBG_CPU_DYNACORE) == 0;
 }
 
 CORE_EXPORT bool CoreDebugGetRegisters(CoreDebugRegisters& registers)

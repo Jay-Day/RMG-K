@@ -473,8 +473,12 @@ void write_with_bp_checks(void* opaque, uint32_t address, uint32_t value, uint32
     uint16_t region = address >> 16;
 
     /* only check bp if active */
-    if (r4300->mem->bp_checks[region] & BP_CHECK_WRITE) {
-        check_breakpoints_on_mem_access(*r4300_pc(r4300)-0x4, address, 4,
+    if ((r4300->mem->bp_checks[region] & BP_CHECK_WRITE) && mask != 0) {
+        /* only the bytes the store changes; the first is in the high bits */
+        uint32_t first = 0, last = 3;
+        while (!(mask & (UINT32_C(0xff000000) >> (first * 8)))) first++;
+        while (!(mask & (UINT32_C(0xff000000) >> (last * 8)))) last--;
+        check_breakpoints_on_mem_access(*r4300_pc(r4300)-0x4, address + first, last - first + 1,
                 M64P_BKP_FLAG_ENABLED | M64P_BKP_FLAG_WRITE);
     }
 
