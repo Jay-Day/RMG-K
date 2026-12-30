@@ -657,6 +657,19 @@ static void _syncTiles()
 	FBLoadMap_SyncTile(gSP.textureTile[1]);
 }
 
+// Where a vertex is on the console's screen
+static void _screenPosition(const SPVertex & _v, f32 & _x, f32 & _y)
+{
+	if ((_v.modify & MODIFY_XY) != 0) {
+		_x = _v.x;
+		_y = _v.y;
+		return;
+	}
+	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
+	_x = gSP.viewport.vtrans[0] + (_v.x / _v.w) * gSP.viewport.vscale[0];
+	_y = gSP.viewport.vtrans[1] + (_v.y / _v.w) * gSP.viewport.vscale[1] * ySign;
+}
+
 // How much of the colour of its transparent texels the cut-out about to be drawn loses. The console's edges are about a
 // pixel wide and show only a part of it. An enlarged texture has wider edges and shows all of it, e.g. as a dark rim.
 u32 GraphicsDrawer::_cutOutQuarters(const SPVertex * _pVertices, const u16 * _pElements, u32 _num) const
@@ -669,11 +682,9 @@ u32 GraphicsDrawer::_cutOutQuarters(const SPVertex * _pVertices, const u16 * _pE
 		u32 j = 0;
 		for (; j < 3; ++j) {
 			const SPVertex & v = _pVertices[_pElements != nullptr ? _pElements[i + j] : i + j];
-			const bool onScreen = (v.modify & MODIFY_XY) != 0;
-			if (!onScreen && v.w <= 0.0f)
+			if ((v.modify & MODIFY_XY) == 0 && v.w <= 0.0f)
 				break;
-			x[j] = onScreen ? v.x : v.x / v.w * gSP.viewport.vscale[0];
-			y[j] = onScreen ? v.y : v.y / v.w * gSP.viewport.vscale[1];
+			_screenPosition(v, x[j], y[j]);
 			const f32 half = gDP.otherMode.texturePersp == 0 && (v.modify & MODIFY_ST) == 0 ? 0.5f : 1.0f;
 			s[j] = v.s * scaleS * half;
 			t[j] = v.t * scaleT * half;
@@ -683,7 +694,7 @@ u32 GraphicsDrawer::_cutOutQuarters(const SPVertex * _pVertices, const u16 * _pE
 		pixels += std::fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
 		texels += std::fabs((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
 	}
-	// in steps, so that nothing jumps while a camera zooms
+	// in steps of a quarter, because each is a texture of its own
 	if (pixels < 2.0f * texels)
 		return 2;
 	return pixels < 3.0f * texels ? 1 : 0;
@@ -918,8 +929,7 @@ static f32 _decalTolerance(const SPVertex * _triangle)
 		const SPVertex & v = _triangle[i];
 		if (v.w <= 0.0f)
 			return 1.0f;
-		x[i] = (v.modify & MODIFY_XY) != 0 ? v.x : gSP.viewport.vtrans[0] + (v.x / v.w) * gSP.viewport.vscale[0];
-		y[i] = (v.modify & MODIFY_XY) != 0 ? v.y : gSP.viewport.vtrans[1] + (v.y / v.w) * gSP.viewport.vscale[1];
+		_screenPosition(v, x[i], y[i]);
 		z[i] = (gSP.viewport.vtrans[2] + ((v.modify & MODIFY_Z) != 0 ? v.z : v.z / v.w) * gSP.viewport.vscale[2]) * range;
 	}
 	const f32 area = std::max(fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])), 0.001f);
