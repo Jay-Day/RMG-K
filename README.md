@@ -1,6 +1,6 @@
 # RMG-K (Rosalie's Mupen GUI - Kaillera+ GekkoNet)
 
-Rosalie's Mupen GUI is a free and open-source mupen64plus front-end written in C++.
+Rosalie's Mupen GUI is a free and open-source mupen64plus front-end written in C++. 
 
 This fork is focused around netplay with the Kaillera protocol, supporting both traditional Kaillera servers and direct peer-to-peer connections. Available on Windows and Linux.
 
