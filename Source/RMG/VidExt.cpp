@@ -28,6 +28,7 @@
 #include <QApplication>
 #include <QThread>
 #include <QScreen>
+#include <atomic>
 
 #include <chrono>
 
@@ -45,6 +46,7 @@ static UserInterface::Widget::VKWidget** l_VulkanWidget = nullptr;
 static QThread* l_RenderThread                          = nullptr;
 static bool l_OpenGLInitialized                         = false;
 static bool l_OsdInitialized                            = false;
+static std::atomic<uint32_t> l_FrameCounter{0};
 static QSurfaceFormat l_SurfaceFormat;
 static m64p_render_mode l_RenderMode;
 
@@ -215,6 +217,7 @@ static m64p_error VidExt_InitWithRenderMode(m64p_render_mode RenderMode)
 {
     l_RenderMode = RenderMode;
     l_RenderThread = QThread::currentThread();
+    l_FrameCounter.store(0, std::memory_order_relaxed);
     rmgk_gekko::set_pictures_timed(RenderMode == M64P_RENDER_OPENGL);
 
     if (RenderMode == M64P_RENDER_OPENGL)
@@ -270,6 +273,7 @@ static m64p_error VidExt_Quit(void)
 
     l_OpenGLInitialized = false;
     l_OsdInitialized    = false;
+    l_FrameCounter.store(0, std::memory_order_relaxed);
 
     return M64ERR_SUCCESS;
 }
@@ -530,8 +534,14 @@ static m64p_error VidExt_GLSwapBuf(void)
         makeCurrentUs,
         2);
     rmgk_gekko::pace_after_present();
+    l_FrameCounter.fetch_add(1, std::memory_order_relaxed);
 
     return M64ERR_SUCCESS;
+}
+
+uint32_t VidExtConsumeFrameCount(void)
+{
+    return l_FrameCounter.exchange(0, std::memory_order_relaxed);
 }
 
 static m64p_error VidExt_SetCaption(const char *Title)

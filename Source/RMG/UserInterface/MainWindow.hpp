@@ -48,6 +48,7 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QAction>
+#include <QTimer>
 #include <QPointer>
 #include <QElapsedTimer>
 #include <chrono>
@@ -110,6 +111,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     EventFilter *ui_EventFilter                    = nullptr;
     InputMethodFilter *ui_InputMethodFilter        = nullptr;
     QLabel *ui_StatusBar_Label                     = nullptr;
+    QLabel *ui_StatusBar_FpsLabel                  = nullptr;
+    QTimer *ui_FpsTimer                            = nullptr;
 
     // The header band in the toolbar, the game count and the plugin links
     // in the status bar (MainWindowChrome). A viewer window has none.
@@ -177,6 +180,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     bool ui_ShowMenubar   = false;
     bool ui_ShowToolbar   = false;
     bool ui_ShowStatusbar = false;
+    bool ui_ShowFps       = true;
 
     bool ui_FocusPausedEmulation = false;
     bool ui_ManuallySavedState  = false;
@@ -461,6 +465,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
     void on_Action_View_Toolbar(bool checked);
     void on_Action_View_StatusBar(bool checked);
+    void on_Action_View_FpsCounter(bool checked);
     void on_Action_View_GameList(bool checked);
     void on_Action_View_GameGrid(bool checked);
     void on_Action_View_UniformSize(bool checked);

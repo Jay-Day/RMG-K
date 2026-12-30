@@ -68,6 +68,8 @@
 #include <QMimeData>
 #include <QSettings>
 #include <QStatusBar>
+#include <QTimer>
+#include "VidExt.hpp"
 #include <QMenuBar>
 #include <QByteArray>
 #include <QString>
@@ -1971,6 +1973,17 @@ void MainWindow::initializeUI(bool launchROM)
     this->ui_EventFilter = new EventFilter(this);
     this->ui_InputMethodFilter = new InputMethodFilter(this);
     this->ui_StatusBar_Label = new QLabel(this);
+    this->ui_StatusBar_FpsLabel = new QLabel(this);
+    this->ui_FpsTimer = new QTimer(this);
+    this->ui_FpsTimer->setInterval(500);
+    connect(this->ui_FpsTimer, &QTimer::timeout, this, [this]()
+    {
+        const uint32_t frames = VidExtConsumeFrameCount();
+        if (this->ui_ShowFps)
+        {
+            this->ui_StatusBar_FpsLabel->setText(QString("%1 FPS").arg(frames * 2.0, 0, 'f', 1));
+        }
+    });
     this->controllerStartupNotice.shown = CoreSettingsGetBoolValue(SettingsID::RaphnetInput_StartupNoticeShown);
     this->controllerNoticeClock.start();
     this->controllerNoticeTimer = new QTimer(this);
@@ -2063,7 +2076,10 @@ void MainWindow::configureUI(QApplication* app, bool showUI)
     this->menuRollback->menuAction()->setVisible(CoreSettingsGetBoolValue(SettingsID::Rollback_EnableLocalTesting));
     this->toolBar->setVisible(this->ui_ShowToolbar);
     this->statusBar()->setVisible(this->ui_ShowStatusbar);
+    this->ui_ShowFps = CoreSettingsGetBoolValue(SettingsID::GUI_ShowFps);
+    this->ui_StatusBar_FpsLabel->setVisible(this->ui_ShowFps);
     this->statusBar()->addWidget(this->ui_StatusBar_Label, 99);
+    this->statusBar()->addPermanentWidget(this->ui_StatusBar_FpsLabel);
     connect(this->ui_Widgets, &QStackedWidget::currentChanged,
         this, &MainWindow::updateControllerConnectionNotice);
 
@@ -2549,6 +2565,11 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
         if (this->ui_VidExtRenderMode == VidExtRenderMode::OpenGL)
         {
             this->ui_Widgets->setCurrentWidget(this->ui_Widget_OpenGL->GetWidget());
+            if (!this->ui_FpsTimer->isActive())
+            {
+                VidExtConsumeFrameCount();
+                this->ui_FpsTimer->start();
+            }
         }
         else if (this->ui_VidExtRenderMode == VidExtRenderMode::Vulkan)
         {
@@ -2579,6 +2600,8 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
 #endif // NETPLAY
     else if (!this->ui_NoSwitchToRomBrowser)
     {
+        this->ui_FpsTimer->stop();
+        this->ui_StatusBar_FpsLabel->clear();
         this->setWindowTitle(this->ui_WindowTitle);
         this->ui_Widgets->setCurrentWidget(this->ui_Widget_RomBrowser);
         this->loadGeometry();
@@ -3340,6 +3363,7 @@ void MainWindow::configureActions(void)
     // configure toolbar & statusbar actions
     this->action_View_Toolbar->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_Toolbar));
     this->action_View_StatusBar->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_StatusBar));
+    this->action_View_FpsCounter->setChecked(CoreSettingsGetBoolValue(SettingsID::GUI_ShowFps));
 
     // configure ROM browser view actions
     QActionGroup* romBrowserViewActionGroup = new QActionGroup(this);
@@ -3409,6 +3433,7 @@ void MainWindow::connectActionSignals(void)
 
     connect(this->action_View_Toolbar, &QAction::toggled, this, &MainWindow::on_Action_View_Toolbar);
     connect(this->action_View_StatusBar, &QAction::toggled, this, &MainWindow::on_Action_View_StatusBar);
+    connect(this->action_View_FpsCounter, &QAction::toggled, this, &MainWindow::on_Action_View_FpsCounter);
     connect(this->action_View_GameList, &QAction::toggled, this, &MainWindow::on_Action_View_GameList);
     connect(this->action_View_GameGrid, &QAction::toggled, this, &MainWindow::on_Action_View_GameGrid);
     connect(this->action_View_UniformSize, &QAction::toggled, this, &MainWindow::on_Action_View_UniformSize);
@@ -5234,6 +5259,17 @@ void MainWindow::on_Action_View_StatusBar(bool checked)
     CoreSettingsSetValue(SettingsID::GUI_StatusBar, checked);
     this->statusBar()->setVisible(checked);
     this->ui_ShowStatusbar = checked;
+}
+
+void MainWindow::on_Action_View_FpsCounter(bool checked)
+{
+    CoreSettingsSetValue(SettingsID::GUI_ShowFps, checked);
+    this->ui_ShowFps = checked;
+    this->ui_StatusBar_FpsLabel->setVisible(checked);
+    if (!checked)
+    {
+        this->ui_StatusBar_FpsLabel->clear();
+    }
 }
 
 void MainWindow::on_Action_View_GameList(bool checked)
