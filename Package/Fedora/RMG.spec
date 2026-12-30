@@ -18,6 +18,7 @@ BuildRequires: minizip-compat-devel
 BuildRequires: SDL3-devel
 BuildRequires: freetype-devel
 BuildRequires: fontconfig-devel
+BuildRequires: libxcb-devel
 BuildRequires: mesa-libGL-devel
 BuildRequires: mesa-libGLU-devel
 BuildRequires: zlib-ng-devel
