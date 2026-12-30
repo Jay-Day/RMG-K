@@ -657,7 +657,51 @@ static void _syncTiles()
 	FBLoadMap_SyncTile(gSP.textureTile[1]);
 }
 
-void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+// Where a vertex is on the console's screen
+static void _screenPosition(const SPVertex & _v, f32 & _x, f32 & _y)
+{
+	if ((_v.modify & MODIFY_XY) != 0) {
+		_x = _v.x;
+		_y = _v.y;
+		return;
+	}
+	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
+	_x = gSP.viewport.vtrans[0] + (_v.x / _v.w) * gSP.viewport.vscale[0];
+	_y = gSP.viewport.vtrans[1] + (_v.y / _v.w) * gSP.viewport.vscale[1] * ySign;
+}
+
+// How much of the colour of its transparent texels the cut-out about to be drawn loses. The console's edges are about a
+// pixel wide and show only a part of it. An enlarged texture has wider edges and shows all of it, e.g. as a dark rim.
+u32 GraphicsDrawer::_cutOutQuarters(const SPVertex * _pVertices, const u16 * _pElements, u32 _num) const
+{
+	const f32 scaleS = gSP.texture.scales * calcShiftScaleS(*gSP.textureTile[0]);
+	const f32 scaleT = gSP.texture.scalet * calcShiftScaleT(*gSP.textureTile[0]);
+	f32 pixels = 0.0f, texels = 0.0f;
+	for (u32 i = 0; i + 2 < _num; i += 3) {
+		f32 x[3], y[3], s[3], t[3];
+		u32 j = 0;
+		for (; j < 3; ++j) {
+			const SPVertex & v = _pVertices[_pElements != nullptr ? _pElements[i + j] : i + j];
+			if ((v.modify & MODIFY_XY) == 0 && v.w <= 0.0f)
+				break;
+			_screenPosition(v, x[j], y[j]);
+			const f32 half = gDP.otherMode.texturePersp == 0 && (v.modify & MODIFY_ST) == 0 ? 0.5f : 1.0f;
+			s[j] = v.s * scaleS * half;
+			t[j] = v.t * scaleT * half;
+		}
+		if (j != 3)
+			continue;
+		pixels += std::fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+		texels += std::fabs((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
+	}
+	// in steps of a quarter, because each is a texture of its own
+	if (pixels < 2.0f * texels)
+		return 2;
+	return pixels < 3.0f * texels ? 1 : 0;
+}
+
+void GraphicsDrawer::_updateStates(DrawingState _drawingState, const SPVertex * _pVertices, const u16 * _pElements,
+	u32 _num) const
 {
 	_syncTiles();
 	CombinerInfo & cmbInfo = CombinerInfo::get();
@@ -678,7 +722,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 		_updateViewport();
 
 	if (_drawingState == DrawingState::Triangle || _drawingState == DrawingState::ScreenSpaceTriangle)
-		textureCache().setCutOut(gDPIsCutOutTriangle());
+		textureCache().setCutOut(gDPIsCutOutTriangle() ? _cutOutQuarters(_pVertices, _pElements, _num) : 0);
 
 	if ((gSP.changed & CHANGED_TEXTURE) ||
 		(gDP.changed & (CHANGED_TILE | CHANGED_TMEM)) ||
@@ -838,7 +882,8 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
 	}
 }
 
-void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
+void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState, const SPVertex * _pVertices, const u16 * _pElements,
+	u32 _num)
 {
 	m_texrectDrawer.draw();
 	if (g_fbSplitClearOwed)
@@ -852,7 +897,7 @@ void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
 	m_drawingState = _drawingState;
 
 	if (gSP.changed || gDP.changed)
-		_updateStates(_drawingState);
+		_updateStates(_drawingState, _pVertices, _pElements, _num);
 
 	bool bFlatColors = false;
 	if (!RSP.LLE && (gSP.geometryMode & G_LIGHTING) == 0) {
@@ -884,8 +929,7 @@ static f32 _decalTolerance(const SPVertex * _triangle)
 		const SPVertex & v = _triangle[i];
 		if (v.w <= 0.0f)
 			return 1.0f;
-		x[i] = (v.modify & MODIFY_XY) != 0 ? v.x : gSP.viewport.vtrans[0] + (v.x / v.w) * gSP.viewport.vscale[0];
-		y[i] = (v.modify & MODIFY_XY) != 0 ? v.y : gSP.viewport.vtrans[1] + (v.y / v.w) * gSP.viewport.vscale[1];
+		_screenPosition(v, x[i], y[i]);
 		z[i] = (gSP.viewport.vtrans[2] + ((v.modify & MODIFY_Z) != 0 ? v.z : v.z / v.w) * gSP.viewport.vscale[2]) * range;
 	}
 	const f32 area = std::max(fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])), 0.001f);
@@ -967,7 +1011,7 @@ void GraphicsDrawer::drawTriangles()
 		return;
 	}
 
-	_prepareDrawTriangle(DrawingState::Triangle);
+	_prepareDrawTriangle(DrawingState::Triangle, triangles.vertices.data(), triangles.elements.data(), triangles.num);
 	Context::DrawTriangleParameters triParams;
 	triParams.mode = drawmode::TRIANGLES;
 	triParams.flatColors = m_bFlatColors;
@@ -1036,7 +1080,7 @@ void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModePara
 	m_modifyVertices = MODIFY_ALL;
 
 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
-	_prepareDrawTriangle(DrawingState::ScreenSpaceTriangle);
+	_prepareDrawTriangle(DrawingState::ScreenSpaceTriangle, m_dmaVertices.data(), nullptr, _numVtx);
 	gfxContext.enable(enable::CULL_FACE, false);
 
 	Context::DrawTriangleParameters triParams;
@@ -1076,7 +1120,7 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
 		frameBufferList().setBufferChanged(gDP.scissor.lry);
 		return;
 	}
-	_prepareDrawTriangle(DrawingState::Triangle);
+	_prepareDrawTriangle(DrawingState::Triangle, m_dmaVertices.data(), nullptr, _numVtx);
 
 	Context::DrawTriangleParameters triParams;
 	triParams.mode = drawmode::TRIANGLES;

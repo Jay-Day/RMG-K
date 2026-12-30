@@ -1653,7 +1653,7 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 
 		const bool wholeTexels = _readsWholeTexels(gDP.tiles[tile], uls, ult, DSDX, DTDY);
 		const bool cutOut = _isCutOut(gDP.tiles[tile], wholeTexels);
-		textureCache().setCutOut(cutOut);
+		textureCache().setCutOut(cutOut ? 4 : 0);
 		const bool shrunk = fabsf(DSDX) > 1.0f || fabsf(DTDY) > 1.0f;
 		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile]) : 0.0f;
 	}

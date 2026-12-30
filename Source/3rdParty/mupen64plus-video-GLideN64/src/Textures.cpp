@@ -1501,10 +1501,11 @@ void doubleTexture(T* pTex, u32 width, u32 height)
 	}
 }
 
-// At the edge of a cut-out the filter also mixes in transparent texels: they take the colour of the texels next to them
+// At the edge of a cut-out the filter also mixes in transparent texels: they take the colour of the texels next to them,
+// _quarters / 4 of it
 template<typename T>
 static
-void _colorTransparentTexels(T * _texels, s32 _width, s32 _height, const u32 (&_shifts)[4], u32 _maxColor, u32 _maxAlpha)
+void _colorTransparentTexels(T * _texels, s32 _width, s32 _height, const u32 (&_shifts)[4], u32 _maxColor, u32 _maxAlpha, u32 _quarters)
 {
 	for (s32 y = 0; y < _height; ++y) {
 		for (s32 x = 0; x < _width; ++x) {
@@ -1524,30 +1525,33 @@ void _colorTransparentTexels(T * _texels, s32 _width, s32 _height, const u32 (&_
 			if (sum[3] == 0)
 				continue;
 			u32 color = 0;
-			for (u32 i = 0; i < 3; ++i)
-				color |= ((sum[i] + sum[3] / 2) / sum[3]) << _shifts[i];
+			for (u32 i = 0; i < 3; ++i) {
+				const u32 next = (sum[i] + sum[3] / 2) / sum[3];
+				const u32 own = (texel >> _shifts[i]) & _maxColor;
+				color |= ((next * _quarters + own * (4 - _quarters) + 2) / 4) << _shifts[i];
+			}
 			texel = static_cast<T>(color);
 		}
 	}
 }
 
 static
-void _colorTransparentTexels(u32 * _data, u32 _width, u32 _height, Parameter _format)
+void _colorTransparentTexels(u32 * _data, u32 _width, u32 _height, Parameter _format, u32 _quarters)
 {
 	if (_format == internalcolorFormat::RGBA8)
-		_colorTransparentTexels(_data, _width, _height, { 0, 8, 16, 24 }, 255, 255);
+		_colorTransparentTexels(_data, _width, _height, { 0, 8, 16, 24 }, 255, 255, _quarters);
 	else if (_format == internalcolorFormat::RGBA4)
-		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 12, 8, 4, 0 }, 15, 15);
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 12, 8, 4, 0 }, 15, 15, _quarters);
 	else if (_format == internalcolorFormat::RGB5_A1)
-		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 11, 6, 1, 0 }, 31, 1);
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 11, 6, 1, 0 }, 31, 1, _quarters);
 }
 
-void TextureCache::setCutOut(bool _cutOut)
+void TextureCache::setCutOut(u32 _quarters)
 {
 	// a cut-out has another texture than the same tile drawn in another way
-	if (m_cutOut != _cutOut)
+	if (m_cutOut != _quarters)
 		gDP.changed |= CHANGED_TILE;
-	m_cutOut = _cutOut;
+	m_cutOut = _quarters;
 }
 
 void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
@@ -1665,8 +1669,8 @@ void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
 					ricecrc);
 		}
 
-		if (m_cutOut && _tile == 0)
-			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat);
+		if (m_cutOut != 0 && _tile == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat, m_cutOut);
 
 		bool bLoaded = false;
 		bool needEnhance = (config.textureFilter.txEnhancementMode | config.textureFilter.txFilterMode) != 0 &&
@@ -1935,8 +1939,8 @@ void TextureCache::_loadAccurate(u32 _tile, CachedTexture *_pTexture)
 					ricecrc);
 		}
 
-		if (m_cutOut && _tile == 0)
-			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat);
+		if (m_cutOut != 0 && _tile == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), tmptex.width, tmptex.height, glInternalFormat, m_cutOut);
 
 		bool bLoaded = false;
 		bool needEnhance = (config.textureFilter.txEnhancementMode | config.textureFilter.txFilterMode) != 0 &&
@@ -2587,7 +2591,7 @@ void TextureCache::update(u32 _t)
 		(pTile->format << 14)	|
 		(gDP.otherMode.textureLUT << 17) |
 		(texLevel << 19)	|
-		(m_cutOut && _t == 0 ? 1U << 31 : 0U);
+		(_t == 0 ? m_cutOut << 29 : 0U);
 	params.width = sizes.width;
 	params.height = sizes.height;
 
@@ -2680,8 +2684,8 @@ void TextureCache::update(u32 _t)
 		pCurrent->offsetT = -static_cast<f32>(rows[0]);
 		pCurrent->max_level = 0;
 		pCurrent->textureBytes = (w * h) << (subFormat == internalcolorFormat::RGBA8 ? 2 : 1);
-		if (m_cutOut && _t == 0)
-			_colorTransparentTexels(m_tempTextureHolder.data(), w, h, subFormat);
+		if (m_cutOut != 0 && _t == 0)
+			_colorTransparentTexels(m_tempTextureHolder.data(), w, h, subFormat, m_cutOut);
 		if (w % 2 != 0 && subFormat != internalcolorFormat::RGBA8 && m_curUnpackAlignment > 1)
 			gfxContext.setTextureUnpackAlignment(2);
 		Context::InitTextureParams texParams;

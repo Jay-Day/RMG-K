@@ -214,8 +214,11 @@ private:
 	void _updateDepthUpdate() const;
 	void _updateDepthCompare() const;
 	void _updateTextures() const;
-	void _updateStates(DrawingState _drawingState) const;
-	void _prepareDrawTriangle(DrawingState _drawingState);
+	// The vertices are those of the triangles about to be drawn, _pElements is null if they are not indexed
+	void _updateStates(DrawingState _drawingState, const SPVertex * _pVertices = nullptr, const u16 * _pElements = nullptr,
+		u32 _num = 0) const;
+	u32 _cutOutQuarters(const SPVertex * _pVertices, const u16 * _pElements, u32 _num) const;
+	void _prepareDrawTriangle(DrawingState _drawingState, const SPVertex * _pVertices, const u16 * _pElements, u32 _num);
 	bool _canDraw() const;
 	void _drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag);
 
