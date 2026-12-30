@@ -9,6 +9,8 @@ namespace Ui {
 class ConfigDialog;
 }
 
+struct Config;
+
 struct DisplayInfo
 {
 	QString m_displayName;
@@ -22,7 +24,8 @@ class ConfigDialog : public QDialog
 	Q_OBJECT
 
 public:
-	explicit ConfigDialog(QWidget *parent = Q_NULLPTR,
+	explicit ConfigDialog(Config & _config,
+						QWidget *parent = Q_NULLPTR,
 						Qt::WindowFlags f = Qt::WindowFlags(),
 						unsigned int _maxMsaaLevel = 8,
 						unsigned int _maxAnisotropy = 16);
@@ -111,6 +114,8 @@ private:
 	static void _markDestructive(QAbstractButton *destructive, QAbstractButton *safeDefault);
 
 	Ui::ConfigDialog *ui;
+	// RMG-K: the window's own settings, not the ones the game runs with
+	Config & config;
 	QFont m_font;
 	QColor m_color;
 	bool m_accepted;

@@ -7,6 +7,11 @@
 #include "api/m64p_types.h"
 #include "device/memory/memory.h"
 #include "main/main.h"
+#include "main/state_hash.h"
+
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 enum
 {
@@ -14,32 +19,43 @@ enum
     RD_PAGES = RDRAM_MAX_SIZE / RD_PAGE_SIZE,
     /* records are one per saved frame, so this bounds max_frames */
     RD_MAX_RECORDS = 64,
-    RD_CHUNK_PAGES = 256
+    RD_LINE_SIZE = RD_PAGE_SIZE / 64,
+    RD_MIN_CAPACITY = 64 * 1024,
+    RD_KEPT_CAPACITY = 1024 * 1024 /* larger buffers are only kept while saves need them */
 };
+
+/* A page that page-protecting code keeps inaccessible is read through
+ * g_rdram_page_view (memory.h), so saves take no faults */
+static const unsigned char* rd_page_now(const unsigned char* rdram, uint32_t page)
+{
+    const unsigned char* view = g_rdram_page_view != NULL ? g_rdram_page_view(page) : NULL;
+    return view != NULL ? view : rdram + (size_t)page * RD_PAGE_SIZE;
+}
 
 static const uint32_t rd_token_magic = 0x54444252; /* "RBDT" */
 
+/* What a record keeps of one page: which of its 64 lines changed, followed by
+ * those lines' earlier contents. */
 struct rd_entry
 {
-    uint32_t slot;  /* pool slot with the page's earlier contents */
-    uint16_t page;
+    uint64_t lines;
+    uint64_t page;
 };
 
-/* One delta save: the pages that changed since the save (or load) before it,
- * with their contents from then. Undoing the records newer than a save, oldest
- * first for each page, gives that save's RDRAM. */
+/* A record in which every line of RDRAM changed. */
+enum { RD_MAX_CAPACITY = RD_PAGES * (sizeof(struct rd_entry) + RD_PAGE_SIZE) };
+
+/* One delta save: what changed since the save (or load) before it. Undoing the
+ * records newer than a save, oldest first for each line, gives that save's RDRAM. */
 struct rd_record
 {
     int frame;
     uint32_t id;
-    int count;
-    int capacity;
-    struct rd_entry* entries;
+    size_t size;
+    size_t capacity;
+    unsigned char* data; /* rd_entry and lines, one after the other */
 };
 
-/* Every pool slot is in exactly one place: the free list, the shadow, or one
- * record entry. Saves and loads move slots between the shadow and the records
- * instead of copying their contents. */
 static struct
 {
     int active;
@@ -48,106 +64,166 @@ static struct
     int synced;
     int max_frames;
     uint32_t next_id; /* never reset: a token from an earlier history never matches */
-    uint32_t shadow[RD_PAGES]; /* pool slot of each page's copy */
+    unsigned char* shadow;
+    /* a ring, no longer than needed: a dropped record's buffer is soon used again */
     struct rd_record records[RD_MAX_RECORDS];
+    int slots;
     int first;
     int count;
-    unsigned char** chunks;
-    int chunk_count;
-    uint32_t* free_slots;
-    int free_count;
+    size_t recent_size; /* the largest record lately, falling by 1/16 a save */
     uint16_t written[RD_PAGES];
-    unsigned char mark[RD_PAGES];
+    uint64_t done[RD_PAGES]; /* the lines a load has put back */
 } l_rd;
 
-static unsigned char* rd_slot_data(uint32_t slot)
+static unsigned char* rd_shadow(uint32_t page)
 {
-    return l_rd.chunks[slot / RD_CHUNK_PAGES] + (size_t)(slot % RD_CHUNK_PAGES) * RD_PAGE_SIZE;
+    return l_rd.shadow + (size_t)page * RD_PAGE_SIZE;
 }
 
-static unsigned char* rd_shadow(uint16_t page)
+/* A bit for each line in which the two pages differ. */
+static uint64_t rd_differing_lines(const unsigned char* a, const unsigned char* b)
 {
-    return rd_slot_data(l_rd.shadow[page]);
-}
-
-static int rd_take_slot(uint32_t* slot)
-{
-    if (l_rd.free_count == 0)
+    uint64_t lines = 0;
+    int i;
+    for (i = 0; i < 64; ++i, a += RD_LINE_SIZE, b += RD_LINE_SIZE)
     {
-        const int total = (l_rd.chunk_count + 1) * RD_CHUNK_PAGES;
-        unsigned char** chunks = (unsigned char**)realloc(l_rd.chunks, (size_t)(l_rd.chunk_count + 1) * sizeof(*chunks));
-        unsigned char* data;
-        uint32_t* free_slots;
-        int i;
-        if (chunks == NULL)
-            return 0;
-        l_rd.chunks = chunks;
-        free_slots = (uint32_t*)realloc(l_rd.free_slots, (size_t)total * sizeof(*free_slots));
-        if (free_slots == NULL)
-            return 0;
-        l_rd.free_slots = free_slots;
-        data = (unsigned char*)malloc((size_t)RD_CHUNK_PAGES * RD_PAGE_SIZE);
-        if (data == NULL)
-            return 0;
-        l_rd.chunks[l_rd.chunk_count] = data;
-        for (i = RD_CHUNK_PAGES - 1; i >= 0; --i)
-            l_rd.free_slots[l_rd.free_count++] = (uint32_t)(l_rd.chunk_count * RD_CHUNK_PAGES + i);
-        l_rd.chunk_count++;
+#if defined(__SSE2__) || defined(_M_X64)
+        const __m128i* x = (const __m128i*)a;
+        const __m128i* y = (const __m128i*)b;
+        const __m128i same = _mm_and_si128(
+            _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(x), _mm_loadu_si128(y)),
+                          _mm_cmpeq_epi8(_mm_loadu_si128(x + 1), _mm_loadu_si128(y + 1))),
+            _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(x + 2), _mm_loadu_si128(y + 2)),
+                          _mm_cmpeq_epi8(_mm_loadu_si128(x + 3), _mm_loadu_si128(y + 3))));
+        const int differ = _mm_movemask_epi8(same) != 0xffff;
+#else
+        const int differ = memcmp(a, b, RD_LINE_SIZE) != 0;
+#endif
+        lines |= (uint64_t)differ << i;
     }
-    *slot = l_rd.free_slots[--l_rd.free_count];
-    return 1;
+    return lines;
 }
 
 static struct rd_record* rd_record(int index)
 {
-    return &l_rd.records[(l_rd.first + index) % RD_MAX_RECORDS];
-}
-
-static void rd_release(struct rd_record* record)
-{
-    int i;
-    for (i = 0; i < record->count; ++i)
-        l_rd.free_slots[l_rd.free_count++] = record->entries[i].slot;
-    record->count = 0;
+    return &l_rd.records[(l_rd.first + index) % l_rd.slots];
 }
 
 static void rd_drop_oldest(void)
 {
-    rd_release(rd_record(0));
-    l_rd.first = (l_rd.first + 1) % RD_MAX_RECORDS;
+    l_rd.first = (l_rd.first + 1) % l_rd.slots;
     l_rd.count--;
+}
+
+static void rd_free_buffer(struct rd_record* record)
+{
+    free(record->data);
+    record->data = NULL;
+    record->capacity = 0;
 }
 
 static void rd_clear(void)
 {
-    while (l_rd.count > 0)
-        rd_drop_oldest();
+    int i;
+    for (i = 0; i < l_rd.slots; ++i)
+        if (l_rd.records[i].capacity > RD_KEPT_CAPACITY)
+            rd_free_buffer(&l_rd.records[i]);
     l_rd.first = 0;
+    l_rd.count = 0;
 }
 
 static struct rd_record* rd_append(int frame)
 {
     struct rd_record* record;
-    if (l_rd.count == RD_MAX_RECORDS)
+    if (l_rd.count > 0 && rd_record(l_rd.count - 1)->size > l_rd.recent_size)
+        l_rd.recent_size = rd_record(l_rd.count - 1)->size;
+    else
+        l_rd.recent_size -= l_rd.recent_size / 16;
+    if (l_rd.count == l_rd.slots)
         rd_drop_oldest();
     record = rd_record(l_rd.count++);
     record->frame = frame;
     record->id = ++l_rd.next_id;
-    record->count = 0;
+    record->size = 0;
+    if (record->capacity > RD_KEPT_CAPACITY && record->capacity / 4 > l_rd.recent_size)
+        rd_free_buffer(record);
     return record;
 }
 
-static int rd_reserve(struct rd_record* record, int count)
+/* Room for one more page, all of its lines changed. */
+static int rd_reserve_page(struct rd_record* record)
 {
-    struct rd_entry* entries;
-    if (count <= record->capacity)
+    size_t capacity = record->capacity;
+    unsigned char* data;
+    if (record->size + sizeof(struct rd_entry) + RD_PAGE_SIZE <= capacity)
         return 1;
-    entries = (struct rd_entry*)realloc(record->entries, (size_t)count * sizeof(*entries));
-    if (entries == NULL)
+    capacity = capacity == 0 ? RD_MIN_CAPACITY : capacity * 2;
+    if (capacity > RD_MAX_CAPACITY)
+        capacity = RD_MAX_CAPACITY;
+    data = (unsigned char*)realloc(record->data, capacity);
+    if (data == NULL)
         return 0;
-    record->entries = entries;
-    record->capacity = count;
+    record->data = data;
+    record->capacity = capacity;
     return 1;
+}
+
+/* Brings the shadow's page up to date and keeps the lines that changed in the record. */
+static void rd_record_page(struct rd_record* record, uint32_t page, const unsigned char* now)
+{
+    unsigned char* shadow = rd_shadow(page);
+    unsigned char* data = record->data + record->size;
+    struct rd_entry entry;
+    uint64_t lines;
+    entry.lines = rd_differing_lines(shadow, now);
+    entry.page = page;
+    if (entry.lines == 0)
+        return;
+    memcpy(data, &entry, sizeof(entry));
+    data += sizeof(entry);
+    for (lines = entry.lines; lines != 0; lines >>= 1, shadow += RD_LINE_SIZE, now += RD_LINE_SIZE)
+    {
+        if (lines & 1)
+        {
+            memcpy(data, shadow, RD_LINE_SIZE);
+            memcpy(shadow, now, RD_LINE_SIZE);
+            data += RD_LINE_SIZE;
+        }
+    }
+    record->size = (size_t)(data - record->data);
+    mem_base_rdram_page_changed(page);
+}
+
+/* Puts the lines a record keeps back into the shadow and RDRAM, except those in
+ * `done`: an older record has put back what they held before that. */
+static void rd_undo(const struct rd_record* record, unsigned char* rdram, uint64_t* changed, uint64_t* done)
+{
+    const unsigned char* data = record->data;
+    const unsigned char* end = data + record->size;
+    while (data < end)
+    {
+        struct rd_entry entry;
+        unsigned char* shadow;
+        unsigned char* now;
+        uint64_t missing;
+        memcpy(&entry, data, sizeof(entry));
+        data += sizeof(entry);
+        shadow = rd_shadow((uint32_t)entry.page);
+        now = rdram + (size_t)entry.page * RD_PAGE_SIZE;
+        changed[entry.page / 64] |= UINT64_C(1) << (entry.page % 64);
+        missing = entry.lines & ~done[entry.page];
+        done[entry.page] |= entry.lines;
+        for (; entry.lines != 0; entry.lines >>= 1, missing >>= 1, shadow += RD_LINE_SIZE, now += RD_LINE_SIZE)
+        {
+            if (missing & 1)
+            {
+                memcpy(shadow, data, RD_LINE_SIZE);
+                memcpy(now, data, RD_LINE_SIZE);
+            }
+            if (entry.lines & 1)
+                data += RD_LINE_SIZE;
+        }
+    }
 }
 
 static void rd_write_token(unsigned char* token, const struct rd_record* record)
@@ -178,9 +254,6 @@ static int rd_find(const unsigned char* token, int frame)
 
 int rollback_delta_start(int max_frames)
 {
-#if !defined(M64P_BIG_ENDIAN)
-    int i;
-#endif
     rollback_delta_stop();
 #if defined(M64P_BIG_ENDIAN)
     (void)max_frames;
@@ -188,20 +261,19 @@ int rollback_delta_start(int max_frames)
 #else
     if (!mem_base_rdram_tracked(g_mem_base))
         return 0;
-    for (i = 0; i < RD_PAGES; ++i)
+    l_rd.shadow = (unsigned char*)malloc(RDRAM_MAX_SIZE);
+    if (l_rd.shadow == NULL)
     {
-        if (!rd_take_slot(&l_rd.shadow[i]))
-        {
-            rollback_delta_stop();
-            DebugMessage(M64MSG_WARNING, "Rollback delta saves: no memory for the RDRAM copy, using full saves");
-            return 0;
-        }
+        DebugMessage(M64MSG_WARNING, "Rollback delta saves: no memory for the RDRAM copy, using full saves");
+        return 0;
     }
     if (max_frames < 1)
         max_frames = 1;
-    if (max_frames > RD_MAX_RECORDS - 1)
-        max_frames = RD_MAX_RECORDS - 1;
+    if (max_frames > RD_MAX_RECORDS - 2)
+        max_frames = RD_MAX_RECORDS - 2;
     l_rd.max_frames = max_frames;
+    l_rd.slots = max_frames + 2; /* the saves that can be loaded, and the one being made */
+    l_rd.recent_size = 0;
     l_rd.active = 1;
     l_rd.synced = 0;
     return 1;
@@ -213,21 +285,12 @@ void rollback_delta_stop(void)
     int i;
     rd_clear();
     for (i = 0; i < RD_MAX_RECORDS; ++i)
-    {
-        free(l_rd.records[i].entries);
-        l_rd.records[i].entries = NULL;
-        l_rd.records[i].capacity = 0;
-    }
-    for (i = 0; i < l_rd.chunk_count; ++i)
-        free(l_rd.chunks[i]);
-    free(l_rd.chunks);
-    l_rd.chunks = NULL;
-    l_rd.chunk_count = 0;
-    free(l_rd.free_slots);
-    l_rd.free_slots = NULL;
-    l_rd.free_count = 0;
+        rd_free_buffer(&l_rd.records[i]);
+    free(l_rd.shadow);
+    l_rd.shadow = NULL;
     l_rd.active = 0;
     l_rd.synced = 0;
+    state_hash_stop();
 }
 
 int rollback_delta_active(void)
@@ -241,6 +304,7 @@ void rollback_delta_forget(void)
         return;
     rd_clear();
     l_rd.synced = 0;
+    state_hash_mark_all();
 }
 
 int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* token)
@@ -254,8 +318,9 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
         int i;
         rd_clear();
         mem_base_rdram_reset_written(g_mem_base);
+        state_hash_mark_all();
         for (i = 0; i < RD_PAGES; ++i)
-            memcpy(rd_shadow((uint16_t)i), rdram + (size_t)i * RD_PAGE_SIZE, RD_PAGE_SIZE);
+            memcpy(rd_shadow((uint32_t)i), rd_page_now(rdram, (uint32_t)i), RD_PAGE_SIZE);
         record = rd_append(frame);
         l_rd.synced = 1;
     }
@@ -273,7 +338,10 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
             count = RD_PAGES;
         }
         for (i = 0; i < count; ++i)
-            memcpy(rd_shadow(l_rd.written[i]), rdram + (size_t)l_rd.written[i] * RD_PAGE_SIZE, RD_PAGE_SIZE);
+            memcpy(rd_shadow(l_rd.written[i]), rd_page_now(rdram, l_rd.written[i]), RD_PAGE_SIZE);
+        if (state_hash_wanted())
+            for (i = 0; i < count; ++i)
+                state_hash_mark_page(l_rd.written[i]);
         rd_clear();
         record = rd_append(frame);
     }
@@ -289,32 +357,19 @@ int rollback_delta_save(const unsigned char* rdram, int frame, unsigned char* to
                 l_rd.written[i] = (uint16_t)i;
             count = RD_PAGES;
         }
+        if (state_hash_wanted())
+            for (i = 0; i < count; ++i)
+                state_hash_mark_page(l_rd.written[i]);
         record = rd_append(frame);
-        if (!rd_reserve(record, count))
-        {
-            l_rd.synced = 0;
-            DebugMessage(M64MSG_ERROR, "Rollback delta save: out of memory");
-            return 0;
-        }
         for (i = 0; i < count; ++i)
         {
-            const uint16_t page = l_rd.written[i];
-            const unsigned char* now = rdram + (size_t)page * RD_PAGE_SIZE;
-            uint32_t slot;
-            if (memcmp(rd_shadow(page), now, RD_PAGE_SIZE) == 0)
-                continue;
-            if (!rd_take_slot(&slot))
+            if (!rd_reserve_page(record))
             {
                 l_rd.synced = 0;
                 DebugMessage(M64MSG_ERROR, "Rollback delta save: out of memory");
                 return 0;
             }
-            /* The page's copy becomes the undo entry, and a new copy takes its place. */
-            memcpy(rd_slot_data(slot), now, RD_PAGE_SIZE);
-            record->entries[record->count].slot = l_rd.shadow[page];
-            record->entries[record->count].page = page;
-            record->count++;
-            l_rd.shadow[page] = slot;
+            rd_record_page(record, l_rd.written[i], rd_page_now(rdram, l_rd.written[i]));
         }
         /* no load reaches back further than max_frames */
         while (l_rd.count > 1 && rd_record(0)->frame < frame - l_rd.max_frames)
@@ -329,14 +384,13 @@ int rollback_delta_can_load(const unsigned char* token, int frame)
     return rd_find(token, frame) >= 0;
 }
 
-static void rd_restore_page(unsigned char* rdram, uint16_t page, const unsigned char* from, uint64_t* changed, int* count)
+/* Puts the shadow's page back into RDRAM. */
+static void rd_restore_page(unsigned char* rdram, uint32_t page, uint64_t* changed)
 {
-    const size_t offset = (size_t)page * RD_PAGE_SIZE;
-    if (memcmp(rdram + offset, from, RD_PAGE_SIZE) != 0)
+    if (memcmp(rd_page_now(rdram, page), rd_shadow(page), RD_PAGE_SIZE) != 0)
     {
-        memcpy(rdram + offset, from, RD_PAGE_SIZE);
+        memcpy(rdram + (size_t)page * RD_PAGE_SIZE, rd_shadow(page), RD_PAGE_SIZE);
         changed[page / 64] |= UINT64_C(1) << (page % 64);
-        (*count)++;
     }
 }
 
@@ -345,62 +399,39 @@ int rollback_delta_load(unsigned char* rdram, const unsigned char* token, uint64
     uint32_t frame;
     int index;
     int written;
-    int count = 0;
     int i;
-    int j;
     memcpy(&frame, token + sizeof(uint32_t), sizeof(frame));
     index = rd_find(token, (int)frame);
     if (index < 0)
-        return -1;
+        return 0;
 
-    written = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
-    memset(l_rd.mark, 0, sizeof(l_rd.mark));
     memset(changed, 0, RD_PAGES / 64 * sizeof(*changed));
-    for (i = index + 1; i < l_rd.count; ++i)
-    {
-        struct rd_record* record = rd_record(i);
-        for (j = 0; j < record->count; ++j)
-        {
-            struct rd_entry* entry = &record->entries[j];
-            const uint16_t page = entry->page;
-            uint32_t slot;
-            if (l_rd.mark[page])
-                continue;
-            l_rd.mark[page] = 1;
-            rd_restore_page(rdram, page, rd_slot_data(entry->slot), changed, &count);
-            /* The earlier copy becomes the shadow; the newer one leaves with the record. */
-            slot = l_rd.shadow[page];
-            l_rd.shadow[page] = entry->slot;
-            entry->slot = slot;
-        }
-    }
-    /* Pages written since the newest save still have that save's contents in
-     * the shadow, and nothing wrote them between the two saves. */
-    if (written >= 0)
-    {
-        for (i = 0; i < written; ++i)
-        {
-            const uint16_t page = l_rd.written[i];
-            if (!l_rd.mark[page])
-            {
-                l_rd.mark[page] = 1;
-                rd_restore_page(rdram, page, rd_shadow(page), changed, &count);
-            }
-        }
-    }
-    else
+    /* First back to the newest save: only pages written since then differ from the shadow. */
+    written = mem_base_rdram_written_pages(g_mem_base, l_rd.written, 1);
+    if (written < 0)
     {
         DebugMessage(M64MSG_WARNING, "Rollback delta load: RDRAM write tracking failed, comparing all pages");
         for (i = 0; i < RD_PAGES; ++i)
-            if (!l_rd.mark[i])
-                rd_restore_page(rdram, (uint16_t)i, rd_shadow((uint16_t)i), changed, &count);
+            l_rd.written[i] = (uint16_t)i;
+        written = RD_PAGES;
     }
-    while (l_rd.count > index + 1)
+    for (i = 0; i < written; ++i)
+        rd_restore_page(rdram, l_rd.written[i], changed);
+    memset(l_rd.done, 0, sizeof(l_rd.done));
+    for (i = index + 1; i < l_rd.count; ++i)
+        rd_undo(rd_record(i), rdram, changed, l_rd.done);
+    l_rd.count = index + 1;
+    /* Every page undone or written since the newest save, changed or not: the
+     * page hashes are as of a later save than the one loaded. */
+    if (state_hash_wanted())
     {
-        rd_release(rd_record(l_rd.count - 1));
-        l_rd.count--;
+        for (i = 0; i < written; ++i)
+            state_hash_mark_page(l_rd.written[i]);
+        for (i = 0; i < RD_PAGES; ++i)
+            if (changed[i / 64] & (UINT64_C(1) << (i % 64)))
+                state_hash_mark_page((unsigned int)i);
     }
     /* RDRAM now equals the shadow. The pages copied above stay marked written,
      * so the next save compares them once more. */
-    return count;
+    return 1;
 }

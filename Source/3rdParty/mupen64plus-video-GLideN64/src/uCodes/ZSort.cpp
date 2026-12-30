@@ -10,6 +10,7 @@
 #include "ZSort.h"
 #include "3DMath.h"
 #include "DisplayWindow.h"
+#include "FBLoadMap.h"
 
 #define	GZM_USER0		0
 #define	GZM_USER1		2
@@ -437,6 +438,7 @@ void ZSort_MoveMem( u32 _w0, u32 _w1 )
 			memcpy(DMEM + dmem_addr, RDRAM + addr, len);
 		} else {
 			int dmem_addr = (idx<<3) + ofs;
+			FBLoadMap_SettleTmem();
 			memcpy(RDRAM + addr, DMEM + dmem_addr, len);
 		}
 	break;

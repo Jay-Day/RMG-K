@@ -72,10 +72,12 @@
   <file alias="icons/wifi-line.svg">Resource/lobby/icons/wifi-line.svg</file>
   <file alias="icons/window-maximize.svg">Resource/lobby/icons/window-maximize.svg</file>
   <file alias="icons/window-restore.svg">Resource/lobby/icons/window-restore.svg</file>
+  <file alias="icons/wrench.svg">Resource/lobby/icons/wrench.svg</file>
   <file alias="icons/computer-line.svg">Resource/lobby/icons/computer-line.svg</file>
   <file alias="icons/layout-column-line.svg">Resource/lobby/icons/layout-column-line.svg</file>
   <file alias="icons/layout-row-line.svg">Resource/lobby/icons/layout-row-line.svg</file>
   <file alias="icons/panels-cards.svg">Resource/lobby/icons/panels-cards.svg</file>
+  <file alias="icons/room-alongside.svg">Resource/lobby/icons/room-alongside.svg</file>
   <file alias="icons/panels-docked.svg">Resource/lobby/icons/panels-docked.svg</file>
   <file alias="icons/ethernet-line.svg">Resource/lobby/icons/ethernet-line.svg</file>
   <file alias="icons/map-pin-line.svg">Resource/lobby/icons/map-pin-line.svg</file>

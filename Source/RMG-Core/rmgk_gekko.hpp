@@ -12,6 +12,7 @@
 
 #include "Emulation.hpp"
 #include "RollbackNetcode.hpp"
+#include "rmgk_gekko_limits.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -118,6 +119,8 @@ struct RollbackLagPeer
 struct RollbackLagStats
 {
     static constexpr int RecentSeconds = 20;
+    // A match that stands still this long tells the player who it waits for.
+    static constexpr int NoticeStallMs = 3000;
 
     bool valid = false;           // there's a match to report on
     bool active = false;          // it's still running (false: the last one)
@@ -128,6 +131,7 @@ struct RollbackLagStats
     double frameHz = 60.0;
     int stalledMs = 0;            // standing still for input right now
     int stalledOnSlot = 0;        // ...waiting on this port (0 if unknown)
+    int stalledDropMs = -1;       // ...which is dropped in this time if it stays silent (-1: it still answers)
     RollbackLagTotals recent;     // the last RecentSeconds
     RollbackLagTotals match;      // since the match started
     std::vector<RollbackLagPeer> peers;
@@ -204,6 +208,10 @@ class rmgk_gekko
     // ahead, so peers may run with different windows.
     static void set_live_prediction_window(int predictionWindow);
     static bool is_netplay_session_active();
+    // Lockstep frame buffer copies (RMGK_FBLOCK=1) without a GekkoNet session: the
+    // core's frame callback calls this on the emulation thread; end when emulation ends.
+    static void fblock_offline_frame(unsigned int frameIndex);
+    static void fblock_offline_end();
     // Thread-safe: lag diagnostics for the running match, or the last one once
     // it has ended. The emulation thread refreshes them once a second.
     static void lag_stats(RollbackLagStats& out);
@@ -252,6 +260,9 @@ class rmgk_gekko
     // Buffered rollback-pacing trace hook used by VidExt.cpp.
     // No-op unless Rollback -> Logging -> Pacing Trace is enabled.
     static void trace_swap_duration(long long swapUs, long long makeCurrentUs, int path);
+    // false: the graphics plugin shows its pictures itself (Vulkan), so
+    // trace_swap_duration doesn't hear of them.
+    static void set_pictures_timed(bool timed);
     static bool set_deterministic(bool enabled);
     static bool install_core_input_callback();
     static void clear_core_input_callback();
@@ -267,6 +278,7 @@ class rmgk_gekko
     static int   get_local_delay();
     static int   get_prediction_window();
     static bool  is_rolling_back();
+    static bool  is_executing();
     static float get_frames_ahead();
     // Transport-layer ping (matches the value shown in the netplay UI).
     static int   get_transport_ping();

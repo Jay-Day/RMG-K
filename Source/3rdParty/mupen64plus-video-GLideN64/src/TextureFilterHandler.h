@@ -8,7 +8,7 @@ class TextureFilterHandler
 public:
 	TextureFilterHandler() : m_inited(0), m_options(0) {}
 	// It's not safe to call shutdown() in destructor, because texture filter has its own static objects, which can be destroyed first.
-	~TextureFilterHandler() { shutdown(); }
+	// PluginShutdown() calls it instead.
 	void init();
 	void shutdown();
 	void dumpcache();

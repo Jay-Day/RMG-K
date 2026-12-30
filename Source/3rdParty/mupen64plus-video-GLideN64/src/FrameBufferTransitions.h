@@ -15,6 +15,10 @@ void FBTransitions_Reset();
 // The settings were reloaded (config dialog): the forced state is gone.
 void FBTransitions_SettingsReloaded();
 
+// True while a transition has frame buffer emulation forced on, which the
+// user's own setting does not have.
+bool FBTransitions_IsForced();
+
 // Call on each VI while frame buffer emulation is on. True: keep the picture
 // on screen instead of showing the VI origin.
 bool FBTransitions_KeepPicture(bool _originHasBuffer);

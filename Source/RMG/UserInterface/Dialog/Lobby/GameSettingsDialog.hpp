@@ -333,9 +333,8 @@ private:
 // The host's list of a game's options: a small form, a row's name on the left
 // and its controls on the right, as tall as what it holds (it scrolls past a
 // limit), with what the one hovered or focused does on a line at the bottom.
-// Smash Remix's character select, stage select and region are the first rows,
-// each a choice of one, with the stage list under Stage select while it's
-// Custom; then a row per pack group, its check boxes one under the other. An
+// Smash Remix puts character select, region and stage select above two
+// groups of options. Custom reveals its list in a reserved row. An
 // option that takes a stage list has a list of named lists and an Edit...
 // button. Hidden options aren't shown, and the view leaves those that are on
 // as they are (the room's rule, a preset's or an alias's), unless an option
@@ -410,7 +409,7 @@ class GameSettingsDialog : public QDialog
     };
 
     // Smash Remix's rows at the top, in this order whatever the pack's.
-    enum Selector { CharacterSelect, StageSelect, StageListRow, RegionProfile, SelectorCount };
+    enum Selector { CharacterSelect, RegionProfile, StageSelect, StageListRow, SelectorCount };
     struct SelectorRow
     {
         QString Label;
@@ -434,6 +433,7 @@ class GameSettingsDialog : public QDialog
     // The left column as wide as its longest name up to a limit, longer ones
     // on more lines.
     void fitFormLabels();
+    void fitOptionColumns();
     // The dialog as tall as the form (up to where it scrolls) when it's shown
     // and when a row comes or goes. Once the player sized it themselves, it
     // only grows by a row that came, as far as the form needs. Later: after
@@ -502,6 +502,7 @@ class GameSettingsDialog : public QDialog
     QHash<QString, QStringList> m_neededBy;
     std::function<bool(const QStringList&, const GameOptionLists&, QString&)> m_check;
 
+    QWidget* m_optionColumns = nullptr;
     // Names on the left, fields on the right; m_formRows rows so far.
     QGridLayout* m_form = nullptr;
     int m_formRows = 0;
@@ -509,8 +510,6 @@ class GameSettingsDialog : public QDialog
     QList<QLabel*> m_formLabels;
     QScrollArea* m_scroll = nullptr;
     SelectorRow m_selectors[SelectorCount];
-    // The stage list's row under Stage select, shown while it's Custom.
-    QLabel* m_stageListLabel = nullptr;
     QButtonGroup* m_characterMode = nullptr;
     QButtonGroup* m_regionMode = nullptr;
     QButtonGroup* m_stageMode = nullptr;

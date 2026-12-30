@@ -17,8 +17,13 @@ on:
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
-    || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && 'test-release' || github.run_id) }}
+    || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master-build' || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+
+# Only the official rolling release opts into test updates. Tag, PR and
+# manual builds leave this empty, even if they build the same commit.
+env:
+  RMGK_TEST_BUILD_NUMBER: ${{ github.repository == 'Jay-Day/RMG-K' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_number || '' }}
 
 jobs:
   build-linux:
@@ -112,6 +117,30 @@ jobs:
           cmake --build "$build_dir" --parallel "$(nproc)"
           cmake --install "$build_dir" --strip --prefix="$bin_dir/usr"
         shell: bash
+      - name: Run Replay Unit Tests
+        if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
+        run: |
+          set -euo pipefail
+          src_dir="$(pwd)"
+
+          for cfg in Release ASan; do
+            if [ "$cfg" = "Release" ]; then
+              build_type="Release"
+              cxx_flags="-Werror"
+            else
+              build_type="Debug"
+              cxx_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -Werror"
+            fi
+            test_dir="$src_dir/Build/Tests-$cfg"
+            cmake -S "$src_dir" -B "$test_dir" \
+                  -DCMAKE_BUILD_TYPE="$build_type" \
+                  -DRMGK_BUILD_TESTS=ON \
+                  -DCMAKE_CXX_FLAGS="$cxx_flags" \
+                  -G "Unix Makefiles"
+            cmake --build "$test_dir" --target replay_tests --parallel "$(nproc)"
+            ctest --test-dir "$test_dir" --output-on-failure
+          done
+        shell: bash
       - name: Create AppImage
         if: ${{ matrix.features == 'ON' && matrix.architecture == 'x86_64' && matrix.configuration == 'Release' }}
         run: |
@@ -155,7 +184,7 @@ jobs:
         with:
           bundle: RMG-K.flatpak
           arch: ${{ matrix.architecture }}
-          manifest-path: Package/Flatpak/io.github.jay_day.RMG-K.yml
+          manifest-path: Package/Flatpak/io.github.jay_day.RMG_K.yml
           cache-key: flatpak-builder-${{ matrix.architecture }}-${{ env.CACHE_WEEK }}
           restore-cache: true
           # the Actions cache is nearly full: only master adds to it, once a week
@@ -258,6 +287,20 @@ jobs:
           cmake --install "$build_dir" --strip --prefix="$src_dir"
           cmake --build "$build_dir" --target=bundle_dependencies
         shell: msys2 {0}
+      - name: Run Replay Unit Tests
+        if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
+        run: |
+          set -euo pipefail
+          src_dir="$(pwd)"
+          test_dir="$src_dir/Build/Tests"
+          cmake -S "$src_dir" -B "$test_dir" \
+                -DCMAKE_BUILD_TYPE="Release" \
+                -DRMGK_BUILD_TESTS=ON \
+                -DCMAKE_CXX_FLAGS="-Werror" \
+                -G "MSYS Makefiles"
+          cmake --build "$test_dir" --target replay_tests --parallel "$(nproc)"
+          ctest --test-dir "$test_dir" --output-on-failure
+        shell: msys2 {0}
       - name: Create Installer
         if: ${{ matrix.features == 'ON' && matrix.configuration == 'Release' }}
         run: .\Build\Release\Source\Installer\CreateInstaller.bat
@@ -324,7 +367,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --prerelease \
             --latest=false \
-            --title "Test build ${GITHUB_SHA::8}" \
+            --title "Test build #$GITHUB_RUN_NUMBER (${GITHUB_SHA::8})" \
             --notes "Latest build of master. Connects to the test lobby server."
 
   release:

@@ -13,12 +13,19 @@ option(USE_CCACHE       "Enables usage of ccache when ccache has been found" ON)
 option(NO_ASM           "Disables the usage of assembly in the mupen64plus-core" OFF)
 option(USE_ANGRYLION    "Enables building angrylion-rdp-plus which uses a non-GPL compliant license" OFF)
 option(INSTALL_CHEATS   "Installs bundled cheat files" ON)
+option(RMGK_BUILD_TESTS "Build standalone RMG-Core unit tests" OFF)
 set(KAILLERA_APP_VERSION_OVERRIDE "" CACHE STRING "Override Kaillera app version string advertised by RMG-K (dev/testing)")
 
 project(RMG)
 
 if (SCRIPTING)
     add_definitions(-DSCRIPTING_ENABLED)
+endif()
+
+# Keep the rolling test package on the test channel even at a tagged commit.
+set(RMGK_TEST_BUILD_NUMBER "$ENV{RMGK_TEST_BUILD_NUMBER}")
+if (NOT RMGK_TEST_BUILD_NUMBER STREQUAL "" AND NOT RMGK_TEST_BUILD_NUMBER MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "RMGK_TEST_BUILD_NUMBER must be a positive integer")
 endif()
 
 find_package(Git)
@@ -32,7 +39,7 @@ if (GIT_FOUND)
         ERROR_QUIET
         OUTPUT_STRIP_TRAILING_WHITESPACE
     )
-    if (${GIT_TAG_RESULT} EQUAL 0)
+    if (${GIT_TAG_RESULT} EQUAL 0 AND NOT RMGK_TEST_BUILD_NUMBER)
         # We're on a tagged commit, use the tag
         set(GIT_VERSION "${GIT_TAG_VERSION}")
         set(GIT_RESULT 0)
@@ -62,7 +69,29 @@ if (GIT_FOUND)
             endif()
         endif()
     endif()
+    # The commit, also for a tagged version, and whether it had local changes.
+    # Line endings don't count: a checkout with CRLF looks changed to a git
+    # that isn't set up for it, such as MSYS2's.
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        OUTPUT_VARIABLE GIT_COMMIT_FULL
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} diff --quiet --ignore-cr-at-eol HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        RESULT_VARIABLE GIT_LOCAL_CHANGES
+        ERROR_QUIET
+    )
+    if (GIT_COMMIT_FULL AND "${GIT_LOCAL_CHANGES}" STREQUAL "1")
+        set(GIT_COMMIT_FULL "${GIT_COMMIT_FULL} with local changes")
+    endif()
 endif(GIT_FOUND)
+if (NOT GIT_COMMIT_FULL)
+    set(GIT_COMMIT_FULL "unknown")
+endif()
 if (NOT GIT_FOUND OR NOT ${GIT_RESULT} EQUAL 0)
     # In a worktree .git is a file that points outside this folder, which a
     # sandboxed build can't follow. The VERSION file would be wrong there.
@@ -221,6 +250,11 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/Data/GameOptions/
     DESTINATION ${DATA_INSTALL_PATH}/GameOptions
     FILES_MATCHING PATTERN "*.json" PATTERN "*.md" PATTERN "*.asm"
 )
+# Lockstep frame buffer copies: learned copy code per ROM (MD5), with shipped seed lists.
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/Data/fblock/
+    DESTINATION ${DATA_INSTALL_PATH}/fblock
+    FILES_MATCHING PATTERN "*.seed.txt" PATTERN "README.md"
+)
 install(FILES ${MUPEN64PLUS_PLUGIN_RSP_CXD4}
     DESTINATION ${PLUGIN_INSTALL_PATH}/RSP
     PERMISSIONS ${LIB_PERMISSIONS}
@@ -256,10 +290,10 @@ install(FILES ${MUPEN64PLUS_PLUGIN_GFX_PARALLEL}
 )
 
 if (INSTALL_DESKTOP_FILE)
-    install(FILES Package/io.github.jay_day.RMG-K.desktop
+    install(FILES Package/io.github.jay_day.RMG_K.desktop
         DESTINATION ${DESKTOP_INSTALL_PATH}
     )
-    install(FILES Package/io.github.jay_day.RMG-K.svg
+    install(FILES Package/io.github.jay_day.RMG_K.svg
         DESTINATION ${ICON_INSTALL_PATH}
     )
     # the release entry is generated so it never goes stale
@@ -281,10 +315,15 @@ if (INSTALL_DESKTOP_FILE)
     if (NOT RMGK_METAINFO_DATE)
         string(TIMESTAMP RMGK_METAINFO_DATE "%Y-%m-%d" UTC)
     endif()
-    configure_file(Package/io.github.jay_day.RMG-K.metainfo.xml.in
-        ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG-K.metainfo.xml @ONLY
+    configure_file(Package/io.github.jay_day.RMG_K.metainfo.xml.in
+        ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG_K.metainfo.xml @ONLY
     )
-    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG-K.metainfo.xml
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG_K.metainfo.xml
         DESTINATION ${METAINFO_INSTALL_PATH}
     )
 endif(INSTALL_DESKTOP_FILE)
+
+if (RMGK_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(Tests)
+endif(RMGK_BUILD_TESTS)

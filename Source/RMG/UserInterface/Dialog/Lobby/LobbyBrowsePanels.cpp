@@ -27,6 +27,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <initializer_list>
+#include <utility>
 
 namespace UserInterface
 {
@@ -143,13 +145,19 @@ namespace
             painter.drawRoundedRect(thumb, 7, 7);
 
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(isChecked() ? t.muted : t.ink, 1.4, Qt::SolidLine, Qt::RoundCap));
-            painter.drawRoundedRect(QRectF(6, 7, 13, 12), 2, 2);
-            for (int y : {11, 15})
-                painter.drawLine(6, y, 19, y);
-            painter.setPen(QPen(isChecked() ? t.ink : t.muted, 1.4, Qt::SolidLine, Qt::RoundCap));
-            for (int y : {7, 11, 15, 19})
-                painter.drawLine(29, y, 42, y);
+            // Snap both icons to the same pixel rows at fractional display scales.
+            const qreal scale = painter.deviceTransform().m22();
+            const auto row = [scale](int y) { return qRound(y * scale) / scale; };
+            const qreal rows[] = {row(7), row(11), row(15), row(19)};
+            QPen iconPen(isChecked() ? t.muted : t.ink, 1.4, Qt::SolidLine, Qt::RoundCap);
+            painter.setPen(iconPen);
+            painter.drawRoundedRect(QRectF(6, rows[0], 13, rows[3] - rows[0]), 2, 2);
+            for (qreal y : {rows[1], rows[2]})
+                painter.drawLine(QLineF(6, y, 19, y));
+            iconPen.setColor(isChecked() ? t.ink : t.muted);
+            painter.setPen(iconPen);
+            for (qreal y : rows)
+                painter.drawLine(QLineF(29, y, 42, y));
             if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange))
             {
                 painter.setPen(QPen(t.accent, 1));
@@ -207,6 +215,95 @@ namespace
         badge->setAccessibleName(tag.text);
     }
 
+    // The title and numbers stay on the first line. Move the middle columns
+    // together so their labels, tooltips and actions survive a resize.
+    class CompactRow : public QWidget
+    {
+    public:
+        CompactRow(QWidget* parent, int gap) : QWidget(parent)
+        {
+            auto* lines = new QVBoxLayout(this);
+            lines->setContentsMargins(0, 0, 0, 0);
+            lines->setSpacing(0);
+            for (auto* line : {m_top, m_bottom})
+            {
+                line->setSpacing(gap);
+                lines->addLayout(line);
+            }
+        }
+
+        QHBoxLayout* top() const { return m_top; }
+
+        void addDetail(QWidget* widget)
+        {
+            if (m_details.isEmpty())
+                m_index = m_top->count();
+            m_details.append(widget);
+            m_top->addWidget(widget);
+        }
+
+        bool wrapped() const { return m_bottom->count() > 0; }
+
+        // All rows use the same text proportions and reserve the same space
+        // for fixed columns, even when a particular room has no tag.
+        void setColumns(std::initializer_list<std::pair<QWidget*, int>> columns)
+        {
+            for (const auto& [widget, width] : columns)
+            {
+                auto* line = m_top->indexOf(widget) >= 0 ? m_top : m_bottom;
+                const int index = line->indexOf(widget);
+                if (line->stretch(index) != width)
+                    line->setStretch(index, width);
+            }
+            const int gap = m_top->spacing();
+            m_needed = -gap;
+            for (auto* line : {m_top, m_bottom})
+            {
+                for (int i = 0; i < line->count(); ++i)
+                {
+                    const auto* item = line->itemAt(i);
+                    if (!item->isEmpty())
+                        m_needed += gap + std::max(line->stretch(i), item->sizeHint().width());
+                }
+            }
+        }
+
+        void fit(int available)
+        {
+            const bool wrap = m_needed > available;
+            if (wrap == wrapped())
+                return;
+            auto* source = wrap ? m_top : m_bottom;
+            auto* target = wrap ? m_bottom : m_top;
+            int index = wrap ? 0 : m_index;
+            for (QWidget* widget : m_details)
+            {
+                const int stretch = source->stretch(source->indexOf(widget));
+                source->removeWidget(widget);
+                target->insertWidget(index++, widget, stretch);
+            }
+        }
+
+    private:
+        QHBoxLayout* m_top = new QHBoxLayout;
+        QHBoxLayout* m_bottom = new QHBoxLayout;
+        QList<QWidget*> m_details;
+        int m_index = 0;
+        int m_needed = 0;
+    };
+
+    // Include an expanded row in the measurements too, so opening its
+    // details doesn't move the columns or change the height of its neighbors.
+    template<typename Row>
+    void alignCompactRows(const QHash<quint64, Row*>& rows)
+    {
+        typename Row::Columns columns;
+        for (const Row* row : rows)
+            row->measureColumns(columns);
+        for (Row* row : rows)
+            row->setColumns(columns);
+    }
+
     // Keep whole tags in priority order when space runs out.
     class GameOptionTags : public QWidget
     {
@@ -233,6 +330,12 @@ namespace
             updateGeometry();
             fit(width());
             setVisible(m_count > 0);
+        }
+
+        void reserveColumn(int width)
+        {
+            setFixedWidth(width);
+            setVisible(width > 0);
         }
 
         // The full room row can grow to show every tag, even a mixed set
@@ -427,6 +530,20 @@ public:
     QSize sizeHint() const override { return QSize(40, m_lineHeight); }
     QSize minimumSizeHint() const override { return QSize(0, m_lineHeight); }
 
+    int fullWidth() const
+    {
+        if (!m_fallback->isHidden())
+            return m_fallback->sizeHint().width();
+        int needed = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            if (m_tags[i]->isHidden())
+                continue;
+            needed += m_tags[i]->fullWidth() + (i > 0 ? m_gaps[i - 1]->maximumWidth() : 0);
+        }
+        return needed;
+    }
+
 protected:
     void resizeEvent(QResizeEvent* event) override
     {
@@ -438,15 +555,9 @@ private:
     // The names matter more: when the line is too short for both, the flags go.
     void fitFlags()
     {
-        int needed = 0;
-        for (int i = 0; i < 4; ++i)
-        {
-            if (m_tags[i]->isHidden())
-                continue;
-            needed += m_tags[i]->fullWidth() + (i > 0 ? m_gaps[i - 1]->maximumWidth() : 0);
-        }
+        const bool fits = fullWidth() <= width();
         for (auto* tag : m_tags)
-            tag->setFlagShown(needed <= width());
+            tag->setFlagShown(fits);
     }
 
     PlayerTag* m_tags[4] = {};
@@ -801,7 +912,8 @@ public:
         QHBoxLayout* sub = m_sub->lineLayout();
         m_watchingTag = new StatusTag(StatusTag::Kind::Purple, m_sub);
         m_watchingTag->setTag(StatusTag::Kind::Purple, tr("Watching"));
-        m_game = new ElidedLabel(Role::Muted, m_sub);
+        m_modded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_sub);
+        m_game = new ElidedLabel(Role::Ink2, m_sub);
         setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_noReplayTag = new StatusTag(StatusTag::Kind::Neutral, m_sub);
@@ -811,10 +923,11 @@ public:
         // With a game options tag on the line too, the game's name gives way first.
         m_seats->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         sub->addWidget(m_watchingTag);
+        sub->addWidget(m_modded);
         sub->addWidget(m_game);
         // Let FittingLine budget each badge separately so the game name
         // can use all the space left over after the last badge that fits.
-        QList<QWidget*> ranking = {m_watchingTag, m_noReplayTag, m_seats};
+        QList<QWidget*> ranking = {m_modded, m_watchingTag, m_noReplayTag, m_seats};
         for (auto& tag : m_settingsTags)
         {
             tag = new StatusTag(StatusTag::Kind::Accent, m_sub);
@@ -894,21 +1007,21 @@ public:
         root->addWidget(m_full);
 
         // The minimal line: the game, who's playing, seats, for how long, to how many.
-        m_compact = new QWidget(this);
-        auto* compact = new QHBoxLayout(m_compact);
-        compact->setContentsMargins(0, 0, 0, 0);
-        compact->setSpacing(8);
+        m_compact = new CompactRow(this, 8);
+        auto* compact = m_compact->top();
         m_compactBadge = new GameBadge(20, m_compact);
         compact->addWidget(m_compactBadge);
+        m_compactModded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_compact);
+        compact->addWidget(m_compactModded);
         m_compactPlayers = new PlayersLine(m_compact);
         compact->addWidget(m_compactPlayers, 3);
-        // The game and its open seats share a column, so the columns line up row to row.
+        // The game and its open seats share a column.
         m_compactGameBox = new QWidget(m_compact);
         m_compactGameBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto* gameLine = new QHBoxLayout(m_compactGameBox);
         gameLine->setContentsMargins(0, 0, 0, 0);
         gameLine->setSpacing(8);
-        m_compactGame = new ElidedLabel(Role::Muted, m_compactGameBox);
+        m_compactGame = new ElidedLabel(Role::Ink2, m_compactGameBox);
         setToolTipWhenElided(m_compactBadge, [this]() { return !m_compactGame->isVisible() || m_compactGame->isElided(); });
         m_compactGame->setFont(LobbyTheme::uiFont(11));
         m_compactGame->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -934,11 +1047,11 @@ public:
         gameLine->addWidget(m_hoverWatchWindow);
         m_compactSeats = new ElidedLabel(Role::Ok, m_compactGameBox);
         m_compactSeats->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
-        m_compactSeats->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        // Let the seat count elide before clipping the hover action.
         gameLine->addWidget(m_compactSeats);
-        compact->addWidget(m_compactGameBox, 2);
+        m_compact->addDetail(m_compactGameBox);
         m_compactTags = new GameOptionTags(m_compact);
-        compact->addWidget(m_compactTags);
+        m_compact->addDetail(m_compactTags);
         m_compactMeta = new QWidget(m_compact);
         auto* compactMeta = new QHBoxLayout(m_compactMeta);
         compactMeta->setContentsMargins(0, 0, 0, 0);
@@ -952,7 +1065,6 @@ public:
         compactMeta->addWidget(m_compactViewerIcon);
         m_compactViewers = new ElidedLabel(Role::Muted, m_compactMeta);
         m_compactViewers->setFont(LobbyTheme::uiFont(11, QFont::DemiBold));
-        m_compactViewers->setMinimumWidth(QFontMetrics(m_compactViewers->font()).horizontalAdvance(QStringLiteral("00")));
         compactMeta->addWidget(m_compactViewers);
         // A match without a replay keeps the space, so its time lines up with the rest.
         for (QWidget* keep : {static_cast<QWidget*>(m_compactViewerIcon), static_cast<QWidget*>(m_compactViewers)})
@@ -1043,6 +1155,10 @@ public:
             ++index;
         }
         m_compactTags->setTags(view.settings, true);
+        m_sub->setWanted(m_modded, view.settings.modded);
+        m_modded->setToolTip(view.settings.tip);
+        m_compactModded->setVisible(view.settings.modded);
+        m_compactModded->setToolTip(view.settings.tip);
         m_seats->setText(view.openSeats == 1 ? tr("1 seat open") : tr("%1 seats open").arg(view.openSeats));
         m_sub->setWanted(m_watchingTag, view.watching);
         m_sub->setWanted(m_noReplayTag, view.matchId == 0 && joinable);
@@ -1137,7 +1253,48 @@ public:
         update();
     }
 
-    // The minimal list: one line a match, the whole row once it's opened.
+    bool clockNeedsSpace() const
+    {
+        return m_compactTime->fontMetrics().horizontalAdvance(m_compactTime->text()) > m_compactTime->width();
+    }
+
+    struct Columns
+    {
+        bool modded = false;
+        int players = 110;
+        int game = 84;
+        int tags = 0;
+        int time = 0;
+        int viewers = 0;
+    };
+
+    void measureColumns(Columns& widths) const
+    {
+        widths.modded = widths.modded || m_view.settings.modded;
+        widths.players = std::max(widths.players, std::min(m_compactPlayers->fullWidth(), 260));
+        int game = std::clamp(m_compactGame->sizeHint().width(), 84, 144);
+        if (m_view.openSeats > 0)
+            game += m_compactSeats->sizeHint().width() + 8;
+        widths.game = std::max(widths.game, game);
+        widths.tags = std::max(widths.tags, m_compactTags->sizeHint().width());
+        widths.time = std::max(widths.time, m_compactTime->fontMetrics().horizontalAdvance(m_compactTime->text()) + 1);
+        widths.viewers = std::max(widths.viewers, m_compactViewers->sizeHint().width());
+    }
+
+    void setColumns(const Columns& widths)
+    {
+        auto policy = m_compactModded->sizePolicy();
+        policy.setRetainSizeWhenHidden(widths.modded);
+        m_compactModded->setSizePolicy(policy);
+        m_compactTags->reserveColumn(widths.tags);
+        m_compactTime->setFixedWidth(widths.time);
+        const int twoDigits = m_compactViewers->fontMetrics().horizontalAdvance(QStringLiteral("00"));
+        m_compactViewers->setFixedWidth(std::max(widths.viewers, twoDigits));
+        m_compact->setColumns({{m_compactPlayers, widths.players}, {m_compactGameBox, widths.game}});
+        refreshColumns();
+    }
+
+    // Compact until the match is opened.
     void setMinimal(bool minimal)
     {
         if (m_minimal == minimal)
@@ -1217,23 +1374,14 @@ private:
         ElidedLabel* connection = nullptr;
     };
 
-    // A narrow list keeps the names and the button, and lets the numbers go.
+    // The full layout drops the numbers. Compact rows wrap their details instead.
     void refreshColumns()
     {
         m_meta->setVisible(width() >= 360);
         m_full->setToolTip(m_streaming && m_meta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
-        // The minimal line: the game's name goes first (the badge still says
-        // which), then the numbers.
-        const bool roomy = width() >= 520;
-        if (m_compactGame->isHidden() == roomy)
-        {
-            m_compactGame->setVisible(roomy);
-            m_compactGameBox->setSizePolicy(roomy ? QSizePolicy::Ignored : QSizePolicy::Preferred, QSizePolicy::Preferred);
-            static_cast<QBoxLayout*>(m_compact->layout())->setStretchFactor(m_compactGameBox, roomy ? 2 : 0);
-        }
-        m_compactMeta->setVisible(width() >= 300);
-        m_compactTags->setVisible(m_view.settings.hasRoster && width() >= 460);
-        m_compact->setToolTip(m_streaming && m_compactMeta->isHidden() ? tr("%1 watching").arg(m_view.viewers) : QString());
+        m_compact->fit(width() - 2 * kListMargin + 4);
+        // Reserve the hover action's height to avoid shifting the next match.
+        m_compactGameBox->setMinimumHeight(m_compact->wrapped() ? 22 : 0);
     }
 
     void refreshDensity()
@@ -1264,6 +1412,8 @@ private:
     PlayersLine* m_players = nullptr;
     FittingLine* m_sub = nullptr;
     StatusTag* m_watchingTag = nullptr;
+    IconLabel* m_modded = nullptr;
+    IconLabel* m_compactModded = nullptr;
     ElidedLabel* m_game = nullptr;
     StatusTag* m_settingsTags[3] = {};
     GameOptionTags* m_compactTags = nullptr;
@@ -1282,7 +1432,7 @@ private:
     DetailLine m_lines[4];
     ElidedLabel* m_roomLine = nullptr;
     QWidget* m_full = nullptr;
-    QWidget* m_compact = nullptr;
+    CompactRow* m_compact = nullptr;
     GameBadge* m_compactBadge = nullptr;
     PlayersLine* m_compactPlayers = nullptr;
     QWidget* m_compactGameBox = nullptr;
@@ -1323,7 +1473,7 @@ public:
         m_markIcon = new IconLabel(QStringLiteral("vip-crown-fill"), Role::Accent, 12, this);
         m_mark = new ElidedLabel(Role::Accent, this);
         m_mark->setFont(LobbyTheme::pixelFont(10, 1.0));
-        m_game = new ElidedLabel(Role::Muted, this);
+        m_game = new ElidedLabel(Role::Ink2, this);
         setToolTipWhenElided(m_badge, [this]() { return !m_game->isVisible() || m_game->isElided(); });
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -1624,8 +1774,16 @@ void LiveGallery::updateDurations()
 {
     if (m_featuredRoomId != 0)
         m_featured->updateDuration();
+    // Only remeasure the list when a clock grows (for example, at 1:00:00).
+    bool refit = false;
     for (auto* row : m_rows)
+    {
         row->updateDuration();
+        if (m_minimal && row->clockNeedsSpace())
+            refit = true;
+    }
+    if (refit)
+        alignCompactRows(m_rows);
 }
 
 QList<LiveMatchView> LiveGallery::visibleMatches() const
@@ -1763,6 +1921,9 @@ void LiveGallery::rebuild()
     for (auto* row : m_rows)
         row->setExpanded(row->roomId() == m_expandedRoomId);
 
+    if (m_minimal)
+        alignCompactRows(m_rows);
+
     // Explain an empty list, including when the game filter or the search
     // hides other matches.
     const bool searched = visible.isEmpty() && !m_matches.isEmpty() && !m_searchEdit->text().trimmed().isEmpty();
@@ -1853,6 +2014,7 @@ public:
         QHBoxLayout* nameRow = m_nameLine->lineLayout();
         nameRow->setSpacing(5);
         m_lock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_nameLine);
+        m_modded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_nameLine);
         // in the accent: news about the room, not the red of something live
         m_inGame = new StatusTag(StatusTag::Kind::Accent, m_nameLine);
         m_inGame->setTag(StatusTag::Kind::Accent, tr("In game"));
@@ -1860,16 +2022,17 @@ public:
         m_name->setFont(LobbyTheme::uiFont(13, QFont::DemiBold));
         m_name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         nameRow->addWidget(m_lock);
+        nameRow->addWidget(m_modded);
         nameRow->addWidget(m_inGame);
         nameRow->addWidget(m_name, 1);
-        // Short of room, the room's name always stays, then In game and the lock.
-        m_nameLine->setRanking({ m_name, m_inGame, m_lock });
+        // Short of room, the room's name always stays, then the wrench, In game and the lock.
+        m_nameLine->setRanking({ m_name, m_modded, m_inGame, m_lock });
         m_nameLine->setWanted(m_name, true);
         // Never shorter than the name, whatever gives way.
         m_nameLine->setMinimumHeight(m_name->sizeHint().height());
         grid->addWidget(m_nameLine, 0, 0);
 
-        m_game = new ElidedLabel(Role::Muted, this);
+        m_game = new ElidedLabel(Role::Ink2, this);
         m_game->setFont(LobbyTheme::uiFont(11));
         m_game->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         grid->addWidget(m_game, 1, 0);
@@ -1923,7 +2086,7 @@ public:
         auto* meta = new QHBoxLayout;
         meta->setSpacing(6);
         m_flag = new CountryFlag(this);
-        m_host = new ElidedLabel(Role::Muted, this);
+        m_host = new ElidedLabel(Role::Ink, this);
         m_host->setFont(LobbyTheme::uiFont(11));
         m_host->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_pips = new SeatPips(this);
@@ -1955,25 +2118,26 @@ public:
         });
 
         // The minimal line: the room, its host, its game, its seats and your ping.
-        m_compact = new QWidget(this);
-        auto* compact = new QHBoxLayout(m_compact);
-        compact->setContentsMargins(12, 0, 10, 0);
-        compact->setSpacing(6);
-        // The lock and the in-game tag go in the name's column, so the game's lines up.
+        m_compact = new CompactRow(this, 6);
+        m_compact->setContentsMargins(12, 0, 10, 0);
+        auto* compact = m_compact->top();
+        // Keep the name at the leading edge, with any status markers after it.
         m_compactNameBox = new QWidget(m_compact);
         m_compactNameBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto* nameLine = new QHBoxLayout(m_compactNameBox);
         nameLine->setContentsMargins(0, 0, 0, 0);
         nameLine->setSpacing(5);
         m_compactLock = new IconLabel(QStringLiteral("lock-fill"), Role::Muted, 12, m_compactNameBox);
-        nameLine->addWidget(m_compactLock);
+        m_compactModded = new IconLabel(QStringLiteral("wrench"), Role::Warn, 12, m_compactNameBox);
         m_compactInGame = new StatusTag(StatusTag::Kind::Accent, m_compactNameBox);
         m_compactInGame->setTag(StatusTag::Kind::Accent, tr("In game"));
-        nameLine->addWidget(m_compactInGame);
         m_compactName = new ElidedLabel(Role::Ink, m_compactNameBox);
         m_compactName->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        m_compactName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        nameLine->addWidget(m_compactName, 1);
+        nameLine->addWidget(m_compactName);
+        nameLine->addWidget(m_compactLock);
+        nameLine->addWidget(m_compactModded);
+        nameLine->addWidget(m_compactInGame);
+        nameLine->addStretch(1);
         compact->addWidget(m_compactNameBox, 3);
         // Who hosts it, flag and name as the whole row has them.
         m_compactHostBox = new QWidget(m_compact);
@@ -1983,30 +2147,31 @@ public:
         hostLine->setSpacing(5);
         m_compactFlag = new CountryFlag(m_compactHostBox);
         hostLine->addWidget(m_compactFlag);
-        m_compactHost = new ElidedLabel(Role::Ink2, m_compactHostBox);
+        m_compactHost = new ElidedLabel(Role::Ink, m_compactHostBox);
         m_compactHost->setFont(LobbyTheme::uiFont(11));
         m_compactHost->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         hostLine->addWidget(m_compactHost, 1);
-        compact->addWidget(m_compactHostBox, 2);
-        // The game, then the pointer's Join, which goes at the end of whichever
-        // of these columns is the last one showing (refreshCompactColumns).
+        m_compact->addDetail(m_compactHostBox);
+        // Keep the hover action inside the game column so it cannot trigger a wrap.
         m_compactGameBox = new QWidget(m_compact);
         m_compactGameBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto* gameLine = new QHBoxLayout(m_compactGameBox);
         gameLine->setContentsMargins(0, 0, 0, 0);
         gameLine->setSpacing(6);
-        m_compactGame = new ElidedLabel(Role::Muted, m_compactGameBox);
+        m_compactGame = new ElidedLabel(Role::Ink2, m_compactGameBox);
         m_compactGame->setFont(LobbyTheme::uiFont(11));
         m_compactGame->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         gameLine->addWidget(m_compactGame, 1);
         m_hoverJoin = new LobbyButton(tr("Join"), LobbyButton::Kind::Secondary, m_compactGameBox);
         m_hoverJoin->setObjectName("RoomHoverJoinButton");
         m_hoverJoin->setButtonSize(LobbyButton::Size::Compact);
+        // Keep both lines at the same positions when the hover action appears.
+        m_compactGameBox->setMinimumHeight(m_hoverJoin->sizeHint().height());
         m_hoverJoin->setVisible(false);
         gameLine->addWidget(m_hoverJoin);
-        compact->addWidget(m_compactGameBox, 2);
+        m_compact->addDetail(m_compactGameBox);
         m_compactTags = new GameOptionTags(m_compact);
-        compact->addWidget(m_compactTags);
+        m_compact->addDetail(m_compactTags);
         m_compactSeats = new QLabel(m_compact);
         m_compactSeats->setFont(LobbyTheme::uiFont(11));
         m_compactSeats->setProperty("role", "muted");
@@ -2032,7 +2197,7 @@ public:
         connect(m_hoverJoin, &QPushButton::clicked, m_join, &QPushButton::click);
     }
 
-    void apply(const RoomRowView& view)
+    void apply(const RoomRowView& view, bool roomAlongside)
     {
         m_view = view;
         // Names show whole as tooltips only while cut off (ElidedLabel).
@@ -2040,7 +2205,6 @@ public:
         m_gameOptionsTag->setTags(view.settings);
         m_extraTags->setTags(view.settings);
         m_compactTags->setTags(view.settings, true);
-        refreshCompactColumns();
         if (view.maxPing > 0)
         {
             m_pingLimitBars->setPixmap(LobbyTheme::pingLimitIcon(view.maxPing, QColor(), devicePixelRatioF()));
@@ -2050,6 +2214,8 @@ public:
             m_pingLimit->setToolTip(tip);
         }
         m_nameLine->setWanted(m_lock, view.hasPassword);
+        m_nameLine->setWanted(m_modded, view.settings.modded);
+        m_modded->setToolTip(view.settings.tip);
         m_nameLine->setWanted(m_inGame, view.inGame);
         m_nameLine->fit();
         m_game->setText(view.game);
@@ -2070,6 +2236,8 @@ public:
         m_ping->setToolTip(pingTip);
 
         m_compactLock->setVisible(view.hasPassword);
+        m_compactModded->setVisible(view.settings.modded);
+        m_compactModded->setToolTip(view.settings.tip);
         m_compactInGame->setVisible(view.inGame);
         m_compactName->setText(view.name);
         m_compactFlag->setCountry(view.hostCountry);
@@ -2089,15 +2257,15 @@ public:
         const bool refused = view.refusal != RoomRowView::Refusal::None;
         const bool blocked = !view.hasRom || tooFewSeats || refused;
         m_name->setRole(view.mine ? Role::Accent : view.hasRom ? Role::Ink : Role::Muted);
-        m_game->setRole(view.hasRom ? Role::Muted : Role::Faint);
+        m_game->setRole(view.hasRom ? Role::Ink2 : Role::Muted);
         m_compactName->setRole(view.mine ? Role::Accent : view.hasRom ? Role::Ink : Role::Muted);
-        m_compactHost->setRole(view.hasRom ? Role::Ink2 : Role::Muted);
-        m_compactGame->setRole(view.hasRom ? Role::Muted : Role::Faint);
+        m_compactGame->setRole(view.hasRom ? Role::Ink2 : Role::Muted);
         m_join->setDashed(!view.mine && blocked);
         const QString joinIcon = view.hasPassword && !view.mine && !blocked && !full
             ? QStringLiteral("lock-line") : QString();
         m_join->setIconName(joinIcon);
         m_hoverJoin->setIconName(joinIcon);
+        m_join->setVisible(!view.mine || !roomAlongside);
         m_join->setEnabled(view.mine || (!blocked && !full && !view.measuring));
         if (view.mine)
         {
@@ -2160,7 +2328,51 @@ public:
         update();
     }
 
-    // The minimal list: one line a room, the whole row once it's opened.
+    struct Columns
+    {
+        int name = kNameReadable;
+        int flag = 0;
+        int host = 64;
+        int game = 80;
+        int tags = 0;
+        int seats = 22;
+        int ping = 22;
+    };
+
+    void measureColumns(Columns& widths) const
+    {
+        int name = std::min(m_compactName->sizeHint().width(), 180);
+        if (m_view.hasPassword)
+            name += m_compactLock->width() + 5;
+        if (m_view.settings.modded)
+            name += m_compactModded->width() + 5;
+        if (m_view.inGame)
+            name += m_compactInGame->sizeHint().width() + 5;
+        widths.name = std::max(widths.name, name);
+        if (!m_compactFlag->isHidden())
+            widths.flag = m_compactFlag->width() + 5;
+        widths.host = std::max(widths.host, std::min(m_compactHost->sizeHint().width(), 128));
+        widths.game = std::max(widths.game, std::min(m_compactGame->sizeHint().width(), 144));
+        widths.tags = std::max(widths.tags, m_compactTags->sizeHint().width());
+        widths.seats = std::max(widths.seats, m_compactSeats->fontMetrics().horizontalAdvance(m_compactSeats->text()) + 1);
+        widths.ping = std::max(widths.ping, m_compactPing->fontMetrics().horizontalAdvance(m_compactPing->text()) + 1);
+    }
+
+    void setColumns(const Columns& widths)
+    {
+        auto policy = m_compactFlag->sizePolicy();
+        policy.setRetainSizeWhenHidden(widths.flag > 0);
+        m_compactFlag->setSizePolicy(policy);
+        m_compactTags->reserveColumn(widths.tags);
+        m_compactSeats->setFixedWidth(widths.seats);
+        m_compactPing->setFixedWidth(widths.ping);
+        m_compact->setColumns({{m_compactNameBox, widths.name}, {m_compactHostBox, widths.host + widths.flag},
+                               {m_compactGameBox, widths.game}});
+        if (!m_expanded)
+            refreshCompactColumns();
+    }
+
+    // Compact until the room is opened.
     void setMinimal(bool minimal)
     {
         if (m_minimal == minimal)
@@ -2219,7 +2431,6 @@ protected:
     void resizeEvent(QResizeEvent* event) override
     {
         QFrame::resizeEvent(event);
-        refreshCompactColumns();
         refreshLimits();
     }
 
@@ -2251,6 +2462,11 @@ private:
     // limit's number, then the limits.
     void refreshLimits()
     {
+        if (m_minimal && !m_expanded)
+        {
+            refreshCompactColumns();
+            return;
+        }
         const bool wired = m_view.wiredOnly;
         const bool ping = m_view.maxPing > 0;
         const int w = width();
@@ -2266,13 +2482,17 @@ private:
         if (tag)
         {
             constexpr int kGap = 8;
-            int room = w - 22 - m_join->sizeHint().width() - 2 * kGap - m_gameOptionsTag->sizeHint().width();
+            int room = w - 22 - kGap - m_gameOptionsTag->sizeHint().width();
+            if (!m_join->isHidden())
+                room -= m_join->sizeHint().width() + kGap;
             if (!m_limits->isHidden())
                 room -= m_limits->sizeHint().width() + kGap;
             if (m_minimal)
                 room -= m_less->width() + kGap;
             if (m_view.hasPassword)
                 room -= m_lock->width() + 5;
+            if (m_view.settings.modded)
+                room -= m_modded->width() + 5;
             if (m_view.inGame)
                 room -= m_inGame->sizeHint().width() + 5;
             tag = room >= std::min(m_name->sizeHint().width(), kNameReadable);
@@ -2282,7 +2502,7 @@ private:
         const bool wrapped = !tag && m_view.settings.hasRoster;
         m_extraTags->setVisible(wrapped);
         const int extra = wrapped ? m_extraTags->wrapTo(w - 22) + 4 : 0;
-        setFixedHeight(m_minimal && !m_expanded ? kCompactHeight : kFullHeight + extra);
+        setFixedHeight(kFullHeight + extra);
     }
 
     static constexpr int kLimitsFrom = 300;    // narrower, the limits go
@@ -2325,28 +2545,13 @@ private:
     // to take or a room to go back to; a row you can't join shows none.
     void refreshHover()
     {
-        m_hoverJoin->setVisible(m_minimal && !m_expanded && underMouse() && m_join->isEnabled());
+        m_hoverJoin->setVisible(m_minimal && !m_expanded && underMouse() && !m_join->isHidden() && m_join->isEnabled());
     }
 
-    // A narrower minimal line lets the game's name go first, then the host's,
-    // and keeps the room's. The pointer's Join sits at the end of the last
-    // column showing, just before the seats, so the text under it elides and
-    // nothing on the line moves.
     void refreshCompactColumns()
     {
-        m_compactTags->setVisible(m_view.settings.hasRoster && width() >= 300);
-        m_compactGameBox->setVisible(width() >= 520);
-        m_compactHostBox->setVisible(width() >= 340);
-        QWidget* column = !m_compactGameBox->isHidden() ? m_compactGameBox
-                        : !m_compactHostBox->isHidden() ? m_compactHostBox
-                                                        : m_compactNameBox;
-        if (m_hoverJoin->parentWidget() == column)
-            return;
-        const bool shown = !m_hoverJoin->isHidden();
-        m_hoverJoin->parentWidget()->layout()->removeWidget(m_hoverJoin);
-        m_hoverJoin->setParent(column);
-        static_cast<QBoxLayout*>(column->layout())->addWidget(m_hoverJoin);
-        m_hoverJoin->setVisible(shown);
+        m_compact->fit(rect().marginsRemoved(m_compact->contentsMargins()).width());
+        setFixedHeight(m_compact->wrapped() ? 48 : kCompactHeight);
     }
 
     RoomRowView m_view;
@@ -2354,8 +2559,9 @@ private:
     bool m_minimal = false;
     bool m_expanded = false;
     QWidget* m_full = nullptr;
-    QWidget* m_compact = nullptr;
+    CompactRow* m_compact = nullptr;
     IconLabel* m_compactLock = nullptr;
+    IconLabel* m_compactModded = nullptr;
     StatusTag* m_compactInGame = nullptr;
     ElidedLabel* m_compactName = nullptr;
     QWidget* m_compactNameBox = nullptr;
@@ -2372,6 +2578,7 @@ private:
     IconButton* m_less = nullptr;
     FittingLine* m_nameLine = nullptr;
     IconLabel* m_lock = nullptr;
+    IconLabel* m_modded = nullptr;
     StatusTag* m_inGame = nullptr;
     ElidedLabel* m_name = nullptr;
     GameOptionTags* m_gameOptionsTag = nullptr;
@@ -2573,6 +2780,14 @@ void RoomsColumn::setRooms(const QList<RoomRowView>& rooms)
     rebuild();
 }
 
+void RoomsColumn::setRoomAlongside(bool alongside)
+{
+    if (m_roomAlongside == alongside)
+        return;
+    m_roomAlongside = alongside;
+    rebuild();
+}
+
 void RoomsColumn::setThisGameAvailable(bool available)
 {
     m_thisGameAvailable = available;
@@ -2704,7 +2919,7 @@ void RoomsColumn::rebuild()
                     other->setExpanded(other->view().roomId == m_expandedRoomId);
             });
         }
-        row->apply(room);
+        row->apply(room, m_roomAlongside);
         row->setSelected(room.roomId == m_selectedRoomId);
         row->setMinimal(m_minimal);
         row->setExpanded(room.roomId == m_expandedRoomId);
@@ -2718,6 +2933,8 @@ void RoomsColumn::rebuild()
         row->deleteLater();
     }
     m_rows = kept;
+    if (m_minimal)
+        alignCompactRows(m_rows);
     if (!m_rows.contains(m_expandedRoomId))
         m_expandedRoomId = 0;
 

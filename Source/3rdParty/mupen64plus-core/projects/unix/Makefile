@@ -609,9 +609,11 @@ SOURCE = \
     $(SRCDIR)/main/util.c \
     $(SRCDIR)/main/cheat.c \
     $(SRCDIR)/main/eventloop.c \
+    $(SRCDIR)/main/fblock.c \
     $(SRCDIR)/main/rollback_delta.c \
     $(SRCDIR)/main/rom.c \
     $(SRCDIR)/main/savestates.c \
+    $(SRCDIR)/main/state_hash.c \
     $(SRCDIR)/main/screenshot.c \
     $(SRCDIR)/main/sdl_key_converter.c \
     $(SRCDIR)/main/workqueue.c \
@@ -635,7 +637,8 @@ CFLAGS += -I$(SUBDIR)/xxhash
 ifeq ("$(OS)","MINGW")
 SOURCE += \
     $(SRCDIR)/osal/dynamiclib_win32.c \
-    $(SRCDIR)/osal/files_win32.c
+    $(SRCDIR)/osal/files_win32.c \
+    $(SRCDIR)/osal/pagefault_win32.c
 else ifeq   ("$(OS)","OSX")
 SOURCE += \
     $(SRCDIR)/osal/dynamiclib_unix.c \
@@ -643,7 +646,8 @@ SOURCE += \
 else
 SOURCE += \
     $(SRCDIR)/osal/dynamiclib_unix.c \
-    $(SRCDIR)/osal/files_unix.c
+    $(SRCDIR)/osal/files_unix.c \
+    $(SRCDIR)/osal/pagefault_unix.c
 endif
 
 ifeq ($(OSD), 1)

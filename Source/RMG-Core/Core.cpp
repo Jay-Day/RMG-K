@@ -17,6 +17,7 @@
 #include "Plugins.hpp"
 #include "Error.hpp"
 #include "Core.hpp"
+#include "Replay/ReplaySession.hpp"
 #include "rmgk_logwriter.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
@@ -29,6 +30,12 @@
 #include <string>
 #include <cstring>
 #include <cstdlib>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 //
 // Local Variables
@@ -72,6 +79,52 @@ static bool config_override_user_dirs(void)
     }
 
     return ret == M64ERR_SUCCESS;
+}
+
+// The Enhanced frame buffer is switched on by variables that the core and the
+// graphics plugin read once.
+static const char* const l_EnhancedFrameBufferVariables[] = {"RMGK_FBSPLIT", "RMGK_FBLOCK", "RMGK_FBLIGHT"};
+
+#ifndef _WIN32
+// The number tells programs started from here, which inherit the variables, that
+// the setting isn't theirs. The readers look at the first character only.
+static std::string enhanced_frame_buffer_value(void)
+{
+    return "1 " + std::to_string(getpid());
+}
+#endif // !_WIN32
+
+// If any of the variables is already set, all stay as they are.
+static void apply_enhanced_frame_buffer_setting(void)
+{
+#ifdef NETPLAY
+    CoreClearInheritedEnhancedFrameBuffer();
+
+    if (!CoreEnhancedFrameBufferAvailable() || !CoreSettingsGetBoolValue(SettingsID::Core_EnhancedFrameBuffer))
+    {
+        return;
+    }
+
+    for (const char* name : l_EnhancedFrameBufferVariables)
+    {
+        if (std::getenv(name) != nullptr)
+        {
+            return;
+        }
+    }
+
+    for (const char* name : l_EnhancedFrameBufferVariables)
+    {
+#ifdef _WIN32
+        _putenv_s(name, "1");
+        // Programs started from here don't inherit it: the setting is theirs to
+        // read. getenv() still finds it, it keeps a list of its own.
+        SetEnvironmentVariableA(name, nullptr);
+#else
+        setenv(name, enhanced_frame_buffer_value().c_str(), 1);
+#endif // _WIN32
+    }
+#endif // NETPLAY
 }
 
 //
@@ -180,7 +233,36 @@ CORE_EXPORT bool CoreInit(void)
     }
 
     CoreReadRomHeaderAndSettingsCache();
+    apply_enhanced_frame_buffer_setting();
     return true;
+}
+
+CORE_EXPORT void CoreClearInheritedEnhancedFrameBuffer(void)
+{
+#ifndef _WIN32
+    // Only another process's value: one set by hand is a choice made for this one.
+    for (const char* name : l_EnhancedFrameBufferVariables)
+    {
+        const char* now = std::getenv(name);
+        if (now != nullptr && std::strncmp(now, "1 ", 2) == 0 && enhanced_frame_buffer_value() != now)
+        {
+            unsetenv(name);
+        }
+    }
+#endif // !_WIN32
+}
+
+CORE_EXPORT bool CoreEnhancedFrameBufferAvailable(void)
+{
+#if !defined(NETPLAY)
+    // only builds with netplay pass the copies on to the plugin
+    return false;
+#elif defined(_WIN32)
+    return true;
+#else
+    const auto available = reinterpret_cast<int (*)(void)>(CoreGetLibrarySymbol(l_CoreLibHandle, "RmgkLockAvailable"));
+    return available != nullptr && available() != 0;
+#endif
 }
 
 CORE_EXPORT void CoreSetUserFilesReadOnly(void)
@@ -202,6 +284,7 @@ CORE_EXPORT bool CoreUserFilesReadOnly(void)
 
 CORE_EXPORT void CoreShutdown(void)
 {
+    rmgk::replay::FlushPendingWrites(std::chrono::seconds(4));
     rmgk_logwriter::flush();
 
     CorePluginsShutdown();

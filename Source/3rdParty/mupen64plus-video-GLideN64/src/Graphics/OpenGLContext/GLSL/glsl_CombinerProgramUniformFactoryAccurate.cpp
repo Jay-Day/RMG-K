@@ -1,6 +1,7 @@
 #include "glsl_CombinerProgramUniformFactoryAccurate.h"
 #include <Config.h>
 #include <FrameBuffer.h>
+#include <FrameBufferSplit.h>
 #include <Textures.h>
 #include <DisplayWindow.h>
 #include <Debugger.h>
@@ -260,7 +261,9 @@ public:
 				float fuls = pTile->fuls;
 				float fult = pTile->fult;
 				if (pTile->frameBufferAddress > 0u) {
-					FrameBuffer * pBuffer = frameBufferList().getBuffer(pTile->frameBufferAddress);
+					// RMG-K lockstep: the buffer or copy of the picture the tile was loaded from, as the texture
+					// bound for it (FBLock_TileBuffer); a copy is no buffer of the list
+					FrameBuffer * pBuffer = pTile->fbBufId != 0 ? FBLock_TileBufferById(pTile->fbBufId, pTile->fbFromCopy != 0) : FBLock_TileBuffer(pTile->frameBufferAddress, pTile->fbFromCopy != 0);	// RMG-K load map: by id
 					if (pBuffer != nullptr) {
 						if (pTile->masks > 0 && pTile->clamps == 0u)
 							fuls = float(pTile->uls % (1 << pTile->masks));
@@ -268,6 +271,8 @@ public:
 							fult = float(pTile->ult % (1 << pTile->maskt));
 					} else {
 						pTile->frameBufferAddress = 0u;
+						pTile->fbFromCopy = 0;
+						pTile->fbBufId = 0;
 					}
 				}
 				aTexOffset[t][0] = fuls;
@@ -304,8 +309,8 @@ public:
 			} else {
 				aTexWrap[t][0] = f32(1 << pTile->masks) * pTexture->hdRatioS;
 				aTexWrap[t][1] = f32(1 << pTile->maskt) * pTexture->hdRatioT;
-				aTexClamp[t][0] = f32(pTile->lrs - pTile->uls + 1) * pTexture->hdRatioS - 1.0f;
-				aTexClamp[t][1] = f32(pTile->lrt - pTile->ult + 1) * pTexture->hdRatioT - 1.0f;
+				aTexClamp[t][0] = f32(((pTile->lrs - pTile->uls) & 0x03FF) + 1) * pTexture->hdRatioS - 1.0f;
+				aTexClamp[t][1] = f32(((pTile->lrt - pTile->ult) & 0x03FF) + 1) * pTexture->hdRatioT - 1.0f;
 				aTexWrapEn[t][0] = f32(pTile->masks == 0 ? 0 : 1);
 				aTexWrapEn[t][1] = f32(pTile->maskt == 0 ? 0 : 1);
 				aTexClampEn[t][0] = f32(gDP.otherMode.cycleType == G_CYC_COPY ? 0 : (pTile->masks == 0 ? 1 : pTile->clamps));

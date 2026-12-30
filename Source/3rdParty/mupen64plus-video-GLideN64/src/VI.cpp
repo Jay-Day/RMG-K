@@ -1,6 +1,10 @@
 #include "GLideN64.h"
 #include <math.h>
+#include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <algorithm>
+#include <vector>
 #include "Types.h"
 #include "VI.h"
 #include "N64.h"
@@ -17,6 +21,9 @@
 #include "osal_keys.h"
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
+#include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
+#include "FBByteCmp.h"
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include <Graphics/Context.h>
@@ -50,10 +57,27 @@ bool VI_SizeRegsChanged()
 	return memcmp(regs, VI.sizeRegs, sizeof(regs)) != 0;
 }
 
+// The lines of the picture from one line of a field to its next, as far as VI_WIDTH makes them
+static u32 _fieldStep()
+{
+	if ((*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) == 0)
+		return 1;
+	f32 fullWidth = 640.0f;
+	if ((*REG.VI_X_SCALE) % 512 == 0)
+		fullWidth *= _FIXED2FLOAT(_SHIFTR(*REG.VI_X_SCALE, 0, 12), 10);
+	if (fullWidth == 0.0f || *REG.VI_WIDTH <= fullWidth)
+		return 1;
+	return (u32)floorf(*REG.VI_WIDTH / fullWidth + 0.5f);
+}
+
+u32 VI_PictureWidth()
+{
+	return _SHIFTR(*REG.VI_WIDTH, 0, 12) / _fieldStep();
+}
+
 void VI_UpdateSize()
 {
 	_sizeRegs(VI.sizeRegs);
-	const f32 xScale = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 0, 12 ), 10 );
 //	f32 xOffset = _FIXED2FLOAT( _SHIFTR( *REG.VI_X_SCALE, 16, 12 ), 10 );
 
 	const u32 vScale = _SHIFTR(*REG.VI_Y_SCALE, 0, 12);
@@ -79,14 +103,9 @@ void VI_UpdateSize()
 	VI.interlaced = (*REG.VI_STATUS & VI_STATUS_SERRATE_ENABLED) != 0;
 
 	if (VI.interlaced) {
-		f32 fullWidth = 640.0f;
-		if ((*REG.VI_X_SCALE) % 512 == 0)
-			fullWidth *= xScale;
-		if (*REG.VI_WIDTH > fullWidth) {
-			const u32 scale = (u32)floorf(*REG.VI_WIDTH / fullWidth + 0.5f);
-			VI.width /= scale;
-			VI.real_height *= scale;
-		}
+		const u32 scale = _fieldStep();
+		VI.width /= scale;
+		VI.real_height *= scale;
 		if (VI.real_height % 2 == 1)
 			--VI.real_height;
 	} //else if (hEnd != 0 && *REG.VI_WIDTH != 0)
@@ -109,12 +128,15 @@ void VI_UpdateSize()
 	FrameBufferList & fbList = frameBufferList();
 	FrameBuffer * pBuffer = fbList.findBuffer(VI.lastOrigin & 0xffffff);
 	DepthBuffer * pDepthBuffer = pBuffer != nullptr ? pBuffer->m_pDepthBuffer : nullptr;
+	const bool sizeChanged = (interlacedPrev != VI.interlaced) || (VI.width > 0 && VI.width != VI.widthPrev);
 	if (config.frameBufferEmulation.enable &&
-		((interlacedPrev != VI.interlaced) ||
-		(VI.width > 0 && VI.width != VI.widthPrev) ||
+		(sizeChanged ||
 		(!VI.interlaced && pDepthBuffer != nullptr && pDepthBuffer->m_width != VI.width))) {
-		fbList.removeBuffers(VI.widthPrev);
-		fbList.removeBuffers(VI.width);
+		if (!FBSplit_Active() || config.video.multisampling != 0) {
+			fbList.removeBuffers(VI.widthPrev);
+			fbList.removeBuffers(VI.width);
+		} else if (sizeChanged)
+			fbList.fbsSizeChanged();
 		depthBufferList().destroy();
 		depthBufferList().init();
 	}
@@ -195,7 +217,8 @@ static void checkHotkeys()
 	}
 
 
-	if (osal_is_key_pressed(config.hotkeys.enabledKeys[Config::hkFBEmulation], 0x0001)) {
+	// RMG-K: the split frame buffer mode keeps frame buffer emulation on
+	if (!FBSplit_Enabled() && osal_is_key_pressed(config.hotkeys.enabledKeys[Config::hkFBEmulation], 0x0001)) {
 		config.frameBufferEmulation.enable = !config.frameBufferEmulation.enable;
 		dwnd().stop();
 		dwnd().start();
@@ -262,15 +285,22 @@ static void checkHotkeys()
 
 void VI_UpdateScreen()
 {
+	// RMG-K split frame buffer mode (FrameBufferSplit.h): counts the screen
+	// update when it ends, and notes the origin as a main buffer
+	struct SplitViEnd { ~SplitViEnd() { FBSplit_EndVi(); } } splitViEnd;
+	FBSplit_NoteOrigin(*REG.VI_ORIGIN);
+
 	if (VI.lastOrigin == -1) // Workaround for Mupen64Plus issue with initialization
 		gfxContext.isError();
 
 	DebugMsg(DEBUG_DETAIL, "VI_UpdateScreen Origin: %08x, Old origin: %08x, width: %d\n", *REG.VI_ORIGIN, VI.lastOrigin, *REG.VI_WIDTH);
 
-	if (ConfigOpen)
-		return;
+#if defined(M64P_GLIDENUI) || !defined(MUPENPLUSAPI)
+	Config_TakeChanges();
+#endif
 
 	perf.increaseVICount();
+	FBLight_CheckVi();
 	DisplayWindow & wnd = dwnd();
 	if (wnd.changeWindow())
 		return;
@@ -298,10 +328,18 @@ void VI_UpdateScreen()
 		FrameBuffer * pBuffer = frameBufferList().findBuffer(*REG.VI_ORIGIN & 0xffffff);
 		if (FBTransitions_KeepPicture(pBuffer != nullptr))
 			return;
+		// RMG-K split mode: a picture of the size the screen had before, and no new one comes: as without it
+		if (FBSplit_OutdatedPicture(pBuffer)) {
+			frameBufferList().removeBuffer(pBuffer->m_startAddress);
+			pBuffer = nullptr;
+		}
 		if (pBuffer == nullptr) {
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 		} else if (!FBInfo::fbInfo.isSupported() &&
 				 (config.generalEmulation.hacks & hack_RE2) == 0 &&
+				 // RMG-K diff-then-draw: a buffer with a reference gets every changed texel from RDRAM below
+				 // (FBBc_DiffShown): no sampled check, no whole-buffer copy
+				 !FBBc_Has(pBuffer) &&
 				 !pBuffer->isValid(true)) {
 			gDP.changed |= CHANGED_CPU_FB_WRITE;
 			if (config.frameBufferEmulation.copyToRDRAM == 0 && (config.generalEmulation.hacks & hack_subscreen) == 0)
@@ -322,8 +360,28 @@ void VI_UpdateScreen()
 			break;
 		}
 
+		// RMG-K split mode: a re-run left out what this buffer should hold: the last picture stays
+		if (bNeedSwap && FBSplit_KeepScreen(pBuffer, bCFB)) {
+			bNeedSwap = false;
+			wnd.noteKeptScreen();
+		}
+		// RMG-K split mode: the held picture was drawn again (FrameBufferSplit.h)
+		if (FBSplit_TakeShowAgain() && !bNeedSwap) {
+			bNeedSwap = true;
+			wnd.noteShownAgain();
+		}
+
 		if (bNeedSwap) {
-			if (bCFB) {
+			// RMG-K split mode: no buffer at the origin, but a picture a list
+			// just finished to show (FrameBufferSplit.h): no buffer from RDRAM
+			const u32 splitNoOrigin = pBuffer == nullptr && FBSplit_Active() ? FBSplit_EarlyNoOrigin() : 0;
+			// RMG-K split mode: no picture for this screen there yet: the last one stays
+			if (splitNoOrigin == 0 && FBSplit_NoPictureYet(pBuffer)) {
+				wnd.noteKeptScreen();
+				VI.lastOrigin = *REG.VI_ORIGIN;
+				return;
+			}
+			if (bCFB && splitNoOrigin == 0) {
 				if (pBuffer == nullptr || pBuffer->m_width != VI.width) {
 					if (!bVIUpdated) {
 						VI_UpdateSize();
@@ -336,16 +394,42 @@ void VI_UpdateScreen()
 				}
 			}
 //			if ((((*REG.VI_STATUS) & 3) > 0) && (gDP.colorImage.changed || bCFB)) { // Does not work in release build!!!
-			if (((*REG.VI_STATUS) & VI_STATUS_TYPE_32) > 0) {
+			// RMG-K: the screen update after a window change that restored the buffers (FrameBufferList::
+			// fbsRestoredVi) copies no RDRAM over the shown buffer's picture
+			const bool restored = FrameBufferList::fbsRestoredVi == FBSplit_Vi() + 1;
+			if (((*REG.VI_STATUS) & VI_STATUS_TYPE_32) > 0 && splitNoOrigin == 0 && !restored) {
 				if (!bVIUpdated) {
 					VI_UpdateSize();
 					bVIUpdated = true;
 				}
 				FrameBuffer_CopyFromRDRAM(*REG.VI_ORIGIN & 0xffffff, bCFB);
 			}
-			frameBufferList().renderBuffer();
+			// RMG-K split mode: early presentation, never for a picture the
+			// CPU wrote into a drawn buffer; when no buffer was at the origin,
+			// only the rule for buffers no list drew into applies
+			FrameBuffer * pShown = FBSplit_Active() ? frameBufferList().findBuffer(*REG.VI_ORIGIN & 0xffffff) : nullptr;
+			if (bCFB && (pBuffer != nullptr || (pShown != nullptr && pShown->m_fbsLastDrawVi != 0)))
+				pShown = nullptr;
+			const u32 earlyOrigin = splitNoOrigin != 0 ? splitNoOrigin : FBSplit_EarlyOrigin(*REG.VI_ORIGIN, pShown);
+			// the last picture stays on the screen
+			const FrameBuffer * pNext = nullptr;
+			if (splitNoOrigin == 0 && FBSplit_TakeHoldScreen(&pNext)) {
+				FBSplit_NoteShownBuffer(pNext);
+				wnd.noteKeptScreen();
+				VI.lastOrigin = *REG.VI_ORIGIN;
+				return;
+			}
+			if (FBSplit_LogOn())
+				FBSplit_LogPresent(true, *REG.VI_ORIGIN, frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
+			// RMG-K diff-then-draw (FBByteCmp.h): what the CPU, DMA and RSP wrote into the presented buffer's RDRAM
+			// since the last list, over the chip's picture
+			FBBc_DiffShown(frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
+			frameBufferList().renderBuffer(earlyOrigin);
+			FBSplit_NoteShownBuffer(frameBufferList().findBuffer(earlyOrigin != 0 ? earlyOrigin : (*REG.VI_ORIGIN & 0xffffff)));
 			frameBufferList().clearBuffersChanged();
 			VI.lastOrigin = *REG.VI_ORIGIN;
+		} else {
+			FBSplit_NoteShownBuffer(pBuffer);
 		}
 	} else {
 		bool bNeedRender = false;
@@ -360,8 +444,17 @@ void VI_UpdateScreen()
 			bNeedRender = (gDP.changed & CHANGED_COLORBUFFER) != 0;
 			break;
 		}
-		if (bNeedRender)
-			frameBufferList().renderBuffer();
+		// RMG-K light path: the held picture was drawn again
+		if (g_fbLight && FBSplit_TakeShowAgain())
+			bNeedRender = true;
+		if (bNeedRender) {
+			const u32 lightOrigin = g_fbLight ? FBSplit_LightOrigin() : 0;
+			if (FBSplit_LogOn())
+				FBSplit_LogPresent(g_fbLight, *REG.VI_ORIGIN, g_fbLight ? frameBufferList().getCurrent() : nullptr);
+			frameBufferList().renderBuffer(lightOrigin);
+		}
+		if (g_fbLight)
+			FBSplit_NoteShownBuffer(frameBufferList().getCurrent());
 
 		gDP.changed &= ~CHANGED_COLORBUFFER;
 		VI.lastOrigin = *REG.VI_ORIGIN;

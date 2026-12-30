@@ -101,13 +101,38 @@ uint32_t* mem_base_u32(void* mem_base, uint32_t address);
 /* Whether RDRAM can go past RDRAM_MAX_SIZE: only in the full mem base. */
 int mem_base_has_extra_rdram(void* mem_base);
 
-/* RDRAM write tracking (Windows, full mem base only), for rollback delta saves.
+/* RDRAM write tracking (Windows and Linux 6.7, full mem base only), for rollback delta saves.
  * mem_base_rdram_written_pages fills pages[] with the indexes of the 4 KB RDRAM
- * pages written since the last reset and returns how many there are, or -1 when
+ * pages written since the last reset (and some that were not: pages written nearly
+ * always are listed without a check) and returns how many there are, or -1 when
  * tracking is unavailable or failed; reset != 0 also starts a new period. */
 int mem_base_rdram_tracked(void* mem_base);
 int mem_base_rdram_written_pages(void* mem_base, uint16_t* pages, int reset);
+/* The caller compared a page from that list and found it changed. Pages listed in nearly
+ * every period but not reported here for a while are tracked by the OS again. */
+void mem_base_rdram_page_changed(uint32_t page);
 int mem_base_rdram_reset_written(void* mem_base);
+
+/* Per-page write stamps for the graphics plugin (picture only; RmgkPagesWrittenSince).
+ * Off until the first call: then every page counts as written once. Each reset
+ * above (whose calls and order are unchanged) stamps the pages it fetched; a call
+ * stamps the pages of its range written since the last reset that no call saw yet,
+ * then sets out[i] (if out) to whether page first + i has a stamp newer than
+ * since. Returns the stamp for "now", 0 when RDRAM writes are not tracked. */
+uint32_t mem_base_pages_written_since(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out);
+/* As mem_base_pages_written_since without out, for a stamp the plugin compares later
+ * writes with (when the chip drew): it also takes the range's written pages out of the
+ * OS tracking, so a write after it in the same frame gets a newer stamp. Those pages
+ * stay owed to mem_base_rdram_written_pages until its next reset (same pages, same
+ * order for the delta saves as without marks). */
+uint32_t mem_base_pages_mark(void* mem_base, uint32_t first, uint32_t count);
+/* Both in one: as mem_base_pages_mark (a later write gets a newer stamp), and out[i] as
+ * mem_base_pages_written_since sets it (for the plugin's per-list check of its buffers). */
+uint32_t mem_base_pages_check(void* mem_base, uint32_t first, uint32_t count, uint32_t since, unsigned char* out);
+/* Windows: once the stamps are in use, RDRAM stays locked in memory (see mb_lock_pages). Making pages
+ * inaccessible unlocks them, and an all-zero one then counts as written at its next read: call
+ * this on the emulation thread once they are open again, before anything reads them. */
+void mem_base_rdram_relock(void* mem_base, uint32_t first, uint32_t count);
 
 void read_with_bp_checks(void* opaque, uint32_t address, uint32_t* value);
 void write_with_bp_checks(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
@@ -119,6 +144,11 @@ void activate_memory_break_write(struct memory* mem, uint32_t address);
 void deactivate_memory_break_write(struct memory* mem, uint32_t address);
 int get_memory_type(struct memory* mem, uint32_t address);
 #endif
+
+/* Host code that reads RDRAM pages (rollback saves, state hashes) reads page
+ * `page` (4 KB) through this hook when it is set and returns non-NULL: code
+ * that keeps RDRAM pages inaccessible returns a copy of the page's bytes. */
+extern const uint8_t* (*g_rdram_page_view)(uint32_t page);
 
 #endif
 

@@ -15,12 +15,14 @@
 #include <RMG-Core/Netplay.hpp>
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/rmgk_gekko.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 #include <RMG-Core/VidExt.hpp>
 #include <RMG-Core/Video.hpp>
 
 #include "OnScreenDisplay.hpp"
 
 #include <QVulkanInstance>
+#include <QVulkanFunctions>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QApplication>
@@ -30,6 +32,7 @@
 #include <chrono>
 
 #include <string>
+#include <vector>
 
 //
 // Local Variables
@@ -55,11 +58,40 @@ static void VidExt_LogOpenGLInfo(const GLubyte* vendor, const GLubyte* renderer,
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         "OpenGL vendor: " + text(vendor) + ", renderer: " + text(renderer) + ", version: " + text(version));
+    CoreMatchReportSetGraphics(text(renderer) + " (" + text(vendor) + ")", "OpenGL " + text(version));
 }
 
 static QVulkanInstance l_VulkanInstance;
 static QVulkanInfoVector<QVulkanExtension> l_VulkanExtensions;
 static QVector<const char*> l_VulkanExtensionList;
+
+// The same for match reports with Vulkan. The plugin picks the GPU, so with
+// more than one, all of them are listed.
+static void VidExt_ReportVulkanInfo(void)
+{
+    QVulkanFunctions* functions = l_VulkanInstance.functions();
+    uint32_t count = 0;
+    functions->vkEnumeratePhysicalDevices(l_VulkanInstance.vkInstance(), &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    functions->vkEnumeratePhysicalDevices(l_VulkanInstance.vkInstance(), &count, devices.data());
+    devices.resize(count);
+
+    std::string names, drivers;
+    for (const VkPhysicalDevice device : devices)
+    {
+        VkPhysicalDeviceProperties properties = {};
+        functions->vkGetPhysicalDeviceProperties(device, &properties);
+        const uint32_t version = properties.driverVersion;
+        // NVIDIA packs its driver version its own way.
+        const std::string driver = properties.vendorID == 0x10de
+            ? std::to_string(version >> 22) + "." + std::to_string((version >> 14) & 0xff)
+            : std::to_string(VK_VERSION_MAJOR(version)) + "." + std::to_string(VK_VERSION_MINOR(version)) + "." +
+                std::to_string(VK_VERSION_PATCH(version));
+        names += (names.empty() ? "" : " or ") + std::string(properties.deviceName);
+        drivers += (drivers.empty() ? "Vulkan, " : " or ") + driver;
+    }
+    CoreMatchReportSetGraphics(names.empty() ? "unknown" : names, drivers.empty() ? "unknown" : drivers);
+}
 
 static void VidExt_UpdateOsdDisplaySize(void)
 {
@@ -183,12 +215,14 @@ static m64p_error VidExt_InitWithRenderMode(m64p_render_mode RenderMode)
 {
     l_RenderMode = RenderMode;
     l_RenderThread = QThread::currentThread();
+    rmgk_gekko::set_pictures_timed(RenderMode == M64P_RENDER_OPENGL);
 
     if (RenderMode == M64P_RENDER_OPENGL)
     {
         l_SurfaceFormat = QSurfaceFormat::defaultFormat();
         l_SurfaceFormat.setOption(QSurfaceFormat::DeprecatedFunctions, 1);
         l_SurfaceFormat.setDepthBufferSize(24);
+        l_SurfaceFormat.setStencilBufferSize(8);
         l_SurfaceFormat.setProfile(QSurfaceFormat::CompatibilityProfile);
         l_SurfaceFormat.setSwapInterval(0);
         if (l_SurfaceFormat.renderableType() != QSurfaceFormat::OpenGLES)
@@ -515,7 +549,8 @@ static m64p_error VidExt_ToggleFS(void)
         return M64ERR_SYSTEM_FAIL;
     }
 
-    if (QThread::currentThread() != l_RenderThread)
+    // a plugin that draws on a thread of its own asks on the emulation thread
+    if (QThread::currentThread() == l_MainWindow->thread())
     {
         l_MainWindow->on_VidExt_ToggleFS((videoMode == CoreVideoMode::Windowed));
     }
@@ -569,6 +604,7 @@ static m64p_error VidExt_VK_GetSurface(void** Surface, void* Instance)
             return M64ERR_SYSTEM_FAIL;
         }
         (*l_VulkanWidget)->setVulkanInstance(&l_VulkanInstance);
+        VidExt_ReportVulkanInfo();
     }
 
     // attempt to retrieve vulkan surface for window

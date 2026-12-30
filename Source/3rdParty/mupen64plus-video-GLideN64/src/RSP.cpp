@@ -21,6 +21,11 @@
 #include "DisplayWindow.h"
 #include "FrameBufferTransitions.h"
 #include "CameraSmooth.h"
+#include "FrameBufferSplit.h"
+#include "FrameBufferLight.h"
+#include "FBByteCmp.h"
+#include "FBDrawnRead.h"
+#include "FBLoadMap.h"
 
 using namespace std;
 
@@ -51,14 +56,22 @@ void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered)
 		*_rendered = s_renderedDLists.exchange(0);
 }
 
+bool RSP_SkipRenderingOn()
+{
+	return s_skipRendering.load(std::memory_order_relaxed);
+}
+
 // Walks the task's display list the way _ProcessDList does, without drawing,
 // and reports whether its top level ends with gDPFullSync. Calls are followed
 // for the segments they set (_segments is updated); a conditional inside a call
 // can only cut that call short, but one at the top level could end the task
 // before the sync. A list whose texture rectangles may write game memory
 // (GraphicsDrawer.cpp) is not skipped either.
+// kLight (FrameBufferLight.h): _uses is set when the list has a colour image the light path does not keep, _draws when
+// it has a main buffer as one.
+template <bool kLight>
 static
-bool _canSkipDList(u32 * _segments)
+bool _canSkipDList(u32 * _segments, bool * _uses = nullptr, bool * _draws = nullptr)
 {
 	bool f3dex2;
 	switch (GBI.getMicrocodeType()) {
@@ -151,6 +164,12 @@ bool _canSkipDList(u32 * _segments)
 			return false;
 		} else if (depth == 0 && (cmd == G_BRANCH_Z || cmd == G_BRANCH_W || cmd == G_CULLDL)) {
 			return false;
+		} else if (kLight && cmd == G_SETCIMG) {
+			const u32 address = (_segments[(w1 >> 24) & 0x0F] + (w1 & RDRAMSize)) & RDRAMSize;
+			if (FBLight_UsesColorImage(address))
+				*_uses = true;
+			else if (address != gDP.depthImageAddress)
+				*_draws = true;
 		}
 		if (depth == 0)
 			previous = cmd;
@@ -161,6 +180,7 @@ bool _canSkipDList(u32 * _segments)
 void RSP_SetSkipHiddenRendering(bool _skip)
 {
 	s_skipHiddenRendering = _skip;
+	FBSplit_HiddenFrame(_skip);
 	// RMG-K smooth camera: a re-simulated frame follows, i.e. a rollback
 	if (_skip && g_camSmoothMode != 0)
 		CamSmooth_NoteHidden();
@@ -247,20 +267,38 @@ void RSP_CheckDLCounter()
 	}
 }
 
+// A list can wait at a branch to itself until the CPU writes the next commands there (RSP.infloop).
+// The game then has it looked at thousands of times a frame: where it waits, and the command there
+static u32 s_waitPC = 0, s_waitCmd[2];
+
+static
+void _listWaits()
+{
+	*REG.SP_STATUS &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);
+}
+
 void RSP_ProcessDList()
 {
-	RSP.LLE = false;
-
-	if (ConfigOpen) {
-		*REG.MI_INTR |= MI_INTR_DP;
-		CheckInterrupts();
+	FBSplit_NewCall();
+	FBBc_PullDma();	// RMG-K byte compare: what DMA and the RSP wrote since the last list
+	// still the same command: it would only wait again
+	if (RSP.infloop && s_waitPC != 0 && s_waitPC == RSP.PC[RSP.PCi] && !dwnd().isResizeWindow() &&
+		memcmp(s_waitCmd, RDRAM + s_waitPC, sizeof(s_waitCmd)) == 0) {
+		_listWaits();
 		return;
 	}
+	// RMG-K byte compare (FBByteCmp.h): the list's box in the current buffer, before the CPU runs again
+	struct BcListEnd { ~BcListEnd() { FBBc_ListEnd(); } } bcListEnd;
+	RSP.LLE = false;
+
+	// RMG-K diff-then-draw (FBByteCmp.h): what the CPU, DMA and RSP wrote over the buffers since, into their pictures
+	FBBc_DiffAll();
 
 	if (RSP.infloop) {
 		RSP.infloop = false;
 		RSP.halt = false;
 	} else {
+		FBLight_Update(s_skipHiddenRendering);
 		FBTransitions_Update();
 		// RMG-K smooth camera (CameraSmooth.cpp): takes up a mode change from
 		// the app's setting, then reads the camera this list draws, also for a
@@ -309,6 +347,7 @@ void RSP_ProcessDList()
 
 		if ((uc_start != RSP.uc_start) || (uc_dstart != RSP.uc_dstart))
 			gSPLoadUcodeEx(uc_start, uc_dstart, uc_dsize);
+		gSPBeginOtherMode(uc_dstart, uc_dsize);
 
 		depthBufferList().setCleared(false);
 
@@ -318,14 +357,52 @@ void RSP_ProcessDList()
 			*REG.SP_STATUS |= 0x800;   // set sig4
 		}
 
+		// RMG-K split frame buffer mode (FrameBufferSplit.h): the buffers the VI
+		// showed recently are the main ones. Only reads registers.
+		FBSplit_NoteOrigin(*REG.VI_ORIGIN);
 		// RMG-K: nor does anybody see what is drawn while a resize waits for the
 		// next VI. Players resize at different times, so the same rule applies.
-		const bool unseen = s_skipHiddenRendering || dwnd().isResizeWindow();
-		const bool skipHidden = unseen && config.frameBufferEmulation.enable == 0;
-		if (s_skipRendering || skipHidden) {
+		// The light path draws such a list: it wakes the full mode only for re-runs.
+		const bool unseen = s_skipHiddenRendering || (dwnd().isResizeWindow() && !g_fbLight);
+		bool skipHidden = unseen && config.frameBufferEmulation.enable == 0 && !FBSplit_FullRerun();
+		// split mode: a hidden list is skipped the same way if it draws only
+		// into main buffers, unless the re-run draws them (FBSplit_FullRerun)
+		bool splitHidden = s_skipHiddenRendering && !skipHidden && FBSplit_Active() && !FBSplit_FullRerun();
+		// RMG-K light path (FrameBufferLight.h): the same walk; a re-run list that uses a buffer goes to the full mode
+		u32 lightSegments[16];
+		bool lightSkip = false, lightDraws = false;
+		if (g_fbLight && skipHidden) {
+			bool uses = false;
+			memcpy(lightSegments, gSP.segment, sizeof(lightSegments));
+			lightSkip = _canSkipDList<true>(lightSegments, &uses, &lightDraws);
+			if (uses) {
+				FBLight_Wake("rerun");
+				skipHidden = false;
+				splitHidden = true;
+			}
+		}
+		if (s_skipRendering || skipHidden || splitHidden) {
 			u32 segments[16];
 			memcpy(segments, gSP.segment, sizeof(segments));
-			if (_canSkipDList(segments)) {
+			bool canSkip, skip;
+			if (splitHidden) {
+				// split mode: the same walk, which also records what the
+				// list draws into
+				canSkip = FBSplit_WalkHidden(segments, &skip);
+			} else if (g_fbLight && skipHidden) {
+				memcpy(segments, lightSegments, sizeof(segments));
+				canSkip = skip = lightSkip;
+			} else {
+				canSkip = _canSkipDList<false>(segments);
+				skip = canSkip;
+			}
+			if (skip) {
+				if (splitHidden)
+					FBSplit_TaskHiddenSkipped();
+				else if (g_fbLight)
+					FBSplit_LightSkipped(lightDraws);
+				if (FBSplit_LogOn())
+					FBSplit_LogList(splitHidden ? FBSplitList::HiddenSkipped : FBSplitList::HiddenSkippedOff);
 				// keep the segments the list set, for the next one
 				memcpy(gSP.segment, segments, sizeof(segments));
 				// what gDPFullSync does to the registers
@@ -340,8 +417,24 @@ void RSP_ProcessDList()
 			if (s_skipRendering)
 				++s_renderedDLists;
 		}
+		// the re-runs of this frame compare with what its lists do now
+		const bool walked = splitHidden || FBSplit_Recording();
+		if (!splitHidden && FBSplit_Recording()) {
+			u32 segments[16];
+			memcpy(segments, gSP.segment, sizeof(segments));
+			bool skip;
+			FBSplit_WalkHidden(segments, &skip);
+		}
+		if (splitHidden)
+			FBSplit_BeginHiddenRun();
+		FBSplit_BeginList(walked);
+		FBLight_HiddenRun(s_skipHiddenRendering && !FBSplit_FullRerun());
+		if (FBSplit_LogOn())
+			FBSplit_LogList(splitHidden ? FBSplitList::HiddenRun :
+				(s_skipHiddenRendering ? FBSplitList::HiddenFull : FBSplitList::Shown));
 	}
 
+	FBLoadMap_BeginList();
 	switch (GBI.getMicrocodeType()) {
 	case Turbo3D:
 		RunTurbo3D();
@@ -357,9 +450,17 @@ void RSP_ProcessDList()
 		_ProcessDList();
 		break;
 	}
+	FBLoadMap_EndList();
+	FBSplit_EndList();
+	FBLight_HiddenRun(false);
+	FBSplit_NoteListDrawn();
+	FBDrawn_Leave(frameBufferList().getCurrent());
 
 	if (RSP.infloop && REG.SP_STATUS) {
-		*REG.SP_STATUS &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);
+		s_waitPC = GBI.getMicrocodeType() != ZSortBOSS && RSP.PC[RSP.PCi] + 8 <= RDRAMSize ? RSP.PC[RSP.PCi] : 0;
+		if (s_waitPC != 0)
+			memcpy(s_waitCmd, RDRAM + s_waitPC, sizeof(s_waitCmd));
+		_listWaits();
 		return;
 	}
 

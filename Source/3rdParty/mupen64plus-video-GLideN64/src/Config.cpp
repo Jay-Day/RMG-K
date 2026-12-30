@@ -9,6 +9,7 @@
 #include "GBI.h"
 #include "wst.h"
 #include "osal_keys.h"
+#include "FrameBufferSplit.h"
 
 void Config::resetToDefaults()
 {
@@ -72,6 +73,7 @@ void Config::resetToDefaults()
 	frameBufferEmulation.enable = 0;
 	frameBufferEmulation.copyDepthToRDRAM = cdSoftwareRender;
 	frameBufferEmulation.copyFromRDRAM = 0;
+	frameBufferEmulation.byteCompareLite = 0;
 	frameBufferEmulation.copyAuxToRDRAM = 0;
 #ifdef M64P_GLIDENUI
 	frameBufferEmulation.copyToRDRAM = ctSync;
@@ -168,6 +170,8 @@ bool isHWLightingAllowed()
 
 void Config::validate()
 {
+	// RMG-K: the split frame buffer mode (RMGK_FBSPLIT=1) puts its own frame buffer settings in place
+	FBSplit_ApplyConfig(*this);
 	if (frameBufferEmulation.enable != 0 && frameBufferEmulation.N64DepthCompare != dcDisable)
 		video.multisampling = 0;
 	if (frameBufferEmulation.nativeResFactor == 1) {

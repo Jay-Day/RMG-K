@@ -63,6 +63,7 @@ namespace graphics {
 		extern EnableParam CULL_FACE;
 		extern EnableParam DEPTH_TEST;
 		extern EnableParam DEPTH_CLAMP;
+		extern EnableParam STENCIL_TEST;
 		extern EnableParam CLIP_DISTANCE0;
 		extern EnableParam DITHER;
 		extern EnableParam POLYGON_OFFSET_FILL;

@@ -18,6 +18,7 @@
 #include "Config.h"
 #include "Combiner.h"
 #include "FrameBuffer.h"
+#include "FBLoadMap.h"
 #include "DisplayWindow.h"
 #include "Debugger.h"
 
@@ -972,6 +973,7 @@ void F5INDI_GenParticlesVertices()
 		count++;
 	}
 
+	FBLoadMap_SettleTmem();
 	memcpy(RDRAM + _SHIFTR(params[2], 0, 24), DMEM + 0x170, 256);
 
 	if ((M & 0x04) == 0) {

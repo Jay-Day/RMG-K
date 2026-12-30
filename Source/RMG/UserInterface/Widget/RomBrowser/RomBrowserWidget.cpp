@@ -449,8 +449,8 @@ void RomBrowserWidget::ShowGrid(void)
 
 void RomBrowserWidget::SetGridViewUniformSizes(bool value)
 {
-    // Same-size tiles: every tile takes one tile's size, so the names are a
-    // line each, cut short; otherwise a tile grows to show its whole name.
+    // Same-size tiles: every tile has room for two lines of its name, cut
+    // short past that; otherwise a tile grows to show its whole name.
     // Laying the grid out again is enough (no need to scan the ROMs again).
     if (this->gridViewWidget->uniformItemSizes() == value)
     {
@@ -1030,7 +1030,16 @@ QIcon RomBrowserWidget::getCurrentCover(QString file, CoreRomHeader header, Core
     // fallback
     if (!foundCover)
     {
-        pixmap.load(":Resource/CoverFallback.png");
+        // the lobby's cartridge, by the name it uses too (the file's when the
+        // game isn't known), so the initials and color are the same in both
+        QString gameName = QString::fromStdString(settings.GoodName).trimmed();
+        if (gameName.isEmpty() ||
+            gameName.endsWith("(unknown rom)") ||
+            gameName.endsWith("(unknown disk)"))
+        {
+            gameName = QFileInfo(file).fileName();
+        }
+        return RomCartridgeIcon(gameName);
     }
 
     return QIcon(pixmap);

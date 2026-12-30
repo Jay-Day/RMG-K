@@ -1,4 +1,4 @@
-id: io.github.jay_day.RMG-K
+id: io.github.jay_day.RMG_K
 runtime: org.kde.Platform
 runtime-version: '6.10'
 sdk: org.kde.Sdk

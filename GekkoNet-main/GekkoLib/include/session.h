@@ -114,6 +114,13 @@ namespace Gekko {
 
 		void AddDisconnectedPlayerInputs();
 
+		// Agree with the others on the last inputs of players who dropped out.
+		void HandleDropouts();
+
+		void AcceptDropoutReports();
+
+		void AdoptDropoutInputs(Player* sender, Handle handle, const Dropout& report);
+
 		void SendSpectatorInputs();
 
 		void HandleRollback();

@@ -11,6 +11,7 @@
 #include <VI.h>
 #include "Log.h"
 #include "MemoryStatus.h"
+#include <FrameBufferSplit.h>
 
 #include <Graphics/Context.h>
 #include <Graphics/Parameters.h>
@@ -44,7 +45,10 @@ bool ColorBufferToRDRAM::_prepareCopy(u32& _startAddress)
 	if (VI.width == 0)
 		return false;
 
-	FrameBuffer * pBuffer = frameBufferList().findBuffer(_startAddress);
+	// lockstep run from a snapshot reads the snapshot's picture
+	FrameBuffer * pBuffer = FBLock_SnapshotBuffer(_startAddress);
+	if (pBuffer == nullptr)
+		pBuffer = frameBufferList().findBuffer(_startAddress);
 	if (pBuffer == nullptr || pBuffer->m_isOBScreen)
 		return false;
 
@@ -235,6 +239,9 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
 
 void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
 {
+	// RMG-K split mode: GPU pixels never reach RDRAM
+	if (FBSplit_Private())
+		return;
 	if (!isMemoryWritable(RDRAM + _address, gDP.colorImage.width << gDP.colorImage.size >> 1))
 		return;
 	if (!_prepareCopy(_address))
@@ -250,6 +257,8 @@ void ColorBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
 {
 	const u32 endAddress = (_startAddress & ~0xfff) + 0x1000;
 
+	if (FBSplit_Private())
+		return;
 	if (!isMemoryWritable(RDRAM + _startAddress, endAddress - _startAddress))
 		return;
 	if (!_prepareCopy(_startAddress))
@@ -266,6 +275,8 @@ ColorBufferToRDRAM & ColorBufferToRDRAM::get()
 
 void copyWhiteToRDRAM(FrameBuffer * _pBuffer)
 {
+	if (FBSplit_Private())
+		return;
 	if (_pBuffer->m_size == G_IM_SIZ_32b) {
 		u32 *ptr_dst = (u32*)(RDRAM + _pBuffer->m_startAddress);
 

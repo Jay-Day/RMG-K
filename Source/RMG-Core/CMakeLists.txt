@@ -40,6 +40,8 @@ set(RMG_CORE_SOURCES
     RollbackNetcode.cpp
     rmgk_gekko.cpp
     rmgk_logwriter.cpp
+    rmgk_statelog.cpp
+    rmgk_matchreport.cpp
     Callback.cpp
     Settings.cpp
     Archive.cpp
@@ -65,6 +67,21 @@ set(RMG_CORE_SOURCES
     Key.cpp
     Rom.cpp
     ScriptingHooks.cpp
+    Replay/RdramView.cpp
+    Replay/RmgrFormat.cpp
+    Replay/EventBuffer.cpp
+    Replay/RmgrWriter.cpp
+    Replay/FilePublish.cpp
+    Replay/AsyncFileWriter.cpp
+    Replay/Smash64Memory.cpp
+    Replay/Smash64RemixMemory.cpp
+    Replay/Smash64Format.cpp
+    Replay/Smash64FrameSampler.cpp
+    Replay/Smash64MatchPrelude.cpp
+    Replay/Smash64Recorder.cpp
+    Replay/PendingMatchQueue.cpp
+    Replay/RollbackRecorder.cpp
+    Replay/ReplaySession.cpp
 )
 
 if (NETPLAY)

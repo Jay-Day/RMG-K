@@ -27,6 +27,10 @@ endif(RMGK_TEST_BUILD)
 if (UPDATER)
     find_package(Qt6 COMPONENTS Network REQUIRED)
     add_definitions(-DUPDATER)
+    if (RMGK_TEST_BUILD_NUMBER)
+        set_property(SOURCE UserInterface/MainWindow.cpp UserInterface/Dialog/Update/UpdateDialog.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS RMGK_TEST_BUILD_NUMBER=${RMGK_TEST_BUILD_NUMBER})
+    endif()
 endif(UPDATER)
 
 if (APPIMAGE_UPDATER)
@@ -146,6 +150,8 @@ if (NETPLAY)
         UserInterface/Dialog/Kaillera/KailleraP2PDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraWaitingGamesDialog.cpp
         UserInterface/Dialog/Lobby/LobbyClient.cpp
+        UserInterface/Dialog/Lobby/CustomContent.cpp
+        UserInterface/Dialog/Lobby/CustomContentDialog.cpp
         UserInterface/Dialog/Lobby/LobbyLastMile.cpp
         UserInterface/Dialog/Lobby/LobbyPingMemory.cpp
         UserInterface/Dialog/Lobby/LobbyBrowsePanels.cpp

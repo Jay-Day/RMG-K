@@ -876,6 +876,43 @@ CORE_EXPORT bool CorePluginsSetGfxSkipHiddenRendering(bool skip)
     return true;
 }
 
+CORE_EXPORT void CorePluginsSetGfxSessionFrame(int frame)
+{
+    using SetSessionFrame = void (CALL *)(int);
+    const auto setSessionFrame = reinterpret_cast<SetSessionFrame>(CorePluginsGetGfxSymbol("RmgkSetSessionFrame"));
+    if (setSessionFrame != nullptr)
+    {
+        setSessionFrame(frame);
+    }
+}
+
+CORE_EXPORT int CorePluginsGetGfxRerunDraws(void)
+{
+    const auto rerunDraws = reinterpret_cast<int (CALL *)(void)>(CorePluginsGetGfxSymbol("RmgkRerunDraws"));
+    return rerunDraws != nullptr ? rerunDraws() : 0;
+}
+
+CORE_EXPORT int CorePluginsTakeGfxRedrawFrame(int oldest)
+{
+    const auto takeRedrawFrame = reinterpret_cast<int (CALL *)(int)>(CorePluginsGetGfxSymbol("RmgkTakeRedrawFrame"));
+    return takeRedrawFrame != nullptr ? takeRedrawFrame(oldest) : -1;
+}
+
+CORE_EXPORT void CorePluginsGfxRedrawNotRun(void)
+{
+    const auto redrawNotRun = reinterpret_cast<void (CALL *)(void)>(CorePluginsGetGfxSymbol("RmgkRedrawNotRun"));
+    if (redrawNotRun != nullptr)
+    {
+        redrawNotRun();
+    }
+}
+
+CORE_EXPORT void* CorePluginsGetGfxSymbol(const char* name)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    return plugin.IsHooked() ? reinterpret_cast<void*>(CoreGetLibrarySymbol(plugin.GetHandle(), name)) : nullptr;
+}
+
 static bool camera_smooth_rom_supported(void)
 {
     // A first filter: cartridge ID "AL" (Super Smash Bros. 64 and hacks that
@@ -1059,6 +1096,36 @@ CORE_EXPORT bool CorePluginsGfxRdramWritesTracked(void)
         l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
     return gfxFile.find("GLideN64") != std::string::npos ||
            gfxFile.find("angrylion") != std::string::npos;
+}
+
+using GetFrameBufferEmulation = int (CALL *)(void);
+
+CORE_EXPORT int CorePluginsGetGfxFrameBufferEmulation(void)
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    if (!plugin.IsHooked())
+    {
+        return -1;
+    }
+
+    const std::string gfxFile = std::filesystem::path(
+        l_PluginFiles[static_cast<int>(CorePluginType::Gfx) - 1]).filename().string();
+    if (gfxFile.find("GLideN64") == std::string::npos)
+    {
+        return -1;
+    }
+
+    // RMG-K's GLideN64 reports what it runs with, per-game settings included
+    const auto get = reinterpret_cast<GetFrameBufferEmulation>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "RmgkGetFrameBufferEmulation"));
+    if (get != nullptr)
+    {
+        return get() != 0 ? 1 : 0;
+    }
+    // A GLideN64 without the export: RMG builds it with GLideNUI, which keeps
+    // its settings in its own ini rather than in mupen64plus.cfg, so the config
+    // key says nothing. Unknown.
+    return -1;
 }
 
 CORE_EXPORT float CorePluginsGetGfxPictureAspect(void)

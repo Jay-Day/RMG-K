@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <component type="desktop-application">
-  <id>io.github.jay_day.RMG-K</id>
+  <id>io.github.jay_day.RMG_K</id>
   <name>RMG-K</name>
   <summary>Nintendo 64 emulator focused on online play</summary>
   <developer id="io.github.jay_day">
@@ -42,7 +42,7 @@
     <control>gamepad</control>
   </recommends>
   <content_rating type="oars-1.1"/>
-  <launchable type="desktop-id">io.github.jay_day.RMG-K.desktop</launchable>
+  <launchable type="desktop-id">io.github.jay_day.RMG_K.desktop</launchable>
   <keywords>
     <keyword>mupen64plus</keyword>
     <keyword>N64</keyword>

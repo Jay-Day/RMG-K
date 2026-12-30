@@ -73,6 +73,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QShowEvent>
 #include <QDialog>
 #include <QDir>
@@ -114,6 +115,7 @@
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/NetplaySave.hpp>
 #include <RMG-Core/NetplayControllers.hpp>
+#include <RMG-Core/rmgk_matchreport.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/SpeedFactor.hpp>
@@ -1550,6 +1552,19 @@ std::array<std::string, 4> GetLiveKailleraPortLabelNames()
     return playerNames;
 }
 #endif // NETPLAY
+
+// The window a match runs in, for its match report.
+void SetMatchReportScreen(const QWidget* window)
+{
+    if (window->screen() == nullptr)
+    {
+        return;
+    }
+    const QSize size = window->screen()->size() * window->screen()->devicePixelRatio();
+    CoreMatchReportSetScreen(QString("%1x%2, %3 Hz, %4").arg(size.width()).arg(size.height())
+        .arg(window->screen()->refreshRate(), 0, 'f', 2)
+        .arg(window->isFullScreen() ? "fullscreen" : "window").toStdString());
+}
 } // namespace
 
 MainWindow::MainWindow() : QMainWindow(nullptr)
@@ -1866,14 +1881,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
 #endif // SCRIPTING_ENABLED
 
-    // attempt to shutdown emulation
+    // shut down emulation, and again if another game starts meanwhile
     this->ui_NoSwitchToRomBrowser = true;
-    this->on_Action_System_Shutdown();
-
-    // wait until emulation has shut down
-    while (this->emulationThread->isRunning())
+    while (!this->stopEmulationThread())
     {
-        QCoreApplication::processEvents();
     }
 
 #ifdef _WIN32
@@ -2707,14 +2718,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString address, int por
 {
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->emulationThread->SetNetplay(address, port, player);
@@ -2730,8 +2736,8 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
         return;
     }
 
-    // Graphics settings left open would still skip the match's graphics tasks
-    // (see updateActions), so they are closed before it starts.
+    // A match keeps the graphics settings it started with, so an open settings
+    // window is closed before it starts.
     if (netplay && this->ui_GraphicsSettingsOpen)
     {
         if (QWidget* window = QApplication::activeModalWidget())
@@ -2759,14 +2765,9 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     CoreSettingsSave();
 
-    if (this->emulationThread->isRunning())
+    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
     {
-        this->on_Action_System_Shutdown();
-
-        while (this->emulationThread->isRunning())
-        {
-            QCoreApplication::processEvents();
-        }
+        return;
     }
 
     this->ui_RefreshRomListAfterEmulation = refreshRomListAfterEmulation || this->ui_Widget_RomBrowser->IsRefreshingRomList();
@@ -2833,7 +2834,39 @@ void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool re
 
     this->emulationThread->SetRomFile(cartRom);
     this->emulationThread->SetDiskFile(diskRom);
+    this->ui_EmulationRequest++;
     this->emulationThread->start();
+}
+
+// Stops the running game and waits for its end. Returns false when something
+// newer happened during the wait: another game was started or the window was
+// closed. The caller's own request is then out of date.
+bool MainWindow::stopEmulationThread(void)
+{
+    const int request = ++this->ui_EmulationRequest;
+
+    this->on_Action_System_Shutdown();
+
+    QElapsedTimer timer;
+    timer.start();
+    while (this->emulationThread->isRunning())
+    {
+        QCoreApplication::processEvents();
+
+        if (request != this->ui_EmulationRequest)
+        {
+            return false;
+        }
+
+        // a game that is still starting misses the request, so repeat it
+        if (timer.hasExpired(250) && (CoreIsEmulationRunning() || CoreIsEmulationPaused()))
+        {
+            this->on_Action_System_Shutdown();
+            timer.restart();
+        }
+    }
+
+    return true;
 }
 
 void MainWindow::updateActions(bool inEmulation, bool isPaused)
@@ -2977,8 +3010,7 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->updateSaveStateSlotActions(inEmulation, isPaused);
 
     keyBinding = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::KeyBinding_GraphicsSettings));
-    // GLideN64 skips the game's graphics tasks while its settings are open,
-    // which the other players' games don't.
+    // A match keeps the graphics settings it started with.
     bool synchronizedGame = inEmulation && synchronizedNetplayActive;
 #ifdef NETPLAY
     synchronizedGame = synchronizedGame || (inEmulation && this->ui_RollbackNetplayLaunchActive);
@@ -3428,6 +3460,10 @@ void MainWindow::checkForUpdates(bool silent, bool force)
         return;
     }
 
+#ifdef RMGK_TEST_BUILD_NUMBER
+    const QUrl releaseUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/tags/test-latest");
+#else
+    const QUrl releaseUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/latest");
     // only check for updates on stable versions unless forced
     QString currentVersion = QString::fromStdString(CoreGetVersion());
     if (!force)
@@ -3438,6 +3474,7 @@ void MainWindow::checkForUpdates(bool silent, bool force)
             return;
         }
     }
+#endif
 
     QString dateTimeFormat = "dd-MM-yyyy_hh:mm";
     QString lastUpdateCheckDateTimeString = QString::fromStdString(CoreSettingsGetStringValue(SettingsID::GUI_LastUpdateCheck));
@@ -3462,7 +3499,7 @@ void MainWindow::checkForUpdates(bool silent, bool force)
     QNetworkAccessManager* networkAccessManager = new QNetworkAccessManager(this);
     connect(networkAccessManager, &QNetworkAccessManager::finished, this, &MainWindow::on_networkAccessManager_Finished);
     networkAccessManager->setTransferTimeout(15000);
-    networkAccessManager->get(QNetworkRequest(QUrl("https://api.github.com/repos/Jay-Day/RMG-K/releases/latest")));
+    networkAccessManager->get(QNetworkRequest(releaseUrl));
 }
 #endif // UPDATER
 
@@ -3989,6 +4026,17 @@ bool MainWindow::shouldBlockEmulationPauseForNetplay(void) const
 
 namespace
 {
+#ifdef RMGK_TEST_BUILD_NUMBER
+    // The tag is reused. Actions puts the increasing workflow run number in the title.
+    quint64 testBuildNumber(const QJsonObject& release)
+    {
+        if (release.value("tag_name").toString() != "test-latest" || !release.value("prerelease").toBool())
+            return 0;
+
+        static const QRegularExpression title(R"(^Test build #([1-9][0-9]*) \([0-9a-f]{8}\)$)");
+        return title.match(release.value("name").toString()).captured(1).toULongLong();
+    }
+#else
     // Parse a semver-ish version tag ("0.9.3", "v0.9.3") into numeric
     // parts. Returns an empty vector for inputs that aren't pure
     // dot-separated integers (e.g. "vdev-100", "0.9.3-rc1"); callers
@@ -4031,6 +4079,7 @@ namespace
         }
         return 0;
     }
+#endif
 }
 
 void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
@@ -4048,10 +4097,20 @@ void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
     QJsonDocument jsonDocument = QJsonDocument::fromJson(reply->readAll());
     QJsonObject jsonObject = jsonDocument.object();
 
+    reply->deleteLater();
+
+#ifdef RMGK_TEST_BUILD_NUMBER
+    const quint64 latestBuild = testBuildNumber(jsonObject);
+    if (latestBuild == 0)
+    {
+        if (!this->ui_SilentUpdateCheck)
+            this->showErrorMessage("Failed to check for updates", "Invalid test build information.");
+        return;
+    }
+    const bool upToDate = latestBuild <= RMGK_TEST_BUILD_NUMBER;
+#else
     QString currentVersion = QString::fromStdString(CoreGetVersion());
     QString latestVersion = jsonObject.value("tag_name").toString();
-
-    reply->deleteLater();
 
     // GitHub's /releases/latest endpoint only returns the latest
     // *non-prerelease*. If we're running a pre-release tag (e.g. 0.9.3
@@ -4061,7 +4120,9 @@ void MainWindow::on_networkAccessManager_Finished(QNetworkReply* reply)
     // prompt when latest is genuinely newer.
     const QVector<int> currentParts = parseSemverParts(currentVersion);
     const QVector<int> latestParts  = parseSemverParts(latestVersion);
-    if (compareSemver(currentParts, latestParts) >= 0)
+    const bool upToDate = compareSemver(currentParts, latestParts) >= 0;
+#endif
+    if (upToDate)
     {
         if (!this->ui_SilentUpdateCheck)
         {
@@ -4539,6 +4600,12 @@ void MainWindow::on_Action_System_Cheats(void)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRunning && !isPaused)
     {
@@ -5536,6 +5603,8 @@ void MainWindow::ensureRollbackLobbyDialog()
             });
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::overlayCenterMessage,
             this, [](const QString& message) { OnScreenDisplaySetCenterMessage(message.toStdString()); });
+    connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::matchNoticeChanged,
+            this, &MainWindow::showMatchNotice);
     connect(this->rollbackLobbyDialog, &Dialog::RollbackLobbyDialog::portLabelsChanged,
             this, []() { OnScreenDisplaySetKailleraPortLabelNames(GetLiveKailleraPortLabelNames()); });
 
@@ -5679,6 +5748,8 @@ void MainWindow::on_Rollback_SessionRequested(QString gameName, QString remoteAd
 
     CoreAddCallbackMessage(CoreDebugMessageType::Info,
         "Lobby→Session: launching emulation thread (rollback session)");
+    CoreMatchReportPrepare();
+    n02::recordingOpenReport(("RMG-K " + CoreGetVersion()).c_str(), gameName.toStdString().c_str(), localPlayer, 2);
     OnScreenDisplaySetKailleraPortLabels(2, GetLiveKailleraPortLabelNames());
     this->emulationThread->SetGekkoNetplay(remoteAddress, localPort, remotePort, localPlayer, frameDelay, predictionWindow);
     this->launchEmulationThread(romFile, "", false, -1, true);
@@ -5811,6 +5882,8 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         if (slot > seatCount)
             seatCount = slot;
     }
+
+    CoreMatchReportPrepare();
 
     // A match that starts from save data keeps it in the replay file, and
     // so does one played with game options.
@@ -6285,6 +6358,50 @@ void MainWindow::on_InputMethodFilter_Event(QInputMethodEvent *event)
     event->accept();
 }
 
+// The on-screen display is part of the game's picture, and a match that waits
+// for a player draws no new one. So this is a small window of its own over the
+// game; it takes neither the focus nor any clicks.
+void MainWindow::showMatchNotice(const QString& text)
+{
+    const bool running = this->emulationThread != nullptr && this->emulationThread->isRunning();
+    // A second window could end exclusive fullscreen.
+    if (text.isEmpty() || !running || !this->isVisible() || this->isMinimized() ||
+#ifdef _WIN32
+        (this->ui_ExclusiveFullscreen && this->isFullScreen()) ||
+#endif
+        !CoreSettingsGetBoolValue(SettingsID::GUI_OnScreenDisplayEnabled))
+    {
+        if (this->ui_MatchNotice != nullptr)
+            this->ui_MatchNotice->window()->hide();
+        return;
+    }
+
+    if (this->ui_MatchNotice == nullptr)
+    {
+        QWidget* window = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint |
+            Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        window->setAttribute(Qt::WA_ShowWithoutActivating);
+        window->setAttribute(Qt::WA_TranslucentBackground);
+        this->ui_MatchNotice = new QLabel(window);
+        this->ui_MatchNotice->setAlignment(Qt::AlignCenter);
+    }
+
+    // As large as the on-screen display's own banner.
+    const QWidget* surface = this->ui_Widgets->currentWidget();
+    const double scale = std::max(1.0, std::min(surface->width() * 0.75, double(surface->height())) / 240.0);
+    const QString style = QString("QLabel { background-color: rgba(0, 0, 0, 170); color: white;"
+        " border-radius: %1px; padding: %2px %3px; font-size: %4px; }")
+            .arg(qRound(4 * scale)).arg(qRound(6 * scale)).arg(qRound(9 * scale)).arg(qRound(7 * scale));
+    if (this->ui_MatchNotice->styleSheet() != style)
+        this->ui_MatchNotice->setStyleSheet(style);
+    this->ui_MatchNotice->setText(text);
+    this->ui_MatchNotice->adjustSize();
+    QWidget* window = this->ui_MatchNotice->window();
+    window->resize(this->ui_MatchNotice->size());
+    window->move(surface->mapToGlobal(surface->rect().center()) - window->rect().center());
+    window->show();
+}
+
 void MainWindow::showLagReportOverlay(bool wholeMatch)
 {
     Dialog::LagReport report;
@@ -6465,6 +6582,7 @@ void MainWindow::on_Emulation_Started(void)
 
     this->ui_MessageBoxList.clear();
     this->ui_DebugCallbackErrors.clear();
+    SetMatchReportScreen(this);
 
 #ifdef NETPLAY
     if (this->rollbackLobbyDialog != nullptr)
@@ -6521,6 +6639,8 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
         n02::recordingClose();
     }
     this->ui_LobbyNetplaySession = false;
+    // Now that the replay is complete.
+    CoreMatchReportFinish();
 
     if (this->rollbackLobbyDialog != nullptr)
     {
@@ -6749,6 +6869,12 @@ void MainWindow::on_RomBrowser_Cheats(QString file)
     {
         dialog.exec();
     }
+#ifdef NETPLAY
+    if (this->rollbackLobbyDialog != nullptr)
+    {
+        this->rollbackLobbyDialog->cheatsChanged();
+    }
+#endif // NETPLAY
 
     if (isRefreshingRomList)
     {
@@ -6888,6 +7014,7 @@ void MainWindow::on_VidExt_SetWindowedMode(int width, int height, int bps, int f
     {
         this->on_VidExt_ResizeWindow(width, height);
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int flags)
@@ -6902,6 +7029,7 @@ void MainWindow::on_VidExt_SetFullscreenMode(int width, int height, int bps, int
 #endif
         this->showFullScreen();
     }
+    SetMatchReportScreen(this);
 
     if (!this->menuBar()->isHidden())
     {
@@ -7088,6 +7216,7 @@ void MainWindow::on_VidExt_ToggleFS(bool fullscreen)
             this->removeActions();
         }
     }
+    SetMatchReportScreen(this);
 }
 
 void MainWindow::on_Core_DebugCallback(QList<CoreCallbackMessage> messages)
@@ -7359,6 +7488,11 @@ void MainWindow::on_Core_StateCallback(CoreStateCallbackType type, int value)
             {
                 OnScreenDisplaySetMessage(tr("Screenshot available again in %1 s.").arg(value).toStdString());
             }
+        } break;
+        case CoreStateCallbackType::NetplayDesync:
+        {
+            // Not whose game went wrong: with three or more players the first one noticed may be right.
+            OnScreenDisplaySetMessage(tr("Desync: the players' games no longer match. It's in your match report.").toStdString());
         } break;
     }
 }

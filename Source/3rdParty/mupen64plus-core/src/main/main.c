@@ -75,6 +75,7 @@
 #include "device/r4300/new_dynarec/new_dynarec.h"
 #include "eventloop.h"
 #include "main.h"
+#include "save_source.h"
 #include "osal/files.h"
 #include "osal/preproc.h"
 #include "osd/osd.h"
@@ -84,6 +85,7 @@
 #endif
 #include "rom.h"
 #include "savestates.h"
+#include "state_hash.h"
 #include "screenshot.h"
 #include "session_controllers.h"
 #include "util.h"
@@ -2466,7 +2468,7 @@ static void copy_save_storage(void* storage, const struct storage_backend_interf
 
     if (storage != NULL && istorage != NULL && istorage->data != NULL && istorage->size != NULL)
         length = istorage->size(storage);
-    if (out == NULL || length > (size_t)*size) {
+    if (length == 0 || out == NULL || length > (size_t)*size) {
         *size = 0;
         return;
     }
@@ -2487,6 +2489,15 @@ m64p_error main_get_save_data(m64p_save_data* save)
         save->data[M64SAVEDATA_FLASHRAM], &save->size[M64SAVEDATA_FLASHRAM]);
     save->generation = l_save_generation;
     return M64ERR_SUCCESS;
+}
+
+int main_get_save_source(void)
+{
+    return main_resolve_save_source(
+        ROM_SETTINGS.savetype,
+        l_save_sandbox,
+        l_save_sandbox_size,
+        ConfigGetParamBool(g_CoreConfig, "DisableSaveFileLoading"));
 }
 
 int main_save_sandbox_active(void)
@@ -3056,6 +3067,7 @@ m64p_error main_run(void)
         g_CoreConfig, "GbCameraVideoCaptureBackend1");    
 
     /* open storage files, provide default content if not present */
+    state_hash_clear_paks();
     open_mpk_file(&mpk);
     open_eep_file(&eep);
     open_fla_file(&fla);
@@ -3185,6 +3197,7 @@ m64p_error main_run(void)
                     mpk_storages[i].filename = (void*)&mpk; /* OK for isubfile_storage */
 
                     init_mempak(&g_dev.mempaks[i], &mpk_storages[i], &g_isubfile_storage);
+                    state_hash_set_mempak((int)i, mpk_storages[i].data, MEMPAK_SIZE);
                     l_paks[i][k] = &g_dev.mempaks[i];
 
                     if (Controls[i].Plugin == PLUGIN_MEMPAK) {
@@ -3213,6 +3226,7 @@ m64p_error main_run(void)
                             l_gb_carts_data[i].gbcam_backend, l_gb_carts_data[i].igbcam_backend);
 
                     init_transferpak(&g_dev.transferpaks[i], (g_dev.gb_carts[i].read_gb_cart == NULL) ? NULL : &g_dev.gb_carts[i]);
+                    state_hash_set_transferpak((int)i);
                     l_paks[i][k] = &g_dev.transferpaks[i];
 
                     if (Controls[i].Plugin == PLUGIN_TRANSFER_PAK) {
@@ -3364,6 +3378,7 @@ m64p_error main_run(void)
     free(l_flashram_boot);
     l_flashram_boot = NULL;
     close_file_storage(&eep);
+    state_hash_clear_paks();
     close_file_storage(&mpk);
     close_dd_disk(&dd_disk);
 
@@ -3413,6 +3428,7 @@ on_gfx_open_failure:
     free(l_flashram_boot);
     l_flashram_boot = NULL;
     close_file_storage(&eep);
+    state_hash_clear_paks();
     close_file_storage(&mpk);
     close_dd_disk(&dd_disk);
 
@@ -3509,4 +3525,11 @@ m64p_error close_pif(void)
 {
     g_start_address = UINT32_C(0xa4000040);
     return M64ERR_SUCCESS;
+}
+
+uint32_t main_get_rdram_size(void)
+{
+    if (!g_EmulatorRunning || g_dev.rdram.dram == NULL)
+        return 0;
+    return (uint32_t)g_dev.rdram.dram_size;
 }

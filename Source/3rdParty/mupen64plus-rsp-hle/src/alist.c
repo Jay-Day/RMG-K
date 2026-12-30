@@ -293,6 +293,7 @@ void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t cou
     address &= ~7;
     count = align(count, 8);
     memcpy(hle->dram + address, hle->alist_buffer + dmem, count);
+    HleDramWrote(hle->user_defined, address, count);
 }
 
 void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
@@ -460,6 +461,7 @@ static void envmix_audio(
     } while (pos < size);
 
     envelope_save(&env, state);
+    HleDramWrote(hle->user_defined, address & ~7, 80);
 }
 
 void alist_envmix_exp(
@@ -560,6 +562,7 @@ void alist_envmix_lin(
     }
 
     envelope_save(&env, state);
+    HleDramWrote(hle->user_defined, address & ~7, 80);
 }
 
 #ifdef __SSE2__
@@ -876,6 +879,7 @@ void alist_resample(
             *alist_s16(hle, dmem_state + 0x10 + 2 * k) = *sample(hle, ipos + k);
     }
     memcpy(hle->dram + address, state, state_size);
+    HleDramWrote(hle->user_defined, address, state_size);
 }
 
 void alist_resample_zoh(

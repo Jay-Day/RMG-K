@@ -43,6 +43,8 @@
 #include "device/r4300/fpu.h"
 #include "device/rcp/mi/mi_controller.h"
 #include "device/rcp/rsp/rsp_core.h"
+#include "main/fblock.h"
+#include "osal/pagefault.h"
 
 #if !defined(WIN32)
 #include <sys/mman.h>
@@ -298,7 +300,37 @@ static struct ll_entry *jump_dirty[4096];
 static struct ll_entry *jump_out[4096];
 static unsigned char restore_candidate[512];
 static unsigned char shared_page[4096]; // Has part of a block which is entered on another page
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+// First and last RDRAM page of the code in the blocks entered on each page
+// since it was last invalidated (rollback_page_code_unchanged).
+static unsigned short jump_in_first[RDRAM_MAX_SIZE>>12];
+static unsigned short jump_in_last[RDRAM_MAX_SIZE>>12];
+// Register jumps the return-address cache (mini_ht) missed: guest address and
+// clean entry point. A hit reads one cache line; get_addr_ht reads two that
+// are seldom cached. Read by jump_vaddr (linkage_x64.asm).
+#define JUMP_CACHE_SIZE 1024 // Same as in linkage_x64.asm
+struct jump_cache_entry { uint64_t vaddr; void *addr; };
+struct jump_cache_entry jump_cache[JUMP_CACHE_SIZE];
+// Entries stored since the last clear. Games that use the TLB clear many times
+// a frame, so a few entries are cleared one by one. Starts with a full clear.
+#define JUMP_CACHE_LISTED 64
+static unsigned short jump_cache_stored[JUMP_CACHE_LISTED];
+static u_int jump_cache_count=JUMP_CACHE_LISTED+1;
+#endif
 static struct new_dynarec_rollback_stats rollback_stats;
+
+/* RMG-K lockstep (RMGK_FBLOCK=1): the inline memory accesses of the block
+ * being assembled whose RDRAM fast path ends in a conditional jump to their
+ * out-of-line stub (do_readstub / do_writestub). Recording changes no code. */
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+static void lk_site(int i, intptr_t jcc, int store);
+static signed char lk_next_xreg = -1;   /* the next load site's address register, changed in place by an xor */
+static unsigned char lk_next_xmask;
+static signed char lk_next_areg = -1;   /* the next store site's stub address register */
+#define LK_SITE(i, jcc, store) lk_site((i), (jcc), (store))
+#else
+#define LK_SITE(i, jcc, store) ((void)0)
+#endif
 
 /*
  * Keep the low-overhead call counters, but do not time these dynarec paths.
@@ -1881,7 +1913,114 @@ static void remove_hash(u_int vaddr)
   }
 }
 
+// Forget the cached targets of register jumps. Needed whenever compiled code
+// may have been removed, replaced or overwritten.
+static void clear_jump_caches(void)
+{
+  #if defined(USE_MINI_HT) || NEW_DYNAREC == NEW_DYNAREC_X64
+  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  #endif
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(jump_cache_count>JUMP_CACHE_LISTED) memset(jump_cache,-1,sizeof(jump_cache));
+  else for(u_int i=0;i<jump_cache_count;i++) jump_cache[jump_cache_stored[i]].vaddr=(uint64_t)-1;
+  jump_cache_count=0;
+  #endif
+}
+
 /**** Interpreted opcodes ****/
+/* RMG-K lockstep: a learned load or its paired store took its stub (or any
+ * slow access while loads are learned): fblock.c journals copies. */
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+#define LK_HOOK_AT(pcaddr, addr, size, store, value) \
+  do { if (g_fblock_lk_hooks) fblock_lk_access((uint32_t)(pcaddr), (addr), (size), (store), (uint64_t)(value)); } while (0)
+/* Patched sites by guest pc (KSEG0/KSEG1 offset / 4): how many compiled blocks
+ * have the site at that pc on its stub (a quick test before lk_from_site). */
+static uint16_t *lk_patched_at;
+static u_int lk_patched_n;
+static u_int lk_gen = 1;   /* changes whenever a block record or a site's patch changes */
+static int lk_from_site(uintptr_t ret, int pcaddr, int store);
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define LK_FROM(pcaddr, store) lk_from_site((uintptr_t)_ReturnAddress(), (pcaddr), (store))
+#define LK_NOINLINE __declspec(noinline)
+#else
+#define LK_FROM(pcaddr, store) lk_from_site((uintptr_t)__builtin_return_address(0), (pcaddr), (store))
+#define LK_NOINLINE __attribute__((noinline))
+#endif
+/* A C memory call made by the stub of a patched site does exactly what the
+ * site's unpatched fast path would have done, for every address it serves:
+ * - mode 1 (no TLB): 0x80000000-0x807fffff in dram[], then the inline store's
+ *   invalid_code check;
+ * - mode 2 (TLB on): memory_map entry >= 0 for loads, without WRITE_PROTECT for
+ *   stores, at (entry << 2) + address.
+ * Every other address and call takes the C path as without lockstep. */
+/* the rule on a given memory_map entry m (mode 2) */
+static uint8_t *lk_fast_host_m(int mode, uint32_t address, int size, int store, uintptr_t m)
+{
+  const uint32_t x = size == 1 ? 3 : size == 2 ? 2 : 0;
+  if (mode == 1) {
+    if ((address & UINT32_C(0xff800000)) != UINT32_C(0x80000000)) return NULL;
+    return (uint8_t *)g_dev.rdram.dram + (uint32_t)((address ^ x) - UINT32_C(0x80000000));
+  }
+  if (mode != 2) return NULL;
+  if (store ? (m & WRITE_PROTECT) != 0 : (intptr_t)m < 0) return NULL;
+  return (uint8_t *)((m << 2) + (uintptr_t)(uint32_t)(address ^ x));
+}
+static uint8_t *lk_fast_host(int mode, uint32_t address, int size, int store)
+{
+  if (mode != 1 && mode != 2) return NULL;
+  return lk_fast_host_m(mode, address, size, store,
+                        mode == 2 ? g_dev.r4300.new_dynarec_hot_state.memory_map[address >> 12] : 0);
+}
+/* the dram offset of host address h, or -1 outside dram */
+static int64_t lk_dram_off(const uint8_t *h)
+{
+  const uintptr_t off = (uintptr_t)h - (uintptr_t)g_dev.rdram.dram;
+  return (uintptr_t)h >= (uintptr_t)g_dev.rdram.dram && off < RDRAM_MAX_SIZE ? (int64_t)off : -1;
+}
+/* a load at host address h: dram through the detector's copy where a page is kept
+ * inaccessible (equal to the page while armed), so a copy loop leaves it armed */
+static uint64_t lk_fast_load(const uint8_t *h, int size)
+{
+  const int64_t off = lk_dram_off(h);
+  const uint8_t *p = off >= 0 ? (const uint8_t *)fblock_lk_read_ptr((uint32_t)off) : h;
+  uint8_t b;
+  uint16_t s;
+  uint32_t w, lo;
+  switch (size) {
+  case 1: memcpy(&b, p, 1); return b;
+  case 2: memcpy(&s, p, 2); return s;
+  case 4: memcpy(&w, p, 4); return w;
+  default:
+    memcpy(&w, p, 4);
+    memcpy(&lo, off >= 0 ? (const uint8_t *)fblock_lk_read_ptr((uint32_t)off + 4) : h + 4, 4);
+    return ((uint64_t)w << 32) | lo;
+  }
+}
+/* the address the hook journals: the physical KSEG0 address of a dram access, else the guest's */
+static uint32_t lk_hook_addr(const uint8_t *h, uint32_t address, int size)
+{
+  const uint32_t x = size == 1 ? 3 : size == 2 ? 2 : 0;
+  const int64_t off = lk_dram_off(h);
+  if (off < 0) return address;
+  return UINT32_C(0x80000000) | (uint32_t)(((uint32_t)off ^ x) & UINT32_C(0x1fffffff));
+}
+/* the inline store check of a block compiled without the TLB */
+static void lk_fast_invalidate(uint32_t address)
+{
+  if (!g_dev.r4300.cached_interp.invalid_code[address >> 12])
+    invalidate_block(address >> 12);
+}
+#else
+#define LK_HOOK_AT(pcaddr, addr, size, store, value) ((void)0)
+#define LK_FROM(pcaddr, store) 0
+#define LK_NOINLINE
+static uint8_t *lk_fast_host(int mode, uint32_t address, int size, int store) { (void)mode; (void)address; (void)size; (void)store; return NULL; }
+static uint64_t lk_fast_load(const uint8_t *h, int size) { (void)h; (void)size; return 0; }
+static uint32_t lk_hook_addr(const uint8_t *h, uint32_t address, int size) { (void)h; (void)size; return address; }
+static void lk_fast_invalidate(uint32_t address) { (void)address; }
+#endif
+
 #define UPDATE_COUNT_IN \
   struct r4300_core* r4300 = &g_dev.r4300; \
   struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state; \
@@ -1996,6 +2135,7 @@ static void TLBWI_new(int pcaddr, int count)
     }
   }
   cached_interp_TLBWI();
+  clear_jump_caches(); // The new entry can map over an address another entry maps
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: index=%d",state->cp0_regs[CP0_INDEX_REG]);
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: start_even=%x end_even=%x phys_even=%x v=%d d=%d",r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].phys_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].v_even,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].d_even);
   //DebugMessage(M64MSG_VERBOSE, "TLBWI: start_odd=%x end_odd=%x phys_odd=%x v=%d d=%d",r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].phys_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].v_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].d_odd);
@@ -2086,6 +2226,7 @@ static void TLBWR_new(int pcaddr, int count)
     }
   }
   cached_interp_TLBWR();
+  clear_jump_caches(); // The new entry can map over an address another entry maps
   /* Combine r4300->cp0.tlb.LUT_r, r4300->cp0.tlb.LUT_w, and invalid_code into a single table
      for fast look up. */
   for (i=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].start_even>>12; i<=r4300->cp0.tlb.entries[state->cp0_regs[CP0_RANDOM_REG]&0x3F].end_even>>12; i++)
@@ -2167,90 +2308,152 @@ static unsigned int hshift(uint32_t address)
     return ((address & 2) ^ 2) << 3;
 }
 
-static void read_byte_new(int pcaddr, int count)
+LK_NOINLINE static void read_byte_new(int pcaddr, int count)
 {
   uint32_t value;
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
   unsigned int shift = bshift(state->address);
-  if (r4300_read_aligned_word(r4300, state->address, &value)) {
+  const int mode = LK_FROM(pcaddr, 0);
+  const uint8_t *h = mode ? lk_fast_host(mode, state->address, 1, 0) : NULL;
+  uint32_t hook = state->address;
+  if (h != NULL) {
+    state->rdword = lk_fast_load(h, 1);
+    hook = lk_hook_addr(h, state->address, 1);
+  } else if (r4300_read_aligned_word(r4300, state->address, &value)) {
     state->rdword = (uint64_t)((value >> shift) & 0xff);
   }
+  LK_HOOK_AT(pcaddr, hook, 1, 0, state->rdword);
   UPDATE_COUNT_OUT
 }
 
-static void read_hword_new(int pcaddr, int count)
+LK_NOINLINE static void read_hword_new(int pcaddr, int count)
 {
   uint32_t value;
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
   unsigned int shift = hshift(state->address);
-  if (r4300_read_aligned_word(r4300, state->address, &value)) {
+  const int mode = LK_FROM(pcaddr, 0);
+  const uint8_t *h = mode ? lk_fast_host(mode, state->address, 2, 0) : NULL;
+  uint32_t hook = state->address;
+  if (h != NULL) {
+    state->rdword = lk_fast_load(h, 2);
+    hook = lk_hook_addr(h, state->address, 2);
+  } else if (r4300_read_aligned_word(r4300, state->address, &value)) {
     state->rdword = (uint64_t)((value >> shift) & 0xffff);
   }
+  LK_HOOK_AT(pcaddr, hook, 2, 0, state->rdword);
   UPDATE_COUNT_OUT
 }
 
-static void read_word_new(int pcaddr, int count)
+LK_NOINLINE static void read_word_new(int pcaddr, int count)
 {
   uint32_t value;
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
-  if (r4300_read_aligned_word(r4300, state->address, &value)) {
+  const int mode = LK_FROM(pcaddr, 0);
+  const uint8_t *h = mode ? lk_fast_host(mode, state->address, 4, 0) : NULL;
+  uint32_t hook = state->address;
+  if (h != NULL) {
+    state->rdword = lk_fast_load(h, 4);
+    hook = lk_hook_addr(h, state->address, 4);
+  } else if (r4300_read_aligned_word(r4300, state->address, &value)) {
     state->rdword = (uint64_t)(value);
   }
+  LK_HOOK_AT(pcaddr, hook, 4, 0, state->rdword);
   UPDATE_COUNT_OUT
 }
 
-static void read_dword_new(int pcaddr, int count)
+LK_NOINLINE static void read_dword_new(int pcaddr, int count)
 {
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
+  const int mode = LK_FROM(pcaddr, 0);
+  const uint8_t *h = mode ? lk_fast_host(mode, state->address, 8, 0) : NULL;
+  uint32_t hook = state->address;
+  if (h != NULL) {
+    state->rdword = lk_fast_load(h, 8);
+    hook = lk_hook_addr(h, state->address, 8);
+  } else
   r4300_read_aligned_dword(r4300, state->address, (uint64_t*)&state->rdword);
+  LK_HOOK_AT(pcaddr, hook, 8, 0, state->rdword);
   UPDATE_COUNT_OUT
 }
 
-static void write_byte_new(int pcaddr, int count)
+LK_NOINLINE static void write_byte_new(int pcaddr, int count)
 {
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
+  const int mode = LK_FROM(pcaddr, 1);
+  uint8_t *h = mode ? lk_fast_host(mode, state->address, 1, 1) : NULL;
+  LK_HOOK_AT(pcaddr, h != NULL ? lk_hook_addr(h, state->address, 1) : state->address, 1, 1, state->wword & 0xff);
   unsigned int shift = bshift(state->address);
+  const uint8_t v = (uint8_t)state->wword;
   state->wword <<= shift;
+  if (h != NULL) {
+    memcpy(h, &v, 1);
+    if (mode == 1) lk_fast_invalidate(state->address);
+  } else
   r4300_write_aligned_word(r4300, state->address, state->wword, UINT32_C(0xff) << shift);
   UPDATE_COUNT_OUT
 }
 
-static void write_hword_new(int pcaddr, int count)
+LK_NOINLINE static void write_hword_new(int pcaddr, int count)
 {
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
+  const int mode = LK_FROM(pcaddr, 1);
+  uint8_t *h = mode ? lk_fast_host(mode, state->address, 2, 1) : NULL;
+  LK_HOOK_AT(pcaddr, h != NULL ? lk_hook_addr(h, state->address, 2) : state->address, 2, 1, state->wword & 0xffff);
   unsigned int shift = hshift(state->address);
+  const uint16_t v = (uint16_t)state->wword;
   state->wword <<= shift;
+  if (h != NULL) {
+    memcpy(h, &v, 2);
+    if (mode == 1) lk_fast_invalidate(state->address);
+  } else
   r4300_write_aligned_word(r4300, state->address, state->wword, UINT32_C(0xffff) << shift);
   UPDATE_COUNT_OUT
 }
 
-static void write_word_new(int pcaddr, int count)
+LK_NOINLINE static void write_word_new(int pcaddr, int count)
 {
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
+  const int mode = LK_FROM(pcaddr, 1);
+  uint8_t *h = mode ? lk_fast_host(mode, state->address, 4, 1) : NULL;
+  LK_HOOK_AT(pcaddr, h != NULL ? lk_hook_addr(h, state->address, 4) : state->address, 4, 1, state->wword);
+  if (h != NULL) {
+    const uint32_t v = (uint32_t)state->wword;
+    memcpy(h, &v, 4);
+    if (mode == 1) lk_fast_invalidate(state->address);
+  } else
   r4300_write_aligned_word(r4300, state->address, state->wword, UINT32_C(0xffffffff));
   UPDATE_COUNT_OUT
 }
 
-static void write_dword_new(int pcaddr, int count)
+LK_NOINLINE static void write_dword_new(int pcaddr, int count)
 {
   UPDATE_COUNT_IN
   state->pcaddr = pcaddr&~1;
   r4300->delay_slot = pcaddr & 1;
+  const int mode = LK_FROM(pcaddr, 1);
+  uint8_t *h = mode ? lk_fast_host(mode, state->address, 8, 1) : NULL;
+  LK_HOOK_AT(pcaddr, h != NULL ? lk_hook_addr(h, state->address, 8) : state->address, 8, 1, state->wdword);
   /* NOTE: in dynarec, we only need an all-one mask */
+  if (h != NULL) {
+    const uint32_t hi = (uint32_t)(state->wdword >> 32), lo = (uint32_t)state->wdword;
+    memcpy(h, &hi, 4);
+    memcpy(h + 4, &lo, 4);
+    if (mode == 1) lk_fast_invalidate(state->address);
+  } else
   r4300_write_aligned_dword(r4300, state->address, state->wdword, ~UINT64_C(0));
   UPDATE_COUNT_OUT
 }
@@ -2494,6 +2697,27 @@ u_int verify_dirty(struct ll_entry * head)
   return result;
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+static void clear_code_pages(u_int page)
+{
+  jump_in_first[page]=RDRAM_MAX_SIZE>>12;
+  jump_in_last[page]=0;
+}
+
+static void add_code_pages(u_int page,u_int start,u_int length)
+{
+  u_int first=(start^0x80000000)>>12;
+  u_int last=((start+length-1)^0x80000000)>>12;
+  if(last>=(RDRAM_MAX_SIZE>>12)) {
+    // Mapped by the TLB: anywhere within a block's size (4 pages) of the entry
+    first=page>=4?page-4:0;
+    last=page+4;
+  }
+  if(first<jump_in_first[page]) jump_in_first[page]=first;
+  if(last>jump_in_last[page]) jump_in_last[page]=last;
+}
+#endif
+
 // Add virtual address mapping for 32-bit compiled block
 static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,void *addr,void *clean_addr,u_int start,void *copy,u_int length)
 {
@@ -2509,6 +2733,10 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
   new_entry->length=length;
   new_entry->next=*head;
   *head=new_entry;
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(head>=jump_in&&head<jump_in+(RDRAM_MAX_SIZE>>12))
+    add_code_pages(head-jump_in,start,length);
+  #endif
   return new_entry;
 }
 
@@ -2849,6 +3077,24 @@ void *get_addr_ht(u_int vaddr)
   ROLLBACK_COUNT_RETURN_PTR(get_addr_ht_count, get_addr(vaddr));
 }
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64
+// As get_addr_ht, for a register jump that jump_cache doesn't have. Only clean
+// entry points are kept: a dirty one has to compare its source each time.
+void *get_jump_addr(u_int vaddr)
+{
+  void *addr=get_addr_ht(vaddr);
+  const struct ll_entry *head=hash_table[((vaddr>>16)^vaddr)&0xFFFF][0];
+  if(head&&head->vaddr==vaddr&&head->addr==head->clean_addr&&head->addr==addr) {
+    u_int index=(vaddr>>2)&(JUMP_CACHE_SIZE-1);
+    jump_cache[index].vaddr=vaddr;
+    jump_cache[index].addr=addr;
+    if(jump_cache_count<JUMP_CACHE_LISTED) jump_cache_stored[jump_cache_count]=index;
+    if(jump_cache_count<=JUMP_CACHE_LISTED) jump_cache_count++;
+  }
+  return addr;
+}
+#endif
+
 void *get_addr_32(u_int vaddr,u_int flags)
 {
   struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
@@ -2945,6 +3191,9 @@ static void invalidate_page(u_int page)
   struct ll_entry *next;
   head=jump_in[page];
   jump_in[page]=0;
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  if(page<(RDRAM_MAX_SIZE>>12)) clear_code_pages(page);
+  #endif
   while(head!=NULL) {
     inv_debug("INVALIDATE: %x\n",head->vaddr);
     remove_hash(head->vaddr);
@@ -3148,20 +3397,19 @@ static int rollback_page_matches(u_int page)
 
 // Pages below 2048 hold blocks entered through kseg0 RDRAM addresses or through
 // the TLB, indexed by the RDRAM page of the entry point. TLB code only runs on
-// into the next page if that follows in RDRAM too. A block is at most MAXBLOCK
-// instructions (4 pages, see invalidate_block), so every block entered on the
-// page, and every block a link into the page leads to, lies within 4 pages of
-// it. If the restore changed none of those, the page's blocks and links are as
-// valid as they were before it. Other pages, such as those of blocks in SP
-// memory or ROM, are always checked.
-static int rollback_page_window_unchanged(u_int page, const uint64_t *changed_rdram_pages)
+// into the next page if that follows in RDRAM too. jump_in_first and
+// jump_in_last cover the code of every block entered on the page since
+// invalidate_page last removed its blocks and links, so also of every block a
+// link into the page leads to. If the restore changed none of those pages, the
+// page's blocks and links are as valid as they were before it. Other pages,
+// such as those of blocks in SP memory or ROM, are always checked.
+static int rollback_page_code_unchanged(u_int page, const uint64_t *changed_rdram_pages)
 {
   const u_int rdram_pages = RDRAM_MAX_SIZE >> 12;
   if (changed_rdram_pages == NULL || page >= rdram_pages)
     return 0;
-  const u_int first = page >= 4 ? page - 4 : 0;
-  const u_int last = page + 4 < rdram_pages ? page + 4 : rdram_pages - 1;
-  for (u_int p = first; p <= last; ++p)
+  const u_int last = jump_in_last[page] < rdram_pages ? jump_in_last[page] : rdram_pages - 1;
+  for (u_int p = jump_in_first[page]; p <= last; ++p)
     if (changed_rdram_pages[p >> 6] & (UINT64_C(1) << (p & 63)))
       return 0;
   return 1;
@@ -3178,16 +3426,17 @@ void new_dynarec_rollback_invalidate_changed_code(const uint64_t *changed_rdram_
   // and using_tlb are the same on both sides of the load. Keep the map and its
   // existing write protection (see new_dynarec_rollback_remap_tlb for TLB pages).
   for (u_int page = 0; page < sizeof(jump_in) / sizeof(jump_in[0]); ++page) {
-    if (jump_in[page] == NULL && jump_out[page] == NULL)
+    // First the test that doesn't read the (rarely cached) lists.
+    if (rollback_page_code_unchanged(page, changed_rdram_pages))
       continue;
-    if (rollback_page_window_unchanged(page, changed_rdram_pages))
+    if (jump_in[page] == NULL && jump_out[page] == NULL)
       continue;
     if (!rollback_page_matches(page))
       invalidate_page(page);
   }
 
   // Return-address cache entries can bypass the checked block/link lists.
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht, -1, sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  clear_jump_caches();
 }
 #endif
 
@@ -3240,9 +3489,7 @@ void invalidate_block(u_int block)
     if(real_block>=0x80000&&real_block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[real_block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
   }
   else if(block>=0x80000&&block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
-  #ifdef USE_MINI_HT
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
-  #endif
+  clear_jump_caches();
 }
 
 // memory_map's entry for a page, from the TLB lookup tables and invalid_code.
@@ -3274,9 +3521,7 @@ static void invalidate_all_pages(void)
   #if NEW_DYNAREC >= NEW_DYNAREC_ARM
   cache_flush((char *)base_addr_rx,(char *)base_addr_rx+(1<<TARGET_SIZE_2));
   #endif
-  #ifdef USE_MINI_HT
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
-  #endif
+  clear_jump_caches();
   // TLB
   for(page=0;page<0x100000;page++) {
     remap_tlb_page(page);
@@ -6675,6 +6920,15 @@ static void load_assemble(int i,struct regstat *i_regs)
   }
   if(jaddr) {
     add_stub(type,jaddr,(intptr_t)out,i,addr,(intptr_t)i_regs,ccadj[i],reglist);
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+    /* byte and halfword loads xor the address for the host's byte order; when
+     * the address register is the temporary, that changes it before the load
+     * (a fault there resumes at the stub: lk_fault_site undoes the xor) */
+    lk_next_xreg=-1;
+    if(!c&&addr==temp&&(opcode[i]==0x20||opcode[i]==0x24)) { lk_next_xreg=addr; lk_next_xmask=3; }
+    if(!c&&addr==temp&&(opcode[i]==0x21||opcode[i]==0x25)) { lk_next_xreg=addr; lk_next_xmask=2; }
+#endif
+    if(!dummy) LK_SITE(i,jaddr,0);
   } else if(c&&!memtarget) {
     inline_readstub(type,i,constmap[i][s]+offset,addr,i_regs,rt1[i],ccadj[i],reglist);
   }
@@ -6820,6 +7074,17 @@ static void store_assemble(int i,struct regstat *i_regs)
   }
   if(jaddr) {
     add_stub(type,jaddr,(intptr_t)out,i,real_addr,(intptr_t)i_regs,ccadj[i],reglist);
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+    /* as for loads: a byte or halfword store xors the address for the host's byte
+     * order; when the stub's address register is the temporary, that changes it
+     * before the store (a fault there resumes at the stub: the handler undoes it).
+     * real_addr: addr is reassigned to temp after the store (DESTRUCTIVE_SHIFT). */
+    lk_next_xreg=-1;
+    if(!c&&real_addr==temp&&opcode[i]==0x28) { lk_next_xreg=temp; lk_next_xmask=3; }
+    if(!c&&real_addr==temp&&opcode[i]==0x29) { lk_next_xreg=temp; lk_next_xmask=2; }
+    lk_next_areg=real_addr;
+#endif
+    LK_SITE(i,jaddr,1);
   } else if(c&&!memtarget) {
     inline_writestub(type,i,constmap[i][s]+offset,real_addr,i_regs,rs2[i],ccadj[i],reglist);
   }
@@ -9034,9 +9299,438 @@ static void pagespan_ds(void)
 }
 
 /**** Recompiler ****/
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+/* RMG-K lockstep (RMGK_FBLOCK=1 with RMGK_FBSPLIT=1): which guest block a host
+ * code address belongs to, so the frame buffer read detector can name the game
+ * code that read. Filled at the end of pass 8 while the switch is set; changes
+ * no generated code. Code wraps at base_addr, so a lap's blocks are sorted by
+ * host address; the previous lap's stay valid until the current lap reaches them. */
+struct lk_block
+{
+  uintptr_t begin, end;
+  u_int start, slen;
+  uint32_t *off;     /* per instruction: host offset + 1 from begin, 0 = none (delay slot) */
+  int16_t *ccadj;    /* per instruction: cycles not yet added to the cycle counter */
+  uint8_t *ccreg;    /* per instruction: 1 if the cycle counter is in HOST_CCREG */
+  struct lk_site *site;  /* inline loads and stores with a stub (LK_SITE) */
+  u_int sites;
+};
+/* An inline RDRAM access: its fast path's conditional jump to the stub at
+ * begin + jcc. Patched (fblock_lk_site_wanted), the jump is unconditional:
+ * the access always takes its stub, which calls the C memory function. The
+ * block is otherwise untouched: same code, entry points and registers. */
+struct lk_site
+{
+  u_int pc;          /* guest pc */
+  uint32_t jcc;      /* host offset from begin */
+  uint16_t end;      /* host offset of the end of the inline access (stores: of its invalidation check), from jcc */
+  int8_t xreg;       /* host register changed by an xor between jcc and the access, -1 none */
+  uint8_t xmask;
+  uint8_t store;
+  uint8_t cc;        /* the original jcc's condition byte (0x8x) */
+  uint8_t patched;
+  uint8_t tlb;       /* compiled with the TLB on: its jcc is js/jc to the same stub */
+  int8_t areg;       /* stores: the stub's address register (stubs[n][4]) */
+};
+struct lk_lap
+{
+  struct lk_block *b;
+  size_t n, cap, first;
+};
+static struct lk_lap lk_cur, lk_prev;
+static int lk_on = -1;
+
+static int lk_enabled(void)
+{
+  if (lk_on < 0) {
+    const char *block = getenv("RMGK_FBLOCK");
+    const char *split = getenv("RMGK_FBSPLIT");
+#ifdef OSAL_PAGEFAULT
+    lk_on = block != NULL && block[0] == '1' && split != NULL && split[0] == '1';
+#else
+    (void)block; (void)split;
+    lk_on = 0;
+#endif
+  }
+  return lk_on;
+}
+
+static void lk_patched_count(u_int pc, int d);
+
+static void lk_free_block(struct lk_block *b)
+{
+  u_int k;
+  ++lk_gen;
+  for (k = 0; k < b->sites; ++k)
+    if (b->site != NULL && b->site[k].patched)
+      lk_patched_count(b->site[k].pc, -1);
+  free(b->off);
+  free(b->ccadj);
+  free(b->ccreg);
+  free(b->site);
+  b->off = NULL; b->ccadj = NULL; b->ccreg = NULL; b->site = NULL; b->sites = 0;
+}
+
+/* The sites of the block being assembled (pass 8). */
+static struct lk_site lk_sites[MAXBLOCK*2];
+static u_int lk_site_count;
+static uintptr_t lk_block_begin;
+
+static void lk_site(int i, intptr_t jcc, int store)
+{
+  if (lk_on != 1 || lk_site_count >= sizeof(lk_sites) / sizeof(lk_sites[0]))
+    return;
+  lk_sites[lk_site_count].pc = start + i * 4;
+  lk_sites[lk_site_count].jcc = (uint32_t)((uintptr_t)jcc - lk_block_begin);
+  lk_sites[lk_site_count].store = (uint8_t)store;
+  lk_sites[lk_site_count].end = (uint16_t)((uintptr_t)out - (uintptr_t)jcc);
+  lk_sites[lk_site_count].xreg = lk_next_xreg;   /* set by load_assemble and store_assemble just before */
+  lk_sites[lk_site_count].xmask = lk_next_xmask;
+  lk_next_xreg = -1;
+  lk_sites[lk_site_count].areg = lk_next_areg;
+  lk_next_areg = -1;
+  lk_sites[lk_site_count].cc = 0;
+  lk_sites[lk_site_count].patched = 0;
+  lk_sites[lk_site_count].tlb = using_tlb != 0;
+  lk_site_count++;
+}
+
+/* Puts a site on its stub (want 1) or back on the fast path (want 0).
+ * Rewrites only the 6 bytes of the site's jump: Jcc rel32 (0f 8x) becomes
+ * JMP rel32 (e9) plus a NOP, both to the same stub. Done on the emulation
+ * thread between frames: no compiled code runs at that moment, and no return
+ * address can point into the 6 bytes (they hold no call). */
+static u_int lk_tlb_skipped;   /* TLB-mode sites put on their stubs */
+
+static void lk_patched_count(u_int pc, int d)
+{
+  uint16_t *n;
+  if ((pc & 0xc0000000) != 0x80000000 || (pc & 0x1fffffff) >= RDRAM_MAX_SIZE)
+    return;
+  if (lk_patched_at == NULL) {
+    lk_patched_at = (uint16_t *)calloc(RDRAM_MAX_SIZE / 4, sizeof(uint16_t));
+    if (lk_patched_at == NULL) return;
+  }
+  n = &lk_patched_at[(pc & 0x7ffffc) >> 2];
+  if (d > 0) { if (*n != 0xffff) { ++*n; ++lk_patched_n; } }
+  else if (*n != 0 && *n != 0xffff) { --*n; --lk_patched_n; }   /* saturated counts stay set */
+}
+
+static void lk_patch_site(const struct lk_block *b, struct lk_site *s, int want)
+{
+  u_char *p = (u_char *)(b->begin + s->jcc);
+  int32_t rel;
+  uintptr_t target;
+  if (want && !s->patched) {
+    if (p[0] != 0x0f || (p[1] & 0xf0) != 0x80)
+      return;
+    /* a TLB-mode site's js/jc leads to the same read/write stub: patched like the jno of
+     * other blocks. The C functions then serve every address its fast path served exactly
+     * as that path does, through memory_map (lk_fast_host); only the others take the C path. */
+    if (s->tlb)
+      ++lk_tlb_skipped;
+    memcpy(&rel, p + 2, 4);
+    target = (uintptr_t)(p + 6) + (intptr_t)rel;
+    s->cc = p[1];
+    rel = (int32_t)((intptr_t)target - (intptr_t)(p + 5));
+    p[0] = 0xe9;
+    memcpy(p + 1, &rel, 4);
+    p[5] = 0x90;
+    s->patched = 1;
+    lk_patched_count(s->pc, 1);
+    ++lk_gen;
+  } else if (!want && s->patched) {
+    if (p[0] != 0xe9)
+      return;
+    memcpy(&rel, p + 1, 4);
+    target = (uintptr_t)(p + 5) + (intptr_t)rel;
+    rel = (int32_t)((intptr_t)target - (intptr_t)(p + 6));
+    p[0] = 0x0f;
+    p[1] = s->cc;
+    memcpy(p + 2, &rel, 4);
+    s->patched = 0;
+    lk_patched_count(s->pc, -1);
+    ++lk_gen;
+  }
+}
+
+static void lk_patch_block(struct lk_block *b)
+{
+  u_int k;
+  if (b->sites == 0 || !fblock_lk_learned_near(b->start, b->slen * 4))
+  {
+    for (k = 0; k < b->sites; ++k)
+      if (b->site[k].patched)
+        lk_patch_site(b, &b->site[k], 0);
+    return;
+  }
+  for (k = 0; k < b->sites; ++k)
+    lk_patch_site(b, &b->site[k], fblock_lk_site_wanted(b->site[k].pc, b->site[k].store));
+}
+
+static void lk_free_lap(struct lk_lap *lap)
+{
+  size_t k;
+  for (k = lap->first; k < lap->n; ++k)
+    lk_free_block(&lap->b[k]);
+  free(lap->b);
+  memset(lap, 0, sizeof(*lap));
+}
+
+static int lk_push(struct lk_lap *lap, const struct lk_block *b)
+{
+  if (lap->n == lap->cap) {
+    size_t cap = lap->cap ? lap->cap * 2 : 4096;
+    struct lk_block *nb = (struct lk_block *)realloc(lap->b, cap * sizeof(*nb));
+    if (nb == NULL) return 0;
+    lap->b = nb;
+    lap->cap = cap;
+  }
+  lap->b[lap->n++] = *b;
+  return 1;
+}
+
+/* A new block [begin,end) was written: previous-lap blocks it overwrote go. */
+/* the previous lap's records over code now overwritten (below end) go */
+static void lk_drop_prev_below(uintptr_t end)
+{
+  while (lk_prev.first < lk_prev.n && lk_prev.b[lk_prev.first].begin < end)
+    lk_free_block(&lk_prev.b[lk_prev.first++]);
+}
+
+static void lk_add(struct lk_block *b)
+{
+  u_int k;
+  ++lk_gen;   /* new code may sit where a recorded block's stubs were */
+  lk_drop_prev_below(b->end);
+  if (!lk_push(&lk_cur, b)) {
+    /* no record: no site of it may stay on its stub */
+    for (k = 0; k < b->sites; ++k)
+      if (b->site != NULL && b->site[k].patched)
+        lk_patch_site(b, &b->site[k], 0);
+    lk_free_block(b);
+  }
+}
+
+/* out wrapped to base_addr: the current lap becomes the previous one, followed by
+ * what is left of the old previous lap (it lies above the current lap's end). */
+static void lk_wrap(void)
+{
+  struct lk_lap merged = lk_cur;
+  size_t k;
+  ++lk_gen;
+  memset(&lk_cur, 0, sizeof(lk_cur));
+  for (k = lk_prev.first; k < lk_prev.n; ++k)
+    if (!lk_push(&merged, &lk_prev.b[k])) {
+      /* no record: no site of it may stay on its stub */
+      struct lk_block *b = &lk_prev.b[k];
+      u_int s;
+      for (s = 0; s < b->sites; ++s)
+        if (b->site != NULL && b->site[s].patched)
+          lk_patch_site(b, &b->site[s], 0);
+      lk_free_block(b);
+    }
+  free(lk_prev.b);
+  lk_prev = merged;
+}
+
+static void lk_reset(void)
+{
+  lk_free_lap(&lk_cur);
+  lk_free_lap(&lk_prev);
+  free(lk_patched_at);
+  lk_patched_at = NULL;
+  lk_patched_n = 0;
+  lk_tlb_skipped = 0;
+  ++lk_gen;
+}
+
+u_int new_dynarec_lk_tlb_skipped(void)
+{
+  return lk_tlb_skipped;
+}
+
+static const struct lk_block *lk_find_in(const struct lk_lap *lap, uintptr_t host)
+{
+  size_t lo = lap->first, hi = lap->n;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (lap->b[mid].begin <= host) lo = mid + 1; else hi = mid;
+  }
+  if (lo == lap->first) return NULL;
+  if (host < lap->b[lo - 1].end) return &lap->b[lo - 1];
+  return NULL;
+}
+
+/* Whether the C memory call returning to host address ret (in a stub of a
+ * compiled block) was made by the patched site of guest pc pcaddr there: 1 in a
+ * block compiled without the TLB, 2 with it; 0 for any other call (the stub of an
+ * unpatched site, an inline call, a block without a record), which must take the
+ * C path. A return address belongs to one stub: the answer is kept per return
+ * address until a block record or a patch changes (lk_gen). */
+static struct { u_int gen; uintptr_t ret; int r; } lk_from_cache[256];
+static int lk_from_site(uintptr_t ret, int pcaddr, int store)
+{
+  const uint32_t pc = (uint32_t)(pcaddr & ~1) - 4;
+  const struct lk_block *b;
+  u_int k, slot;
+  int r = 0;
+  if (lk_patched_n == 0 || (pc & UINT32_C(0xc0000000)) != UINT32_C(0x80000000) ||
+      (pc & UINT32_C(0x1fffffff)) >= RDRAM_MAX_SIZE || lk_patched_at[(pc & UINT32_C(0x7ffffc)) >> 2] == 0)
+    return 0;
+  slot = (u_int)(((ret >> 2) ^ (ret >> 10)) & 255);
+  if (lk_from_cache[slot].gen == lk_gen && lk_from_cache[slot].ret == ret)
+    return lk_from_cache[slot].r;
+  b = lk_find_in(&lk_cur, ret);
+  if (b == NULL) b = lk_find_in(&lk_prev, ret);
+  if (b != NULL && b->site != NULL) {
+    for (k = 0; k < b->sites; ++k) {
+      const struct lk_site *s = &b->site[k];
+      if (s->pc == pc && s->store == (store != 0) && s->patched) {
+        r = s->tlb ? 2 : 1;
+        break;
+      }
+    }
+  }
+  lk_from_cache[slot].gen = lk_gen;
+  lk_from_cache[slot].ret = ret;
+  lk_from_cache[slot].r = r;
+  return r;
+}
+
+
+int new_dynarec_lk_resolve(uintptr_t host, struct new_dynarec_lk_where *where)
+{
+  const struct lk_block *b;
+  u_int k, best = 0;
+  int found = 0;
+  if (lk_on != 1 || where == NULL) return 0;
+  b = lk_find_in(&lk_cur, host);
+  if (b == NULL) b = lk_find_in(&lk_prev, host);
+  if (b == NULL) return 0;
+  for (k = 0; k < b->slen; ++k) {
+    if (b->off[k] != 0 && b->off[k] - 1 <= host - b->begin) { best = k; found = 1; }
+  }
+  where->start = b->start;
+  where->slen = b->slen;
+  where->index = found ? (int)best : -1;
+  where->pc = found ? b->start + best * 4 : b->start;
+  where->ccadj = found ? b->ccadj[best] : 0;
+  where->ccreg = found && b->ccreg[best] ? HOST_CCREG : -1;
+  return 1;
+}
+
+/* A fault at host address rip: if it is the inline load of a load site (between
+ * its jcc and the end of the load, where only the xor of a byte or halfword
+ * address and the load itself are emitted; the RAM base reload writes the
+ * scratch register only), its guest pc, block and stub. */
+int new_dynarec_lk_in_code(uintptr_t host)
+{
+  const uintptr_t lo = (uintptr_t)base_addr_rx;
+  return base_addr_rx != NULL && host >= lo && host - lo < ((uintptr_t)1 << TARGET_SIZE_2);
+}
+
+static int lk_fault_site_kind(uintptr_t rip, struct new_dynarec_lk_fault *f, int store)
+{
+  const struct lk_block *b;
+  u_int k;
+  if (lk_on != 1 || f == NULL) return 0;
+  b = lk_find_in(&lk_cur, rip);
+  if (b == NULL) b = lk_find_in(&lk_prev, rip);
+  if (b == NULL || b->site == NULL) return 0;
+  for (k = 0; k < b->sites; ++k) {
+    const struct lk_site *s = &b->site[k];
+    const uintptr_t jcc = b->begin + s->jcc;
+    u_char *p = (u_char *)jcc;
+    int32_t rel;
+    if (s->store != (store != 0) || rip < jcc + 6 || rip >= jcc + s->end)
+      continue;
+    if (p[0] != 0x0f || (p[1] & 0xf0) != 0x80)
+      return 0;   /* patched already: the access is not reached */
+    memcpy(&rel, p + 2, 4);
+    f->pc = s->pc;
+    f->start = b->start;
+    f->slen = b->slen;
+    f->jcc = jcc;
+    f->stub = jcc + 6 + (intptr_t)rel;
+    f->xreg = s->xreg;
+    f->xmask = s->xmask;
+    f->tlb = s->tlb;
+    f->areg = s->areg;
+    return 1;
+  }
+  return 0;
+}
+
+int new_dynarec_lk_fault_site(uintptr_t rip, struct new_dynarec_lk_fault *f)
+{
+  return lk_fault_site_kind(rip, f, 0);
+}
+
+/* A store site's window runs from its jcc to the end of its invalidation check: between them only the
+ * copy of the address into the temporary, the RAM base reload into the scratch register, the xor of a
+ * byte or halfword address, the store and the invalid_code test (which reads no RDRAM) are emitted, so
+ * a fault on RDRAM there is the store itself, and nothing has been written yet (SD: its two words lie in
+ * one page). The stub then does the whole store. */
+int new_dynarec_lk_fault_store_site(uintptr_t rip, struct new_dynarec_lk_fault *f)
+{
+  return lk_fault_site_kind(rip, f, 1);
+}
+
+/* The guest pcs of the store sites of the block holding host address host, at most max. Returns how many. */
+int new_dynarec_lk_block_store_pcs(uintptr_t host, unsigned int *pcs, int max)
+{
+  const struct lk_block *b;
+  u_int k;
+  int n = 0;
+  if (lk_on != 1 || pcs == NULL) return 0;
+  b = lk_find_in(&lk_cur, host);
+  if (b == NULL) b = lk_find_in(&lk_prev, host);
+  if (b == NULL || b->site == NULL) return 0;
+  for (k = 0; k < b->sites && n < max; ++k)
+    if (b->site[k].store)
+      pcs[n++] = b->site[k].pc;
+  return n;
+}
+
+/* The sites of the one block holding host address host, for the learned and rejected sets now
+ * (lk_fault: a known or rejected load; no walk of the whole code cache). */
+void new_dynarec_lk_patch_at(uintptr_t host)
+{
+  struct lk_block *b;
+  if (lk_on != 1) return;
+  b = (struct lk_block *)lk_find_in(&lk_cur, host);
+  if (b == NULL) b = (struct lk_block *)lk_find_in(&lk_prev, host);
+  if (b != NULL && b->site != NULL)
+    lk_patch_block(b);
+}
+
+int new_dynarec_lk_jcc_patched(uintptr_t jcc)
+{
+  return *(const u_char *)jcc == 0xe9;
+}
+
+/* The learned set changed: patch or restore the sites of every compiled block
+ * still in the code cache (clean or dirty), so a block restored later is right. */
+void new_dynarec_lk_repatch(void)
+{
+  size_t k;
+  if (lk_on != 1)
+    return;
+  for (k = lk_cur.first; k < lk_cur.n; ++k)
+    lk_patch_block(&lk_cur.b[k]);
+  for (k = lk_prev.first; k < lk_prev.n; ++k)
+    lk_patch_block(&lk_prev.b[k]);
+}
+#endif
+
 void new_dynarec_init(void)
 {
   DebugMessage(M64MSG_INFO, "Init new dynarec");
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+  lk_reset();
+  (void)lk_enabled();
+#endif
 
 #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
   recomp_dbg_init();
@@ -9118,7 +9812,11 @@ void new_dynarec_init(void)
     g_dev.r4300.cached_interp.invalid_code[n]=1;
   for(n=0;n<65536;n++)
     hash_table[n][0]=hash_table[n][1]=NULL;
-  memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+  clear_jump_caches();
+  #if NEW_DYNAREC == NEW_DYNAREC_X64
+  for(n=0;n<RDRAM_MAX_SIZE>>12;n++)
+    clear_code_pages(n);
+  #endif
   memset(restore_candidate,0,sizeof(restore_candidate));
   memset(shared_page,0,sizeof(shared_page));
   copy_size=0;
@@ -9154,6 +9852,9 @@ void new_dynarec_cleanup(void)
   for(n=0;n<4096;n++) ll_clear(jump_out+n);
   for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
   assert(copy_size==0);
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+  lk_reset();
+#endif
 #if !defined(RECOMP_DBG)
   #if defined(WIN32)
     VirtualFree(base_addr, 0, MEM_RELEASE);
@@ -9174,6 +9875,13 @@ int new_recompile_block(int addr)
   recomp_dbg_block(addr);
 #endif
   rollback_stats.recompile_count++;
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+  /* RMG-K lockstep: a session ended; nothing compiled runs while the compiler does */
+  if(g_fblock_lk_restore) {
+    g_fblock_lk_restore=0;
+    new_dynarec_lk_repatch();
+  }
+#endif
 
   assem_debug("NOTCOMPILED: addr = %x -> %x", (int)addr, (intptr_t)out);
 #if COUNT_NOTCOMPILEDS
@@ -11911,6 +12619,11 @@ int new_recompile_block(int addr)
 #if !defined(NDEBUG) || NEW_DYNAREC >= NEW_DYNAREC_ARM
   uintptr_t beginning=(uintptr_t)out;
 #endif
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+  uintptr_t lk_begin=(uintptr_t)out;
+  lk_block_begin=lk_begin;
+  lk_site_count=0;
+#endif
   if((u_int)addr&1) {
     ds=1;
     pagespan_ds();
@@ -12229,10 +12942,44 @@ int new_recompile_block(int addr)
   cache_flush((char *)beginning_rx,(char *)out_rx);
   #endif
 
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+  if(lk_on==1) {
+    struct lk_block lb;
+    lb.begin=lk_begin;
+    lb.end=(uintptr_t)out;
+    lb.start=start;
+    lb.slen=slen;
+    lb.off=(uint32_t *)malloc(slen*sizeof(uint32_t));
+    lb.ccadj=(int16_t *)malloc(slen*sizeof(int16_t));
+    lb.ccreg=(uint8_t *)malloc(slen);
+    lb.sites=lk_site_count;
+    lb.site=lk_site_count?(struct lk_site *)malloc(lk_site_count*sizeof(struct lk_site)):NULL;
+    if(lb.off&&lb.ccadj&&lb.ccreg&&(lb.site||!lk_site_count)) {
+      for(i=0;i<slen;i++) {
+        lb.off[i]=instr_addr[i]?(uint32_t)(instr_addr[i]-lk_begin+1):0;
+        lb.ccadj[i]=(int16_t)ccadj[i];
+        lb.ccreg[i]=regs[i].regmap[HOST_CCREG]==CCREG;
+      }
+      if(lk_site_count) memcpy(lb.site,lk_sites,lk_site_count*sizeof(struct lk_site));
+      lk_patch_block(&lb);
+      lk_add(&lb);
+    } else {
+      /* no record for this block (allocation failed): its sites are never patched or
+       * redirected, and no stale record may stay over its code */
+      lk_drop_prev_below(lb.end);
+      lk_free_block(&lb);
+    }
+  }
+#endif
+
   // If we're within 256K of the end of the buffer,
   // start over from the beginning. (Is 256K enough?)
-  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-MAX_OUTPUT_BLOCK_SIZE-JUMP_TABLE_SIZE))
+  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-MAX_OUTPUT_BLOCK_SIZE-JUMP_TABLE_SIZE)) {
     out=(u_char *)base_addr;
+#if NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
+    if(lk_on==1) lk_wrap();
+#endif
+  }
 
   // Trap writes to any of the pages we compiled
   trap_writes(start,slen*4);
@@ -12288,5 +13035,7 @@ int new_recompile_block(int addr)
     }
     expirep=(expirep+1)&65535;
   }
+  // Cached jump targets may be in replaced or expired blocks
+  clear_jump_caches();
   return 0;
 }

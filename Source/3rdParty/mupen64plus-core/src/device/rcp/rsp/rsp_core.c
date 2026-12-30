@@ -61,6 +61,7 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
                 memaddr++;
                 dramaddr++;
             }
+            rmgk_dma_note((dramaddr - length) & 0x7fffff, length);	/* RMG-K: picture only (fb.h) */
             if (dramaddr <= 0x800000)
                 post_framebuffer_write(&sp->dp->fb, dramaddr - length, length);
             dramaddr+=skip;

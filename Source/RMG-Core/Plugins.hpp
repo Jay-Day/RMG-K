@@ -123,6 +123,25 @@ bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped = nullptr, 
 // when the plugin can't.
 bool CorePluginsSetGfxSkipHiddenRendering(bool skip);
 
+// Tells the graphics plugin the rollback session's number of the frame about to run, shown or
+// re-simulated, so it knows a frame it already drew. -1 when the session ends.
+void CorePluginsSetGfxSessionFrame(int frame);
+
+// the re-run frame about to run (CorePluginsSetGfxSessionFrame): 1 it draws for real, 2 its lists are skipped and what
+// its run before drew and copied stands, 0 its draws are dropped
+int CorePluginsGetGfxRerunDraws(void);
+
+// the frame to re-run from once more, drawing, or -1: a picture was taken
+// from draws a re-run had dropped, or the game holds one. oldest: the first
+// frame that can still run again
+int CorePluginsTakeGfxRedrawFrame(int oldest);
+
+// those frames could not be run
+void CorePluginsGfxRedrawNotRun(void);
+
+// A function the graphics plugin exports by that name, or nullptr.
+void* CorePluginsGetGfxSymbol(const char* name);
+
 // Smash 64 camera smoothing (Settings, Netplay, Enhancements): after a
 // rollback the graphics plugin eases the battle camera to where the corrected
 // game puts it instead of letting it jump. Drawing only, on this PC only: it
@@ -205,6 +224,13 @@ bool CorePluginsSetRspExtraRam(uint32_t size);
 // plugin calls, so the core's RDRAM write tracking (rollback delta saves) sees
 // every write. False for plugins it doesn't know.
 bool CorePluginsGfxRdramWritesTracked(void);
+
+// Whether the loaded graphics plugin has frame buffer emulation on: 1 on, 0 off,
+// -1 when the plugin has no such setting (ParaLLEl-RDP, angrylion) or none is
+// loaded. For GLideN64 this is the user's setting for the open ROM, including
+// its per-game custom settings, not counting the temporary forcing for Smash 64's
+// results transition.
+int CorePluginsGetGfxFrameBufferEmulation(void);
 
 // The shape of the picture the loaded graphics plugin draws, centered in its
 // window: its width over its height, 0 when it fills the whole window, or -1
