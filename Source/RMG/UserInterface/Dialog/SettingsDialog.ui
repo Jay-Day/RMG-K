@@ -166,6 +166,16 @@
                 </widget>
                </item>
                <item>
+                <widget class="QCheckBox" name="lowLatencyDisplayCheckBox">
+                 <property name="toolTip">
+                  <string>Only for Intel graphics: finished pictures in a window don't wait for the Windows desktop, which means less input delay. Makes no difference in fullscreen or with other graphics cards. Applies from the next game start. Turn it off if a recording program shows a black picture.</string>
+                 </property>
+                 <property name="text">
+                  <string>Low-latency display (Intel graphics)</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
                 <widget class="QWidget" name="exclusiveFullscreenSection">
                  <layout class="QVBoxLayout" name="exclusiveFullscreenSectionLayout">
                   <property name="spacing">

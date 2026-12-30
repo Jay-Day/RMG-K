@@ -68,7 +68,7 @@ mkdir -p "$bin_dir/Data/Translations"
 cp "$qtbase_translation" "$bin_dir/Data/Translations/qtbase_ja.qm"
 
 # remove D3Dcompiler_47.dll - causes conflicts with Discord overlay injection
-# RMG-K uses OpenGL exclusively; Windows system copy is used if ever needed
+# the low-latency display uses the copy that comes with Windows
 rm -f "$bin_dir/D3Dcompiler_47.dll"
 
 # needed by Qt at runtime

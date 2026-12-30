@@ -42,6 +42,9 @@
 #include "OnScreenDisplay.hpp"
 #include "Callbacks.hpp"
 #include "VidExt.hpp"
+#ifdef _WIN32
+#include "DirectOutput.hpp"
+#endif // _WIN32
 
 #ifdef SCRIPTING_ENABLED
 #include <RMG-Scripting/ScriptManager.hpp>
@@ -1669,6 +1672,25 @@ bool MainWindow::Init(QApplication* app, bool showUI, bool launchROM)
         this->showErrorMessage("CoreCallbacks::Init() Failed", QString::fromStdString(CoreGetError()));
         return false;
     }
+
+#ifdef _WIN32
+    if (!this->isStreamViewer() && DirectOutputFailedLastTime())
+    {
+        CoreSettingsSetValue(SettingsID::GUI_LowLatencyDisplay, false);
+        CoreSettingsSave();
+
+        // once the window is there
+        QTimer::singleShot(0, this, [this]()
+        {
+            QMessageBox* msgBox = new QMessageBox(QMessageBox::Icon::Warning, tr("Low-latency display"),
+                tr("Low-latency display was turned off."), QMessageBox::Ok, this);
+            msgBox->setInformativeText(tr("RMG-K ended unexpectedly while the graphics driver was busy with it. You can turn it on again in Settings > Display."));
+            msgBox->setAttribute(Qt::WA_DeleteOnClose);
+            msgBox->setModal(false);
+            msgBox->show();
+        });
+    }
+#endif // _WIN32
 
     // add actions when there's no UI
     if (!showUI)

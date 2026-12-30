@@ -16,10 +16,14 @@
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/rmgk_gekko.hpp>
 #include <RMG-Core/rmgk_matchreport.hpp>
+#include <RMG-Core/Settings.hpp>
 #include <RMG-Core/VidExt.hpp>
 #include <RMG-Core/Video.hpp>
 
 #include "OnScreenDisplay.hpp"
+#ifdef _WIN32
+#include "DirectOutput.hpp"
+#endif // _WIN32
 
 #include <QVulkanInstance>
 #include <QVulkanFunctions>
@@ -249,6 +253,9 @@ static m64p_error VidExt_Init(void)
 
 static m64p_error VidExt_Quit(void)
 {
+#ifdef _WIN32
+    DirectOutputShutdown();
+#endif // _WIN32
     OnScreenDisplayShutdown();
 
     if (l_RenderMode == M64P_RENDER_OPENGL)
@@ -334,6 +341,13 @@ static m64p_error VidExt_SetMode(int Width, int Height, int BitsPerPixel, int Sc
             l_EmuThread->on_VidExt_SetFullscreenMode(Width, Height, BitsPerPixel, Flags);
             break;
     }
+
+#ifdef _WIN32
+    if (l_RenderMode == M64P_RENDER_OPENGL && CoreSettingsGetBoolValue(SettingsID::GUI_LowLatencyDisplay))
+    {
+        DirectOutputInit(*l_OGLWidget, l_SurfaceFormat.swapInterval() != 0);
+    }
+#endif // _WIN32
 
     OnScreenDisplaySetDisplaySize(Width, Height);
     return M64ERR_SUCCESS;
@@ -505,14 +519,24 @@ static m64p_error VidExt_GLSwapBuf(void)
     const auto swapBegin =
         std::chrono::steady_clock::now();
 
-    (*l_OGLWidget)->GetContext()->swapBuffers(
-        (*l_OGLWidget));
+    bool shown = false;
+#ifdef _WIN32
+    shown = DirectOutputShowPicture();
+#endif // _WIN32
+    if (!shown)
+    {
+        (*l_OGLWidget)->GetContext()->swapBuffers(
+            (*l_OGLWidget));
+    }
 
     const auto swapEnd =
         std::chrono::steady_clock::now();
 
-    (*l_OGLWidget)->GetContext()->makeCurrent(
-        (*l_OGLWidget));
+    if (!shown)
+    {
+        (*l_OGLWidget)->GetContext()->makeCurrent(
+            (*l_OGLWidget));
+    }
 
     const auto makeCurrentEnd =
         std::chrono::steady_clock::now();
@@ -575,6 +599,13 @@ static uint32_t VidExt_GLGetDefaultFramebuffer(void)
     {
         return 0;
     }
+
+#ifdef _WIN32
+    if (const uint32_t framebuffer = DirectOutputGetFramebuffer())
+    {
+        return framebuffer;
+    }
+#endif // _WIN32
 
     return (*l_OGLWidget)->GetContext()->defaultFramebufferObject();
 }

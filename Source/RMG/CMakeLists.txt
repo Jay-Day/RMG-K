@@ -199,6 +199,10 @@ if (NETPLAY)
     )
 endif(NETPLAY)
 
+if (WIN32)
+    list(APPEND RMG_SOURCES DirectOutput.cpp)
+endif(WIN32)
+
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES GENERATED TRUE)
 list(APPEND RMG_SOURCES ${IMGUI_SOURCES})
 
@@ -279,7 +283,7 @@ install(FILES ${RMG_TRANSLATION_QM_FILES}
 )
 
 if (WIN32)
-    target_link_libraries(RMG opengl32 gdi32 user32 dwrite)
+    target_link_libraries(RMG opengl32 gdi32 user32 dwrite d3d11 d3dcompiler dxgi)
 endif(WIN32)
 
 if (NOT WIN32)
