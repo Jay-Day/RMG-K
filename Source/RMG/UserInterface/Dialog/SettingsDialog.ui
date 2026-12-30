@@ -176,6 +176,16 @@
                 </widget>
                </item>
                <item>
+                <widget class="QCheckBox" name="bypassCompositorCheckBox">
+                 <property name="toolTip">
+                  <string>Asks the desktop not to draw the screen itself while a game is in fullscreen, which can reduce the input delay. KDE Plasma on X11 does so. Other desktops decide for themselves, and on Wayland this does nothing. The picture can tear. Applies from the next time a game goes to fullscreen.</string>
+                 </property>
+                 <property name="text">
+                  <string>Bypass desktop compositing (KDE on X11)</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
                 <widget class="QWidget" name="exclusiveFullscreenSection">
                  <layout class="QVBoxLayout" name="exclusiveFullscreenSectionLayout">
                   <property name="spacing">

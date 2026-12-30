@@ -720,6 +720,14 @@
             <translation>Intelグラフィックス専用です。ウィンドウ表示で、完成した画面をWindowsのデスクトップを待たずに表示し、入力遅延を減らします。全画面表示や他のグラフィックカードでは変わりません。次にゲームを起動したときから反映されます。録画ソフトの映像が黒くなる場合はオフにしてください。</translation>
         </message>
         <message>
+            <source>Bypass desktop compositing (KDE on X11)</source>
+            <translation>デスクトップの画面合成を止める (X11のKDE)</translation>
+        </message>
+        <message>
+            <source>Asks the desktop not to draw the screen itself while a game is in fullscreen, which can reduce the input delay. KDE Plasma on X11 does so. Other desktops decide for themselves, and on Wayland this does nothing. The picture can tear. Applies from the next time a game goes to fullscreen.</source>
+            <translation>ゲームを全画面で表示している間、デスクトップ側の画面合成を止めるよう要求します。入力遅延が減ることがあります。X11のKDE Plasmaが対応しています。ほかのデスクトップでは動作がそれぞれ異なり、Waylandでは効果がありません。画面にずれ（ティアリング）が出ることがあります。次に全画面にしたときから反映されます。</translation>
+        </message>
+        <message>
             <source>Shows screen effects that need frame buffer emulation, online too, without desyncs. Replaces GLideN64&apos;s own frame buffer setting. Takes effect after a restart.</source>
             <translation>フレームバッファエミュレーションが必要な画面効果を、オンラインでも同期ずれなしで表示します。GLideN64のフレームバッファ設定は、この設定に置き換わります。再起動後に反映されます。</translation>
         </message>

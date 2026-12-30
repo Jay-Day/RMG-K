@@ -121,6 +121,9 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_LowLatencyDisplay:
         setting = {SETTING_SECTION_GUI, "LowLatencyDisplay", true};
         break;
+    case SettingsID::GUI_BypassCompositor:
+        setting = {SETTING_SECTION_GUI, "BypassCompositor", false};
+        break;
     case SettingsID::GUI_ConfirmDragDrop:
         setting = {SETTING_SECTION_GUI, "ConfirmDragDrop", true};
         break;
