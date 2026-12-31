@@ -306,6 +306,24 @@ static void rollback_force_controller_absent(struct pif_channel* channel)
     *channel->rx |= 0x80;
 }
 
+/* A netplay session's port that nobody is on (session_controllers.h). */
+static int session_port_is_unplugged(size_t player)
+{
+    return session_controllers_active() && !session_controllers_port_plugged(player);
+}
+
+/* Answers a controller read with the session's input for it. The callback that
+ * supplied the input may just have plugged this port in or unplugged it. An
+ * unplugged one gets the bytes a replay gives it too. */
+static void rollback_answer_controller_read(struct pif_channel* channel, size_t player, uint32_t value)
+{
+    *channel->rx &= (uint8_t)~0xc0;
+    rollback_write_controller_input(channel->rx_buf, value);
+    if (session_port_is_unplugged(player)) {
+        rollback_force_controller_absent(channel);
+    }
+}
+
 void pif_begin_rollback_input_frame(void)
 {
     l_rollback_input_valid = 0;
@@ -366,8 +384,7 @@ static void rollback_sync_input(struct pif* pif)
             && channel->tx_buf[0] == JCMD_CONTROLLER_READ) {
                 if (l_rollback_stats_enabled)
                     l_rollback_stats.controller_reads++;
-                *channel->rx &= (uint8_t)~0xc0;
-                rollback_write_controller_input(channel->rx_buf, l_rollback_input_values[k]);
+                rollback_answer_controller_read(channel, k, l_rollback_input_values[k]);
             }
         }
         if (l_rollback_stats_enabled)
@@ -380,11 +397,13 @@ static void rollback_sync_input(struct pif* pif)
 
         if (rollback_channel_has_command(channel)
         && channel->tx_buf[0] == JCMD_CONTROLLER_READ
-        && ((*channel->rx & 0x80) == 0)) {
+        /* a read of an unplugged port counts too: the inputs it brings may
+         * plug the port in */
+        && ((*channel->rx & 0x80) == 0 || session_port_is_unplugged(k))) {
             has_controller_read = 1;
             if (l_rollback_stats_enabled)
                 l_rollback_stats.controller_reads++;
-            input_values[k] = rollback_read_controller_input(channel->rx_buf);
+            input_values[k] = session_port_is_unplugged(k) ? 0 : rollback_read_controller_input(channel->rx_buf);
         }
     }
 
@@ -415,8 +434,7 @@ static void rollback_sync_input(struct pif* pif)
 
         if (rollback_channel_has_command(channel)
         && channel->tx_buf[0] == JCMD_CONTROLLER_READ) {
-            *channel->rx &= (uint8_t)~0xc0;
-            rollback_write_controller_input(channel->rx_buf, input_values[k]);
+            rollback_answer_controller_read(channel, k, input_values[k]);
         }
     }
 
@@ -824,6 +842,7 @@ void update_pif_ram(struct pif* pif)
     size_t k;
     int skipped_raw_pif_channel = 0;
     const int session_controllers = session_controllers_active();
+    unsigned int unplugged_ports = 0;
 
     /* perform PIF/Channel communications */
     for (k = 0; k < PIF_CHANNELS_COUNT; ++k) {
@@ -831,7 +850,8 @@ void update_pif_ram(struct pif* pif)
          * answers its ports itself and the rest read as absent, the same on
          * every machine, live or replayed. The input plugin isn't asked. */
         if (session_controllers && k < NUM_CONTROLLER) {
-            if (k >= (size_t)session_controllers_ports()) {
+            if (!session_controllers_port_plugged(k)) {
+                unplugged_ports |= 1u << k;
                 rollback_force_controller_absent(&pif->channels[k]);
                 continue;
             }
@@ -878,6 +898,22 @@ void update_pif_ram(struct pif* pif)
         rollback_log_pif_channel("post-rollback", k, &pif->channels[k]);
     }
     call_pif_sync_callback(pif);
+
+    /* A replay's callback plugs ports in and unplugs them as its match did, so
+     * its controller read has to answer like the match's did (see
+     * rollback_answer_controller_read, whose answers this leaves as they are). */
+    for (k = 0; session_controllers && k < (size_t)session_controllers_ports() && k < NUM_CONTROLLER; ++k) {
+        struct pif_channel* channel = &pif->channels[k];
+        if (!rollback_channel_has_command(channel)) {
+            continue;
+        }
+        if (!session_controllers_port_plugged(k)) {
+            rollback_force_controller_absent(channel);
+        }
+        else if (((unplugged_ports >> k) & 1) != 0 && channel->tx_buf[0] == JCMD_CONTROLLER_READ) {
+            *channel->rx &= 0x3f;
+        }
+    }
 
 #ifdef DEBUG_PIF
     DebugMessage(M64MSG_INFO, "PIF post read");

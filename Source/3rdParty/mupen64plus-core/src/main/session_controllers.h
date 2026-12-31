@@ -7,11 +7,11 @@
  * controller commands alike, including the paks'. With a session table set,
  * the core emulates each of the first `ports` controllers itself with the pak
  * the table gives it, whatever this machine's input plugin has: no raw
- * channels, no pak switching, no plugin-driven rumble. The ports past them
- * read as absent. Memory paks start blank and formatted the same everywhere,
- * live in memory only, and go in rollback states once written; a rumble pak
- * only keeps its latch, which the frontend reads to drive this machine's own
- * motors. The table is used as given: the frontend leaves out the paks the
+ * channels, no pak switching, no plugin-driven rumble. The ports past them,
+ * and those nobody is on (set_session_ports_plugged), read as absent. Memory
+ * paks start blank and formatted the same everywhere, live in memory only, and
+ * go in rollback states once written; a rumble pak only keeps its latch, which
+ * the frontend reads to drive this machine's own motors. The table is used as given: the frontend leaves out the paks the
  * ROM database rules out (get_rom_database_paks) when it builds one, on the
  * one machine that decides it for all. */
 
@@ -56,6 +56,15 @@ EXPORT int CALL set_session_pak_map(int map);
 /* The map in effect, or -1 without session controllers. */
 EXPORT int CALL get_session_pak_map(void);
 
+/* Which of the table's ports have a controller plugged in, bit i for port i.
+ * After set_session_controllers and before M64CMD_EXECUTE: what the run starts
+ * with (every port unless this is called). While it runs: from here on. Every
+ * machine (and a replay) must change it at the same controller read, from the
+ * callback that supplies that read's inputs; the read already answers with it.
+ * A port that isn't plugged in answers nothing, and its rumble pak switches
+ * off. Rollback states carry it. Setting what's in effect does nothing. */
+EXPORT void CALL set_session_ports_plugged(int mask);
+
 /* The paks the ROM database lets a game have, its entry found the way
  * open_rom finds it (the MD5, 32 hex digits, then the header's CRCs): bit 0
  * a memory pak, bit 1 a rumble pak. Both for a game it doesn't have
@@ -66,6 +75,8 @@ EXPORT int CALL get_rom_database_paks(const char* md5, unsigned int crc1, unsign
 int session_controllers_active(void);
 /* Ports it emulates (the rest read as absent); valid while active. */
 int session_controllers_ports(void);
+/* Whether port (0-3) is one of them and has a controller plugged in. */
+int session_controllers_port_plugged(size_t port);
 
 /* main_run: if a table was set, build the controllers from it and return 1
  * (the device arrays are filled in); 0 leaves them to the usual setup. */
@@ -83,13 +94,14 @@ size_t session_mempak_size(void);
  * A port written now but not in `mask` goes back to how the run began. */
 void session_mempak_restore(uint32_t mask, const uint8_t* data);
 
-/* Rollback states: which pak each port has, once any has moved, and how long
- * the ports they moved to still have none. */
+/* Rollback states: which pak each port has and how long the ports they moved
+ * to still have none, and which ports are unplugged, once any of it differs
+ * from how the run began. */
 enum { SESSION_PAK_PORTS_SIZE = 8 };
 int session_pak_ports_moved(void);
 void session_pak_ports_save(uint8_t data[SESSION_PAK_PORTS_SIZE]);
 int session_pak_ports_valid(const uint8_t data[SESSION_PAK_PORTS_SIZE]);
-/* Load: NULL for a state from before any pak moved. */
+/* Load: NULL for a state in which it was all as the run began. */
 void session_pak_ports_restore(const uint8_t* data);
 
 #ifdef __cplusplus

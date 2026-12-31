@@ -679,6 +679,13 @@ void Gekko::GameSession::SetDisconnectTimeout(u32 timeout_ms)
     _msg.SetPlayerDisconnectTimeout(timeout_ms);
 }
 
+void Gekko::GameSession::SetDisconnectedInput(const void* input)
+{
+    if (_disconnected_input && input) {
+        std::memcpy(_disconnected_input.get(), input, _config.input_size);
+    }
+}
+
 void Gekko::GameSession::SendSpectatorInputs()
 {
 	const Frame current = _msg.GetLastAddedInput(true) + 1;

@@ -422,6 +422,7 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     // On its own controllers, when the match had them: its ports with their
     // paks, or without any when the file has no record.
+    bool unplugsPorts = false;
     if (krecData.sessionControllers)
     {
         CoreNetplayControllers controllers;
@@ -440,7 +441,8 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         {
             paks[i] = static_cast<unsigned char>(controllers.Paks[i]);
         }
-        if (!emulator.setSessionControllers(std::clamp(krecData.header.numPlayers, 1, 4), paks))
+        if (!emulator.setSessionControllers(std::clamp(krecData.header.numPlayers, 1, 4), paks,
+                                            controllers.PluggedPorts))
         {
             shutdownGuard();
             if (errorMessage != nullptr)
@@ -449,6 +451,7 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             }
             return false;
         }
+        unplugsPorts = controllers.PluggedPorts != 0;
     }
 
     // And with the game options it was played with: by id, made from this
@@ -609,6 +612,10 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     }
 
     InitializePifReplay(&krecData);
+    if (unplugsPorts)
+    {
+        SetPifReplayUnplugsPorts(emulator.coreSetSessionPortsPlugged);
+    }
     if (!joinState.empty())
     {
         SetPifReplayJoinState(emulator.coreDoCommand, &joinState);

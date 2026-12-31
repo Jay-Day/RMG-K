@@ -31,6 +31,7 @@ struct GekkoSession {
     }
     virtual void DisconnectPlayer(i32 handle) = 0;
     virtual void SetDisconnectTimeout(u32 timeout_ms) = 0;
+    virtual void SetDisconnectedInput(const void* input) { (void)input; }
     // Only game sessions advance frames of their own; see gekkonet.h.
     virtual void SetAdvanceLimit(i32 frame) { (void)frame; }
     virtual i32 CurrentFrame() { return -1; }
@@ -79,6 +80,8 @@ namespace Gekko {
         void DisconnectPlayer(i32 handle) override;
 
         void SetDisconnectTimeout(u32 timeout_ms) override;
+
+        void SetDisconnectedInput(const void* input) override;
 
         void SetAdvanceLimit(i32 frame) override;
 

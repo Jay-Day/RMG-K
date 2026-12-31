@@ -1,5 +1,7 @@
 #include "PifReplay.hpp"
 
+#include <RMG-Core/NetplayControllers.hpp>
+
 #include <cstring>
 
 namespace KailleraExport
@@ -36,6 +38,7 @@ static EmulatorProxy::CoreDoCommandFn s_DoCommand = nullptr;
 static std::vector<unsigned char>* s_JoinState = nullptr;
 static bool s_JoinStateLoading = false; // queued in the core
 static bool s_JoinStateFailed = false;
+static EmulatorProxy::SetSessionPortsPluggedFn s_SetPluggedPorts = nullptr;
 
 void InitializePifReplay(const KrecData* krecData)
 {
@@ -50,6 +53,12 @@ void InitializePifReplay(const KrecData* krecData)
     s_JoinState = nullptr;
     s_JoinStateLoading = false;
     s_JoinStateFailed = false;
+    s_SetPluggedPorts = nullptr;
+}
+
+void SetPifReplayUnplugsPorts(EmulatorProxy::SetSessionPortsPluggedFn setPluggedPorts)
+{
+    s_SetPluggedPorts = setPluggedPorts;
 }
 
 void SetPifReplayJoinState(EmulatorProxy::CoreDoCommandFn doCommand, std::vector<unsigned char>* state)
@@ -128,11 +137,17 @@ void PifReplayCallback(struct pif* pifState)
         numPlayers = 4;
     }
 
-    const bool isControllerRead =
-        (pifState->channels[0].tx != nullptr &&
-         pifState->channels[0].tx_buf != nullptr &&
-         pifState->channels[0].tx_buf[0] == JCMD_CONTROLLER_READ &&
-         pifState->channels[0].rx_buf != nullptr);
+    // Port 1's, or any port's in a match that unplugs them, as the app's
+    // playback has it.
+    bool isControllerRead = false;
+    for (int i = 0; i < (s_SetPluggedPorts != nullptr ? numPlayers : 1) && !isControllerRead; ++i)
+    {
+        isControllerRead =
+            (pifState->channels[i].tx != nullptr &&
+             pifState->channels[i].tx_buf != nullptr &&
+             pifState->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&
+             pifState->channels[i].rx_buf != nullptr);
+    }
 
     if (isControllerRead && !s_SyncedThisFrame)
     {
@@ -166,6 +181,10 @@ void PifReplayCallback(struct pif* pifState)
             {
                 const uint8_t* source = s_KrecData->inputData.data() + offset + i * 4;
                 memcpy(&s_CachedInput[i], source, 4);
+            }
+            if (s_SetPluggedPorts != nullptr)
+            {
+                s_SetPluggedPorts(CoreTakeNetplayPluggedPorts(s_CachedInput, numPlayers));
             }
             s_InputFrameIndex++;
             s_FramesSinceInput = 0;

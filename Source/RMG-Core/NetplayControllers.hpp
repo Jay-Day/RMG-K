@@ -27,17 +27,50 @@ struct CoreNetplayControllers
     // What each port has plugged in when the game starts. A port swap moves
     // the paks along with their players.
     std::array<CoreNetplayPak, 4> Paks{};
+    // The ports with a player when the match starts, bit 0 for port 1. Only
+    // those have a controller plugged in; a late joiner plugs theirs in and a
+    // player who leaves unplugs it (CoreNetplayPortUnplugged). 0: every port
+    // has one all along, with a player or not, as in matches with a client
+    // from before this and in their replays.
+    uint8_t PluggedPorts = 0;
 
     // Spelled out: RMG and the plugins include this header as C++17.
     bool operator==(const CoreNetplayControllers& other) const
     {
-        return Ports == other.Ports && Paks == other.Paks;
+        return Ports == other.Ports && Paks == other.Paks && PluggedPorts == other.PluggedPorts;
     }
     bool operator!=(const CoreNetplayControllers& other) const
     {
         return !(*this == other);
     }
 };
+
+// The input of a port without a player, in a match with PluggedPorts: what
+// GekkoNet gives a player who left from the frame everybody agreed on, what an
+// empty seat always has, and what the replay's records hold for both. It's the
+// two bits of a controller's answer that no button has (0x80 comes up only
+// with L, R and Start held, 0x40 never), so no controller sends it, and a frame
+// run before this PC knew that a player had left is run again.
+constexpr uint32_t CoreNetplayPortUnplugged = 0x00C00000;
+
+// Which ports the inputs of a frame have plugged in, bit 0 for port 1. The
+// others' inputs become 0.
+inline int CoreTakeNetplayPluggedPorts(uint32_t* inputs, int ports)
+{
+    int plugged = 0;
+    for (int i = 0; i < ports && i < 4; i++)
+    {
+        if (inputs[i] == CoreNetplayPortUnplugged)
+        {
+            inputs[i] = 0;
+        }
+        else
+        {
+            plugged |= 1 << i;
+        }
+    }
+    return plugged;
+}
 
 // The pak this PC's controller (0-3, its player in the input settings) brings
 // to an online match, from what the player picked for it, no extra option:
@@ -63,8 +96,10 @@ CoreNetplayPak CoreGetLocalNetplayPak(int controller, const std::string& romMd5)
 bool CoreApplyRomDatabaseToNetplayControllers(std::filesystem::path file, CoreNetplayControllers& controllers);
 
 // The pre-match manifest's controllers section and a .krec's controllers
-// record: 8 bytes (version 1, ports, a pak per port, 2 reserved).
-// Deserializing refuses anything else.
+// record: 8 bytes (version 1, ports, a pak per port, the plugged ports, 1
+// reserved). Deserializing refuses anything else. Clients from before
+// PluggedPorts refuse any but 0 there, so they can't play a match or a replay
+// that would go differently on them.
 std::string CoreSerializeNetplayControllers(const CoreNetplayControllers& controllers);
 bool CoreDeserializeNetplayControllers(const std::string& in, CoreNetplayControllers& controllers);
 
@@ -99,6 +134,10 @@ int CoreGetSessionPakMap(void);
 bool CoreSetSessionPakMap(int map);
 // map with the paks of two ports (1-4) traded.
 int CoreSwapPakMapPorts(int map, int portA, int portB);
+// Emulation thread, from the callback that supplies a controller read's inputs:
+// the ports with a controller plugged in from this read on
+// (CoreTakeNetplayPluggedPorts). Every PC must change them at the same one.
+void CoreSetSessionPluggedPorts(int ports);
 // Bit per port: its rumble pak is on. 0 without session controllers.
 int CoreGetSessionRumbleMask(void);
 #endif // CORE_INTERNAL

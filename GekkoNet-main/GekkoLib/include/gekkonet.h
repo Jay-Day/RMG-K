@@ -258,6 +258,13 @@ GEKKONET_API void gekko_disconnect_player(GekkoSession* session, int handle);
 // for every peer. Spectator timeouts are unaffected.
 GEKKONET_API void gekko_set_disconnect_timeout(GekkoSession* session, unsigned int timeout_ms);
 
+// The input every frame gets from a player who left, once their own have run
+// out: config.input_size bytes, zeros by default. Every peer must set the same,
+// after gekko_start. One that no player ever sends also makes a frame that was
+// predicted without knowing they had left count as mispredicted, so it is run
+// again. Game sessions only.
+GEKKONET_API void gekko_set_disconnected_input(GekkoSession* session, const void* input);
+
 // Stop a game session at `frame`: update_session keeps rolling back and
 // re-simulating earlier frames as late inputs arrive, but no longer advances
 // `frame` or any later one. -1 lifts the limit. Lets every peer halt on the

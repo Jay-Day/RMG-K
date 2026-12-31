@@ -90,6 +90,7 @@ set_session_controllers;
 get_session_rumble_mask;
 set_session_pak_map;
 get_session_pak_map;
+set_session_ports_plugged;
 get_rom_database_paks;
 RmgkLockArm;
 RmgkLockAvailable;

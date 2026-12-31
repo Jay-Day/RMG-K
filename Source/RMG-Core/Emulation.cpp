@@ -299,8 +299,9 @@ static bool parse_lobby_address(const std::string& address, int& frameDelay, int
 // players in P1 and P3 is a 3-port session with one empty port, not a 2-port
 // one. Using the count here made the slot-3 player fail its own
 // `slot > players` check. A match that can take late joiners emulates every
-// seat the room has (seats=), so an empty seat is an idle controller someone
-// can take over later.
+// seat the room has (seats=), so the session needn't grow for one. An empty
+// seat has no controller plugged in until someone takes it, or an idle one in
+// a match with older clients (CoreNetplayControllers::PluggedPorts).
 static int lobby_total_seats(int player, int seats, const std::vector<LobbyRemotePeer>& remotes,
     const std::vector<LobbyLocalSeat>& extraLocals)
 {
@@ -743,10 +744,22 @@ static void KailleraPifSyncCallback(struct pif* pif)
     // desyncing the replay. Live netplay (false) still submits the local controller.
     const bool inPlayback = CoreIsKailleraPlaybackMode();
 
+    // A replay of a match that unplugs the ports without a player
+    // (CoreNetplayControllers::PluggedPorts). Its inputs say which those are.
+    CoreNetplayControllers sessionControllers;
+    const bool hasSessionControllers = CoreGetSessionControllers(sessionControllers);
+    const bool unplugsPorts = inPlayback && hasSessionControllers && sessionControllers.PluggedPorts != 0;
+
     // Check if this is a controller read command for channel 0 (local player)
     // We only want to sync on actual input reads, not status queries or other commands
     bool isControllerRead = (pif_channel_has_command(pif->channels[0]) &&
                              pif->channels[0].tx_buf[0] == JCMD_CONTROLLER_READ);
+    // Such a match took its inputs at a read of any port: a game may leave out
+    // port 1 once its controller is gone.
+    for (int i = 1; unplugsPorts && !isControllerRead && i < sessionControllers.Ports; i++) {
+        isControllerRead = pif_channel_has_command(pif->channels[i]) &&
+                           pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ;
+    }
 
     // Only sync with Kaillera on controller read commands, and only once per frame
     // This prevents syncing on JCMD_STATUS which would send zero input
@@ -945,6 +958,10 @@ static void KailleraPifSyncCallback(struct pif* pif)
                 apply_playback_pak_map(false);
             }
 #endif
+            if (unplugsPorts) {
+                CoreSetSessionPluggedPorts(CoreTakeNetplayPluggedPorts(sync_buffer,
+                    std::min(num_received, sessionControllers.Ports)));
+            }
 
             // Cache synced results for subsequent polls this frame and for writing to PIF
             s_CachedNumReceived = num_received;
@@ -991,8 +1008,7 @@ static void KailleraPifSyncCallback(struct pif* pif)
     // A replay of a match with its own controllers (NetplayControllers.hpp):
     // the core already answered every command as the match did, paks
     // included. Only the buttons and stick come from here.
-    CoreNetplayControllers sessionControllers;
-    if (CoreGetSessionControllers(sessionControllers)) {
+    if (hasSessionControllers) {
         for (int i = 0; i < numPlayers && i < sessionControllers.Ports; i++) {
             if (pif_channel_has_command(pif->channels[i]) &&
                 pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ &&

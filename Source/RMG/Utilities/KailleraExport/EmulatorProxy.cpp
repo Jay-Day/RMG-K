@@ -106,6 +106,7 @@ bool EmulatorProxy::loadCore(const std::string& path)
     m_SetPifCallback = reinterpret_cast<SetPifSyncCallbackFn>(GET_PROC(m_CoreHandle, "set_pif_sync_callback"));
     m_SetSessionControllers = reinterpret_cast<SetSessionControllersFn>(GET_PROC(m_CoreHandle, "set_session_controllers"));
     m_SetSessionPakMap = reinterpret_cast<SetSessionPakMapFn>(GET_PROC(m_CoreHandle, "set_session_pak_map"));
+    coreSetSessionPortsPlugged = reinterpret_cast<SetSessionPortsPluggedFn>(GET_PROC(m_CoreHandle, "set_session_ports_plugged"));
     m_ReadScreen2 = nullptr;
     return true;
 }
@@ -506,13 +507,17 @@ void EmulatorProxy::configureControllersForReplay(int numPlayers)
     }
 }
 
-bool EmulatorProxy::setSessionControllers(int ports, const unsigned char* paks)
+bool EmulatorProxy::setSessionControllers(int ports, const unsigned char* paks, int pluggedPorts)
 {
-    if (m_SetSessionControllers == nullptr)
+    if (m_SetSessionControllers == nullptr || (pluggedPorts != 0 && coreSetSessionPortsPlugged == nullptr))
     {
         return false;
     }
     m_SetSessionControllers(1, ports, paks);
+    if (pluggedPorts != 0)
+    {
+        coreSetSessionPortsPlugged(pluggedPorts);
+    }
     return true;
 }
 

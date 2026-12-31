@@ -313,9 +313,11 @@ public:
     void configureControllersForReplay(int numPlayers);
     // Runs the replay on its match's own controllers (RMG-Core's
     // NetplayControllers.hpp): `ports` of them with `paks` (4 entries), in
-    // place of the input plugin's, before execute(). False when the core
+    // place of the input plugin's, before execute(). pluggedPorts has a bit for
+    // each port with a controller plugged in at the start, 0 for all of them
+    // all along (CoreNetplayControllers::PluggedPorts). False when the core
     // can't.
-    bool setSessionControllers(int ports, const unsigned char* paks);
+    bool setSessionControllers(int ports, const unsigned char* paks, int pluggedPorts);
     // While it runs, between frames: the port each port's pak began in
     // (session_controllers.h).
     void setSessionPakMap(int map);
@@ -331,6 +333,10 @@ public:
 
     using CoreDoCommandFn = m64p_error (*)(m64p_command, int, void*);
     CoreDoCommandFn coreDoCommand = nullptr;
+    // While it runs, from the PIF callback at a controller read: the ports
+    // plugged in from that read on (session_controllers.h).
+    using SetSessionPortsPluggedFn = void (*)(int);
+    SetSessionPortsPluggedFn coreSetSessionPortsPlugged = nullptr;
 
 private:
     bool loadCore(const std::string& path);

@@ -11889,7 +11889,7 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         return;
     }
     // A match open to late joiners emulates every seat the room has, so a
-    // newcomer takes over an idle controller instead of changing the machine.
+    // newcomer's port is there already. Nothing is plugged into it until then.
     remotePeers << QString("match=%1").arg(matchId);
     if (m_client->matchSeats() > 0)
         remotePeers << QString("seats=%1").arg(m_client->matchSeats());

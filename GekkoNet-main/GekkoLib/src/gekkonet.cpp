@@ -121,6 +121,11 @@ void gekko_set_disconnect_timeout(GekkoSession* session, unsigned int timeout_ms
     session->SetDisconnectTimeout(timeout_ms);
 }
 
+void gekko_set_disconnected_input(GekkoSession* session, const void* input)
+{
+    session->SetDisconnectedInput(input);
+}
+
 void gekko_set_advance_limit(GekkoSession* session, int frame)
 {
     session->SetAdvanceLimit(frame);

@@ -38,6 +38,13 @@ static uint8_t l_pak_from[SESSION_PORTS] = { 0, 1, 2, 3 };
 static uint8_t l_pak_delay[SESSION_PORTS];
 static uint8_t l_port_ids[SESSION_PORTS] = { 0, 1, 2, 3 };
 
+/* Ports with a controller plugged in, now and when the run began
+ * (set_session_ports_plugged). In a rollback state, SESSION_PORT_UNPLUGGED is
+ * set on the l_pak_from of the others. */
+enum { ALL_PORTS_PLUGGED = (1 << SESSION_PORTS) - 1, SESSION_PORT_UNPLUGGED = 0x80 };
+static int l_plugged = ALL_PORTS_PLUGGED;
+static int l_plugged_boot = ALL_PORTS_PLUGGED;
+
 struct session_mpk_storage
 {
     uint8_t* data;
@@ -115,6 +122,7 @@ static void reset_session_pak_ports(void)
         l_pak_from[i] = (uint8_t)i;
         l_pak_delay[i] = 0;
     }
+    l_plugged = l_plugged_boot;
 }
 
 /* The session writes every controller read's buttons and stick itself
@@ -138,6 +146,7 @@ EXPORT void CALL set_session_controllers(int enabled, int ports, const unsigned 
     size_t i;
 
     l_requested = enabled != 0;
+    l_plugged_boot = ALL_PORTS_PLUGGED;
     if (ports < 0)
         ports = 0;
     if (ports > SESSION_PORTS)
@@ -147,6 +156,31 @@ EXPORT void CALL set_session_controllers(int enabled, int ports, const unsigned 
     {
         unsigned char pak = (paks != NULL) ? paks[i] : SESSION_PAK_NONE;
         l_paks[i] = (pak == SESSION_PAK_MEMORY || pak == SESSION_PAK_RUMBLE) ? pak : SESSION_PAK_NONE;
+    }
+}
+
+EXPORT void CALL set_session_ports_plugged(int mask)
+{
+    int changed;
+    size_t i;
+
+    mask &= ALL_PORTS_PLUGGED;
+    if (!l_active || l_dev == NULL)
+    {
+        l_plugged_boot = mask;
+        return;
+    }
+
+    changed = mask ^ l_plugged;
+    l_plugged = mask;
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        if (((changed >> i) & 1) == 0)
+            continue;
+        /* the motor stops with the controller, and one that's plugged in
+         * starts out like at power-on */
+        l_dev->rumblepaks[l_pak_from[i]].state = 0;
+        l_dev->controllers[i].flavor->reset(&l_dev->controllers[i]);
     }
 }
 
@@ -232,6 +266,11 @@ int session_controllers_ports(void)
     return l_ports;
 }
 
+int session_controllers_port_plugged(size_t port)
+{
+    return port < (size_t)l_ports && ((l_plugged >> port) & 1) != 0;
+}
+
 /* The blank paks of a netplay session before this table existed: four
  * formatted from a zero seed (main.c, open_mpk_file with the save sandbox). */
 static void format_session_mempaks(void)
@@ -313,6 +352,7 @@ void session_controllers_detach(void)
     l_requested = 0;
     l_dev = NULL;
     l_mpk_written = 0;
+    l_plugged_boot = ALL_PORTS_PLUGGED;
     reset_session_pak_ports();
 }
 
@@ -322,6 +362,8 @@ int session_pak_ports_moved(void)
 
     if (!l_active)
         return 0;
+    if (l_plugged != l_plugged_boot)
+        return 1;
     for (i = 0; i < SESSION_PORTS; ++i)
     {
         if (l_pak_from[i] != i || l_pak_delay[i] != 0)
@@ -332,8 +374,15 @@ int session_pak_ports_moved(void)
 
 void session_pak_ports_save(uint8_t data[SESSION_PAK_PORTS_SIZE])
 {
+    size_t i;
+
     memcpy(data, l_pak_from, SESSION_PORTS);
     memcpy(data + SESSION_PORTS, l_pak_delay, SESSION_PORTS);
+    for (i = 0; i < SESSION_PORTS; ++i)
+    {
+        if (((l_plugged >> i) & 1) == 0)
+            data[i] |= SESSION_PORT_UNPLUGGED;
+    }
 }
 
 int session_pak_ports_valid(const uint8_t data[SESSION_PAK_PORTS_SIZE])
@@ -343,9 +392,10 @@ int session_pak_ports_valid(const uint8_t data[SESSION_PAK_PORTS_SIZE])
 
     for (i = 0; i < SESSION_PORTS; ++i)
     {
-        if (data[i] >= SESSION_PORTS || data[SESSION_PORTS + i] > PAK_MOVE_DELAY)
+        const uint8_t from = data[i] & (uint8_t)~SESSION_PORT_UNPLUGGED;
+        if (from >= SESSION_PORTS || data[SESSION_PORTS + i] > PAK_MOVE_DELAY)
             return 0;
-        seen |= 1 << data[i];
+        seen |= 1 << from;
     }
     return seen == 0xf;
 }
@@ -359,8 +409,14 @@ void session_pak_ports_restore(const uint8_t* data)
     reset_session_pak_ports();
     if (data != NULL)
     {
-        memcpy(l_pak_from, data, SESSION_PORTS);
         memcpy(l_pak_delay, data + SESSION_PORTS, SESSION_PORTS);
+        l_plugged = 0;
+        for (i = 0; i < SESSION_PORTS; ++i)
+        {
+            l_pak_from[i] = data[i] & (uint8_t)~SESSION_PORT_UNPLUGGED;
+            if ((data[i] & SESSION_PORT_UNPLUGGED) == 0)
+                l_plugged |= 1 << i;
+        }
     }
     for (i = 0; i < SESSION_PORTS; ++i)
         connect_session_pak(i);
