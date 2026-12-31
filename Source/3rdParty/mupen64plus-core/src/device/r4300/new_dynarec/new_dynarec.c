@@ -4459,19 +4459,66 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
     }
   }
   // Move from one register to another (no writeback)
+  // The moves have to act as if they all happened at once: the destination of one
+  // can be the source of another, and must not be overwritten before it was read.
+  signed char held[HOST_REGS]; // what each host register holds at this point
+  signed char dest[HOST_REGS]; // the host register it still has to go to, or -1
+  int pending=0;
   for(hr=0;hr<HOST_REGS;hr++) {
+    held[hr]=pre[hr];
+    dest[hr]=-1;
     if(hr!=EXCLUDE_REG) {
       if(pre[hr]!=entry[hr]) {
         if(pre[hr]>=0&&(pre[hr]&63)<TEMPREG) {
           int nr;
           if((nr=get_reg(entry,pre[hr]))>=0) {
-            #ifdef NATIVE_64
-            if(pre[hr]>=INVCP) emit_mov64(hr,nr);
-            else
-            #endif
-            emit_mov(hr,nr);
+            dest[hr]=nr;
+            pending++;
           }
         }
+      }
+    }
+  }
+  while(pending>0) {
+    int moved=0;
+    for(hr=0;hr<HOST_REGS;hr++) {
+      int nr=dest[hr];
+      if(nr>=0&&dest[nr]<0) {
+        #ifdef NATIVE_64
+        if(held[hr]>=INVCP) emit_mov64(hr,nr);
+        else
+        #endif
+        emit_mov(hr,nr);
+        dest[hr]=-1;
+        pending--;
+        moved=1;
+      }
+    }
+    if(!moved) {
+      // Only registers that trade places are left. Exchange two of them.
+      int nr;
+      for(hr=0;dest[hr]<0;hr++);
+      nr=dest[hr];
+      #if NEW_DYNAREC == NEW_DYNAREC_X86
+      emit_xchg(hr,nr);
+      #elif NEW_DYNAREC == NEW_DYNAREC_X64
+      emit_xchg64(hr,nr);
+      #elif defined(NATIVE_64)
+      emit_mov64(hr,HOST_TEMPREG);
+      emit_mov64(nr,hr);
+      emit_mov64(HOST_TEMPREG,nr);
+      #else
+      emit_mov(hr,HOST_TEMPREG);
+      emit_mov(nr,hr);
+      emit_mov(HOST_TEMPREG,nr);
+      #endif
+      held[hr]=held[nr];
+      dest[hr]=dest[nr];
+      dest[nr]=-1;
+      pending--;
+      if(dest[hr]==hr) {
+        dest[hr]=-1;
+        pending--;
       }
     }
   }
