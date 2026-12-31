@@ -1535,23 +1535,41 @@ void _colorTransparentTexels(T * _texels, s32 _width, s32 _height, const u32 (&_
 	}
 }
 
+// Texels with less alpha (of 255) than _alpha get none, the others all
 static
-void _colorTransparentTexels(u32 * _data, u32 _width, u32 _height, Parameter _format, u32 _quarters)
+void _splitTexels(u32 * _data, u32 _num, Parameter _format, u32 _alpha)
 {
-	if (_format == internalcolorFormat::RGBA8)
-		_colorTransparentTexels(_data, _width, _height, { 0, 8, 16, 24 }, 255, 255, _quarters);
-	else if (_format == internalcolorFormat::RGBA4)
-		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 12, 8, 4, 0 }, 15, 15, _quarters);
-	else if (_format == internalcolorFormat::RGB5_A1)
-		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 11, 6, 1, 0 }, 31, 1, _quarters);
+	if (_format == internalcolorFormat::RGBA8) {
+		for (u32 i = 0; i < _num; ++i)
+			_data[i] = (_data[i] >> 24) < _alpha ? _data[i] & 0x00FFFFFFU : _data[i] | 0xFF000000U;
+	} else if (_format == internalcolorFormat::RGBA4) {
+		u16 * data = reinterpret_cast<u16*>(_data);
+		for (u32 i = 0; i < _num; ++i)
+			data[i] = static_cast<u16>((data[i] & 15U) * 17U < _alpha ? data[i] & 0xFFF0U : data[i] | 15U);
+	}
 }
 
-void TextureCache::setCutOut(u32 _quarters)
+static
+void _colorTransparentTexels(u32 * _data, u32 _width, u32 _height, Parameter _format, u32 _cutOut)
+{
+	if (_cutOut > 4)
+		_splitTexels(_data, _width * _height, _format, _cutOut - 4);
+	const u32 quarters = std::min(_cutOut, 4U);
+	if (_format == internalcolorFormat::RGBA8)
+		_colorTransparentTexels(_data, _width, _height, { 0, 8, 16, 24 }, 255, 255, quarters);
+	else if (_format == internalcolorFormat::RGBA4)
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 12, 8, 4, 0 }, 15, 15, quarters);
+	else if (_format == internalcolorFormat::RGB5_A1)
+		_colorTransparentTexels(reinterpret_cast<u16*>(_data), _width, _height, { 11, 6, 1, 0 }, 31, 1, quarters);
+}
+
+void TextureCache::setCutOut(u32 _quarters, u32 _alpha)
 {
 	// a cut-out has another texture than the same tile drawn in another way
-	if (m_cutOut != _quarters)
+	const u32 cutOut = _quarters + _alpha;
+	if (m_cutOut != cutOut)
 		gDP.changed |= CHANGED_TILE;
-	m_cutOut = _quarters;
+	m_cutOut = cutOut;
 }
 
 void TextureCache::_loadFast(u32 _tile, CachedTexture *_pTexture)
@@ -2591,7 +2609,7 @@ void TextureCache::update(u32 _t)
 		(pTile->format << 14)	|
 		(gDP.otherMode.textureLUT << 17) |
 		(texLevel << 19)	|
-		(_t == 0 ? m_cutOut << 29 : 0U);
+		(_t == 0 ? m_cutOut << 22 : 0U);
 	params.width = sizes.width;
 	params.height = sizes.height;
 
