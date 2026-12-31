@@ -367,8 +367,11 @@ int g_fblock_lk_hooks = 0;
  * A draw site is a guest store (SB, SH, SW, SD) of compiled code seen writing an
  * armed frame buffer page: the CPU drawing into the picture. Learned at its write
  * fault, it goes on its existing stub like a learned load, with its own table.
- * Only while the store gate is on (the game's GLideN64 ini entry asks for frame
- * buffer reads). */
+ * Only while the store gate is on: LK_GATE_ALL in games whose GLideN64 ini entry asks for frame
+ * buffer reads, LK_GATE_LAST in every other one. There a record is drawn only if nothing came after it: it lies in
+ * the buffer the VI scans and no display list ran since. That is a crash screen, also where it writes a value RDRAM
+ * already held, like the black behind its text. */
+enum { LK_GATE_OFF = 0, LK_GATE_ALL = 1, LK_GATE_LAST = 2, LK_DROP_FRAMES = 30 };
 enum { LK_MAX_DSITES = 256, LK_DHASH_BITS = 10, LK_DRAW_GUARD_CALLS = 256, LK_MAX_DRAWS = 1 << 20 };
 struct lk_dsite
 {
@@ -377,6 +380,9 @@ struct lk_dsite
     uint8_t fast;         /* put back on the fast path */
     int cframe;           /* the shown frame of calls/inside */
     uint32_t calls, inside;
+    uint8_t waits;        /* LK_GATE_LAST: has records neither drawn nor dropped yet */
+    uint8_t drops;        /* shown frames whose records a display list dropped, since the last drawn one */
+    int dframe;           /* the last of them */
 };
 static struct lk_dsite l_lk_dsites[LK_MAX_DSITES];
 static int l_lk_dsite_count = 0;
@@ -402,7 +408,11 @@ static int l_lk_buf_count = 0;
 static uint32_t l_lk_dr_seq[TW_PAGES], l_lk_pp_seq[TW_PAGES];
 static uint32_t l_lk_mark_seq = 1;
 static int l_lk_draw_page = -1;
-static int l_lk_store_gate = 0;   /* the store gate (RmgkLockStoreGate) */
+static int l_lk_store_gate = 0;   /* the store gate (RmgkLockStoreGate), LK_GATE_ */
+/* LK_GATE_LAST: the last run (l_lk_run_id) that journaled a draw into the page, and the last that read the page
+ * before that. A page read first is filtered in place: RDRAM never held the chip's picture, so what the CPU makes
+ * of it is no picture either. */
+static uint32_t l_lk_dw_run[TW_PAGES], l_lk_rd_run[TW_PAGES];
 static int l_lk_store_learn = 0;  /* this session learns draw sites (the store gate) */
 /* store faults resumed at a stub, by shape: [sb sh sw sd][fix-up undone 0/1][TLB block 0/1] */
 static long long l_lk_sres[4][2][2];
@@ -1173,6 +1183,51 @@ static void lk_draw_add(uint32_t dst, uint32_t len)
     r->len = len;
 }
 
+static void lk_note_read(uint32_t page)
+{
+    if (l_lk_store_gate == LK_GATE_LAST && page < TW_PAGES && l_lk_dw_run[page] != l_lk_run_id)
+        l_lk_rd_run[page] = l_lk_run_id;
+}
+
+/* LK_GATE_LAST, a display list starts: the records before it go. A site whose many stores go that way in
+ * LK_DROP_FRAMES shown frames (a game clearing its picture itself) goes back on its fast path. A crash
+ * screen can't: no list comes after it. */
+static void lk_draw_drop(void)
+{
+    int k;
+    if (l_lk_store_gate != LK_GATE_LAST || l_lk_draw_count == l_lk_draw_head)
+        return;
+    l_lk_draw_head = l_lk_draw_count = 0;
+    for (k = 0; k < l_lk_dsite_count; ++k)
+    {
+        struct lk_dsite* d = &l_lk_dsites[k];
+        if (!d->waits)
+            continue;
+        d->waits = 0;
+        if (l_lk_run_hidden || d->fast || d->calls < LK_DRAW_GUARD_CALLS || d->dframe == l_lk_frame)
+            continue;
+        d->dframe = l_lk_frame;
+        if (++d->drops >= LK_DROP_FRAMES)
+        {
+            d->fast = 1;
+            ++l_lk_n_dguard;
+            l_lk_changed = 1;
+            l_lk_file_dirty = 1;
+        }
+    }
+}
+
+/* LK_GATE_LAST: 1 if the record lies in the buffer the VI scans */
+static int lk_draw_scanned(const struct lk_draw* r)
+{
+    const uint32_t origin = g_dev.vi.regs[VI_ORIGIN_REG] & UINT32_C(0xffffff);
+    int k;
+    for (k = 0; k < l_lk_buf_count; ++k)
+        if (origin >= l_lk_buf[k][0] && origin < l_lk_buf[k][1] && r->dst >= l_lk_buf[k][0] && r->dst < l_lk_buf[k][1])
+            return 1;
+    return 0;
+}
+
 /* A store by a draw site's stub: journaled if inside a listed
  * buffer's byte range; the guard puts a site that mostly stores elsewhere back on its fast path. */
 static void lk_draw_access(uint32_t pc, uint32_t address, int size)
@@ -1225,7 +1280,14 @@ static void lk_draw_access(uint32_t pc, uint32_t address, int size)
         return;
     }
     page = off / TW_PAGE;
-    lk_draw_add(off, (uint32_t)size);
+    if (l_lk_store_gate != LK_GATE_LAST)
+        lk_draw_add(off, (uint32_t)size);
+    else if (page < TW_PAGES && l_lk_rd_run[page] != l_lk_run_id)
+    {
+        l_lk_dw_run[page] = l_lk_run_id;
+        d->waits = 1;
+        lk_draw_add(off, (uint32_t)size);
+    }
     if (page < TW_PAGES)
     {
         l_lk_dr_seq[page] = ++l_lk_mark_seq;
@@ -1240,6 +1302,8 @@ static void lk_access(uint32_t pcaddr, uint32_t address, int size, int store, ui
     uint32_t i, n;
     int any = 0;
     value &= mask;
+    if (!store)
+        lk_note_read((address & UINT32_C(0x1fffffff)) / TW_PAGE);
     for (i = lk_site_hash(pc), n = 0; l_lk_sites[i].pc != 0 && n < (1u << LK_SITE_BITS);
          i = (i + 1) & ((1u << LK_SITE_BITS) - 1), ++n)
     {
@@ -1440,6 +1504,8 @@ static void lk_run_frame(int frame)
         memset(l_lk_pu_run, 0, sizeof(l_lk_pu_run));
         memset(l_lk_stepc_run, 0, sizeof(l_lk_stepc_run));
         memset(l_lk_ro_run, 0, sizeof(l_lk_ro_run));
+        memset(l_lk_dw_run, 0, sizeof(l_lk_dw_run));
+        memset(l_lk_rd_run, 0, sizeof(l_lk_rd_run));
         l_lk_run_id = 1;
     }
     lk_step_reset();   /* a run starts with no step pending */
@@ -2599,28 +2665,49 @@ EXPORT void CALL RmgkLockSession(int on, int horizon)
 #endif
 }
 
-/* The frontend, before RmgkLockSession(1): the store gate, on only when the game's own entry in the
- * plugin's shipped per-game ini asks for frame buffer reads (the plugin's RmgkSplitStoreGate). Off, no draw site
+/* The frontend, before RmgkLockSession(1): the store gate (LK_GATE_), the answer of the plugin's
+ * RmgkSplitStoreGate, which depends only on the game's own entry in its shipped per-game ini. Off, no draw site
  * is learned or put on its stub and the fault path is unchanged. Takes effect at the next session start. */
 EXPORT void CALL RmgkLockStoreGate(int on)
 {
-    l_lk_store_gate = on != 0;
+    l_lk_store_gate = on;
 }
 
-/* The plugin: 1 while this session learns draw sites (the store gate) */
+/* The plugin: the store gate (LK_GATE_) while this session learns draw sites, else 0 */
 EXPORT int CALL RmgkLockStoreOn(void)
 {
-    return lk_on() && l_lk_store_learn ? 1 : 0;
+    return lk_on() && l_lk_store_learn ? l_lk_store_gate : 0;
 }
 
 /* The plugin (through the frontend's draw hook): the draw records not taken yet, oldest first, as pairs
- * (RDRAM offset, bytes); they are removed. Returns how many pairs, at most max. */
+ * (RDRAM offset, bytes); they are removed. LK_GATE_LAST: only those in the buffer the VI scans, the others wait.
+ * Returns how many pairs, at most max. */
 EXPORT int CALL RmgkLockTakeDraws(uint32_t* out, int max)
 {
     int n = 0;
     if (!lk_on() || out == NULL || max <= 0)
         return 0;
-    while (l_lk_draw_head < l_lk_draw_count && n < max)
+    if (l_lk_store_gate == LK_GATE_LAST)
+    {
+        int i, kept = l_lk_draw_head;
+        for (i = l_lk_draw_head; i < l_lk_draw_count; ++i)
+        {
+            const struct lk_draw r = l_lk_draws[i];
+            if (n < max && lk_draw_scanned(&r))
+            {
+                out[n * 2] = r.dst;
+                out[n * 2 + 1] = r.len;
+                ++n;
+            }
+            else
+                l_lk_draws[kept++] = r;
+        }
+        l_lk_draw_count = kept;
+        for (i = 0; n > 0 && i < l_lk_dsite_count; ++i)
+            if (l_lk_dsites[i].waits)
+                l_lk_dsites[i].waits = l_lk_dsites[i].drops = 0;
+    }
+    else while (l_lk_draw_head < l_lk_draw_count && n < max)
     {
         out[n * 2] = l_lk_draws[l_lk_draw_head].dst;
         out[n * 2 + 1] = l_lk_draws[l_lk_draw_head].len;
@@ -3298,6 +3385,8 @@ static void tw_fault(void* ctx, uint32_t offset, uint32_t page, int write)
         return;
     }
     l_lk_fault_fast = 0;
+    if (!write)
+        lk_note_read(page);
 #if defined(NEW_DYNAREC) && NEW_DYNAREC == NEW_DYNAREC_X64 && !defined(RECOMP_DBG)
     /* the gate first; off, nothing below is looked up and the page opens normally */
     if (write && l_lk_store_learn &&
@@ -3857,6 +3946,7 @@ static void tw_processDList(void)
     fblock_host_enter();
     lk_plugin_enter();
     ++l_lk_seg;   /* list-start delivery: records before this list never join records after it */
+    lk_draw_drop();
     if (shown)
         lk_dl_start();
     l_processDList();
@@ -3870,6 +3960,7 @@ static void tw_processRDPList(void)
     fblock_host_enter();
     lk_plugin_enter();
     ++l_lk_seg;
+    lk_draw_drop();
     if (shown)
         lk_dl_start();
     l_processRDPList();

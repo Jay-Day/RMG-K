@@ -989,6 +989,10 @@ u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
 		}
 		return n;
 	}
+	u32 newest = 0;
+	for (const FrameBuffers * pList : { &m_list, &m_light })
+		for (const FrameBuffer & b : *pList)
+			newest = std::max(newest, b.m_fbsLastDrawVi);
 	for (const FrameBuffers * pList : { &m_list, &m_light })
 	for (const FrameBuffer & b : *pList) {
 		if (n >= _max)
@@ -1000,11 +1004,14 @@ u32 FrameBufferList::lockMainBuffers(u32 * _out, u32 _max) const
 		// only a buffer drawn lately holds a picture: the screen may point at
 		// one nothing draws (after a reset), whose RAM the game uses otherwise.
 		// Age in screen updates: hidden re-runs draw nothing and must not age it.
-		if (b.m_fbsLastDraw == 0 || FBSplit_Vi() - b.m_fbsLastDrawVi > 120)
+		// While nothing is drawn at all none ages: a crashed game draws its crash screen into one.
+		if (b.m_fbsLastDraw == 0 || newest - b.m_fbsLastDrawVi > 120)
 			continue;
 		// nor one the CPU wrote inside since: its RAM may be data now (with the
-		// lockstep store gate the CPU draws into its buffers: they stay listed)
-		if (b.m_fbsCpuWrote != 0 && b.m_fbsCpuWrote >= b.m_fbsLastDraw && !FBSplit_StoreGate())
+		// lockstep store gate the CPU draws into its buffers: they stay listed),
+		// unless the screen shows it
+		if (b.m_fbsCpuWrote != 0 && b.m_fbsCpuWrote >= b.m_fbsLastDraw && b.m_fbsCpuWrote > b.m_fbsCpuDrew &&
+			!FBSplit_StoreGate())
 			continue;
 		const u32 stride = b.m_width << b.m_size >> 1;
 		_out[n * 5 + 0] = b.m_startAddress;

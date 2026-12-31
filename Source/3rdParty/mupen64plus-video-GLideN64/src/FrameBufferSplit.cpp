@@ -3407,12 +3407,21 @@ bool FBSplit_StoreGate()
 	return FBSplit_StoreGateIni() && g_rmgkLockStoreOn() != 0;
 }
 
+int FBSplit_StoreGateMode()
+{
+	if (s_storeGate)
+		return FBSplit_StoreGateIni() ? 1 : 0;
+	// asked once per session, which may start on the light path
+	return FBSplit_Lock() && g_rmgkLockTakeDraws != nullptr && g_rmgkLockStoreOn != nullptr ? 2 : 0;
+}
+
 // The core's draw records (RDRAM offset, bytes), taken and drawn: each buffer gets the pixels the records
 // touch, from RDRAM (through the lock view), over its picture at full alpha. The chip's later drawing covers
 // what it really covers. Records outside every buffer are dropped (the core journals inside listed buffers).
 void FBSplit_TakeDraws()
 {
-	if (!FBSplit_StoreGate())
+	const bool last = !s_storeGate && FBSplit_Lock() && g_rmgkLockStoreOn != nullptr && g_rmgkLockStoreOn() == 2;
+	if (!last && !FBSplit_StoreGate())
 		return;
 	static std::vector<unsigned int> recs;
 	static std::vector<u32> addrs;
@@ -3422,6 +3431,12 @@ void FBSplit_TakeDraws()
 		const int n = g_rmgkLockTakeDraws(recs.data(), 4096);
 		if (n <= 0)
 			return;
+		if (last) {
+			FBLight_NoteUse();
+			FBLight_Wake("cpudraw");
+			if (!FBSplit_Active())
+				return;
+		}
 		FrameBuffer * pCur = nullptr;
 		addrs.clear();
 		const auto flush = [&]() {
@@ -3429,6 +3444,7 @@ void FBSplit_TakeDraws()
 				std::sort(addrs.begin(), addrs.end());
 				addrs.erase(std::unique(addrs.begin(), addrs.end()), addrs.end());
 				RDRAMtoColorBuffer::get().copyCpuDraw(pCur, addrs);
+				pCur->m_fbsCpuDrew = s_frame + 1;	// the core reports its writes after this screen update
 			}
 			addrs.clear();
 		};

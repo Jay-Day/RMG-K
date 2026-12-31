@@ -189,11 +189,11 @@ EXPORT int CALL RmgkGfxLockKeepCopies(const unsigned int * _ranges, int _count)
 // buffer holding one leaves the watched list (RmgkGfxLockMainBuffers) until the
 // GPU draws into it again.
 // RMG-K lockstep store gate: 1 when the game's own entry in the shipped per-game ini asks for
-// frame buffer reads (copyFromRDRAM=1 or fbInfoDisabled=0); the frontend passes it to the core
-// (RmgkLockStoreGate) before the session starts. Never the user's own settings.
+// frame buffer reads (copyFromRDRAM=1 or fbInfoDisabled=0), 2 in every other game (FBSplit_StoreGateMode);
+// the frontend passes it to the core (RmgkLockStoreGate) before the session starts. Never the user's own settings.
 EXPORT int CALL RmgkSplitStoreGate()
 {
-	return FBSplit_StoreGateIni() ? 1 : 0;
+	return FBSplit_StoreGateMode();
 }
 
 // RMG-K lockstep: the core's draw records drawn over the pictures (the frontend's draw hook, on the

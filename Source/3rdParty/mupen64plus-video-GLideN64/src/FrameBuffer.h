@@ -89,6 +89,7 @@ struct FrameBuffer
 	// RMG-K split mode log (FrameBufferSplit.cpp): frame and screen update of the last draw
 	u32 m_fbsLastDraw = 0;
 	u32 m_fbsCpuWrote = 0;	// split: the frame the CPU last wrote inside it (RmgkGfxLockCpuWrote)
+	u32 m_fbsCpuDrew = 0;	// split: the frame that last showed what the CPU drew into it (FBSplit_TakeDraws)
 	u32 m_fbsLastDrawVi = 0;
 	// split: the last session frame that drew into it (-1: none), and whether a re-run dropped draws since, so the
 	// picture is not the one the game drew (FBSplit_NoteMainRead)

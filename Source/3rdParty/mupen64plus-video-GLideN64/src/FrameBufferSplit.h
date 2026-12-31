@@ -198,6 +198,9 @@ u32 FBSplit_CallSerial();
 // player of a ROM agrees. The core then journals the CPU's stores into the picture, and
 // FBSplit_TakeDraws draws those pixels from RDRAM over the buffers' pictures at full alpha.
 // FBSplit_StoreGateIni: the ini's answer; FBSplit_StoreGate: that, and the session learns draw sites.
+// In every other game the core hands over only what the CPU drew last into the buffer the VI scans, with no display
+// list after it: a crash screen. FBSplit_StoreGateMode: 1 the ini's answer, 2 every other game, 0 no lockstep.
+int FBSplit_StoreGateMode();
 void FBSplit_SetStoreGate(bool _on);
 bool FBSplit_StoreGateIni();
 bool FBSplit_StoreGate();
