@@ -221,6 +221,10 @@ std::vector<int> g_GekkoLocalHandles;
 // of this PC that plays it, or -1 for a seat that isn't ours. Empty otherwise,
 // when g_GekkoLocalPlayer alone plays on the first controller.
 std::vector<int> g_GekkoSeatControllers;
+// Whether only the seats with a player have a controller plugged in
+// (CoreNetplayControllers::PluggedPorts). The others' input is then
+// CoreNetplayPortUnplugged, in the latched input and the replay, else 0.
+bool g_GekkoUnplugsPorts = false;
 std::vector<unsigned char> g_GekkoLatchedInput;
 bool g_GekkoHasLatchedInput = false;
 // Frame number / flags associated with the most recent latch_gekko_input
@@ -4761,6 +4765,11 @@ bool submit_local_input()
             }
 #endif
         }
+        // only a script could make this one up
+        if (g_GekkoUnplugsPorts && input == CoreNetplayPortUnplugged)
+        {
+            input = 0;
+        }
         gekko_add_local_input(g_GekkoSession, handle, &input);
         submitted = true;
 
@@ -4819,10 +4828,16 @@ bool latch_gekko_input(const GekkoGameEvent* event)
         const int handle = playerIndex < g_GekkoPlayerHandles.size() ? g_GekkoPlayerHandles[playerIndex] : -1;
         // handle == -1 is an intentionally empty seat (a gap below an occupied
         // port). start_lobby_session already proved every *occupied* seat got an
-        // actor, so a hole here is by design — leave the memset zeros in place,
-        // which the N64 reads as a controller holding nothing.
+        // actor, so a hole here is by design: a port without a controller, or in
+        // a match that has one in every port, the memset zeros, which the N64
+        // reads as a controller holding nothing.
         if (handle < 0)
         {
+            if (g_GekkoUnplugsPorts)
+            {
+                std::memcpy(g_GekkoLatchedInput.data() + (playerIndex * static_cast<size_t>(g_GekkoInputSize)),
+                    &CoreNetplayPortUnplugged, sizeof(CoreNetplayPortUnplugged));
+            }
             continue;
         }
         if (handle >= g_GekkoActors)
@@ -4910,6 +4925,16 @@ bool latch_gekko_input(const GekkoGameEvent* event)
 }
 
 bool is_local_seat(int slot);
+
+// A player who leaves the new session unplugs their controller, on every PC at
+// the frame they agree on. After gekko_start.
+void set_left_player_input()
+{
+    if (g_GekkoUnplugsPorts)
+    {
+        gekko_set_disconnected_input(g_GekkoSession, &CoreNetplayPortUnplugged);
+    }
+}
 
 // Whether every remote player's input through `frame` has arrived. Inputs that
 // have arrived are never predicted, so no rollback can begin at or before it.
@@ -5405,8 +5430,8 @@ void log_late_join(const std::string& message)
 #endif
 
 // Add one actor per occupied seat, walking seats in order so every peer hands
-// out the same handles. Empty seats get no actor; latch_gekko_input feeds them
-// zeros. Seats played on the same remote PC share its address, which is how
+// out the same handles. Empty seats get no actor; latch_gekko_input fills in
+// their input. Seats played on the same remote PC share its address, which is how
 // GekkoNet expects them: it packs and unpacks a PC's inputs by the order those
 // actors were added, and that order is the same everywhere.
 bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localDelay, int epoch = 0)
@@ -5466,7 +5491,7 @@ bool add_lobby_actors(const LobbyRemotePeer* remotes, int numRemotes, int localD
             // unique, in range, and none collides with ours, so the only
             // seats left unclaimed are the empty ones. Add no actor and
             // leave g_GekkoPlayerHandles[seat-1] == -1; latch_gekko_input
-            // feeds that port zeroed input. Every peer walks seats in the
+            // fills in that port's input. Every peer walks seats in the
             // same ascending order, so the surviving actors get identical
             // handles on both ends.
             if (g_GekkoLogEnabled)
@@ -5565,6 +5590,7 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     config.desync_detection = true;
     config.check_distance = 10;
     gekko_start(g_GekkoSession, &config);
+    set_left_player_input();
 
     g_GekkoUsingIceAdapter = true;
     g_GekkoUsingExternalSocket = false;
@@ -7285,6 +7311,10 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
         return false;
     }
     configure_lobby_timing();
+    {
+        CoreNetplayControllers controllers;
+        g_GekkoUnplugsPorts = CoreGetSessionControllers(controllers) && controllers.PluggedPorts != 0;
+    }
 
     // Validate per-remote ICE identities (or legacy endpoints) and slot
     // uniqueness before we touch GekkoNet.
@@ -7413,6 +7443,7 @@ CORE_EXPORT bool rmgk_gekko::start_lobby_session(const char* gameName, int playe
     config.check_distance = 10;
     gekko_start(g_GekkoSession, &config);
     reset_live_settings(clampedLocalDelay, clampedPredictionWindow);
+    set_left_player_input();
 
     g_GekkoUsingIceAdapter = useIce;
     g_GekkoUsingExternalSocket = !useIce && (g_GekkoExternalSocket.load() != kExtSocketNone);
@@ -7730,6 +7761,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     g_GekkoPlayerHandles.clear();
     g_GekkoLocalHandles.clear();
     g_GekkoSeatControllers.clear();
+    g_GekkoUnplugsPorts = false;
     g_GekkoSeatPeers.clear();
     g_GekkoCutDepartedPeers.clear();
     {
@@ -8570,6 +8602,14 @@ CORE_EXPORT bool rmgk_gekko::synchronize_input(void* values, int size, int playe
 
         std::memset(values, 0, static_cast<size_t>(size) * static_cast<size_t>(players));
         std::memcpy(values, g_GekkoLatchedInput.data(), static_cast<size_t>(expectedBytes));
+
+        // The core plugs ports in and unplugs them at this read, on every PC
+        // and in every rerun of this frame alike. The replay's record below
+        // keeps the inputs as they are, so it does the same there.
+        if (g_GekkoUnplugsPorts)
+        {
+            CoreSetSessionPluggedPorts(CoreTakeNetplayPluggedPorts(static_cast<uint32_t*>(values), g_GekkoPlayers));
+        }
 
         // Recording push happens here (not in latch_gekko_input) because this
         // callback only fires when the emulator actually issued a controller

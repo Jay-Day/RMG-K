@@ -111,7 +111,8 @@ enum { ROLLBACK_EEPROM_MAX_SIZE = 0x800 };
  * of bits 8 and 9, which are kept for the RSP HLE state and the cheat VI
  * counter. Older loaders skip it. */
 static const int rollback_state_flag_has_session_mempaks = 1 << 10;
-/* Which port has which of its paks, once a port swap moved any (8 bytes,
+/* Which port has which of its paks and which ports are unplugged, once a port
+ * swap, a late join or a player who left changed any of it (8 bytes,
  * session_pak_ports_save), after its paks. */
 static const int rollback_state_flag_has_session_pak_ports = 1 << 11;
 /* Where the video plugin goes on with a display list that waits for the CPU

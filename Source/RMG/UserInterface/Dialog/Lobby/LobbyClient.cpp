@@ -728,8 +728,16 @@ namespace
         CoreNetplayPak pak = CoreNetplayPak::None;
     };
 
-    QByteArray buildSeatPaksPacket(quint64 senderUserId, const QList<PrematchSeatPak>& paks)
+    // A slot no seat has. An entry with it, next to the seats', says that the
+    // sender can play a match that unplugs the ports without a player
+    // (CoreNetplayControllers::PluggedPorts). Hosts from before that pass over
+    // a slot the sender doesn't play.
+    constexpr int PREMATCH_UNPLUGS_PORTS_SLOT = 0xFE;
+
+    // paks has at most 3 seats: the host always plays one.
+    QByteArray buildSeatPaksPacket(quint64 senderUserId, QList<PrematchSeatPak> paks)
     {
+        paks.append({PREMATCH_UNPLUGS_PORTS_SLOT, CoreNetplayPak::None});
         std::string payload(1, static_cast<char>(paks.size()));
         for (const PrematchSeatPak& seat : paks)
         {
@@ -4121,6 +4129,8 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
             if (peer.userId != m_selfUserId)
                 pendingPaks.insert(peer.userId);
         }
+        // Who hasn't said that they can play with unplugged ports.
+        QSet<quint64> keepsPortsPlugged = pendingPaks;
         constexpr qint64 kSeatPaksTimeoutMs = 3'000;
         const qint64 paksDeadlineMs = QDateTime::currentMSecsSinceEpoch() + kSeatPaksTimeoutMs;
         while (!pendingPaks.isEmpty() && QDateTime::currentMSecsSinceEpoch() <= paksDeadlineMs)
@@ -4137,6 +4147,8 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
                 // only the seats the sender plays
                 for (const PrematchSeatPak& pak : paks)
                 {
+                    if (pak.slot == PREMATCH_UNPLUGS_PORTS_SLOT)
+                        keepsPortsPlugged.remove(senderUserId);
                     const bool owned = std::any_of(seats.cbegin(), seats.cend(), [&](const LobbyMatchPeer& seat)
                         { return seat.slot == pak.slot && seat.peerId == senderUserId; });
                     if (owned && pak.slot >= 1 && pak.slot <= 4)
@@ -4154,6 +4166,21 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
         if (!latePaks.isEmpty())
             qInfo() << "Rollback lobby ICE prematch: no seat paks from" << latePaks.size()
                     << "player(s) in time; their seats have no pak this match";
+        // Only the players' ports have a controller plugged in. With someone in
+        // the match who can't play that way every port does, as before.
+        if (keepsPortsPlugged.isEmpty())
+        {
+            for (const LobbyMatchPeer& seat : seats)
+            {
+                if (seat.slot >= 1 && seat.slot <= 4)
+                    controllers.PluggedPorts |= static_cast<uint8_t>(1u << (seat.slot - 1));
+            }
+        }
+        else
+        {
+            qInfo() << "Rollback lobby ICE prematch: every port stays plugged in," << keepsPortsPlugged.size()
+                    << "player(s) can't play with unplugged ports";
+        }
         // Only here: every PC uses the table as given, whatever its own ROM
         // database says.
         if (!CoreApplyRomDatabaseToNetplayControllers(romFile.toStdU32String(), controllers))

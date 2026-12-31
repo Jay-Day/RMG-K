@@ -5943,8 +5943,8 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
         CoreSerializeNetplayGameOptions(CoreGetNetplayGameOptions(), gameOptions);
     n02::recordingSetGameOptions(gameOptions);
     // And whether it emulates its own controllers, with their paks when
-    // a port has one (on the ports the header counts), as its manifest
-    // gave them.
+    // a port has one (on the ports the header counts) and the ports that are
+    // plugged in unless all are all along, as its manifest gave them.
     CoreNetplayControllers controllers;
     const bool sessionControllers = CoreGetNetplayControllers(controllers);
     controllers.Ports = std::clamp(seatCount, 1, 4);
@@ -5953,7 +5953,7 @@ void MainWindow::on_Lobby_SessionRequested(QString gameName, QString romFile, QS
     const bool anyPak = std::any_of(controllers.Paks.begin(), controllers.Paks.end(),
         [](CoreNetplayPak pak) { return pak != CoreNetplayPak::None; });
     n02::recordingSetControllers(sessionControllers,
-        sessionControllers && anyPak ? CoreSerializeNetplayControllers(controllers) : std::string());
+        sessionControllers && (anyPak || controllers.PluggedPorts != 0) ? CoreSerializeNetplayControllers(controllers) : std::string());
     // And the ROM settings it runs on, its host's or the ROM database's: a
     // later version's database can have others.
     CoreNetplayRomSettings romSettings;

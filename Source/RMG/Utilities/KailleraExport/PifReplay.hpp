@@ -23,6 +23,10 @@ int GetPifReplayFrameIndex(void);
 // once at the end of every frame: the ports the match's paks were in for the
 // next one, or -1 to leave them (as n02::playbackPakMapAtFrameEnd)
 int GetPifReplayPakMapAtFrameEnd(void);
+// The match unplugged the ports without a player
+// (CoreNetplayControllers::PluggedPorts), and its inputs say which those are:
+// the core gets them at each record read. Call after InitializePifReplay.
+void SetPifReplayUnplugsPorts(EmulatorProxy::SetSessionPortsPluggedFn setPluggedPorts);
 bool IsPifReplayFinished(void);
 void PifReplayCallback(struct pif* pifState);
 

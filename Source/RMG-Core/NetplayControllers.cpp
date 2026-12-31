@@ -179,6 +179,7 @@ CORE_EXPORT std::string CoreSerializeNetplayControllers(const CoreNetplayControl
     {
         out[2 + i] = static_cast<char>(controllers.Paks[i]);
     }
+    out[6] = static_cast<char>(controllers.PluggedPorts);
     return out;
 }
 
@@ -187,7 +188,7 @@ CORE_EXPORT bool CoreDeserializeNetplayControllers(const std::string& in, CoreNe
     if (in.size() != l_SerializedSize ||
         static_cast<unsigned char>(in[0]) != l_SerializedVersion ||
         static_cast<unsigned char>(in[1]) < 1 || static_cast<unsigned char>(in[1]) > 4 ||
-        in[6] != '\0' || in[7] != '\0')
+        (static_cast<unsigned char>(in[6]) >> static_cast<unsigned char>(in[1])) != 0 || in[7] != '\0')
     {
         CoreSetError("CoreDeserializeNetplayControllers: invalid controllers");
         return false;
@@ -205,6 +206,7 @@ CORE_EXPORT bool CoreDeserializeNetplayControllers(const std::string& in, CoreNe
         }
         parsed.Paks[i] = static_cast<CoreNetplayPak>(pak);
     }
+    parsed.PluggedPorts = static_cast<unsigned char>(in[6]);
 
     controllers = parsed;
     return true;
@@ -266,12 +268,25 @@ bool CoreApplySessionControllers(const std::optional<CoreNetplayControllers>& co
     {
         paks[i] = static_cast<int>(i) < ports ? static_cast<unsigned char>(controllers->Paks[i]) : 0;
     }
+    const int pluggedPorts = controllers.has_value() ? controllers->PluggedPorts : 0;
+    using SetSessionPortsPlugged = void (*)(int);
+    const auto setPortsPlugged = get_core_symbol<SetSessionPortsPlugged>("set_session_ports_plugged");
+    if (pluggedPorts != 0 && setPortsPlugged == nullptr)
+    {
+        CoreSetError("CoreApplySessionControllers: this mupen64plus core can't unplug a session's controllers");
+        return false;
+    }
     setSessionControllers(controllers.has_value() ? 1 : 0, ports, paks);
+    if (pluggedPorts != 0)
+    {
+        setPortsPlugged(pluggedPorts);
+    }
 
     if (controllers.has_value())
     {
         CoreNetplayControllers session;
         session.Ports = ports;
+        session.PluggedPorts = static_cast<uint8_t>(pluggedPorts);
         for (size_t i = 0; i < session.Paks.size(); i++)
         {
             session.Paks[i] = static_cast<CoreNetplayPak>(paks[i]);
@@ -317,6 +332,25 @@ int CoreSwapPakMapPorts(int map, int portA, int portB)
     const int pakA = (map >> shiftA) & 3;
     const int pakB = (map >> shiftB) & 3;
     return (map & ~((3 << shiftA) | (3 << shiftB))) | (pakB << shiftA) | (pakA << shiftB);
+}
+
+void CoreSetSessionPluggedPorts(int ports)
+{
+    using SetSessionPortsPlugged = void (*)(int);
+    static SetSessionPortsPlugged setPorts = nullptr;
+    static m64p_dynlib_handle setPortsHandle = nullptr;
+
+    // every frame, reruns included
+    const auto handle = m64p::Core.GetHandle();
+    if (handle != setPortsHandle)
+    {
+        setPortsHandle = handle;
+        setPorts = get_core_symbol<SetSessionPortsPlugged>("set_session_ports_plugged");
+    }
+    if (setPorts != nullptr)
+    {
+        setPorts(ports);
+    }
 }
 
 int CoreGetSessionRumbleMask(void)
