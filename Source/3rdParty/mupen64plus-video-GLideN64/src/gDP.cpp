@@ -1451,16 +1451,35 @@ bool _isCutOut(const gDPTile & _tile, bool _wholeTexels)
 		gDP.otherMode.c1_m1a == 0 && gDP.otherMode.c1_m1b == 0 && gDP.otherMode.c1_m2a == 1 && gDP.otherMode.c1_m2b == 0;
 }
 
-// The alpha below which a pixel of a cut-out is left out, 0: as the game says. A texture with one bit of alpha has its edges
-// halfway between two texels then. With the game's own limit, often near 0, everything gets half a texel thicker
+// Is a texel drawn opaque or not at all, by a limit to its alpha?
 static
-f32 _cutOutAlpha(const gDPTile & _tile)
+bool _isAllOrNothing()
+{
+	const gDPCombine & c = gDP.combine;
+	// (noise as the limit lets a picture fade)
+	if (gDP.otherMode.cycleType != G_CYC_1CYCLE || gDP.otherMode.alphaCompare != G_AC_THRESHOLD ||
+		gDP.otherMode.alphaCvgSel != 0 || gDP.otherMode.cvgXAlpha != 0)
+		return false;
+	// the alpha of the pixel is that of the texel times a constant
+	if (c.mA0 == G_ACMUX_TEXEL0 && (c.saA0 == G_ACMUX_TEXEL0 || c.sbA0 == G_ACMUX_TEXEL0))
+		return false;
+	// color * a + color * (1 - a) or color * 0 + color * 1
+	return gDP.otherMode.forceBlender == 0 || (gDP.otherMode.c1_m1a == 0 && gDP.otherMode.c1_m2a == 0 &&
+		(gDP.otherMode.c1_m2b == 0 || (gDP.otherMode.c1_m1b == 3 && gDP.otherMode.c1_m2b == 2)));
+}
+
+// The alpha below which a pixel of a cut-out is left out, 0: as the game says. A texture with one bit of alpha has its edges
+// halfway between two texels then. With the game's own limit, often near 0, everything gets half a texel thicker.
+// A texture with more bits gets such edges, too, if only the limit counts (the texts in Smash Remix's training mode):
+// _texelAlpha is the least alpha (of 255) of a visible texel then, otherwise 0
+static
+f32 _cutOutAlpha(const gDPTile & _tile, u32 & _texelAlpha)
 {
 	const bool oneBit = gDP.otherMode.textureLUT == G_TT_RGBA16 ? _tile.size <= G_IM_SIZ_8b :
 		gDP.otherMode.textureLUT == G_TT_NONE && ((_tile.format == G_IM_FMT_RGBA && _tile.size == G_IM_SIZ_16b) ||
 			(_tile.format == G_IM_FMT_IA && _tile.size == G_IM_SIZ_4b));
 	const bool threshold = (gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0;
-	if (!oneBit || (!threshold && gDP.otherMode.cvgXAlpha == 0))
+	if (oneBit ? !threshold && gDP.otherMode.cvgXAlpha == 0 : !_isAllOrNothing())
 		return 0.0f;
 
 	// the alpha of a visible texel
@@ -1477,7 +1496,15 @@ f32 _cutOutAlpha(const gDPTile & _tile)
 	};
 	const gDPCombine & c = gDP.combine;
 	const f32 alpha = (input(c.saA0, false) - input(c.sbA0, false)) * input(c.mA0, true) + input(c.aA0, false);
-	return known && alpha >= (threshold ? gDP.blendColor.a : 0.125f) ? alpha * 0.5f : 0.0f;
+	if (!known || alpha < (threshold ? gDP.blendColor.a : 0.125f))
+		return 0.0f;
+	if (!oneBit) {
+		// (a higher limit makes nothing thicker)
+		if (gDP.blendColor.a >= alpha * 0.5f)
+			return 0.0f;
+		_texelAlpha = static_cast<u32>(ceilf(gDP.blendColor.a / alpha * 255.0f - 0.01f));
+	}
+	return alpha * 0.5f;
 }
 
 // The RDP draws every pixel that a rectangle touches, so many games end the pieces of a picture a quarter of a pixel
@@ -1653,9 +1680,10 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 
 		const bool wholeTexels = _readsWholeTexels(gDP.tiles[tile], uls, ult, DSDX, DTDY);
 		const bool cutOut = _isCutOut(gDP.tiles[tile], wholeTexels);
-		textureCache().setCutOut(cutOut ? 4 : 0);
 		const bool shrunk = fabsf(DSDX) > 1.0f || fabsf(DTDY) > 1.0f;
-		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile]) : 0.0f;
+		u32 texelAlpha = 0;
+		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile], texelAlpha) : 0.0f;
+		textureCache().setCutOut(cutOut ? 4 : 0, texelAlpha);
 	}
 
 	GraphicsDrawer & drawer = dwnd().getDrawer();

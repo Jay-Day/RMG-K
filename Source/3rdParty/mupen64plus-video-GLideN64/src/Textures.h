@@ -75,7 +75,8 @@ struct TextureCache
 	void update(u32 _t);
 	// is what is drawn next a cut-out (gDPTextureRectangle, gDPIsCutOutTriangle)?
 	// _quarters: how much of the colour of its transparent texels is replaced (0: none, 4: all)
-	void setCutOut(u32 _quarters);
+	// _alpha: if all is replaced, texels with less alpha (of 255) than this get none, the others all (0: they keep theirs)
+	void setCutOut(u32 _quarters, u32 _alpha = 0);
 	void toggleDumpTex();
 	// RMG-K split and lock modes: the t coordinates the texture rectangle being drawn can reach ([_t0, _t1] before the
 	// tile shift, the shader's offsets included); cleared after the draw
@@ -132,7 +133,7 @@ private:
 	u32 m_hits, m_misses;
 	s32 m_curUnpackAlignment;
 	bool m_toggleDumpTex;
-	u32 m_cutOut = 0;
+	u32 m_cutOut = 0;	// the quarters, more than 4: and the alpha
 	std::vector<u32> m_tempTextureHolder;
 	struct RectSpan { bool valid; f32 t0, t1; } m_rectSpan = { false, 0.0f, 0.0f };
 	bool m_rectRowsBound = false;
