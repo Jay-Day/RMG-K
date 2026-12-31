@@ -307,8 +307,14 @@ QVector<CoreDebugBreakpoint> MemoryViewerDialog::watchesAt(uint32_t address) con
 void MemoryViewerDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
-    fit();
-    refresh();
+    // writing memory needs the debugger, as much as the debugger window does
+    DebugController::instance().setUser(this, true);
+    // restoring a minimized window keeps what was typed
+    if (!m_hex->document()->isModified())
+    {
+        fit();
+        refresh();
+    }
     refreshWatchList();
     m_timer->start();
 }
@@ -319,17 +325,26 @@ void MemoryViewerDialog::hideEvent(QHideEvent* event)
     QDialog::hideEvent(event);
 }
 
+// Closing (or Escape) gives the debugger up, unless something else is using it.
+void MemoryViewerDialog::done(int result)
+{
+    DebugController::instance().setUser(this, false);
+    QDialog::done(result);
+}
+
 void MemoryViewerDialog::openAt(uint32_t address)
 {
     show();
     raise();
     activateWindow();
-    m_address->setText(hex32(address));
-    goTo(address);
+    if (goTo(address))
+        m_address->setText(hex32(address));
 }
 
-void MemoryViewerDialog::goTo(uint32_t address)
+bool MemoryViewerDialog::goTo(uint32_t address)
 {
+    if (hasUnapplied())
+        return false;
     const Place place{ address & ~0xFu, address & ~3u };
     if (place.base != m_base || place.target != m_target)
     {
@@ -337,6 +352,7 @@ void MemoryViewerDialog::goTo(uint32_t address)
         m_forward.clear();
     }
     show(place);
+    return true;
 }
 
 void MemoryViewerDialog::show(const Place& place)
@@ -369,7 +385,7 @@ bool MemoryViewerDialog::hasUnapplied()
 {
     if (!m_hex->document()->isModified())
         return false;
-    m_status->setText("Apply or Revert what you typed before changing tabs");
+    m_status->setText("Apply or Revert what you typed before going elsewhere");
     return true;
 }
 
@@ -454,7 +470,7 @@ void MemoryViewerDialog::changeEvent(QEvent* event)
 
 void MemoryViewerDialog::step(QVector<Place>& from, QVector<Place>& to)
 {
-    if (from.isEmpty())
+    if (from.isEmpty() || hasUnapplied())
         return;
     to.append({ m_base, m_target });
     const Place place = from.takeLast();
@@ -513,10 +529,12 @@ void MemoryViewerDialog::findNext()
         m_status->setText("Not found in RDRAM");
         return;
     }
+    const uint32_t match = 0x80000000u + static_cast<uint32_t>(at);
+    if (!goTo(match))
+        return; // the next search finds it again
     m_lastQuery = query;
-    m_lastMatch = 0x80000000u + static_cast<uint32_t>(at);
+    m_lastMatch = match;
     m_address->setText(hex32(m_lastMatch));
-    goTo(m_lastMatch);
     m_status->setText("Found at " + hex32(m_lastMatch));
 }
 
@@ -768,8 +786,8 @@ void MemoryViewerDialog::showMenu(const QPoint& position)
             if (CoreDebugReadWord(value & ~3u, ignored))
             {
                 menu->addAction(QIcon::fromTheme("arrow-bar-right-line"), "Follow pointer to " + hex32(value), this, [this, value]() {
-                    m_address->setText(hex32(value));
-                    goTo(value);
+                    if (goTo(value))
+                        m_address->setText(hex32(value));
                 });
                 menu->addAction(QIcon::fromTheme("add-line"), "Open " + hex32(value) + " in a new tab", this,
                                 [this, value]() { newTab(value); });

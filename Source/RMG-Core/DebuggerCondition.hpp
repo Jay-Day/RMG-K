@@ -13,7 +13,8 @@
 // A breakpoint's condition, such as "t1 == 5 && a0 > 0x80100000" or
 // "[sp+0x10] != 0": registers by name, numbers (decimal or 0x hex), words of
 // memory in brackets, + - &, the comparisons, && || and parentheses. Values
-// are signed 32-bit.
+// are signed 32-bit. && and || stop as soon as the answer is known, so that
+// "a0 != 0 && [a0] == 5" doesn't read through a null pointer.
 
 // false with a reason when the text can't be understood
 CORE_EXPORT bool CoreDebugCheckCondition(const std::string& condition, std::string& error);

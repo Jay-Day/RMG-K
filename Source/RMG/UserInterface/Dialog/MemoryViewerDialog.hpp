@@ -34,6 +34,7 @@ public:
     explicit MemoryViewerDialog(QWidget* parent = nullptr);
 
     void openAt(uint32_t address);
+    void done(int result) override;
 
 signals:
     void disassemblyRequested(uint32_t address);
@@ -109,7 +110,7 @@ private:
     void refreshWatchList();
     // the read and write breakpoints covering a word
     QVector<CoreDebugBreakpoint> watchesAt(uint32_t address) const;
-    void goTo(uint32_t address);
+    bool goTo(uint32_t address);
     void show(const Place& place);
     void step(QVector<Place>& from, QVector<Place>& to);
     void findNext();

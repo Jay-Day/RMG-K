@@ -18,6 +18,8 @@
 #include <QRegularExpression>
 #include <QTextStream>
 
+#include <algorithm>
+
 #include <RMG-Core/DebuggerCondition.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/RomSettings.hpp>
@@ -85,9 +87,11 @@ void DebugController::poll()
         CoreRomSettings rom;
         if (CoreGetCurrentRomSettings(rom) && QString::fromStdString(rom.MD5) != m_game)
         {
+            // what was set up before any game started belongs to the first one
+            const bool first = m_game.isEmpty();
             m_game = QString::fromStdString(rom.MD5);
             m_patches.clear();
-            loadSession();
+            loadSession(first);
         }
     }
 
@@ -148,22 +152,29 @@ void DebugController::stepInto()
     CoreDebugStep();
 }
 
-void DebugController::stepOver()
+bool DebugController::stepOver()
 {
     CoreDebugRegisters regs;
     uint32_t instruction = 0;
     if (!CoreDebugIsHalted() || !CoreDebugGetRegisters(regs))
-        return;
+        return true;
     if (!CoreDebugReadWord(regs.pc, instruction) || !Mips::isCall(Mips::analyze(instruction, regs.pc)))
     {
         stepInto();
-        return;
+        return true;
     }
+    return runTo(regs.pc + 8); // past the delay slot
+}
+
+bool DebugController::runTo(uint32_t address)
+{
     CoreDebugBreakpoint bp;
-    bp.address = regs.pc + 8; // past the delay slot
+    bp.address = address;
     bp.owner = CoreDebugBreakOwner::Temporary;
-    CoreDebugAddBreakpoint(bp);
+    if (!CoreDebugAddBreakpoint(bp))
+        return false;
     resume();
+    return true;
 }
 
 bool DebugController::addBreakpoint(const CoreDebugBreakpoint& breakpoint)
@@ -369,24 +380,34 @@ static QString sessionPath(const QString& game)
     return folder + "/" + game + ".json";
 }
 
-void DebugController::loadSession()
+// merge keeps what there is already and adds the saved session to it;
+// otherwise the saved session replaces it
+void DebugController::loadSession(bool merge)
 {
-    CoreDebugRemoveBreakpoints(CoreDebugBreakOwner::User);
-    for (int reg = 1; reg < CoreDebugRegisterCount; reg++)
-        CoreDebugSetRegisterBreakpoint(reg, 0);
-    m_bookmarks.clear();
-    m_symbols.clear();
-    m_symbolsPath.clear();
+    if (!merge)
+    {
+        CoreDebugRemoveBreakpoints(CoreDebugBreakOwner::User);
+        for (int reg = 1; reg < CoreDebugRegisterCount; reg++)
+            CoreDebugSetRegisterBreakpoint(reg, 0);
+        m_bookmarks.clear();
+        m_symbols.clear();
+        m_symbolsPath.clear();
+    }
 
     QFile file(sessionPath(m_game));
     if (file.open(QIODevice::ReadOnly))
     {
         const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        const QVector<Bookmark> keptBookmarks = m_bookmarks;
         for (const QJsonValue& value : root.value("bookmarks").toArray())
         {
             const QJsonObject o = value.toObject();
-            m_bookmarks.append({ static_cast<uint32_t>(o.value("address").toDouble()), o.value("name").toString() });
+            const Bookmark bookmark{ static_cast<uint32_t>(o.value("address").toDouble()), o.value("name").toString() };
+            if (std::none_of(keptBookmarks.begin(), keptBookmarks.end(),
+                             [&](const Bookmark& kept) { return kept.address == bookmark.address; }))
+                m_bookmarks.append(bookmark);
         }
+        const std::vector<CoreDebugBreakpoint> keptBreakpoints = CoreDebugGetBreakpoints();
         for (const QJsonValue& value : root.value("breakpoints").toArray())
         {
             const QJsonObject o = value.toObject();
@@ -396,20 +417,29 @@ void DebugController::loadSession()
             bp.types = static_cast<uint32_t>(o.value("types").toInt(CoreDebugBreakExec));
             bp.enabled = o.value("enabled").toBool(true);
             bp.condition = o.value("condition").toString().toStdString();
-            CoreDebugAddBreakpoint(bp);
+            if (std::none_of(keptBreakpoints.begin(), keptBreakpoints.end(), [&](const CoreDebugBreakpoint& kept) {
+                    return kept.owner == bp.owner && kept.address == bp.address && kept.types == bp.types;
+                }))
+                CoreDebugAddBreakpoint(bp);
         }
         for (const QJsonValue& value : root.value("registers").toArray())
         {
             const QJsonObject o = value.toObject();
-            CoreDebugSetRegisterBreakpoint(o.value("register").toInt(), static_cast<uint32_t>(o.value("types").toInt()));
-            CoreDebugSetRegisterCondition(o.value("register").toInt(), o.value("condition").toString().toStdString());
+            const int reg = o.value("register").toInt();
+            const uint32_t types = static_cast<uint32_t>(o.value("types").toInt());
+            const uint32_t kept = CoreDebugGetRegisterBreakpoint(reg);
+            CoreDebugSetRegisterBreakpoint(reg, kept | types);
+            if (kept == 0)
+                CoreDebugSetRegisterCondition(reg, o.value("condition").toString().toStdString());
         }
         const QString symbols = root.value("symbols").toString();
         QString error;
         file.close();
-        if (!symbols.isEmpty() && !loadSymbols(symbols, error))
+        if (!symbols.isEmpty() && m_symbolsPath.isEmpty() && !loadSymbols(symbols, error))
             m_symbolsPath = symbols; // kept: the file may be back next time
     }
+    if (merge)
+        saveSession();
     emit breakpointsChanged();
     emit bookmarksChanged();
     emit symbolsChanged();

@@ -246,7 +246,10 @@ DebuggerDialog::DebuggerDialog(QWidget* parent) : QDialog(parent)
             c.pause();
     });
     connect(m_stepButton, &QPushButton::clicked, this, []() { DebugController::instance().stepInto(); });
-    connect(m_overButton, &QPushButton::clicked, this, []() { DebugController::instance().stepOver(); });
+    connect(m_overButton, &QPushButton::clicked, this, [this]() {
+        if (!DebugController::instance().stepOver())
+            showMessage("Can't step over: there are too many breakpoints", true);
+    });
     connect(m_breakpointsCheck, &QCheckBox::toggled, this, [](bool on) {
         DebugController::instance().setBreakpointsEnabled(on);
     });
@@ -477,8 +480,13 @@ QWidget* DebuggerDialog::buildRegisters()
         const int index = item->row() + (item->column() == 3 ? m_gpr->rowCount() : 0);
         QString text = item->text();
         text.remove(' ');
+        if (text.startsWith("0x", Qt::CaseInsensitive))
+            text.remove(0, 2);
         bool ok = false;
-        const uint64_t value = text.toULongLong(&ok, 16);
+        uint64_t value = text.toULongLong(&ok, 16);
+        // a 32-bit value is sign extended, as the CPU keeps it: 80000000 is a kernel address
+        if (text.size() <= 8)
+            value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value)));
         if (ok && index < 32)
             ok = CoreDebugSetGPR(index, value);
         else if (ok && (index == RegHi || index == RegLo))
@@ -708,11 +716,8 @@ void DebuggerDialog::showCodeMenu(uint32_t address, const QPoint& position)
     }
     else if (chosen == runTo)
     {
-        CoreDebugBreakpoint bp;
-        bp.address = address;
-        bp.owner = CoreDebugBreakOwner::Temporary;
-        CoreDebugAddBreakpoint(bp);
-        controller.resume();
+        if (!controller.runTo(address))
+            showMessage("Can't run to " + hex32(address) + ": there are too many breakpoints", true);
     }
     else if (chosen == follow)
         v->follow(address);

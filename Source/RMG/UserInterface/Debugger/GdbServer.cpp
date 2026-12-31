@@ -105,11 +105,9 @@ void GdbServer::onConnection()
         m_noAck = false;
         m_waitingForStop = false;
         m_interrupted = false;
+        m_greeted = false;
         connect(socket, &QTcpSocket::readyRead, this, &GdbServer::onData);
         connect(socket, &QTcpSocket::disconnected, this, &GdbServer::onDisconnected);
-        emit message("GDB connected");
-        // GDB expects a stopped target
-        DebugController::instance().pause();
     }
 }
 
@@ -118,6 +116,8 @@ void GdbServer::onDisconnected()
     if (m_client)
         m_client->deleteLater();
     m_client = nullptr;
+    if (!m_greeted)
+        return; // never was GDB: the game is left as it is
     DebugController::instance().removeBreakpoints(CoreDebugBreakOwner::Gdb);
     DebugController::instance().resume();
     emit message("GDB disconnected");
@@ -128,6 +128,21 @@ void GdbServer::onData()
     if (!m_client)
         return;
     m_buffer += m_client->readAll();
+
+    // GDB opens with a packet, an acknowledgement or Ctrl-C. Anything else is
+    // turned away: a web page can send here too, with packets in an HTTP body.
+    if (!m_greeted && !m_buffer.isEmpty())
+    {
+        if (!QByteArray("$+-\x03").contains(m_buffer.at(0)))
+        {
+            m_client->abort();
+            return;
+        }
+        m_greeted = true;
+        emit message("GDB connected");
+        // GDB expects a stopped target
+        DebugController::instance().pause();
+    }
 
     while (!m_buffer.isEmpty())
     {

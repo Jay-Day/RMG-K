@@ -54,6 +54,7 @@ class GdbServer : public QObject
     QTcpServer m_server;
     QPointer<QTcpSocket> m_client;
     QByteArray m_buffer;
+    bool m_greeted = false; // the client has spoken as GDB does
     bool m_noAck = false;
     bool m_waitingForStop = false; // GDB expects a stop reply
     bool m_interrupted = false;

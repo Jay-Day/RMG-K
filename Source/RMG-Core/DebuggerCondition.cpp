@@ -43,6 +43,7 @@ class Parser
     const CoreDebugRegisters* registers;
     size_t at = 0;
     int depth = 0;
+    int skipping = 0; // in a side of && or || that can't change the answer
     std::string problem;
 
     void skip()
@@ -70,7 +71,10 @@ class Parser
         int32_t value = both();
         while (problem.empty() && take("||"))
         {
+            const bool decided = value != 0;
+            skipping += decided;
             const int32_t other = both();
+            skipping -= decided;
             value = (value != 0 || other != 0);
         }
         return value;
@@ -81,7 +85,10 @@ class Parser
         int32_t value = comparison();
         while (problem.empty() && take("&&"))
         {
+            const bool decided = value == 0;
+            skipping += decided;
             const int32_t other = comparison();
+            skipping -= decided;
             value = (value != 0 && other != 0);
         }
         return value;
@@ -146,7 +153,7 @@ class Parser
             const int32_t address = either();
             if (!take("]") && problem.empty()) problem = "Missing ]";
             uint32_t word = 0;
-            if (registers != nullptr && !CoreDebugReadWord(static_cast<uint32_t>(address), word))
+            if (registers != nullptr && skipping == 0 && !CoreDebugReadWord(static_cast<uint32_t>(address), word))
             {
                 unreadable = true;
             }

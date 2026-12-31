@@ -50,7 +50,9 @@ class DebugController : public QObject
     void pause();
     void resume();
     void stepInto();
-    void stepOver();
+    // false, leaving the game halted, when there's no room for the breakpoint
+    bool stepOver();
+    bool runTo(uint32_t address);
 
     bool addBreakpoint(const CoreDebugBreakpoint& breakpoint);
     bool setRegisterBreakpoint(int reg, uint32_t types); // 0 removes
@@ -95,7 +97,7 @@ class DebugController : public QObject
 
     void poll();
     void onHalt(const CoreDebugHalt& halt);
-    void loadSession();
+    void loadSession(bool merge);
     void saveSession() const;
 
     QSet<const QObject*> m_users;
