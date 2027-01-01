@@ -355,7 +355,8 @@ public:
     void leaveRoom();
     void startRoom();
     void updateRoomLiveReplay(bool enabled);
-    // Host-only, waiting room: whether the next match can take players mid-game.
+    // Host-only: whether the room's matches can take players mid-game. During a
+    // match it needs ROOM_STATE "lateJoinSwitchable".
     void updateRoomLateJoin(bool enabled);
     // Host-only: who may join from now on. Players already seated stay.
     void updateRoomJoinLimits(int maxPing, bool wiredOnly);
@@ -506,8 +507,9 @@ public:
     const QByteArray& refusedManifest() const { return m_refusedManifest; }
 
     // --- Late join (the lobby's MATCH_ADMIT_* hand-off) ---
-    // Controller ports the match MATCH_BEGIN started emulates; 0 when it
-    // can't take late joiners (an older server or client in the room).
+    // Controller ports the match MATCH_BEGIN started emulates; 0 when that's
+    // up to the highest occupied seat. Spare ports don't mean that someone can
+    // join: the host can move players to them with late join off too.
     int matchSeats() const { return m_matchSeats; }
     // The pre-match settings this match was synced with.
     const QByteArray& prematchManifest() const { return m_prematchManifest; }

@@ -770,6 +770,7 @@ private:
     // while it's popped out. With no room joined, for one with four seats.
     int roomFitHeight();
     void updateRecordingControls();
+    void updateLateJoinControl();
     // The line under the room's name: its game settings, then the session's
     // switches that are on. Hidden when there's nothing to name.
     void refreshRoomSummary();
@@ -1587,6 +1588,8 @@ private:
     bool handOffBusy() const;
     // The seat is for the next match: this one has no port for it.
     bool pastMatchPorts(int slot) const;
+    // The same for a waiting player's PC: it joins with all its players or not at all.
+    bool pcPastMatchPorts(quint64 userId) const;
     // Host: ask the server to swap two seats while a match runs, with their
     // ports when somebody in it sits there.
     void requestReseat(int fromSlot, int toSlot);
@@ -1601,6 +1604,11 @@ private:
     // player's client can.
     bool m_roomHasLateJoinOption = false;
     bool m_roomLateJoinEnabled = false;
+    // From ROOM_STATE "lateJoinSwitchable", during a match: whether the host
+    // can turn late join on or off for it. NoPorts: a client in the match is
+    // too old for it to have any to offer. Older servers don't send it.
+    enum class LateJoinSwitch { Unknown, Open, NoPorts };
+    LateJoinSwitch m_lateJoinSwitch = LateJoinSwitch::Unknown;
     // In a match with nobody else in it yet.
     bool m_playingAlone = false;
     int autoFrameDelay() const;
