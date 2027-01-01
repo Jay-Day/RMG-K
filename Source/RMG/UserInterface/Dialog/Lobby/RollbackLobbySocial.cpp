@@ -53,6 +53,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 using namespace UserInterface::Dialog;
@@ -944,7 +945,8 @@ QString RollbackLobbyDialog::challengeUnavailableReason(const LobbyClient::Lobby
         return tr("Not taking challenges");
     if (user.state == QLatin1String("playing"))
         return tr("In a match");
-    if (inLiveMatch())
+    // A player can still invite to their own room while its match takes people.
+    if (inLiveMatch() && !(m_roomSeatsInGame && m_roomLateJoin))
         return tr("You're playing");
     if (m_outgoingChallenge.id != 0)
         return tr("One at a time");
@@ -952,9 +954,20 @@ QString RollbackLobbyDialog::challengeUnavailableReason(const LobbyClient::Lobby
     // lobby keeps how many players share a PC to itself.
     if (m_currentRoomId != 0)
     {
-        const auto room = m_client->rooms().constFind(m_currentRoomId);
-        if (room != m_client->rooms().constEnd() && room->maxPlayers > 0 && room->players >= room->maxPlayers)
+        if (m_roomMaxPlayers > 0 && m_roomSeatedCount >= m_roomMaxPlayers)
             return tr("Room is full");
+        if (m_currentRoomState == QLatin1String("in_game"))
+        {
+            if (!m_roomLateJoin)
+                return tr("Late join is off");
+            if (lateJoinOtherBuild(user.id, 0))
+                return tr("Different version");
+            // The free seats may all be past the match's ports.
+            if (std::none_of(std::begin(m_seats), std::end(m_seats), [this](const auto& seat) {
+                    return seat.userId == 0 && seat.slot >= 1 && seat.slot <= m_roomMaxPlayers && !pastMatchPorts(seat.slot);
+                }))
+                return tr("No free port");
+        }
     }
     return QString();
 }
@@ -1174,6 +1187,7 @@ QList<ChallengeCardView> RollbackLobbyDialog::incomingChallengeViews()
 
         view.roomPlayers = challenge.roomPlayers;
         view.roomMaxPlayers = challenge.roomMaxPlayers;
+        view.roomInGame = challenge.roomInGame;
         view.game = challenge.romName;
         view.coverPath = coverPathForMd5(challenge.romMd5);
         view.gameDetail = challenge.invite ? challenge.roomName
@@ -1429,6 +1443,13 @@ void RollbackLobbyDialog::onChallengeEnded(quint64 challengeId, quint64 toUserId
         role = Role::Warn;
         icon = QStringLiteral("error-warning-line");
         outcome = ChallengeLogOutcome::NoteBlocked;
+    }
+    else if (result == QLatin1String("version_mismatch"))
+    {
+        title = tr("%1 can't join this match").arg(name);
+        detail = tr("They're on a different RMG-K version from the host. You can invite them once the match ends.");
+        role = Role::Warn;
+        icon = QStringLiteral("error-warning-line");
     }
     else if (result == QLatin1String("needs_update"))
     {

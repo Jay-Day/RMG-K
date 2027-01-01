@@ -932,7 +932,9 @@ void ChallengeCard::setView(const ChallengeCardView& view)
     m_gameDetail->setToolTip(m_gameDetail->text());
     m_gameDetail->setVisible(!m_gameDetail->text().isEmpty());
     m_seatsBox->setVisible(view.invite && view.roomMaxPlayers > 0);
-    m_seatsLabel->setText(tr("%1 of %2 seats").arg(view.roomPlayers).arg(view.roomMaxPlayers));
+    const QString seats = tr("%1 of %2 seats").arg(view.roomPlayers).arg(view.roomMaxPlayers);
+    m_seatsLabel->setText(view.roomInGame ? tr("Match in progress") + QStringLiteral(" · ") + seats : seats);
+    m_seatsLabel->setToolTip(view.roomInGame ? tr("You'll wait in the room until the host adds you to the game.") : QString());
     m_seatsPips->setSeats(view.roomPlayers, view.roomMaxPlayers);
 
     m_forText->setText(view.forDetail);

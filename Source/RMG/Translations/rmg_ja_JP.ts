@@ -3795,6 +3795,18 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>対戦中は途中参加の設定を変更できません。</translation>
         </message>
         <message>
+            <source>Can't be changed while a player is being added or moved.</source>
+            <translation>プレイヤーの追加または移動中は変更できません。</translation>
+        </message>
+        <message>
+            <source>Nobody can be added to this match because someone in it is on an older RMG-K version.</source>
+            <translation>古いバージョンのRMG-Kを使っている人がいるため、この対戦には誰も追加できません。</translation>
+        </message>
+        <message>
+            <source>The grayed-out options can't be changed during a match.</source>
+            <translation>グレー表示の項目は対戦中に変更できません。</translation>
+        </message>
+        <message>
             <source>Let players join while a game is running. You add them with Add to Game.</source>
             <translation>ゲーム中でもプレイヤーが参加できるようにします。参加したプレイヤーは「ゲームに追加」で追加します。</translation>
         </message>
@@ -5251,6 +5263,74 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>プレイ中</translation>
         </message>
         <message>
+            <source>Late join is off</source>
+            <translation>途中参加がオフ</translation>
+        </message>
+        <message>
+            <source>%1 can't join this match</source>
+            <translation>%1はこの対戦に参加できません</translation>
+        </message>
+        <message>
+            <source>They're on a different RMG-K version from the host. You can invite them once the match ends.</source>
+            <translation>ホストと異なるバージョンのRMG-Kを使っています。対戦が終わったら招待できます。</translation>
+        </message>
+        <message>
+            <source>Late join is off, so nobody new can join until the next match.</source>
+            <translation>途中参加がオフのため、次の対戦まで新しい人は参加できません。</translation>
+        </message>
+        <message>
+            <source>Late join is off. Turn on Allow joins after start to let people join this match.</source>
+            <translation>途中参加がオフです。この対戦に参加できるようにするには「開始後の参加を許可」をオンにしてください。</translation>
+        </message>
+        <message>
+            <source>This match only has %1 ports. Seats past that are for the next match.</source>
+            <translation>この対戦のポートは%1つだけです。それより後の席は次の対戦から使えます。</translation>
+        </message>
+        <message>
+            <source>P%1 is playing. Drag them to a lower port to take seats away.</source>
+            <translation>P%1がプレイ中です。席を減らすには、小さい番号のポートにドラッグしてください。</translation>
+        </message>
+        <message>
+            <source>Next match</source>
+            <translation>次の対戦</translation>
+        </message>
+        <message>
+            <source>This match only has %1 ports, so they can play in the next one. To add them now, drag them to a lower port nobody is playing on.</source>
+            <translation>この対戦のポートは%1つだけなので、次の対戦から参加できます。今追加するには、誰もプレイしていない小さい番号のポートにドラッグしてください。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting to join, but this match has no port for their seat. They'll play in the next match unless you move them to a free lower port.</source>
+            <translation>%1が参加待ちですが、この対戦にはその席のポートがありません。空いている小さい番号のポートに移動しない限り、次の対戦から参加します。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting to join, but this match has no port for their seat. They'll play in the next match unless the host moves them to a free lower port.</source>
+            <translation>%1が参加待ちですが、この対戦にはその席のポートがありません。ホストが空いている小さい番号のポートに移動しない限り、次の対戦から参加します。</translation>
+        </message>
+        <message>
+            <source>%1 is waiting for the next match (no port for them in this one)</source>
+            <translation>%1は次の対戦を待っています（この対戦には空きポートなし）</translation>
+        </message>
+        <message>
+            <source>A match is in progress, but it has no port for your seat. You'll play in the next match unless the host moves you to a free lower port.</source>
+            <translation>対戦中ですが、この対戦にはあなたの席のポートがありません。ホストが空いている小さい番号のポートに移動しない限り、次の対戦から参加します。</translation>
+        </message>
+        <message>
+            <source>This match has no port for your seat. The host can still add you if they move you to a free lower port.</source>
+            <translation>この対戦にはあなたの席のポートがありません。ホストが空いている小さい番号のポートに移動すれば参加できます。</translation>
+        </message>
+        <message>
+            <source>This match only has %1 ports, and someone else on their PC is past them. They join together, so they can play in the next match.</source>
+            <translation>この対戦のポートは%1つだけで、同じPCの別のプレイヤーがその範囲外にいます。一緒に参加するため、次の対戦から参加できます。</translation>
+        </message>
+        <message>
+            <source>P%1 is playing, so their seat has to stay.</source>
+            <translation>P%1がプレイ中のため、その席は減らせません。</translation>
+        </message>
+        <message>
+            <source>No free port</source>
+            <translation>空きポートなし</translation>
+        </message>
+        <message>
             <source>One at a time</source>
             <translation>一度に1件まで</translation>
         </message>
@@ -6108,6 +6188,14 @@ When off, challenges and invites appear only in history. In-game chat stays visi
         <message>
             <source>%1 of %2 seats</source>
             <translation>%1/%2席</translation>
+        </message>
+        <message>
+            <source>Match in progress</source>
+            <translation>対戦中</translation>
+        </message>
+        <message>
+            <source>You'll wait in the room until the host adds you to the game.</source>
+            <translation>ホストがゲームに追加するまで、ルームで待ちます。</translation>
         </message>
         <message>
             <source>%1 sec</source>

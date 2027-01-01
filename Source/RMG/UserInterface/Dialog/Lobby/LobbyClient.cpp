@@ -1367,6 +1367,9 @@ void LobbyClient::onWsConnected()
     data["lateJoin"] = true;
     // The host can swap ports while the match runs (MATCH_RESEAT_*).
     data["reseat"] = true;
+    // It can play with nothing plugged into the ports without a player, so a
+    // match can have more ports than the room has seats.
+    data["unplugsPorts"] = true;
     data["localPlayers"] = true;
     data["social"] = true;
     // The lobby says which challenges it turned away while this PC played (CHALLENGE_MISSED).
@@ -3431,6 +3434,7 @@ void LobbyClient::handleMatchBegin(const QJsonObject& data)
     for (const auto& v : data.value("peers").toArray())
         peers.append(parseMatchPeer(v.toObject()));
     m_matchSeats = qBound(0, data.value("seats").toInt(), 4);
+    m_matchUnplugsPorts = data.value("unplugsPorts").toBool(false);
     // The lobby sets the live replay keyframe interval in its config. Older
     // lobbies don't send it; keep 30 s for them. Same bounds as the lobby.
     const int keyframeSec = data.value("keyframeIntervalSec").toInt(0);
@@ -4166,6 +4170,11 @@ bool LobbyClient::syncPrematchManifest(const QList<LobbyMatchPeer>& seats, int l
         if (!latePaks.isEmpty())
             qInfo() << "Rollback lobby ICE prematch: no seat paks from" << latePaks.size()
                     << "player(s) in time; their seats have no pak this match";
+        // The lobby knows from everyone's HELLO too. The match may then have
+        // ports the room has no seat for, which mustn't look like players
+        // because somebody's packet was late.
+        if (m_matchUnplugsPorts)
+            keepsPortsPlugged.clear();
         // Only the players' ports have a controller plugged in. With someone in
         // the match who can't play that way every port does, as before.
         if (keepsPortsPlugged.isEmpty())
@@ -5298,6 +5307,7 @@ void LobbyClient::handleChallengeIncoming(const QJsonObject& data)
     c.roomName = data.value("roomName").toString();
     c.roomPlayers = data.value("roomPlayers").toInt();
     c.roomMaxPlayers = data.value("roomMaxPlayers").toInt();
+    c.roomInGame = data.value("inGame").toBool();
     c.pingPeerUserId = static_cast<quint64>(data.value("pingPeerUserId").toDouble());
     emit challengeIncoming(c);
 }
@@ -5636,7 +5646,8 @@ void LobbyClient::swapSeats(int slotA, int slotB)
     QJsonObject d;
     d["slotA"] = slotA;
     d["slotB"] = slotB;
-    // Host-only; the server validates (host, state == "waiting", valid slots),
+    // Host-only; the server validates (host, valid slots, and while a match
+    // runs that nobody playing sits in either),
     // swaps the two seats and rebroadcasts ROOM_STATE so every seated client
     // re-renders with the new P1-P4 order.
     sendEnvelope("ROOM_SWAP_SLOTS", d);
