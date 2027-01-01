@@ -27,6 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef USE_SDL3
+#include <SDL3/SDL.h>
+#else
+#include <SDL.h>
+#endif
 
 #define M64P_CORE_PROTOTYPES 1
 #include "callbacks.h"
@@ -77,6 +82,30 @@ static char       *l_UserCacheDirOverride = NULL;
 static char       *l_UserDataDirOverride = NULL;
 static config_list l_ConfigListActive = NULL;
 static config_list l_ConfigListSaved = NULL;
+
+/* The front-end and the plugins use the lists from more than one thread, so
+ * every exported function that touches them holds this lock until it returns.
+ * SDL's mutexes are recursive: callbacks can use the config functions too. */
+#ifdef USE_SDL3
+static SDL_Mutex  *l_ConfigMutex = NULL;
+#else
+static SDL_mutex  *l_ConfigMutex = NULL;
+#endif
+
+static int config_lock(void)
+{
+    if (l_ConfigMutex != NULL)
+        SDL_LockMutex(l_ConfigMutex);
+    return l_ConfigMutex != NULL;
+}
+
+static void config_unlock(int *locked)
+{
+    if (*locked)
+        SDL_UnlockMutex(l_ConfigMutex);
+}
+
+#define LOCK_CONFIG() __attribute__((cleanup(config_unlock), unused)) int config_locked = config_lock()
 
 /* --------------- */
 /* local functions */
@@ -490,6 +519,13 @@ m64p_error ConfigInit(const char *ConfigDirOverride, const char *DataDirOverride
 
     if (l_ConfigInit)
         return M64ERR_ALREADY_INIT;
+
+    /* kept after ConfigShutdown(), another thread can still be waiting for it */
+    if (l_ConfigMutex == NULL)
+        l_ConfigMutex = SDL_CreateMutex();
+    if (l_ConfigMutex == NULL)
+        return M64ERR_NO_MEMORY;
+
     l_ConfigInit = 1;
 
     /* if a data directory was specified, make a copy of it */
@@ -637,6 +673,8 @@ m64p_error ConfigInit(const char *ConfigDirOverride, const char *DataDirOverride
 
 m64p_error ConfigShutdown(void)
 {
+    LOCK_CONFIG();
+
     /* reset the initialized flag */
     if (!l_ConfigInit)
         return M64ERR_NOT_INIT;
@@ -785,6 +823,7 @@ EXPORT m64p_error CALL ConfigExternalGetParameter(m64p_handle Handle, const char
 
 EXPORT m64p_error CALL ConfigListSections(void *context, void (*SectionListCallback)(void * context, const char * SectionName))
 {
+    LOCK_CONFIG();
     config_section *curr_section;
 
     if (!l_ConfigInit)
@@ -805,6 +844,7 @@ EXPORT m64p_error CALL ConfigListSections(void *context, void (*SectionListCallb
 
 EXPORT m64p_error CALL ConfigOpenSection(const char *SectionName, m64p_handle *ConfigSectionHandle)
 {
+    LOCK_CONFIG();
     config_section **curr_section;
     config_section *new_section;
 
@@ -836,6 +876,7 @@ EXPORT m64p_error CALL ConfigOpenSection(const char *SectionName, m64p_handle *C
 
 EXPORT m64p_error CALL ConfigListParameters(m64p_handle ConfigSectionHandle, void *context, void (*ParameterListCallback)(void * context, const char *ParamName, m64p_type ParamType))
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *curr_var;
 
@@ -861,6 +902,7 @@ EXPORT m64p_error CALL ConfigListParameters(m64p_handle ConfigSectionHandle, voi
 
 EXPORT int CALL ConfigHasUnsavedChanges(const char *SectionName)
 {
+    LOCK_CONFIG();
     config_section *input_section, *curr_section;
     config_var *active_var, *saved_var;
 
@@ -974,6 +1016,7 @@ EXPORT int CALL ConfigHasUnsavedChanges(const char *SectionName)
 
 EXPORT m64p_error CALL ConfigDeleteSection(const char *SectionName)
 {
+    LOCK_CONFIG();
     config_section **curr_section_link;
     config_section *next_section;
 
@@ -1000,6 +1043,7 @@ EXPORT m64p_error CALL ConfigDeleteSection(const char *SectionName)
 
 EXPORT m64p_error CALL ConfigSaveFile(void)
 {
+    LOCK_CONFIG();
     if (!l_ConfigInit)
         return M64ERR_NOT_INIT;
 
@@ -1012,6 +1056,7 @@ EXPORT m64p_error CALL ConfigSaveFile(void)
 
 EXPORT m64p_error CALL ConfigSaveSection(const char *SectionName)
 {
+    LOCK_CONFIG();
     config_section *curr_section, *new_section;
     config_section **insertion_point;
 
@@ -1052,6 +1097,7 @@ EXPORT m64p_error CALL ConfigSaveSection(const char *SectionName)
 
 EXPORT m64p_error CALL ConfigRevertChanges(const char *SectionName)
 {
+    LOCK_CONFIG();
     config_section **active_section_link, *active_section, *saved_section, *new_section;
 
     /* check input conditions */
@@ -1096,6 +1142,7 @@ EXPORT m64p_error CALL ConfigRevertChanges(const char *SectionName)
 
 EXPORT m64p_error CALL ConfigSetParameter(m64p_handle ConfigSectionHandle, const char *ParamName, m64p_type ParamType, const void *ParamValue)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1157,6 +1204,7 @@ EXPORT m64p_error CALL ConfigSetParameter(m64p_handle ConfigSectionHandle, const
 
 EXPORT m64p_error CALL ConfigSetParameterHelp(m64p_handle ConfigSectionHandle, const char *ParamName, const char *ParamHelp)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1185,6 +1233,7 @@ EXPORT m64p_error CALL ConfigSetParameterHelp(m64p_handle ConfigSectionHandle, c
 
 EXPORT m64p_error CALL ConfigGetParameter(m64p_handle ConfigSectionHandle, const char *ParamName, m64p_type ParamType, void *ParamValue, int MaxSize)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1238,6 +1287,7 @@ EXPORT m64p_error CALL ConfigGetParameter(m64p_handle ConfigSectionHandle, const
 
 EXPORT m64p_error CALL ConfigGetParameterType(m64p_handle ConfigSectionHandle, const char *ParamName, m64p_type *ParamType)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1263,6 +1313,7 @@ EXPORT m64p_error CALL ConfigGetParameterType(m64p_handle ConfigSectionHandle, c
 
 EXPORT const char * CALL ConfigGetParameterHelp(m64p_handle ConfigSectionHandle, const char *ParamName)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1288,6 +1339,7 @@ EXPORT const char * CALL ConfigGetParameterHelp(m64p_handle ConfigSectionHandle,
 
 EXPORT m64p_error CALL ConfigSetDefaultInt(m64p_handle ConfigSectionHandle, const char *ParamName, int ParamValue, const char *ParamHelp)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1323,6 +1375,7 @@ EXPORT m64p_error CALL ConfigSetDefaultInt(m64p_handle ConfigSectionHandle, cons
 
 EXPORT m64p_error CALL ConfigSetDefaultFloat(m64p_handle ConfigSectionHandle, const char *ParamName, float ParamValue, const char *ParamHelp)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1358,6 +1411,7 @@ EXPORT m64p_error CALL ConfigSetDefaultFloat(m64p_handle ConfigSectionHandle, co
 
 EXPORT m64p_error CALL ConfigSetDefaultBool(m64p_handle ConfigSectionHandle, const char *ParamName, int ParamValue, const char *ParamHelp)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1393,6 +1447,7 @@ EXPORT m64p_error CALL ConfigSetDefaultBool(m64p_handle ConfigSectionHandle, con
 
 EXPORT m64p_error CALL ConfigSetDefaultString(m64p_handle ConfigSectionHandle, const char *ParamName, const char * ParamValue, const char *ParamHelp)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1433,6 +1488,7 @@ EXPORT m64p_error CALL ConfigSetDefaultString(m64p_handle ConfigSectionHandle, c
 
 EXPORT int CALL ConfigGetParamInt(m64p_handle ConfigSectionHandle, const char *ParamName)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1477,6 +1533,7 @@ EXPORT int CALL ConfigGetParamInt(m64p_handle ConfigSectionHandle, const char *P
 
 EXPORT float CALL ConfigGetParamFloat(m64p_handle ConfigSectionHandle, const char *ParamName)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1521,6 +1578,7 @@ EXPORT float CALL ConfigGetParamFloat(m64p_handle ConfigSectionHandle, const cha
 
 EXPORT int CALL ConfigGetParamBool(m64p_handle ConfigSectionHandle, const char *ParamName)
 {
+    LOCK_CONFIG();
     config_section *section;
     config_var *var;
 
@@ -1565,6 +1623,7 @@ EXPORT int CALL ConfigGetParamBool(m64p_handle ConfigSectionHandle, const char *
 
 EXPORT const char * CALL ConfigGetParamString(m64p_handle ConfigSectionHandle, const char *ParamName)
 {
+    LOCK_CONFIG();
     static char outstr[64];  /* warning: not thread safe */
     config_section *section;
     config_var *var;

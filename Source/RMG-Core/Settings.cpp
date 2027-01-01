@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 #include <sstream>
 #include <variant>
 
@@ -49,9 +50,10 @@ struct l_Setting
 // Local Variables
 //
 
-static m64p_handle              l_sectionHandle = nullptr;
-static std::vector<std::string> l_sectionList;
-static std::vector<std::string> l_keyList;
+// The UI and emulation threads both use the settings. A setting is read or
+// changed in several calls to the core, and another thread must not delete or
+// revert its section between them. Recursive, as these functions use each other.
+static std::recursive_mutex l_configMutex;
 
 //
 // Local Functions
@@ -1798,9 +1800,17 @@ static l_Setting get_setting(SettingsID settingId)
     return setting;
 }
 
-static void config_listsections_callback(void*, const char* section)
+// A name to look for in a list from the core.
+struct l_ConfigSearch
 {
-    l_sectionList.emplace_back(std::string(section));
+    const std::string& Name;
+    bool Found = false;
+};
+
+static void config_listsections_callback(void* context, const char* section)
+{
+    l_ConfigSearch* search = static_cast<l_ConfigSearch*>(context);
+    search->Found = search->Found || search->Name == section;
 }
 
 static bool config_section_exists(const std::string& section)
@@ -1813,9 +1823,10 @@ static bool config_section_exists(const std::string& section)
         return false;
     }
 
-    l_sectionList.clear();
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
 
-    ret = m64p::Config.ListSections(nullptr, &config_listsections_callback);
+    l_ConfigSearch search{section};
+    ret = m64p::Config.ListSections(&search, &config_listsections_callback);
     if (ret != M64ERR_SUCCESS)
     {
         error = "config_section_exists m64p::Config.ListSections Failed: ";
@@ -1824,10 +1835,11 @@ static bool config_section_exists(const std::string& section)
         return false;
     }
 
-    return std::find(l_sectionList.begin(), l_sectionList.end(), section) != l_sectionList.end();
+    return search.Found;
 }
 
-static bool config_section_open(const std::string& section)
+// The handle is only valid while l_configMutex stays locked.
+static bool config_section_open(const std::string& section, m64p_handle& handle)
 {
     std::string error;
     m64p_error ret;
@@ -1844,7 +1856,7 @@ static bool config_section_open(const std::string& section)
         return false;
     }
 
-    ret = m64p::Config.OpenSection(section.c_str(), &l_sectionHandle);
+    ret = m64p::Config.OpenSection(section.c_str(), &handle);
     if (ret != M64ERR_SUCCESS)
     {
         error = "config_section_open m64p::Config.OpenSection Failed: ";
@@ -1855,9 +1867,10 @@ static bool config_section_open(const std::string& section)
     return ret == M64ERR_SUCCESS;
 }
 
-static void config_listkeys_callback(void*, const char* key, m64p_type)
+static void config_listkeys_callback(void* context, const char* key, m64p_type)
 {
-    l_keyList.push_back(std::string(key));
+    l_ConfigSearch* search = static_cast<l_ConfigSearch*>(context);
+    search->Found = search->Found || search->Name == key;
 }
 
 static bool config_key_exists(const std::string& section, const std::string& key)
@@ -1870,14 +1883,16 @@ static bool config_key_exists(const std::string& section, const std::string& key
         return false;
     }
 
-    if (!config_section_open(section))
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
+
+    m64p_handle handle = nullptr;
+    if (!config_section_open(section, handle))
     {
         return false;
     }
 
-    l_keyList.clear();
-
-    ret = m64p::Config.ListParameters(l_sectionHandle, nullptr, &config_listkeys_callback);
+    l_ConfigSearch search{key};
+    ret = m64p::Config.ListParameters(handle, &search, &config_listkeys_callback);
     if (ret != M64ERR_SUCCESS)
     {
         error = "config_key_exists m64p::Config.ListParameters Failed: ";
@@ -1886,7 +1901,7 @@ static bool config_key_exists(const std::string& section, const std::string& key
         return false;
     }
 
-    return std::find(l_keyList.begin(), l_keyList.end(), key) != l_keyList.end();
+    return search.Found;
 }
 
 static bool config_option_set(const std::string& section, const std::string& key, m64p_type type, void *value)
@@ -1899,12 +1914,15 @@ static bool config_option_set(const std::string& section, const std::string& key
         return false;
     }
 
-    if (!config_section_open(section))
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
+
+    m64p_handle handle = nullptr;
+    if (!config_section_open(section, handle))
     {
         return false;
     }
 
-    ret = m64p::Config.SetParameter(l_sectionHandle, key.c_str(), type, value);
+    ret = m64p::Config.SetParameter(handle, key.c_str(), type, value);
     if (ret != M64ERR_SUCCESS)
     {
         error = "config_option_set m64p::Config.SetParameter Failed: ";
@@ -1925,6 +1943,8 @@ static bool config_option_get(const std::string& section, const std::string& key
         return false;
     }
 
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
+
     if (!config_section_exists(section))
     {
         error = "config_option_get Failed: cannot open non-existent section!";
@@ -1932,12 +1952,13 @@ static bool config_option_get(const std::string& section, const std::string& key
         return false;
     }
 
-    if (!config_section_open(section))
+    m64p_handle handle = nullptr;
+    if (!config_section_open(section, handle))
     {
         return false;
     }
 
-    ret = m64p::Config.GetParameter(l_sectionHandle, key.c_str(), type, value, size);
+    ret = m64p::Config.GetParameter(handle, key.c_str(), type, value, size);
     if (ret != M64ERR_SUCCESS)
     {
         error = "config_option_get m64p::Config.GetParameter Failed: ";
@@ -1953,7 +1974,10 @@ static bool config_option_default_set(const std::string& section, const std::str
     std::string error;
     m64p_error ret;
 
-    if (!config_section_open(section))
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
+
+    m64p_handle handle = nullptr;
+    if (!config_section_open(section, handle))
     {
         return false;
     }
@@ -1967,25 +1991,25 @@ static bool config_option_default_set(const std::string& section, const std::str
         } break;
         case M64TYPE_INT:
         {
-            ret = m64p::Config.SetDefaultInt(l_sectionHandle, key.c_str(), *static_cast<int*>(value), description);
+            ret = m64p::Config.SetDefaultInt(handle, key.c_str(), *static_cast<int*>(value), description);
             error = "config_option_default_set m64p::Config.SetDefaultInt Failed: ";
             error += m64p::Core.ErrorMessage(ret);
         } break;
         case M64TYPE_BOOL:
         {
-            ret = m64p::Config.SetDefaultBool(l_sectionHandle, key.c_str(), *static_cast<bool*>(value), description);
+            ret = m64p::Config.SetDefaultBool(handle, key.c_str(), *static_cast<bool*>(value), description);
             error = "config_option_default_set m64p::Config.SetDefaultBool Failed: ";
             error += m64p::Core.ErrorMessage(ret);
         } break;
         case M64TYPE_FLOAT:
         {
-            ret = m64p::Config.SetDefaultFloat(l_sectionHandle, key.c_str(), *static_cast<float*>(value), description);
+            ret = m64p::Config.SetDefaultFloat(handle, key.c_str(), *static_cast<float*>(value), description);
             error = "config_option_default_set m64p::Config.SetDefaultFloat Failed: ";
             error += m64p::Core.ErrorMessage(ret);
         } break;
         case M64TYPE_STRING:
         {
-            ret = m64p::Config.SetDefaultString(l_sectionHandle, key.c_str(), static_cast<char*>(value), description);
+            ret = m64p::Config.SetDefaultString(handle, key.c_str(), static_cast<char*>(value), description);
             error = "config_option_default_set m64p::Config.SetDefaultString Failed: ";
             error += m64p::Core.ErrorMessage(ret);
         } break;
@@ -2210,6 +2234,7 @@ CORE_EXPORT bool CoreSettingsSave(void)
         return true;
     }
 
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
     ret = m64p::Config.SaveFile();
     if (ret != M64ERR_SUCCESS)
     {
@@ -2423,6 +2448,7 @@ CORE_EXPORT bool CoreSettingsRevertSection(std::string section)
         return false;
     }
 
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
     ret = m64p::Config.RevertChanges(section.c_str());
     if (ret != M64ERR_SUCCESS)
     {
@@ -2443,6 +2469,8 @@ CORE_EXPORT bool CoreSettingsDeleteSection(std::string section)
     {
         return false;
     }
+
+    const std::lock_guard<std::recursive_mutex> lock(l_configMutex);
 
     if (!config_section_exists(section))
     {
