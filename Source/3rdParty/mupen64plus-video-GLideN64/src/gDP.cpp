@@ -1470,7 +1470,7 @@ bool _isAllOrNothing()
 
 // The alpha below which a pixel of a cut-out is left out, 0: as the game says. A texture with one bit of alpha has its edges
 // halfway between two texels then. With the game's own limit, often near 0, everything gets half a texel thicker.
-// A texture with more bits gets such edges, too, if only the limit counts (the texts in Smash Remix's training mode):
+// A texture with more bits gets such edges, too, if only the limit counts (the menu texts of Vigilante 8: 2nd Offense):
 // _texelAlpha is the least alpha (of 255) of a visible texel then, otherwise 0
 static
 f32 _cutOutAlpha(const gDPTile & _tile, u32 & _texelAlpha)
@@ -1683,7 +1683,13 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
 		const bool shrunk = fabsf(DSDX) > 1.0f || fabsf(DTDY) > 1.0f;
 		u32 texelAlpha = 0;
 		gDP.m_cutOutAlpha = cutOut && (wholeTexels || !shrunk) ? _cutOutAlpha(gDP.tiles[tile], texelAlpha) : 0.0f;
-		textureCache().setCutOut(cutOut ? 4 : 0, texelAlpha);
+		if (texelAlpha != 0 && gDP.tiles[tile].format != G_IM_FMT_I) {
+			// The texture has a colour of its own where it is transparent: the dark outline of a text, which stays the
+			// same wherever the text lies (Smash Remix's training mode)
+			gDP.m_cutOutAlpha = 0.0f;
+			textureCache().setCutOut(0);
+		} else
+			textureCache().setCutOut(cutOut ? 4 : 0, texelAlpha);
 	}
 
 	GraphicsDrawer & drawer = dwnd().getDrawer();

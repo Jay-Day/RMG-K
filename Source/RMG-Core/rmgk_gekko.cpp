@@ -2757,15 +2757,15 @@ void set_store_gate(bool lockstep)
     g_SetDrawHook = reinterpret_cast<SetDListHookFn>(
         CoreGetLibrarySymbol((CoreLibraryHandle)m64p::Core.GetHandle(), "RmgkLockSetDrawHook"));
     g_TakeDraws = reinterpret_cast<DListHookFn>(CorePluginsGetGfxSymbol("RmgkGfxLockTakeDraws"));
-    const bool on = lockstep && gateFn != nullptr && iniFn != nullptr && g_SetDrawHook != nullptr && g_TakeDraws != nullptr &&
-                    iniFn() != 0;
+    const int gate = lockstep && gateFn != nullptr && iniFn != nullptr && g_SetDrawHook != nullptr && g_TakeDraws != nullptr ?
+                    iniFn() : 0;
     if (gateFn != nullptr)
     {
-        gateFn(on ? 1 : 0);
+        gateFn(gate);
     }
     if (g_SetDrawHook != nullptr)
     {
-        g_SetDrawHook(on ? g_TakeDraws : nullptr);
+        g_SetDrawHook(gate != 0 ? g_TakeDraws : nullptr);
     }
 }
 // refused rectangles, tried again on the next shown frames (the picture may hold
@@ -2890,7 +2890,7 @@ bool enabled()
     {
         keep(nullptr, 0);
     }
-    set_store_gate(true);   // CPU-drawn pixels (draw records) for games whose ini asks for frame buffer reads
+    set_store_gate(true);   // CPU-drawn pixels (draw records)
     g_Session(1, horizon);
     g_State = 1;
     // list-start delivery: copies reach the plugin before the list that may draw over their source
