@@ -11,10 +11,14 @@
 
 #include "Library.hpp"
 
+#include <mutex>
+#include <utility>
+
 //
 // Local Variables
 //
 
+static std::mutex  l_ErrorMutex; // any thread can set the error
 static std::string l_ErrorMessage;
 
 //
@@ -23,10 +27,12 @@ static std::string l_ErrorMessage;
 
 void CoreSetError(std::string error)
 {
-    l_ErrorMessage = error;
+    const std::lock_guard<std::mutex> lock(l_ErrorMutex);
+    l_ErrorMessage = std::move(error);
 }
 
 CORE_EXPORT std::string CoreGetError(void)
 {
+    const std::lock_guard<std::mutex> lock(l_ErrorMutex);
     return l_ErrorMessage;
 }
