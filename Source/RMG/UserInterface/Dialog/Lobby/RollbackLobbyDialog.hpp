@@ -1562,6 +1562,10 @@ private:
     bool m_roomLateJoin = false;
     // From ROOM_STATE "reseat": the host may swap ports in the running match.
     bool m_roomReseat = false;
+    // From ROOM_STATE "seatsInGame": while the match runs, the host may also
+    // resize the room and move whoever sits outside the match, and players may
+    // invite people to the room. Older servers don't take any of it.
+    bool m_roomSeatsInGame = false;
     // Host: a port swap was asked for and the server hasn't answered yet.
     bool m_reseatRequested = false;
     // The controller ports the running match emulates: the seats it was sized
@@ -1579,7 +1583,12 @@ private:
     };
     QHash<quint64, MatchSeat> m_matchRoster;
     void setMatchRoster(const QList<LobbyClient::LobbyMatchPeer>& peers, const QSet<quint64>& left = {});
-    // Host: ask the server to swap two ports in the running match.
+    // Someone is being added to the match or moved in it, or was asked to be.
+    bool handOffBusy() const;
+    // The seat is for the next match: this one has no port for it.
+    bool pastMatchPorts(int slot) const;
+    // Host: ask the server to swap two seats while a match runs, with their
+    // ports when somebody in it sits there.
     void requestReseat(int fromSlot, int toSlot);
     // This PC's seats once a port swap's roster takes effect; localPlayer is
     // 0 if it isn't in it.

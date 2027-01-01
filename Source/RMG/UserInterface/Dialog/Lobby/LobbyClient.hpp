@@ -219,6 +219,7 @@ public:
         QString roomName;
         int roomPlayers = 0;
         int roomMaxPlayers = 0;
+        bool roomInGame = false; // an invite's room has a match running
         // The other PC's ping is measured under this id while the challenge is
         // open (the one this PC knows them by); 0 when the lobby set up no
         // ping check.
@@ -892,6 +893,7 @@ private:
     QSet<QString> m_acceptedContent;
     QByteArray m_refusedManifest;
     int m_matchSeats = 0;
+    bool m_matchUnplugsPorts = false;
     QList<QPair<int, CoreNetplayPak>> m_prematchLatePaks;
 
     bool m_socialSupported = false;

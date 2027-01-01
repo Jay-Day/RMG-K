@@ -5251,6 +5251,42 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>プレイ中</translation>
         </message>
         <message>
+            <source>Late join is off</source>
+            <translation>途中参加がオフ</translation>
+        </message>
+        <message>
+            <source>%1 can't join this match</source>
+            <translation>%1はこの対戦に参加できません</translation>
+        </message>
+        <message>
+            <source>They're on a different RMG-K version from the host. You can invite them once the match ends.</source>
+            <translation>ホストと異なるバージョンのRMG-Kを使っています。対戦が終わったら招待できます。</translation>
+        </message>
+        <message>
+            <source>Late join is off, so new seats are for the next match.</source>
+            <translation>途中参加がオフのため、追加した席は次の対戦から使えます。</translation>
+        </message>
+        <message>
+            <source>This match only has %1 ports. Seats past that are for the next match.</source>
+            <translation>この対戦のポートは%1つだけです。それより後の席は次の対戦から使えます。</translation>
+        </message>
+        <message>
+            <source>P%1 is playing. Drag them to a lower port to take seats away.</source>
+            <translation>P%1がプレイ中です。席を減らすには、小さい番号のポートにドラッグしてください。</translation>
+        </message>
+        <message>
+            <source>Next match</source>
+            <translation>次の対戦</translation>
+        </message>
+        <message>
+            <source>This match only has %1 ports, so they can play in the next one. To add them now, drag them to a lower port nobody is playing on.</source>
+            <translation>この対戦のポートは%1つだけなので、次の対戦から参加できます。今追加するには、誰もプレイしていない小さい番号のポートにドラッグしてください。</translation>
+        </message>
+        <message>
+            <source>No free port</source>
+            <translation>空きポートなし</translation>
+        </message>
+        <message>
             <source>One at a time</source>
             <translation>一度に1件まで</translation>
         </message>
@@ -6108,6 +6144,14 @@ When off, challenges and invites appear only in history. In-game chat stays visi
         <message>
             <source>%1 of %2 seats</source>
             <translation>%1/%2席</translation>
+        </message>
+        <message>
+            <source>Match in progress</source>
+            <translation>対戦中</translation>
+        </message>
+        <message>
+            <source>You'll wait in the room until the host adds you to the game.</source>
+            <translation>ホストがゲームに追加するまで、ルームで待ちます。</translation>
         </message>
         <message>
             <source>%1 sec</source>

@@ -2061,7 +2061,7 @@ void RollbackLobbyDialog::buildInRoomView()
         updateRoomNameControls();
     });
 
-    // Seats: the host adds or takes some away while the room waits.
+    // Seats: the host adds or takes some away.
     auto* sizeLay = new QVBoxLayout(m_roomSizeBox);
     sizeLay->setContentsMargins(0, 2, 0, 0);
     sizeLay->setSpacing(4);
@@ -6382,6 +6382,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     m_serverAcceptsInGameSettings = roomState.value("inGameSettings").toBool(false);
     m_roomLateJoin = roomState.value("lateJoin").toBool(false);
     m_roomReseat = roomState.value("reseat").toBool(false);
+    m_roomSeatsInGame = roomState.value("seatsInGame").toBool(false);
     m_canStartAlone = roomState.value("canStartAlone").toBool(false);
 
     // The host's late join choice, on servers that have it.
@@ -6461,7 +6462,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     // still had a live local match (host dropped it for everyone).
     const QString prevState = m_currentRoomState;
     m_currentRoomState = state;
-    // So is the room's size, while it waits.
+    // So is the room's size.
     m_roomResizable = roomState.value("resizable").toBool();
     m_roomMaxPlayers = maxPlayers;
     m_roomSeatedCount = int(roomState.value("players").toArray().size());
@@ -6594,8 +6595,8 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         if (!slotIsSelf && pingMs < 0)
             m_seats[slot - 1].row->setLinkConnecting(m_seats[slot - 1].iceAttempt,
                                                      m_seats[slot - 1].iceMaxAttempts);
-        // Older servers don't send inMatch; everyone seated then plays.
-        m_seats[slot - 1].row->setWaitingToJoin(state == "in_game" && !p.value("inMatch").toBool(true));
+        // With late join off, someone who dropped is only out of the match.
+        m_seats[slot - 1].row->setWaitingToJoin(state == "in_game" && m_roomLateJoin && !m_seats[slot - 1].inMatch);
         filled[slot - 1] = true;
     }
     for (int i = 0; i < 4; ++i)
@@ -6613,16 +6614,19 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
     // match's port count is forgotten here: 0 is not known yet.
     if (state == "waiting")
         m_matchPorts = 0;
+    else if (const int ports = roomState.value("matchPorts").toInt(); ports > 0)
+        m_matchPorts = ports;
 
     // Seat reorder is host-only. Show the drag grip on occupied, visible seats
     // so the host can drag one onto another to swap them. While a match runs,
-    // only its players move, within the ports it emulates.
-    const bool reseatInGame = state == "in_game" && m_roomReseat;
-    m_canReorderSeats = iAmHost && (state == "waiting" || reseatInGame);
+    // its players move within the ports it emulates, and whoever waits to join
+    // moves anywhere (requestReseat).
+    const bool inGame = state == "in_game";
+    m_canReorderSeats = iAmHost && (state == "waiting" || (inGame && (m_roomReseat || m_roomSeatsInGame)));
     for (int i = 0; i < 4; ++i)
     {
-        const bool movable = state == "waiting" ||
-            (m_seats[i].inMatch && (m_matchPorts == 0 || i < m_matchPorts));
+        const bool movable = !inGame || !m_seats[i].inMatch ||
+            (m_roomReseat && (m_matchPorts == 0 || i < m_matchPorts));
         m_seats[i].row->setHostTools(
             m_canReorderSeats && i < maxPlayers && m_seats[i].userId != 0 && movable,
             m_seats[i].canKick && m_seats[i].userId != 0);
@@ -7006,6 +7010,14 @@ void RollbackLobbyDialog::updateRoomSizeControls()
         return;
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     const bool waiting = m_currentRoomState == QLatin1String("waiting") && !matchTransportInProgress();
+    const bool inGame = m_currentRoomState == QLatin1String("in_game") && m_roomSeatsInGame;
+    // The game is using the players' ports, so their seats stay.
+    int lastPlaying = 0;
+    for (const auto& seat : m_seats)
+    {
+        if (inGame && seat.userId != 0 && seat.inMatch)
+            lastPlaying = std::max(lastPlaying, seat.slot);
+    }
     m_roomSizeBox->setVisible(m_roomResizable);
     for (QAbstractButton* button : m_roomSizeGroup->buttons())
     {
@@ -7013,10 +7025,17 @@ void RollbackLobbyDialog::updateRoomSizeControls()
         if (seats == m_roomMaxPlayers)
             button->setChecked(true);
         // Fewer seats than players seated would leave someone without one.
-        button->setEnabled(iAmHost && waiting && seats >= m_roomSeatedCount);
+        button->setEnabled(iAmHost && (waiting || (inGame && !handOffBusy())) &&
+                           seats >= m_roomSeatedCount && seats >= lastPlaying);
     }
-    if (iAmHost && !waiting)
+    if (iAmHost && !waiting && !inGame)
         m_roomSizeHint->setText(tr("Can't be changed during a match."));
+    else if (iAmHost && inGame && !m_roomLateJoin)
+        m_roomSizeHint->setText(tr("Late join is off, so new seats are for the next match."));
+    else if (iAmHost && inGame && m_matchPorts > 0 && m_matchPorts < 4)
+        m_roomSizeHint->setText(tr("This match only has %1 ports. Seats past that are for the next match.").arg(m_matchPorts));
+    else if (iAmHost && lastPlaying > 2 && lastPlaying > m_roomSeatedCount)
+        m_roomSizeHint->setText(tr("P%1 is playing. Drag them to a lower port to take seats away.").arg(lastPlaying));
     else if (iAmHost && m_roomSeatedCount > 2)
         m_roomSizeHint->setText(tr("Not fewer than the %1 players seated.").arg(m_roomSeatedCount));
     else
@@ -8643,7 +8662,8 @@ void RollbackLobbyDialog::refreshStartButton()
         quint64 otherBuildUser = 0;
         for (const auto& s : m_seats)
         {
-            if (s.userId == 0 || !m_outOfMatchUsers.contains(s.userId) || !m_lateJoinCapableUsers.contains(s.userId))
+            if (s.userId == 0 || !m_outOfMatchUsers.contains(s.userId) || !m_lateJoinCapableUsers.contains(s.userId) ||
+                pastMatchPorts(s.slot))
                 continue;
             if (!lateJoinOtherBuild(s.userId, s.peerId))
             {
@@ -9639,6 +9659,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
         abortLateJoin(QStringLiteral("left_room"), false);
     m_roomLateJoin = false;
     m_roomReseat = false;
+    m_roomSeatsInGame = false;
     m_reseatRequested = false;
     m_matchPorts = 0;
     m_canStartAlone = false;
@@ -12178,7 +12199,18 @@ void RollbackLobbyDialog::setMatchRoster(const QList<LobbyClient::LobbyMatchPeer
 // starts a hand-off without a joiner (MATCH_RESEAT_BEGIN): the host picks a
 // cut, everyone stops there, and on go each PC moves to a new session in which
 // the players sit on their new ports. The game itself carries on unchanged, so
-// whoever moves takes over what the port's controller was doing.
+// whoever moves takes over what the port's controller was doing. Between seats
+// nobody plays in, only the room changes: the server just swaps them.
+
+bool RollbackLobbyDialog::pastMatchPorts(int slot) const
+{
+    return m_matchPorts > 0 && slot > m_matchPorts;
+}
+
+bool RollbackLobbyDialog::handOffBusy() const
+{
+    return m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0 || m_reseatRequested;
+}
 
 void RollbackLobbyDialog::requestReseat(int fromSlot, int toSlot)
 {
@@ -12187,14 +12219,23 @@ void RollbackLobbyDialog::requestReseat(int fromSlot, int toSlot)
     const auto refuse = [this](const QString& why) {
         appendChatSystemLine(CHANNEL_ROOM, tr("Can't swap ports: %1.").arg(why));
     };
-    if (!m_emulationActive)
+    const auto playing = [this](int slot) {
+        return slot >= 1 && slot <= 4 && m_seats[slot - 1].userId != 0 && m_seats[slot - 1].inMatch;
+    };
+    const bool anyPlaying = playing(fromSlot) || playing(toSlot);
+    if (anyPlaying && !m_emulationActive)
     {
         refuse(tr("your game isn't running yet"));
         return;
     }
-    if (m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0 || m_reseatRequested)
+    if (handOffBusy())
     {
         refuse(tr("players are already being added or moved"));
+        return;
+    }
+    if (!anyPlaying && m_roomSeatsInGame)
+    {
+        m_client->swapSeats(fromSlot, toSlot);
         return;
     }
     if (m_matchPorts > 0 && (fromSlot > m_matchPorts || toSlot > m_matchPorts))
@@ -12202,8 +12243,6 @@ void RollbackLobbyDialog::requestReseat(int fromSlot, int toSlot)
         refuse(tr("this match only has %n port(s)", nullptr, m_matchPorts));
         return;
     }
-    const bool anyPlaying = (fromSlot >= 1 && fromSlot <= 4 && m_seats[fromSlot - 1].inMatch) ||
-        (toSlot >= 1 && toSlot <= 4 && m_seats[toSlot - 1].inMatch);
     if (!anyPlaying)
     {
         refuse(tr("nobody playing would move"));
@@ -13107,8 +13146,7 @@ void RollbackLobbyDialog::refreshAdmitButtons()
     const bool iAmHost = m_client && m_currentRoomHostId == m_client->selfUserId();
     const bool canAdmit = iAmHost && m_roomLateJoin && m_currentRoomState == "in_game" &&
         m_emulationActive && m_currentMatchId != 0;
-    const bool busy = m_lateJoin.role != LateJoinRole::None || m_admitRequestedUserId != 0 ||
-        m_reseatRequested;
+    const bool busy = handOffBusy();
     // Adding one player on a PC adds them all.
     quint64 admitRequestedPeer = 0;
     for (const auto& seat : m_seats)
@@ -13126,12 +13164,15 @@ void RollbackLobbyDialog::refreshAdmitButtons()
             (m_lateJoin.role != LateJoinRole::None && m_lateJoin.joiner.userId == seat.peerId);
         // The lobby would refuse them every time, so say why instead of offering it.
         const bool otherBuild = waiting && !joiningThis && lateJoinOtherBuild(seat.userId, seat.peerId);
+        // Nor anyone seated past the match's ports.
+        const bool noPort = waiting && !joiningThis && !otherBuild && pastMatchPorts(seat.slot);
         LobbyButton* admit = seat.row->admitButton();
         seat.row->setAdmitVisible(canAdmit && waiting);
-        admit->setEnabled(!busy && !otherBuild);
-        admit->setDashed(otherBuild);
-        admit->setIconName(otherBuild ? QString() : QStringLiteral("add-line"));
-        admit->setText(joiningThis ? tr("Adding…") : otherBuild ? tr("Different version") : tr("Add to Game"));
+        admit->setEnabled(!busy && !otherBuild && !noPort);
+        admit->setDashed(otherBuild || noPort);
+        admit->setIconName(otherBuild || noPort ? QString() : QStringLiteral("add-line"));
+        admit->setText(joiningThis ? tr("Adding…") : otherBuild ? tr("Different version")
+            : noPort ? tr("Next match") : tr("Add to Game"));
         if (otherBuild)
         {
             const QString theirs = lobbyClientVersion(seat.peerId != 0 ? seat.peerId : seat.userId);
@@ -13143,6 +13184,11 @@ void RollbackLobbyDialog::refreshAdmitButtons()
                 : tr("%1 is on a different RMG-K version, so they can't join a game that's running. "
                      "They can play in the next match.").arg(who));
         }
+        else if (noPort)
+        {
+            admit->setToolTip(tr("This match only has %1 ports, so they can play in the next one. To add them now, drag them to a lower port nobody is playing on.")
+                              .arg(m_matchPorts));
+        }
         else
         {
             admit->setToolTip(busy && !joiningThis
@@ -13150,6 +13196,7 @@ void RollbackLobbyDialog::refreshAdmitButtons()
                 : tr("Everyone pauses for a moment while they load in."));
         }
     }
+    updateRoomSizeControls();
     refreshStartButton();
 }
 

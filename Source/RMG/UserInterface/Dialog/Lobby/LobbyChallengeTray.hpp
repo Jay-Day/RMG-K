@@ -135,6 +135,7 @@ struct ChallengeCardView
     QString forDetail;
     int roomPlayers = 0;
     int roomMaxPlayers = 0;
+    bool roomInGame = false;
     QString game;
     QString gameDetail;  // the sender's message, or which room
     QString coverPath;
