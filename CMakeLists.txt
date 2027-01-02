@@ -93,6 +93,11 @@ if (NOT GIT_COMMIT_FULL)
     set(GIT_COMMIT_FULL "unknown")
 endif()
 if (NOT GIT_FOUND OR NOT ${GIT_RESULT} EQUAL 0)
+    # In a worktree .git is a file that points outside this folder, which a
+    # sandboxed build can't follow. The VERSION file would be wrong there.
+    if (EXISTS "${CMAKE_SOURCE_DIR}/.git" AND NOT IS_DIRECTORY "${CMAKE_SOURCE_DIR}/.git")
+        message(FATAL_ERROR "git can't read this worktree, so the version is unknown. Build from a normal clone instead.")
+    endif()
     if (NOT ${GIT_RESULT} EQUAL 0)
         message(WARNING "git failed to retrieve the current revision, falling back to VERSION file!")
     endif()
@@ -291,7 +296,29 @@ if (INSTALL_DESKTOP_FILE)
     install(FILES Package/io.github.jay_day.RMG_K.svg
         DESTINATION ${ICON_INSTALL_PATH}
     )
-    install(FILES Package/io.github.jay_day.RMG_K.metainfo.xml
+    # the release entry is generated so it never goes stale
+    set(RMGK_METAINFO_VERSION "${GIT_VERSION}")
+    set(RMGK_METAINFO_TYPE "stable")
+    if (NOT GIT_VERSION MATCHES "^v[0-9]+(\\.[0-9]+)*$")
+        set(RMGK_METAINFO_TYPE "development")
+    endif()
+    set(RMGK_METAINFO_DATE "")
+    if (GIT_FOUND)
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} log -1 --format=%cs
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE RMGK_METAINFO_DATE
+            ERROR_QUIET
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    endif()
+    if (NOT RMGK_METAINFO_DATE)
+        string(TIMESTAMP RMGK_METAINFO_DATE "%Y-%m-%d" UTC)
+    endif()
+    configure_file(Package/io.github.jay_day.RMG_K.metainfo.xml.in
+        ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG_K.metainfo.xml @ONLY
+    )
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.jay_day.RMG_K.metainfo.xml
         DESTINATION ${METAINFO_INSTALL_PATH}
     )
 endif(INSTALL_DESKTOP_FILE)
