@@ -151,6 +151,15 @@ static std::filesystem::path resolveFfmpegPath(const QCommandLineParser& parser)
         return std::filesystem::path(foundExecutable.toStdString());
     }
 
+#ifdef __APPLE__
+    // an app started from Finder doesn't get the shell's PATH
+    const QString homebrewExecutable = QStandardPaths::findExecutable("ffmpeg", {"/opt/homebrew/bin", "/usr/local/bin"});
+    if (!homebrewExecutable.isEmpty())
+    {
+        return std::filesystem::path(homebrewExecutable.toStdString());
+    }
+#endif
+
 #ifdef _WIN32
     const QString foundExecutableExe = QStandardPaths::findExecutable("ffmpeg.exe");
     if (!foundExecutableExe.isEmpty())
@@ -214,6 +223,8 @@ static bool parseOptions(const QCommandLineParser& parser,
         {
 #ifdef _WIN32
             *errorMessage = "FFmpeg was not found. Install FFmpeg or place ffmpeg.exe next to RMG-K.exe.";
+#elif defined(__APPLE__)
+            *errorMessage = "ffmpeg was not found. Install it with Homebrew: brew install ffmpeg";
 #else
             *errorMessage = "ffmpeg was not found. Install ffmpeg in your distribution packages.";
 #endif
