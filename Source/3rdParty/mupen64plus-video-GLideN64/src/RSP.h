@@ -30,7 +30,9 @@ bool texrectsWriteRDRAM(u32 _address, u32 _width, u32 _size, u32 _scissorXl, u32
 
 void RSP_Init();
 void RSP_ProcessDList();
-void RSP_LoadMatrix( f32 mtx[4][4], u32 address );
+// Loads a 64 byte N64 matrix from RDRAM. Returns false and leaves mtx
+// untouched if address does not hold a whole matrix within RDRAM.
+bool RSP_LoadMatrix( f32 mtx[4][4], u32 address );
 void RSP_CheckDLCounter();
 void RSP_SetSkipRendering(bool _skip, u32 * _skipped, u32 * _rendered);
 bool RSP_SkipRenderingOn();	// lists are skipped for a fast-forward (RSP_SetSkipRendering)

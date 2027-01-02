@@ -3455,7 +3455,9 @@ public:
 	{
 		const char* data = OpenGlCommand::m_ringBufferPool.getBufferFromPool(m_data);
 		void* buffer_pointer = ptrMapBufferRange(m_target, m_offset, m_length, m_access);
-		std::copy_n(data, m_length, reinterpret_cast<char*>(buffer_pointer));
+		// give the data back to the pool even if the map failed, or the pool stays full
+		if (buffer_pointer != nullptr)
+			std::copy_n(data, m_length, reinterpret_cast<char*>(buffer_pointer));
 		OpenGlCommand::m_ringBufferPool.removeBufferFromPool(m_data);
 	}
 

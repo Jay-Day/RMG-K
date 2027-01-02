@@ -7,8 +7,8 @@
 namespace opengl {
 
 	bool FunctionWrapper::m_threaded_wrapper = false;
-	bool FunctionWrapper::m_shutdown = false;
-	int FunctionWrapper::m_swapBuffersQueued = 0;
+	std::atomic<bool> FunctionWrapper::m_shutdown{false};
+	std::atomic<int> FunctionWrapper::m_swapBuffersQueued{0};
 	bool FunctionWrapper::m_fastVertexAttributes = false;
 	std::thread FunctionWrapper::m_commandExecutionThread;
 	std::mutex FunctionWrapper::m_condvarMutex;
@@ -1491,7 +1491,11 @@ namespace opengl {
 
 #ifndef GL_DEBUG
 		if (m_threaded_wrapper) {
-			m_condition.notify_all();
+			// Under the mutex, for the same reason as ReduceSwapBuffersQueued.
+			{
+				std::lock_guard<std::mutex> lock(m_condvarMutex);
+				m_condition.notify_all();
+			}
 			m_commandExecutionThread.join();
 		}
 #endif
@@ -1571,7 +1575,11 @@ namespace opengl {
 
 #ifndef GL_DEBUG
 		if (m_threaded_wrapper) {
-			m_condition.notify_all();
+			// Under the mutex, for the same reason as ReduceSwapBuffersQueued.
+			{
+				std::lock_guard<std::mutex> lock(m_condvarMutex);
+				m_condition.notify_all();
+			}
 			m_commandExecutionThread.join();
 		}
 #endif
@@ -1594,6 +1602,10 @@ namespace opengl {
 		--m_swapBuffersQueued;
 
 		if (m_swapBuffersQueued <= MAX_SWAP) {
+			// Without the mutex, the decrement and the notification can both land
+			// between WaitForSwapBuffersQueued testing its predicate and blocking,
+			// and it then waits for a wakeup that already happened.
+			std::lock_guard<std::mutex> lock(m_condvarMutex);
 			m_condition.notify_all();
 		}
 	}
@@ -1603,7 +1615,9 @@ namespace opengl {
 		std::unique_lock<std::mutex> lock(m_condvarMutex);
 
 		if (!m_shutdown && m_swapBuffersQueued > MAX_SWAP) {
-			m_condition.wait(lock, []{return FunctionWrapper::m_swapBuffersQueued <= MAX_SWAP; });
+			m_condition.wait(lock, []{
+				return FunctionWrapper::m_shutdown ||
+					FunctionWrapper::m_swapBuffersQueued <= MAX_SWAP; });
 		}
 	}
 
