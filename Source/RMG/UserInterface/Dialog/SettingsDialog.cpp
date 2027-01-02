@@ -7,7 +7,6 @@
  *  You should have received a copy of the GNU General Public License
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-#include "UserInterface/Dialog/Netplay/NetplayCommon.hpp"
 #include "UserInterface/Widget/KeybindButton.hpp"
 #include "Utilities/QtMessageBox.hpp"
 #include "OnScreenDisplay.hpp"
@@ -23,9 +22,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QApplication>
-#include <QRegularExpressionValidator>
 #include <QCryptographicHash>
-#include <QRegularExpression>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
@@ -344,7 +341,6 @@ enum class SettingsDialogTab
     InterfaceRomBrowser = 2,
     InterfaceLog = 3,
     InterfaceOSD = 4,
-    InterfaceNetplay = 5,
     Hotkey     = 6,
     Core       = 7,
     Game       = 8,
@@ -1639,9 +1635,6 @@ void SettingsDialog::restoreDefaults(int stackedWidgetIndex)
     case SettingsDialogTab::InterfaceOSD:
         this->loadDefaultInterfaceOSDSettings();
         break;
-    case SettingsDialogTab::InterfaceNetplay:
-        this->loadDefaultInterfaceNetplaySettings();
-        break;
     case SettingsDialogTab::Hotkey:
         this->loadDefaultHotkeySettings();
         break;
@@ -1707,9 +1700,6 @@ void SettingsDialog::loadSettings(int stackedWidgetIndex)
         break;
     case SettingsDialogTab::InterfaceOSD:
         this->loadInterfaceOSDSettings();
-        break;
-    case SettingsDialogTab::InterfaceNetplay:
-        this->loadInterfaceNetplaySettings();
         break;
     case SettingsDialogTab::Hotkey:
         this->loadHotkeySettings();
@@ -2044,23 +2034,6 @@ void SettingsDialog::loadInterfaceOSDSettings(void)
     this->updateOSDSettingsEnabledState();
 }
 
-void SettingsDialog::loadInterfaceNetplaySettings(void)
-{
-    // TODO: maybe add initialize functions for each tab?
-    static bool initialized = false;
-    if (!initialized)
-    { // set regexp for nickname
-        QRegularExpression re(NETPLAYCOMMON_NICKNAME_REGEX);
-        this->netplayNicknameLineEdit->setValidator(new QRegularExpressionValidator(re, this));
-        initialized = true;
-    }
-
-    this->netplayNicknameLineEdit->setText(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Netplay_Nickname)));
-    // Kaillera uses built-in server list, no need for custom URLs
-    // this->netplayServerUrlLineEdit->setText(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Netplay_ServerJsonUrl)));
-    // this->netplayDispatcherUrlLineEdit->setText(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::Netplay_DispatcherUrl)));
-}
-
 void SettingsDialog::loadRollbackSettings(void)
 {
     this->rollbackMatchReportsCheckBox->setChecked(CoreSettingsGetBoolValue(SettingsID::Rollback_MatchReports));
@@ -2292,14 +2265,6 @@ void SettingsDialog::loadDefaultNetplayOverlaySettings(void)
     this->osdLiveReplayStatusCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_OnScreenDisplayLiveReplayStatus));
 }
 
-void SettingsDialog::loadDefaultInterfaceNetplaySettings(void)
-{
-    this->netplayNicknameLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Netplay_Nickname)));
-    // Kaillera uses built-in server list, no need for custom URLs
-    // this->netplayServerUrlLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Netplay_ServerJsonUrl)));
-    // this->netplayDispatcherUrlLineEdit->setText(QString::fromStdString(CoreSettingsGetDefaultStringValue(SettingsID::Netplay_DispatcherUrl)));
-}
-
 void SettingsDialog::loadDefaultRollbackSettings(void)
 {
     this->autoStartNetplayOnStartupCheckBox->setChecked(CoreSettingsGetDefaultBoolValue(SettingsID::GUI_AutoStartNetplayOnStartup));
@@ -2346,7 +2311,6 @@ void SettingsDialog::saveSettings(void)
     this->saveInterfaceRomBrowserSettings();
     this->saveInterfaceLogSettings();
     this->saveInterfaceOSDSettings();
-    this->saveInterfaceNetplaySettings();
     this->saveRollbackSettings();
     CoreSettingsSave();
     // Camera smoothing only changes drawing on this PC: apply it to a running game now.
@@ -2605,14 +2569,6 @@ void SettingsDialog::saveInterfaceOSDSettings(void)
                                                                                       this->currentTextColor.blue(),
                                                                                       this->currentTextColor.alpha()
                                                                                     }));
-}
-
-void SettingsDialog::saveInterfaceNetplaySettings(void)
-{
-    CoreSettingsSetValue(SettingsID::Netplay_Nickname, this->netplayNicknameLineEdit->text().toStdString());
-    // Kaillera uses built-in server list, no need for custom URLs
-    // CoreSettingsSetValue(SettingsID::Netplay_ServerJsonUrl, this->netplayServerUrlLineEdit->text().toStdString());
-    // CoreSettingsSetValue(SettingsID::Netplay_DispatcherUrl, this->netplayDispatcherUrlLineEdit->text().toStdString());
 }
 
 void SettingsDialog::saveRollbackSettings(void)
