@@ -142,7 +142,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void loadInterfaceRomBrowserSettings(void);
     void loadInterfaceLogSettings(void);
     void loadInterfaceOSDSettings(void);
-    void loadInterfaceNetplaySettings(void);
     void loadRollbackSettings(void);
 
     void loadDefaultCoreSettings(void);
@@ -160,7 +159,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void loadDefaultInterfaceLogSettings(void);
     void loadDefaultInterfaceOSDSettings(void);
     void loadDefaultNetplayOverlaySettings(void);
-    void loadDefaultInterfaceNetplaySettings(void);
     void loadDefaultRollbackSettings(void);
     void loadDefaultDiagnosticsSettings(void);
 
@@ -178,7 +176,6 @@ class SettingsDialog : public QDialog, private Ui::SettingsDialog
     void saveInterfaceRomBrowserSettings(void);
     void saveInterfaceLogSettings(void);
     void saveInterfaceOSDSettings(void);
-    void saveInterfaceNetplaySettings(void);
     void saveRollbackSettings(void);
 
     void commonHotkeySettings(SettingsDialogAction);

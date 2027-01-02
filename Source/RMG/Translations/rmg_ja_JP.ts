@@ -220,18 +220,6 @@
             <translation>画面表示（OSD）はOpenGLビデオプラグインでのみ動作します。</translation>
         </message>
         <message>
-            <source>Nickname</source>
-            <translation>ニックネーム</translation>
-        </message>
-        <message>
-            <source>Server list URL</source>
-            <translation>サーバー一覧URL</translation>
-        </message>
-        <message>
-            <source>Dispatcher URL</source>
-            <translation>ディスパッチャーURL</translation>
-        </message>
-        <message>
             <source>Start Combo</source>
             <translation>ROMと64DDディスクを開く</translation>
         </message>

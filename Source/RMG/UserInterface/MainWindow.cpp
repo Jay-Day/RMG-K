@@ -23,9 +23,6 @@
 #include "UserInterface/Dialog/Update/UpdateDialog.hpp"
 #endif // UPDATER
 #ifdef NETPLAY
-#include "Dialog/Netplay/NetplaySessionBrowserDialog.hpp"
-#include "Dialog/Netplay/CreateNetplaySessionDialog.hpp"
-#include "Dialog/Netplay/NetplaySessionDialog.hpp"
 #include "KailleraUIBridge.hpp"
 #include "Dialog/Kaillera/KailleraPlaybackDialog.hpp"
 #include "StreamViewer/StreamViewerClient.hpp"
@@ -57,9 +54,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #endif // UPDATER
-#ifdef NETPLAY
-#include <QWebSocket>
-#endif // NETPLAY
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -1926,11 +1920,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
     this->coreCallBacks->Stop();
 
 #ifdef NETPLAY
-    if (this->netplaySessionDialog != nullptr)
-    {
-        this->netplaySessionDialog->close();
-    }
-
     // Close ALL top-level Kaillera dialogs, including those with nullptr parent
     // (e.g. KailleraServerBrowserDialog, KailleraP2PDialog).
     // Their reject() handlers call kaillera_disconnect() / p2p_disconnect() for
@@ -2761,28 +2750,9 @@ void MainWindow::connectEmulationThreadSignals(void)
             Qt::BlockingQueuedConnection);
 }
 
-void MainWindow::launchEmulationThread(QString cartRom, QString address, int port, int player)
-{
-    CoreSettingsSave();
-
-    if (this->emulationThread->isRunning() && !this->stopEmulationThread())
-    {
-        return;
-    }
-
-    this->emulationThread->SetNetplay(address, port, player);
-    this->launchEmulationThread(cartRom, "", false, -1, true);
-}
-
 void MainWindow::launchEmulationThread(QString cartRom, QString diskRom, bool refreshRomListAfterEmulation, int slot, bool netplay, bool dragdrop)
 {
 #ifdef NETPLAY
-    if (this->netplaySessionDialog != nullptr && !netplay)
-    {
-        this->showErrorMessage("EmulationThread::run Failed", "Cannot start emulation when netplay session is active");
-        return;
-    }
-
     // A match keeps the graphics settings it started with, so an open settings
     // window is closed before it starts.
     if (netplay && this->ui_GraphicsSettingsOpen)
@@ -2959,7 +2929,7 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->action_System_SoftReset->setEnabled(inEmulation && !netplaySessionActive);
     this->action_System_SoftReset->setShortcut(QKeySequence(keyBinding));
 #ifdef NETPLAY
-    this->action_Netplay_Start->setEnabled(!inEmulation && this->netplaySessionDialog == nullptr && this->kailleraSessionManager == nullptr);
+    this->action_Netplay_Start->setEnabled(!inEmulation && this->kailleraSessionManager == nullptr);
 #else
     this->action_Netplay_Start->setEnabled(inEmulation && !CoreHasInitNetplay() && !CoreHasInitKaillera());
 #endif
@@ -3095,7 +3065,7 @@ void MainWindow::updateActions(bool inEmulation, bool isPaused)
     this->action_View_Search->setEnabled(!inEmulation);
 
 #ifdef NETPLAY
-    const bool netplayLauncherAvailable = !inEmulation && this->netplaySessionDialog == nullptr && this->kailleraSessionManager == nullptr;
+    const bool netplayLauncherAvailable = !inEmulation && this->kailleraSessionManager == nullptr;
     this->action_Netplay_BrowseSessions->setEnabled(netplayLauncherAvailable);
     this->action_Netplay_P2P->setEnabled(netplayLauncherAvailable);
 #endif // NETPLAY
@@ -3551,23 +3521,6 @@ void MainWindow::checkForUpdates(bool silent, bool force)
 #endif // UPDATER
 
 #ifdef NETPLAY
-void MainWindow::showNetplaySessionDialog(QWebSocket* webSocket, QJsonObject json, QString sessionFile)
-{
-    if (this->netplaySessionDialog != nullptr)
-    {
-        this->netplaySessionDialog->deleteLater();
-        this->netplaySessionDialog = nullptr;
-    }
-
-    this->netplaySessionDialog = new Dialog::NetplaySessionDialog(nullptr, webSocket, json, sessionFile);
-    connect(this->netplaySessionDialog, &Dialog::NetplaySessionDialog::OnPlayGame, this, &MainWindow::on_Netplay_PlayGame);
-    connect(this->netplaySessionDialog, &Dialog::NetplaySessionDialog::rejected, this, &MainWindow::on_NetplaySessionDialog_rejected);
-    this->netplaySessionDialog->show();
-
-    // force refresh of actions
-    this->updateActions(false, false);
-}
-
 void MainWindow::tryAutoStartNetplayOnStartup(void)
 {
     if (!this->ui_AutoStartNetplayOnStartupPending)
@@ -4059,7 +4012,7 @@ bool MainWindow::shouldBlockEmulationPauseForNetplay(void) const
     }
 
 #ifdef NETPLAY
-    if (this->kailleraSessionManager != nullptr || this->netplaySessionDialog != nullptr ||
+    if (this->kailleraSessionManager != nullptr ||
         this->ui_RollbackNetplayRoomActive || this->ui_RollbackNetplayLaunchActive)
     {
         return true;
@@ -5375,20 +5328,6 @@ void MainWindow::on_Action_View_Search(void)
     });
 }
 
-void MainWindow::on_Action_Netplay_CreateSession(void)
-{
-#ifdef NETPLAY
-    static QWebSocket webSocket;
-
-    Dialog::CreateNetplaySessionDialog dialog(this, &webSocket, this->ui_Widget_RomBrowser->GetModelData());
-    int ret = dialog.exec();
-    if (ret == QDialog::Accepted)
-    {
-        this->showNetplaySessionDialog(&webSocket, dialog.GetSessionJson(), dialog.GetSessionFile());
-    }
-#endif // NETPLAY
-}
-
 void MainWindow::openNetplayLauncher(int initialTab)
 {
 #ifdef NETPLAY
@@ -5538,17 +5477,6 @@ void MainWindow::on_Action_Netplay_P2P(void)
 {
     // Menu "Peer to Peer" → launcher on the P2P tab.
     this->openNetplayLauncher(1);
-}
-
-void MainWindow::on_Action_Netplay_ViewSession(void)
-{
-#ifdef NETPLAY
-    if (this->netplaySessionDialog != nullptr &&
-        this->netplaySessionDialog->isHidden())
-    {
-        this->netplaySessionDialog->show();
-    }
-#endif
 }
 
 #ifdef NETPLAY
@@ -6711,12 +6639,6 @@ void MainWindow::on_Emulation_Finished(bool ret, QString error)
     {
         n02::endGame();
     }
-
-    if (this->netplaySessionDialog != nullptr)
-    {
-        this->netplaySessionDialog->deleteLater();
-        this->netplaySessionDialog = nullptr;
-    }
 #endif // NETPLAY
 
     if (!this->ui_QuitAfterEmulation &&
@@ -6927,28 +6849,6 @@ void MainWindow::on_RomBrowser_Cheats(QString file)
     {
         this->ui_Widget_RomBrowser->RefreshRomList();
     }
-}
-
-void MainWindow::on_Netplay_PlayGame(QString file, QString address, int port, int player)
-{
-    this->launchEmulationThread(file, address, port, player);
-}
-
-void MainWindow::on_NetplaySessionDialog_rejected()
-{
-#ifdef NETPLAY
-    bool isRunning = CoreIsEmulationRunning();
-    bool isPaused = CoreIsEmulationPaused();
-
-    if (this->netplaySessionDialog != nullptr)
-    {
-        this->netplaySessionDialog->deleteLater();
-        this->netplaySessionDialog = nullptr;
-    }
-
-    // force refresh of actions
-    this->updateActions(isRunning, isPaused);
-#endif // NETPLAY
 }
 
 void MainWindow::on_VidExt_Init(VidExtRenderMode renderMode)
