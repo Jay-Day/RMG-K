@@ -36,6 +36,8 @@ extern uint32_t breakpointFlag;
 
 void init_debugger(void);
 void update_debugger(uint32_t pc);
+void attach_debugger(void);
+extern int (*g_InstructionFilter)(unsigned int pc);
 void destroy_debugger(void);
 void debugger_step(void);
 

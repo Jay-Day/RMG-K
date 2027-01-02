@@ -49,6 +49,8 @@ set(RMG_CORE_SOURCES
     Library.cpp
     Netplay.cpp
     Kaillera.cpp
+    Debugger.cpp
+    DebuggerCondition.cpp
     Plugins.cpp
     Version.cpp
     Cheats.cpp

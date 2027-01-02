@@ -17,6 +17,7 @@
 #include "Library.hpp"
 #include "Netplay.hpp"
 #include "Kaillera.hpp"
+#include "Debugger.hpp"
 #include "Plugins.hpp"
 #include "Cheats.hpp"
 #include "NetplaySave.hpp"
@@ -517,6 +518,7 @@ static void apply_playback_pak_map(bool frameEnd)
 static void FrameCallback(unsigned int frameIndex)
 {
     s_CurrentFrame = frameIndex;
+    CoreDebugOnFrame();
 #if defined(NETPLAY) && defined(RMGK_HAVE_P2P_TRANSPORT)
     apply_playback_pak_map(true);
 #endif
@@ -1513,6 +1515,14 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     // apply game core settings overrides
     apply_game_coresettings_overlay();
 
+    // the debugger needs an interpreter: while it's in use, offline games run
+    // in the cached one instead of the recompiler
+    if (!netplay && CoreDebugIsRequested() &&
+        CoreSettingsGetIntValue(SettingsID::Core_CPU_Emulator) == 2)
+    {
+        CoreSettingsSetValue(SettingsID::Core_CPU_Emulator, 1);
+    }
+
     // apply pif rom settings
     apply_pif_rom_settings();
 
@@ -1976,6 +1986,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         rmgk::replay::OnEmulationStart(recordReplay, std::move(replayDirectory), replayNetplaySession,
             std::move(replayRomPatches));
 
+        // never in netplay: a halted or slowed game would break the session
+        CoreDebugOnEmulationStarting(!netplay && !localRollbackEnabled);
+
         if (rollbackExecute)
         {
             m64p_ret = rmgk_gekko::execute() ? M64ERR_SUCCESS : M64ERR_SYSTEM_FAIL;
@@ -2061,6 +2074,7 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
     }
 #endif // NETPLAY
 
+    CoreDebugOnEmulationStopped();
     rmgk::replay::OnEmulationStop();
     // the run took its controllers (or never started): none for the next
     CoreApplySessionControllers(std::nullopt);
@@ -2099,6 +2113,9 @@ CORE_EXPORT bool CoreStopEmulation(void)
     {
         return false;
     }
+
+    // a game halted by the debugger has to run to be able to stop
+    CoreDebugOnEmulationStopping();
 
     // the speed can only be set while the core runs
     const int playbackSpeed = s_PlaybackSpeedRestore.exchange(-1);

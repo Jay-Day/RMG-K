@@ -17,6 +17,9 @@
 #include "Dialog/Cheats/CheatsDialog.hpp"
 #include "Dialog/SettingsDialog.hpp"
 #include "Dialog/RomInfoDialog.hpp"
+#ifdef DEBUGGER_ENABLED
+#include "Debugger/DebugController.hpp"
+#endif
 #ifdef UPDATER
 #include "UserInterface/Dialog/Update/DownloadUpdateDialog.hpp"
 #include "UserInterface/Dialog/Update/InstallUpdateDialog.hpp"
@@ -3437,6 +3440,14 @@ void MainWindow::connectActionSignals(void)
 #ifdef SCRIPTING_ENABLED
     connect(this->action_View_ScriptingConsole, &QAction::triggered, this, &MainWindow::on_Action_View_ScriptingConsole);
 #endif
+#ifdef DEBUGGER_ENABLED
+    connect(this->action_View_Debugger,     &QAction::triggered, this, &MainWindow::on_Action_View_Debugger);
+    connect(this->action_View_MemoryViewer, &QAction::triggered, this, &MainWindow::on_Action_View_MemoryViewer);
+#endif
+#ifndef DEBUGGER_ENABLED
+    this->action_View_Debugger->setVisible(false);
+    this->action_View_MemoryViewer->setVisible(false);
+#endif
     connect(this->action_View_Search, &QAction::triggered, this, &MainWindow::on_Action_View_Search);
 
     connect(this->action_Netplay_Replays, &QAction::triggered, this, &MainWindow::on_Action_Playback);
@@ -5302,6 +5313,49 @@ void MainWindow::on_Action_View_ScriptingConsole(void)
     this->scriptingConsoleDialog->show();
     this->scriptingConsoleDialog->activateWindow();
     this->scriptingConsoleDialog->raise();
+}
+#endif
+
+#ifdef DEBUGGER_ENABLED
+void MainWindow::createDebuggerWindows(void)
+{
+    if (this->debuggerDialog != nullptr)
+    {
+        return;
+    }
+    this->debuggerDialog = new Dialog::DebuggerDialog(this);
+    this->memoryViewerDialog = new Dialog::MemoryViewerDialog(this);
+
+    connect(this->debuggerDialog, &Dialog::DebuggerDialog::memoryRequested,
+            this->memoryViewerDialog, &Dialog::MemoryViewerDialog::openAt);
+    connect(this->memoryViewerDialog, &Dialog::MemoryViewerDialog::disassemblyRequested, this,
+            [this](uint32_t address) {
+                this->debuggerDialog->show();
+                this->debuggerDialog->showAddress(address);
+            });
+    // a breakpoint hit with the window closed (but GDB server on) brings it back
+    connect(&Debugger::DebugController::instance(), &Debugger::DebugController::halted, this, [this]() {
+        if (!this->debuggerDialog->isVisible() && !this->debuggerDialog->isGdbConnected())
+        {
+            this->debuggerDialog->show();
+        }
+    });
+}
+
+void MainWindow::on_Action_View_Debugger(void)
+{
+    this->createDebuggerWindows();
+    this->debuggerDialog->show();
+    this->debuggerDialog->activateWindow();
+    this->debuggerDialog->raise();
+}
+
+void MainWindow::on_Action_View_MemoryViewer(void)
+{
+    this->createDebuggerWindows();
+    this->memoryViewerDialog->show();
+    this->memoryViewerDialog->activateWindow();
+    this->memoryViewerDialog->raise();
 }
 #endif
 

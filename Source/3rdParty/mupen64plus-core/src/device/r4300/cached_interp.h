@@ -55,6 +55,9 @@ void cached_interpreter_jump_to(struct r4300_core* r4300, uint32_t address);
 
 void cached_interp_FIN_BLOCK(void);
 void cached_interp_NOTCOMPILED(void);
+#ifdef DBG
+void cached_interp_forget_instruction(struct r4300_core* r4300, uint32_t address);
+#endif
 void cached_interp_NOTCOMPILED2(void);
 void cached_interp_NI(void);
 void cached_interp_RESERVED(void);

@@ -193,6 +193,18 @@ endif(WIN32)
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES GENERATED TRUE)
 list(APPEND RMG_SOURCES ${IMGUI_SOURCES})
 
+if (DEBUGGER)
+    find_package(Qt6 COMPONENTS Network REQUIRED)
+    list(APPEND RMG_SOURCES
+        UserInterface/Dialog/DebuggerDialog.cpp
+        UserInterface/Dialog/MemoryViewerDialog.cpp
+        UserInterface/Debugger/DebugController.cpp
+        UserInterface/Debugger/DisassemblyView.cpp
+        UserInterface/Debugger/GdbServer.cpp
+        UserInterface/Debugger/Mips.cpp
+    )
+endif(DEBUGGER)
+
 if (CMAKE_BUILD_TYPE MATCHES Release)
     add_executable(RMG WIN32 ${RMG_SOURCES})
 else()
@@ -304,3 +316,8 @@ if (SCRIPTING)
     )
     add_definitions(-DSCRIPTING_ENABLED)
 endif(SCRIPTING)
+
+if (DEBUGGER)
+    target_link_libraries(RMG Qt6::Network)
+    add_definitions(-DDEBUGGER_ENABLED)
+endif(DEBUGGER)

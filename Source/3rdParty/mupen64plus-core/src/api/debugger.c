@@ -34,6 +34,7 @@
 #include "debugger/dbg_memory.h"
 #include "device/device.h"
 #include "device/memory/memory.h"
+#include "device/r4300/cached_interp.h"
 #include "device/r4300/r4300_core.h"
 #include "device/r4300/tlb.h"
 #include "m64p_debugger.h"
@@ -107,6 +108,28 @@ EXPORT m64p_error CALL DebugSetCallbacks(void (*dbg_frontend_init)(void), void (
     callback_ui_update = dbg_frontend_update;
     callback_ui_vi = dbg_frontend_vi;
     return M64ERR_SUCCESS;
+#else
+    return M64ERR_UNSUPPORTED;
+#endif
+}
+
+EXPORT m64p_error CALL DebugSetInstructionFilter(int (*filter)(unsigned int pc))
+{
+#ifdef DBG
+    g_InstructionFilter = filter;
+    return M64ERR_SUCCESS;
+#else
+    return M64ERR_UNSUPPORTED;
+#endif
+}
+
+EXPORT m64p_error CALL DebugAttach(void)
+{
+#ifdef DBG
+    if (get_r4300_emumode(&g_dev.r4300) == EMUMODE_DYNAREC)
+        return M64ERR_INCOMPATIBLE;
+    attach_debugger();
+    return g_DebuggerActive ? M64ERR_SUCCESS : M64ERR_INVALID_STATE;
 #else
     return M64ERR_UNSUPPORTED;
 #endif
@@ -323,6 +346,16 @@ EXPORT void CALL DebugMemWrite32(unsigned int address, unsigned int value)
         write_memory_32(dev, address, value);
     else
         write_memory_32_unaligned(dev, address, value);
+
+    if ((address & 3) == 0 && get_r4300_emumode(&dev->r4300) == EMUMODE_INTERPRETER)
+    {
+        /* under both unmapped addresses of the physical one, and the mapped one */
+        uint32_t physical = DebugVirtualToPhysical(address) & UINT32_C(0x1fffffff);
+        if ((address & UINT32_C(0xc0000000)) != UINT32_C(0x80000000))
+            cached_interp_forget_instruction(&dev->r4300, address);
+        cached_interp_forget_instruction(&dev->r4300, UINT32_C(0x80000000) | physical);
+        cached_interp_forget_instruction(&dev->r4300, UINT32_C(0xa0000000) | physical);
+    }
 #else
     DebugMessage(M64MSG_ERROR, "Bug: DebugMemWrite32() called, but Debugger not supported in Core library");
 #endif
