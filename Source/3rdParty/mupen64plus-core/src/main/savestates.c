@@ -1851,6 +1851,12 @@ static int savestates_load_pj64(struct device* dev,
     curr += 4;
 
     SaveRDRAMSize = GETDATA(curr, uint32_t);
+    /* the size decides how much is copied into RDRAM below */
+    if (SaveRDRAMSize != 0x400000 && SaveRDRAMSize != RDRAM_MAX_SIZE)
+    {
+        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid RDRAM size in Project64 savestate %s", filepath);
+        return 0;
+    }
 
     /* Read the rest of the savestate into memory. */
     savestateSize = SaveRDRAMSize + 0x2754;
