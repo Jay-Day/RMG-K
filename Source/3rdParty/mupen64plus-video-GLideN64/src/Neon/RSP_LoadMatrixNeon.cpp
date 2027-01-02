@@ -15,9 +15,8 @@ static_assert(sizeof(_N64Matrix) == 64, "unexpected _N64Matrix layout");
 
 bool RSP_LoadMatrix( f32 mtx[4][4], u32 address )
 {
-    // Written to avoid overflowing the addition; address comes from a display
-    // list and is not trustworthy.
-    if (address > RDRAMSize || RDRAMSize - address < sizeof(_N64Matrix))
+    // address comes from a display list and is not trustworthy.
+    if (!isRDRAMRangeValid(address, sizeof(_N64Matrix)))
         return false;
 
     f32 recip = FIXED2FLOATRECIP16;

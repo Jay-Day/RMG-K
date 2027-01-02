@@ -8,9 +8,8 @@ static const u32 N64_MATRIX_SIZE = 64;
 bool RSP_LoadMatrix( f32 mtx[4][4], u32 address )
 {
     // The loop below reads 64 bytes starting at address with no further
-    // checking. Written to avoid overflowing the addition; address comes from
-    // a display list and is not trustworthy.
-    if (address > RDRAMSize || RDRAMSize - address < N64_MATRIX_SIZE)
+    // checking. address comes from a display list and is not trustworthy.
+    if (!isRDRAMRangeValid(address, N64_MATRIX_SIZE))
         return false;
 
     f32 recip = FIXED2FLOATRECIP16;

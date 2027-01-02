@@ -474,14 +474,20 @@ void ZSort_MoveMem( u32 _w0, u32 _w1 )
 	{
 
 	case GZF_LOAD: //save/load
+	{
+		const u32 dmem_addr = (idx<<3) + ofs;
+		if (!isRDRAMRangeValid(addr, len) || !isDMEMRangeValid(dmem_addr, len)) {
+			LOG(LOG_ERROR, "ZSort_MoveMem: %d bytes between RDRAM 0x%08x and DMEM 0x%04x is out of range",
+				len, addr, dmem_addr);
+			break;
+		}
 		if (flag == 0) {
-			int dmem_addr = (idx<<3) + ofs;
 			memcpy(DMEM + dmem_addr, RDRAM + addr, len);
 		} else {
-			int dmem_addr = (idx<<3) + ofs;
 			FBLoadMap_SettleTmem();
 			memcpy(RDRAM + addr, DMEM + dmem_addr, len);
 		}
+	}
 	break;
 
 	case GZM_MMTX:  // model matrix

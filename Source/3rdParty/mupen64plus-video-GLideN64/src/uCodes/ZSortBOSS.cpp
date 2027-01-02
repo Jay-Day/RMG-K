@@ -191,8 +191,10 @@ void ZSortBOSS_MoveMem( u32 _w0, u32 _w1 )
 				gSP.changed &= ~CHANGED_MATRIX;
 			else
 				LOG(LOG_ERROR, "ZSortBOSS MoveMem: invalid combined matrix address 0x%08x", addr);
-		} else {
+		} else if (isRDRAMRangeValid(addr, 64)) {
 			StoreMatrix(gSP.matrix.combined, addr);
+		} else {
+			LOG(LOG_ERROR, "ZSortBOSS MoveMem: invalid address 0x%08x to store combined matrix", addr);
 		}
 		return;
 	}

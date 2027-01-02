@@ -83,9 +83,10 @@ BufferedDrawer::~BufferedDrawer()
 	glDeleteVertexArrays(2, arrays);
 }
 
-// Returns false if the buffer could not be written, in which case offset and
-// pos are left alone and the caller must skip the draw: the data the draw
-// would read was never uploaded.
+// Returns false if the buffer could not be written. The caller must then skip
+// the draw: the data the draw would read was never uploaded. offset and pos are
+// not advanced, but a restart has already reset them to 0 and dropped the old
+// contents.
 bool BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, const void * _data)
 {
 	const bool restart = _buffer.offset + _dataSize >= _buffer.size;
@@ -144,10 +145,12 @@ bool BufferedDrawer::_updateRectBuffer(const graphics::Context::DrawRectParamete
 	}
 
 	const GLintptr prevOffset = buffer.offset;
-	if (!_updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices))
-		return false;
+	const bool updated = _updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices);
+	// The buffer restarted, so the cached rectangles are gone even if the update failed.
 	if (buffer.offset < prevOffset)
 		m_rectBufferOffsets.clear();
+	if (!updated)
+		return false;
 
 	buffer.pos = static_cast<GLint>(buffer.offset / sizeof(RectVertex));
 	m_rectBufferOffsets[crc] = buffer.pos;
