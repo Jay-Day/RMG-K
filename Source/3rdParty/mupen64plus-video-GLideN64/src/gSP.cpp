@@ -168,7 +168,7 @@ void gSPMatrix( u32 matrix, u8 param )
 	f32 mtx[4][4];
 	u32 address = RSP_SegmentToPhysical( matrix );
 
-	if (address + 64 > RDRAMSize) {
+	if (!RSP_LoadMatrix( mtx, address )) {
 		DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "// Attempting to load matrix from invalid address\n");
 		DebugMsg(DEBUG_NORMAL, "gSPMatrix( 0x%08X, %s | %s | %s );\n",
 			matrix,
@@ -177,8 +177,6 @@ void gSPMatrix( u32 matrix, u8 param )
 			(param & G_MTX_PUSH) ? "G_MTX_PUSH" : "G_MTX_NOPUSH" );
 		return;
 	}
-
-	RSP_LoadMatrix( mtx, address );
 
 	if (param & G_MTX_PROJECTION) {
 		if (param & G_MTX_LOAD) {
@@ -227,14 +225,12 @@ void gSPDMAMatrix( u32 matrix, u8 index, u8 multiply )
 	f32 mtx[4][4];
 	u32 address = gSP.DMAOffsets.mtx + RSP_SegmentToPhysical( matrix );
 
-	if (address + 64 > RDRAMSize) {
+	if (!RSP_LoadMatrix( mtx, address )) {
 		DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "// Attempting to load matrix from invalid address\n");
 		DebugMsg(DEBUG_NORMAL, "gSPDMAMatrix( 0x%08X, %i, %s );\n",
 			matrix, index, multiply ? "TRUE" : "FALSE");
 		return;
 	}
-
-	RSP_LoadMatrix(mtx, address);
 
 	gSP.matrix.modelViewi = index;
 
@@ -309,13 +305,11 @@ void gSPForceMatrix( u32 mptr )
 {
 	u32 address = RSP_SegmentToPhysical( mptr );
 
-	if (address + 64 > RDRAMSize) {
+	if (!RSP_LoadMatrix( gSP.matrix.combined, address )) {
 		DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "// Attempting to load from invalid address");
 		DebugMsg(DEBUG_NORMAL, "gSPForceMatrix( 0x%08X );\n", mptr);
 		return;
 	}
-
-	RSP_LoadMatrix(gSP.matrix.combined, address);
 
 	gSP.changed &= ~CHANGED_MATRIX;
 
@@ -1763,7 +1757,7 @@ void gSPModifyVertex( u32 _vtx, u32 _where, u32 _val )
 
 void gSPNumLights( s32 n )
 {
-	if (n < 12) {
+	if (n >= 0 && n < 12) {
 		gSP.numLights = n;
 		gSP.changed |= CHANGED_LIGHT;
 	} else {
@@ -2049,7 +2043,10 @@ void gSPLine3D(u32 v0, u32 v1, s32 wd, u32 flag )
 
 void gSPSetStatus(u32 sid, u32 val)
 {
-	assert(sid <= 12);
+	if (sid > 12) {
+		DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "// gSPSetStatus: invalid sid %u\n", sid);
+		return;
+	}
 	gSP.status[sid>>2] = val;
 
 	DebugMsg(DEBUG_NORMAL, "gSPSetStatus sid=%u val=%u\n", sid, val);

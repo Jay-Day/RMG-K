@@ -1016,7 +1016,8 @@ void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
 		gDPLoadBlock32(gDP.loadTile->uls, gDP.loadTile->lrs, dxt);
 	} else if (gDP.loadTile->format == G_IM_FMT_YUV) {
 		FBLoadMap_SettleTmem();
-		memcpy(TMEM, &RDRAM[address], bytes); // HACK!
+		// a block load can ask for more than the 4 KB TMEM holds
+		memcpy(TMEM, &RDRAM[address], std::min(bytes, static_cast<u32>(sizeof(TMEM)))); // HACK!
 		FBLoadMap_Discard(0, (bytes + 7) >> 3, false);
 		FBLoadMap_ResolveAll();
 	} else if ((!g_fbSplitDrop && (!served || drawnRead)) || !FBLoadMap_PutOff(ld)) {
