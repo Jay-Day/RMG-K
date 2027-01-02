@@ -598,6 +598,8 @@ enum class SettingsID
     Replay_MatchRecordingEnabled,
     Replay_RecordOfflineMatches,
 
+    GUI_ShowFps,
+
     Invalid
 };
 

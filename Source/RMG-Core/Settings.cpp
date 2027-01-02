@@ -202,6 +202,9 @@ static l_Setting get_setting(SettingsID settingId)
     case SettingsID::GUI_StatusBar:
         setting = {SETTING_SECTION_GUI, "StatusBar", true};
         break;
+    case SettingsID::GUI_ShowFps:
+        setting = {SETTING_SECTION_GUI, "ShowFps", true};
+        break;
     case SettingsID::GUI_Theme:
         // the appearance: System, Dark or Light (older names are migrated
         // by the application's theme code, which can read the lobby's choice)
