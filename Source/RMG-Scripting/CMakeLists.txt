@@ -31,9 +31,18 @@ target_include_directories(RMG-Scripting PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../
     ${CURL_INCLUDE_DIRS}
 )
-target_include_directories(RMG-Scripting PRIVATE
-    ${CMAKE_SOURCE_DIR}/Source/3rdParty/quickjs
-)
+if (APPLE)
+    # quickjs has a VERSION file, which a case-insensitive file system
+    # hands to the standard library's #include <version>, so its
+    # directory has to be searched after the system ones
+    target_compile_options(RMG-Scripting PRIVATE
+        "SHELL:-idirafter ${CMAKE_SOURCE_DIR}/Source/3rdParty/quickjs"
+    )
+else(APPLE)
+    target_include_directories(RMG-Scripting PRIVATE
+        ${CMAKE_SOURCE_DIR}/Source/3rdParty/quickjs
+    )
+endif(APPLE)
 
 target_include_directories(RMG-Scripting PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}

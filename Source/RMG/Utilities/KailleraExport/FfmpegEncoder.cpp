@@ -9,12 +9,18 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
 #include <locale.h>
+#include <signal.h>
 #include <unistd.h>
+#ifdef __linux__
 #include <sys/syscall.h>
+#else
+#include <chrono>
+#endif
 #include <sys/wait.h>
 #endif
 
@@ -193,6 +199,9 @@ static bool runCommandWithCapturedOutputPosix(const std::vector<std::string> arg
         //Close unused write pipe
         close(rwPipe[WRITE_PIPE]);
 
+        int childExitCode = 0;
+
+#ifdef __linux__
         int fd = syscall(SYS_pidfd_open, childPid, 0);
         struct pollfd pfd = {fd, POLLIN, 0};
 
@@ -218,10 +227,35 @@ static bool runCommandWithCapturedOutputPosix(const std::vector<std::string> arg
         }
 
         //Wait for the child process to exit
-        int childExitCode;
         waitpid(childPid, &childExitCode, 0);
 
         close(fd);
+#else
+        //There are no pidfds outside Linux, so ask for the child's state until the time is up
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (true)
+        {
+            const pid_t result = waitpid(childPid, &childExitCode, WNOHANG);
+            if (result == childPid)
+            {
+                break;
+            }
+            if (result == -1 && errno != EINTR)
+            {
+                close(rwPipe[READ_PIPE]);
+                return false;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                //Timeout: kill the process and collect it
+                kill(childPid, SIGKILL);
+                waitpid(childPid, &childExitCode, 0);
+                close(rwPipe[READ_PIPE]);
+                return false;
+            }
+            usleep(2000);
+        }
+#endif
 
         if (WIFEXITED(childExitCode))
         {

@@ -113,6 +113,10 @@ if(APPLE)
     # libraries aren't in the default linker search path,
     # so link them using their full paths
     target_link_libraries(RMG-Core PRIVATE iconv ${MINIZIP_LINK_LIBRARIES})
+    # std::jthread and std::stop_token (LobbyButtonHints.cpp) are
+    # still behind this flag in Apple's standard library
+    target_compile_options(RMG-Core PRIVATE -fexperimental-library)
+    target_link_options(RMG-Core PRIVATE -fexperimental-library)
 else(APPLE)
     target_link_libraries(RMG-Core PRIVATE ${MINIZIP_LIBRARIES})
 endif(APPLE)

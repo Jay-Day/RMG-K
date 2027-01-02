@@ -194,7 +194,7 @@ bool k_socket::check_sockets(int secs, int ms){
 }
 
 bool k_socket::Initialize(){
-#if !defined(linux)
+#if defined(_WIN32)
 	WSAData ws;
 	return (WSAStartup(0x0202, &ws)==0);
 #else
@@ -203,7 +203,7 @@ bool k_socket::Initialize(){
 	
 }
 void k_socket::Cleanup(){
-#if !defined(linux)
+#if defined(_WIN32)
 	WSACleanup();
 #endif
 }
