@@ -116,14 +116,20 @@ static void VidExt_UpdateOsdDisplaySize(void)
         return;
     }
 
+    GLint viewport[4] = {};
+#ifdef __APPLE__
+    // Qt has no functions for a context it didn't make current itself
+    // (see OGLWidget.cpp), so this calls OpenGL directly
+    glGetIntegerv(GL_VIEWPORT, viewport);
+#else
     QOpenGLFunctions* functions = context->functions();
     if (functions == nullptr)
     {
         return;
     }
 
-    GLint viewport[4] = {};
     functions->glGetIntegerv(GL_VIEWPORT, viewport);
+#endif // __APPLE__
     if (viewport[2] > 0 && viewport[3] > 0)
     {
         OnScreenDisplaySetDisplaySize(viewport[2], viewport[3]);
@@ -181,11 +187,17 @@ static bool VidExt_OglSetup(void)
         return false;
     }
 
+#ifdef __APPLE__
+    // Qt has no functions for a context it didn't make current itself
+    // (see OGLWidget.cpp), so this calls OpenGL directly
+    VidExt_LogOpenGLInfo(glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
+#else
     {
         QOpenGLFunctions* functions = (*l_OGLWidget)->GetContext()->functions();
         VidExt_LogOpenGLInfo(functions->glGetString(GL_VENDOR), functions->glGetString(GL_RENDERER),
             functions->glGetString(GL_VERSION));
     }
+#endif // __APPLE__
 
     // Some drivers hand back a *valid* context at a lower version than requested
     // (outdated AMD/Intel drivers, Microsoft Basic Render Driver, Remote Desktop,
