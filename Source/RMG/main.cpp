@@ -18,6 +18,7 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <sys/sysctl.h>
+#include <hidapi.h>
 #include <filesystem>
 #include <climits>
 #include <cstring>
@@ -309,6 +310,15 @@ int main(int argc, char **argv)
 #endif // _WIN32
 
     QApplication app(argc, argv);
+
+#ifdef __APPLE__
+    // On macOS hidapi's device manager belongs to the run loop of the thread
+    // that first calls hidapi, and crashes a later call once that thread has
+    // ended. The raphnet plugin calls it from threads that end, so it's set
+    // up here, on the one that stays, and never taken down (see hidapi_done()
+    // in UnifiedInputDialog.cpp and the plugin's gcn64_shutdown())
+    hid_init();
+#endif // __APPLE__
 
     // the mouse wheel scrolls settings pages
     // instead of changing the fields it passes over

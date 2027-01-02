@@ -71,6 +71,15 @@
 
 namespace
 {
+// hid_exit(), except on macOS: there hidapi sets itself up again on the
+// thread of the next call, which can be one that ends (see main.cpp)
+void hidapi_done(void)
+{
+#ifndef __APPLE__
+    hid_exit();
+#endif // __APPLE__
+}
+
 using InputPluginType = UserInterface::Dialog::UnifiedInputDialog::InputPluginType;
 using BindingValue = UserInterface::Dialog::UnifiedInputDialog::BindingValue;
 using ControllerPage = UserInterface::Dialog::UnifiedInputDialog::ControllerPage;
@@ -1956,7 +1965,7 @@ QStringList UnifiedInputDialog::deviceTopology(void)
             if (find_raphnet_adapter(adapter->product_id, adapter->interface_number))
                 devices.append(QStringLiteral("hid:%1").arg(QString::fromUtf8(adapter->path)));
         hid_free_enumeration(adapters);
-        if (this->hidDevice == nullptr) hid_exit();
+        if (this->hidDevice == nullptr) hidapi_done();
     }
 
     libusb_context* context = nullptr;
@@ -3390,7 +3399,7 @@ void UnifiedInputDialog::closePreviewSource(void)
         this->setRaphnetPollingSuspended(false);
         hid_close(this->hidDevice);
         this->hidDevice = nullptr;
-        hid_exit();
+        hidapi_done();
     }
 
     if (this->gamecubeHandle != nullptr)
@@ -3504,7 +3513,7 @@ bool UnifiedInputDialog::openRaphnetPreview(void)
     if (this->hidDevice == nullptr)
     {
         show_status(page->statusLabel, tr("No raphnet raw-access adapter was detected."));
-        hid_exit();
+        hidapi_done();
         return false;
     }
     if (!this->raphnetMeasurementDevice.isEmpty() && this->raphnetMeasurementDevice != channel.path)
@@ -4342,7 +4351,7 @@ UnifiedInputDialog::InputDetectionReport UnifiedInputDialog::ScanInputDevices(vo
                 .arg(adapter->rawChannels));
         }
         hid_free_enumeration(devices);
-        hid_exit();
+        hidapi_done();
     }
 
     libusb_context* context = nullptr;

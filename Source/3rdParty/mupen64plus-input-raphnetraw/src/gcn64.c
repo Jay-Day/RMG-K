@@ -85,7 +85,12 @@ int gcn64_init(int verbose)
 
 void gcn64_shutdown(void)
 {
+#ifndef __APPLE__
 	hid_exit();
+#endif
+	/* On macOS hidapi stays set up on the main thread (RMG's main.cpp): after
+	 * hid_exit() it would set itself up again on the thread of the next call,
+	 * and crash a later one once that thread has ended. */
 }
 
 static char isProductIdHandled(unsigned short pid, int interface_number, struct gcn64_adapter_caps *caps)
